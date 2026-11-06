@@ -20,7 +20,7 @@ String U(const char* utf8) { return String::fromUTF8(utf8); }
 // OS-correct modifier chords: glyphs + hyphen on Apple platforms, spelled
 // out + plus elsewhere.
 String chord(const char* macGlyph, const char* name, const char* gesture) {
-  return design::kAppleModifierGlyphs ? U(macGlyph) + "-" + gesture : String(name) + "+" + gesture;
+  return design::kAppleModifierGlyphs ? U(macGlyph) + "-" + U(gesture) : String(name) + "+" + U(gesture);
 }
 String shift(const char* gesture) { return chord("\u21e7", "Shift", gesture); }
 String alt(const char* gesture) { return chord("\u2325", "Alt", gesture); }
@@ -35,6 +35,13 @@ const String& knobKeys() {
 
 String knobDesktop(const char* name, const char* desc) {
   return U(name) + ": " + U(desc) + " " + knobKeys();
+}
+
+// A metronome knob's arrow keys, one step and Shift's ten, ready to lead the
+// knob legend; touch has no keyboard.
+String arrowSteps(const char* arrows, const char* unit) {
+  if (kTouch) return {};
+  return U(arrows) + U(": \u00b11") + unit + U(" \u00b7 ") + shift(arrows) + U(": \u00b110") + unit + U(" \u00b7 ");
 }
 
 // Desktop pointer vocabulary rewritten for touch. `Right-click` first, since
@@ -128,7 +135,14 @@ std::map<Key, String> buildTable() {
 
   // Top bar
   t[Key::tuner] = U("Tuner: chromatic tuner. Click again: back.");
+  t[Key::metronome] = U("Metronome: click track with its own tempo and volume. ") +
+                      (kTouch ? U("Click again: back.") : U("Esc or click again: back."));
   t[Key::undo] = U("Undo: revert last chain edit.");
+  t[Key::metronomeToggle] = U("Metronome power: turn the click on or off.");
+  // Standalone only: in a DAW, Space is the host's transport (native-ui.md 5.8a).
+  t[Key::metronomeToggleStandalone] = t[Key::metronomeToggle] + (kTouch ? String() : U(" Space: toggle."));
+  t[Key::metronomeTempo] = U("Tempo: 20-400 BPM. ") + arrowSteps("\u2191/\u2193", "") + knobKeys();
+  t[Key::metronomeVolume] = U("Volume: click level. ") + arrowSteps("\u2190/\u2192", "%") + knobKeys();
   t[Key::redo] = U("Redo: re-apply undone edit.");
   t[Key::settings] = U("Settings: plugin and audio options.");
   t[Key::account] = U("Account: settings and TONE3000 sign-out.");
