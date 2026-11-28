@@ -260,8 +260,7 @@ void FilterBar::layoutChips() {
 
 void FilterBar::resized() {
   scroller_->setBounds(getLocalBounds());
-  // Shorter rows never scroll: the content is at least the viewport.
-  row_.setSize(std::max(row_.getWidth(), getWidth()), kHeight);
+  layoutChips();
 }
 
 void FilterBar::paintOverChildren(juce::Graphics& g) {

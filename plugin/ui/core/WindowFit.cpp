@@ -29,9 +29,10 @@ Fit fit(int boxWidth, int boxHeight, int minDesignHeight) {
 }
 
 CanvasFit fitCanvas(int boxWidth, int boxHeight, int minDesignHeight) {
-  const double scale =
-      std::max(kMinScale, std::min({kMaxScale, boxWidth / static_cast<double>(kWidth),
-                                    boxHeight / static_cast<double>(minDesignHeight)}));
+  const double fitScale = std::min(boxWidth / static_cast<double>(kWidth),
+                                   boxHeight / static_cast<double>(minDesignHeight));
+  // At four times the available dimensions, controls and canvas each grow 2x.
+  const double scale = fitScale > 1.0 ? std::sqrt(fitScale) : std::max(kMinScale, fitScale);
   return {scale, std::max(kWidth, static_cast<int>(std::floor(boxWidth / scale))),
           std::max(minDesignHeight, static_cast<int>(std::floor(boxHeight / scale)))};
 }

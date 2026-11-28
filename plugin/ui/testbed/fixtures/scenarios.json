@@ -14434,9 +14434,10 @@
   },
   {
    "id": "browser-zoom-wide",
+   "standaloneCanvas": true,
    "section": "browser",
-   "title": "Tone browser - window at 1.3x, the body holds 1x",
-   "description": "The ← row zooms with the window; everything under it does not. The search box, filter row and cards keep their 1x height and widen to fill the column, so the bigger window shows more of the page.",
+   "title": "Tone browser - larger standalone window",
+   "description": "The search, filters and cards follow the header scale and use the available width.",
    "chain": {
     "revision": 1,
     "canUndo": true,
@@ -14723,9 +14724,10 @@
   },
   {
    "id": "browser-zoom-three-up",
+   "standaloneCanvas": true,
    "section": "browser",
    "title": "Tone browser - window at 1.6x, three columns",
-   "description": "Once three cards fit at their default width (800 x 1.6 = 1280 >= 3 x 392 + 2 x 16) the grid goes three-up.",
+   "description": "Three columns fit across the expanded standalone canvas.",
    "chain": {
     "revision": 1,
     "canUndo": true,
@@ -15012,9 +15014,10 @@
   },
   {
    "id": "browser-zoom-menu",
+   "standaloneCanvas": true,
    "section": "browser",
    "title": "Tone browser - window at 1.6x, a filter menu",
-   "description": "A popover takes its anchor's scale: the Sort menu opened from the 1x filter row is 1x too, sitting under its chip.",
+   "description": "The Sort menu aligns with its chip at the larger window size.",
    "chain": {
     "revision": 1,
     "canUndo": true,
@@ -32574,33 +32577,6 @@
    "banner": false,
    "auth": false,
    "hasDrive": false
-  },
-  {
-   "id": "main-standalone-4k",
-   "extends": "main-mono",
-   "title": "Standalone 4k",
-   "description": "A standalone viewport fills its canvas while controls keep uniform zoom.",
-   "standalone": true,
-   "windowWidth": 3840,
-   "windowHeight": 2090
-  },
-  {
-   "id": "main-standalone-ultrawide",
-   "extends": "main-mono",
-   "title": "Standalone ultrawide",
-   "description": "A standalone viewport fills its canvas while controls keep uniform zoom.",
-   "standalone": true,
-   "windowWidth": 3440,
-   "windowHeight": 1440
-  },
-  {
-   "id": "main-standalone-portrait",
-   "extends": "main-mono",
-   "title": "Standalone portrait",
-   "description": "A standalone viewport fills its canvas while controls keep uniform zoom.",
-   "standalone": true,
-   "windowWidth": 1200,
-   "windowHeight": 1920
   }
  ]
 }

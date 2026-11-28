@@ -130,13 +130,20 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
           juce::Point<int>(juce::roundToInt(design::kWidth * start.scale),
                            juce::roundToInt((minDesignHeight() + start.stretch) * start.scale));
       const auto saved = prefs_.getJson(kStandaloneWindowSize);
+      juce::Point<int> savedSize{static_cast<int>(saved["width"]), static_cast<int>(saved["height"])};
       if (const auto* dimensions = saved.getArray();
           dimensions != nullptr && dimensions->size() == 2) {
-        const int w = static_cast<int>((*dimensions)[0]);
-        const int h = static_cast<int>((*dimensions)[1]);
-        if (w > 0 && h > 0)
-          size = {w, h};
+        savedSize = {static_cast<int>((*dimensions)[0]), static_cast<int>((*dimensions)[1])};
+       #if JUCE_LINUX
+        // Older builds could persist the minimum width after crossing onto a
+        // monitor whose XWayland scale JUCE guessed as 2x. Recover once.
+        if (savedSize.x == standaloneBounds_.getMinimumWidth() && savedSize.y < design::kHeight
+            && juce::SystemStats::getEnvironmentVariable("WAYLAND_DISPLAY", {}).isNotEmpty())
+          savedSize = {};
+       #endif
       }
+      if (savedSize.x > 0 && savedSize.y > 0)
+        size = savedSize;
       if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
         const auto room = display->userBounds.toNearestInt();
         size.x = juce::jlimit(1, juce::jmax(1, room.getWidth()), size.x);
@@ -158,9 +165,12 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
 
 NativeEditor::~NativeEditor() {
   stopTimer();
-  if (standalone_ && normalSize_.x > 0 && normalSize_.y > 0)
-    prefs_.setJson(kStandaloneWindowSize,
-                   juce::var(juce::Array<juce::var>{normalSize_.x, normalSize_.y}));
+  if (standalone_ && normalSize_.x > 0 && normalSize_.y > 0) {
+    auto size = std::make_unique<juce::DynamicObject>();
+    size->setProperty("width", normalSize_.x);
+    size->setProperty("height", normalSize_.y);
+    prefs_.setJson(kStandaloneWindowSize, juce::var(size.release()));
+  }
 }
 
 design::Fit NativeEditor::startFit() const {

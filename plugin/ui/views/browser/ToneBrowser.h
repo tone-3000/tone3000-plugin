@@ -1,17 +1,12 @@
 // In-plugin tone browser: the Select tone takeover that covers everything
 // under the header (meters, chain and faceplate). A pinned header (← SELECT
-// TONE, the search box, the filter bar) and a paginator pinned at the
-// bottom, with the card grid (or loading dots / empty copy / an error with
-// Try again) scrolling between them, fading out under both. The query,
+// TONE, the search box, the filter bar) sits above the scrollable card grid.
+// The paginator follows the results and stays visible on long pages. The query,
 // filter row and last page live in the BrowserState so the screen comes
 // back as it was left.
 //
-// The ← SELECT TONE row zooms with the window like everything else; the
-// body under it does not. It is counter-scaled by the window zoom and laid
-// out in screen pixels, so a bigger window shows more rather than bigger:
-// the search box and filter row keep their 1x height and widen with the
-// column, the cards keep their 1x height, widen to fill two columns, and go
-// three-up once three fit at kMinCardWidth.
+// The heading, controls and cards share the editor scale. Wider canvases
+// fit additional columns at the same reading size.
 //
 // Searching needs a TONE3000 session. Signed out, the screen is a preview
 // instead: the gear chips alone over TONE3000's trending feed (GET
@@ -46,21 +41,16 @@
 
 namespace t3k::ui {
 
-class ToneBrowser : public juce::Component, private ToneSession::Listener, private Zoom::Listener {
+class ToneBrowser : public juce::Component, private ToneSession::Listener {
 public:
-  // Plugin.tsx's shared 24px pad under the header (design px); half that
-  // closes the screen under the paginator (1x body, screen px).
+  // Space under the header and below the paginator in design units.
   static constexpr int kPadTop = 24, kPadBottom = 12;
   // The column's side margin: the filter row bleeds this far past the
   // column for its edge fades, so the chips fade out right at the window's
   // edge.
   static constexpr int kPadX = FilterBar::kBleed;
-  static constexpr int kColumnWidth = design::kWidth - 2 * kPadX;
   static constexpr int kGridGap = 16;
-  // The grid goes three-up once each card can be this wide (screen px):
-  // 340 leaves the text column 188px beside the 112px image, room for a
-  // wrapped title and the stats row. At the 960 column that is a window
-  // zoom of about 1.1.
+  // Leave room for a wrapped title beside the artwork.
   static constexpr int kMinCardWidth = 340;
   static constexpr int kPageSize = 12;
   static constexpr int kSearchHeight = 40;
@@ -92,12 +82,10 @@ private:
 
   void sessionChanged() override;
   void authFlowChanged() override;
-  void zoomChanged() override { resized(); }
 
   bool signedOut() const { return !services_.session.authenticated(); }
   // The signed-out screen: the trending preview, or its sign-in page.
   bool preview() const { return signedOut() && !authPending(); }
-  float zoom() const { return static_cast<float>(services_.zoom.factor()); }
   // Pre-mounted while an OAuth return still resolves its code exchange.
   bool authPending() const { return services_.session.authPending(); }
   // The search box's text becomes the query (Enter, ×, Escape).
@@ -116,7 +104,7 @@ private:
   void rebuildCards();
   void rebuildBody();
   void layoutBody();
-  void layoutContent();
+  void layoutContent(juce::Rectangle<int> column);
   void paintScrollFades(juce::Graphics& g);
   const char* emptyCopy() const;
 
@@ -135,8 +123,7 @@ private:
   BackLink back_;         // ← SELECT TONE: closes the browser
   BackLink signInBack_;   // the sign-in page's bare ←: back to the cards
 
-  // The 1x body: pinned search box and filter row, the scrolled column, the
-  // paginator pinned under it.
+  // Pinned search and filters above the scrolled results.
   std::unique_ptr<Body> body_;
   TextField search_;
   FilterBar filters_;

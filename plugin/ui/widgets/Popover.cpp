@@ -113,8 +113,13 @@ void Popover::reposition() {
   const float k = adoptScaleOf(*anchor_);
   const auto a = overlay->getLocalArea(anchor_.getComponent(), anchor_->getLocalBounds().toFloat()) / k;
   const float x = align_ == Align::left ? a.getX() + inset_ : a.getRight() - inset_ - getWidth();
-  const float y = placement_ == Placement::below ? a.getBottom() + gap_ : a.getY() - gap_ - getHeight();
-  setTopLeftPosition(juce::roundToInt(x), juce::roundToInt(y));
+  const int maxX = std::max(0, juce::roundToInt(overlay->getWidth() / k) - getWidth());
+  const int maxY = std::max(0, juce::roundToInt(overlay->getHeight() / k) - getHeight());
+  const int below = juce::roundToInt(a.getBottom()) + gap_;
+  const int above = juce::roundToInt(a.getY()) - gap_ - getHeight();
+  const bool useBelow = placement_ == Placement::below ? (below <= maxY || above < 0)
+                                                        : (above < 0 && below <= maxY);
+  setTopLeftPosition(juce::jlimit(0, maxX, juce::roundToInt(x)), juce::jlimit(0, maxY, useBelow ? below : above));
 }
 
 float Popover::adoptScaleOf(const juce::Component& source) {

@@ -62,19 +62,19 @@ public:
 
   void paint(juce::Graphics& g) override {
     if (!branch) return;
-    const float x = gallery::kEdgeFadeWidth + branch->tapGapX;
+    const float x = lanesOrigin_.x + branch->tapGapX;
     const float topCentre = tile / 2.0f;
     const float bottomCentre = tile + gallery::kLaneGap + tile / 2.0f;
     const float stubY = branch->trunkSide == ChainSide::left ? bottomCentre : topCentre;
     const float w = gallery::kLineWidth;
     g.setColour(theme::kWhite);
-    g.fillRect(juce::Rectangle<float>(x - w / 2, lanesTop_ + topCentre, w, bottomCentre - topCentre));
-    g.fillRect(juce::Rectangle<float>(x, lanesTop_ + stubY - w / 2, gallery::kTileGap / 2.0f, w));
+    g.fillRect(juce::Rectangle<float>(x - w / 2, lanesOrigin_.y + topCentre, w, bottomCentre - topCentre));
+    g.fillRect(juce::Rectangle<float>(x, lanesOrigin_.y + stubY - w / 2, gallery::kTileGap / 2.0f, w));
   }
-  void setLanesTop(int y) { lanesTop_ = static_cast<float>(y); }
+  void setLanesOrigin(int x, int y) { lanesOrigin_ = juce::Point<int>(x, y).toFloat(); }
 
 private:
-  float lanesTop_ = 0;
+  juce::Point<float> lanesOrigin_;
 };
 
 ChainView::ChainView(Services& services)
@@ -210,11 +210,13 @@ void ChainView::layoutColumn() {
   const int height = scroller_->getHeight();
   const int lanesTop = (height - lanesHeight) / 2;
   column_->setSize(width, height);
-  column_->setLanesTop(lanesTop);
-  left_.setTopLeftPosition(gallery::kEdgeFadeWidth + indentFor(ChainSide::left), lanesTop);
-  right_.setTopLeftPosition(gallery::kEdgeFadeWidth + indentFor(ChainSide::right),
+  const int lanesLeft = (width - content) / 2;
+  column_->setLanesOrigin(lanesLeft, lanesTop);
+  left_.setTopLeftPosition(lanesLeft + indentFor(ChainSide::left), lanesTop);
+  right_.setTopLeftPosition(lanesLeft + indentFor(ChainSide::right),
                             lanesTop + tile + gallery::kLaneGap);
   column_->repaint();
+  repaint();  // the mono title aligns with the first tile
 
   // Restore the persisted offset once the scroller has its size (an offset
   // past the end, the chain shrank, clamps on assignment).
@@ -240,7 +242,7 @@ void ChainView::paint(juce::Graphics& g) {
   // Mono-only section title in the top-left dead space, aligned with the
   // first tile (the lane's edge-fade inset).
   const auto font = Fonts::mono(kTitleSize);
-  const int x = scroller_->getX() + gallery::kEdgeFadeWidth;
+  const int x = scroller_->getX() + left_.getX();
   paint::text(g, "SIGNAL CHAIN", {x, kPadY, 300, juce::roundToInt(kTitleSize * 1.2f)}, font,
               theme::kWhite);
 }

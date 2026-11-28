@@ -49,7 +49,7 @@ std::unique_ptr<PillButton> makeFilledButton(const juce::String& label) {
 }
 }  // namespace
 
-// Everything under the ← row, at 1x whatever the window zoom.
+// The browser body paints fades over the scrolling results.
 class ToneBrowser::Body : public juce::Component {
 public:
   explicit Body(ToneBrowser& owner) : owner_(owner) {}
@@ -117,7 +117,6 @@ ToneBrowser::ToneBrowser(Services& services)
   body_->addChildComponent(paginator_);
 
   services_.session.addListener(this);
-  services_.zoom.addListener(this);
   // Back to the page this screen was left on, so long as it is the same
   // kind of page (a signed-in search page, or the signed-out trending feed);
   // a fresh visit, or one across a sign-in / out, fetches.
@@ -131,7 +130,6 @@ ToneBrowser::ToneBrowser(Services& services)
 }
 
 ToneBrowser::~ToneBrowser() {
-  services_.zoom.removeListener(this);
   services_.session.removeListener(this);
 }
 
@@ -368,28 +366,18 @@ void ToneBrowser::rebuildBody() {
 void ToneBrowser::paint(juce::Graphics& g) { g.fillAll(theme::kBlack); }
 
 void ToneBrowser::resized() {
-  // Design space: the ← row, and the box the body fills under it.
-  const int w = getWidth();
-  const int colW = std::min(kColumnWidth, w);
-  back_.setTopLeftPosition((w - colW) / 2, kPadTop);
-  signInBack_.setTopLeftPosition((w - colW) / 2, kPadTop);
-  const int top = kPadTop + BackLink::kHeight;
-  const int h = std::max(0, getHeight() - top);
-
-  // The body holds 1x on screen: counter-scaled by the zoom and sized in
-  // screen pixels over that box.
-  const float z = zoom();
-  body_->setTransform(juce::AffineTransform::scale(1 / z).translated(0, static_cast<float>(top)));
-  body_->setBounds(0, 0, juce::roundToInt(w * z), juce::roundToInt(h * z));
+  auto body = getLocalBounds().withTrimmedTop(kPadTop);
+  const auto header = body.removeFromTop(BackLink::kHeight);
+  back_.setTopLeftPosition(kPadX, header.getY());
+  signInBack_.setTopLeftPosition(kPadX, header.getY());
+  body_->setBounds(body);
   layoutBody();
 }
 
-// Screen pixels from here down. The column under the ← row is kColumnWidth
-// design px wide: that times the zoom.
 void ToneBrowser::layoutBody() {
   const int w = body_->getWidth(), h = body_->getHeight();
-  const int colW = std::min(juce::roundToInt(kColumnWidth * zoom()), w);
-  const int colX = (w - colW) / 2;
+  const auto column = body_->getLocalBounds().reduced(kPadX, 0);
+  const int colX = column.getX(), colW = column.getWidth();
   int y = 0;
   if (search_.isVisible()) {
     y += kHeaderGap;
@@ -401,15 +389,9 @@ void ToneBrowser::layoutBody() {
     filters_.setColumn({colX, y, colW, FilterBar::kHeight});
     y += FilterBar::kHeight;
   }
-  // The paginator is pinned at the bottom, right-aligned to the column; the
-  // results scroll between it and the filter row.
-  int bottom = h;
-  if (paginator_.isVisible()) {
-    bottom = h - kPadBottom - Paginator::kHeight;
-    paginator_.setTopLeftPosition(colX + colW - paginator_.getWidth(), bottom);
-  }
-  scroller_->setBounds(0, y, w, std::max(0, bottom - y));
-  layoutContent();
+  const int footer = paginator_.isVisible() ? kPadBottom + Paginator::kHeight : 0;
+  scroller_->setBounds(0, y, w, std::max(0, h - y - footer));
+  layoutContent(column);
 }
 
 // Scrolled cards fade out under the filter row and the paginator instead
@@ -422,11 +404,10 @@ void ToneBrowser::paintScrollFades(juce::Graphics& g) {
     fillScrollFade(g, view.withTop(view.getBottom() - kScrollFade), /*solidAtTop=*/false);
 }
 
-void ToneBrowser::layoutContent() {
+void ToneBrowser::layoutContent(juce::Rectangle<int> column) {
   const int w = scroller_->getWidth();
   if (w <= 0) return;
-  const int colW = std::min(juce::roundToInt(kColumnWidth * zoom()), w);
-  const int colX = (w - colW) / 2;
+  const int colW = column.getWidth(), colX = column.getX();
   int y = 0;
 
   if (pickError_.isNotEmpty()) {
@@ -453,13 +434,9 @@ void ToneBrowser::layoutContent() {
     content_->emptyBox = {colX + kEmptyPadX, y + kEmptyPadY, colW - 2 * kEmptyPadX, line};
     y += kEmptyPadY + line + kEmptyPadY;
   } else if (!cards_.empty() && cards_.front()->isVisible()) {
-    // Two columns of cards that widen with the window, three once three fit
-    // at kMinCardWidth. Grid rows are as tall as their tallest card,
-    // fractionally (a wrapped 14px title is 36.4px): the rows accumulate at
-    // that precision and each card's edges snap where they land, as the CSS
-    // grid does.
+    // Choose columns in the same units as the artwork and text.
     const int gridTop = y;
-    const size_t cols = colW >= 3 * kMinCardWidth + 2 * kGridGap ? 3 : 2;
+    const size_t cols = static_cast<size_t>(juce::jlimit(1, kPageSize, (colW + kGridGap) / (kMinCardWidth + kGridGap)));
     const int cardW = (colW - static_cast<int>(cols - 1) * kGridGap) / static_cast<int>(cols);
     float rowY = static_cast<float>(y);
     for (size_t i = 0; i < cards_.size(); i += cols) {
@@ -485,6 +462,11 @@ void ToneBrowser::layoutContent() {
   }
 
   y += kContentPadBottom;
+  if (paginator_.isVisible()) {
+    const int viewHeight = std::min(y, scroller_->getHeight());
+    scroller_->setSize(w, viewHeight);
+    paginator_.setTopLeftPosition(column.getRight() - paginator_.getWidth(), scroller_->getBottom());
+  }
   content_->setSize(w, std::max(y, scroller_->getHeight()));
   content_->repaint();
 }

@@ -62,7 +62,7 @@ juce::Image placeholderImage(const juce::String& key) {
 juce::File fixturesDir() { return juce::File(T3K_TESTBED_FIXTURES); }
 
 ScaledHost::ScaledHost(Backend& backend, const Scenario& scenario, const juce::var& fixtures)
-    : standalone_(static_cast<bool>(scenario.data.getProperty("standalone", false))),
+    : standaloneCanvas_(static_cast<bool>(scenario.data["standaloneCanvas"])),
       zoom_(scenario.zoom()),
       stretch_(scenario.stretch()),
       session(scenario.data, fixtures),
@@ -83,11 +83,6 @@ ScaledHost::ScaledHost(Backend& backend, const Scenario& scenario, const juce::v
   addAndMakeVisible(*root);
   setVisible(true);  // offscreen captures have no window to make us visible
   setSize(juce::roundToInt(design::kWidth * zoom_), juce::roundToInt((minDesignHeight() + stretch_) * zoom_));
-  if (standalone_) {
-    const int w = static_cast<int>(scenario.data.getProperty("windowWidth", getWidth()));
-    const int h = static_cast<int>(scenario.data.getProperty("windowHeight", getHeight()));
-    setSize(w, h);
-  }
   resized();  // the root's chrome report already sized us; fit it now that it exists
 }
 
@@ -95,7 +90,7 @@ int ScaledHost::minDesignHeight() const { return design::kHeight + chrome_; }
 
 void ScaledHost::setExtraContentHeight(int total, int) {
   chrome_ = total;
-  if (standalone_ && root != nullptr) {
+  if (standaloneCanvas_ && root != nullptr) {
     resized();
     return;
   }
@@ -116,12 +111,11 @@ void ScaledHost::setExtraContentHeight(int total, int) {
 
 void ScaledHost::resized() {
   if (root == nullptr) return;
-  if (standalone_) {
-    const auto fit = design::fitCanvas(getWidth(), getHeight(), minDesignHeight());
-    root->setCanvasSize(fit.width, fit.height);
-    root->setTransform(juce::AffineTransform::scale(static_cast<float>(fit.scale)));
-    root->setTopLeftPosition(0, 0);
-    services.zoom.set(fit.scale);
+  if (standaloneCanvas_) {
+    const auto canvas = design::fitCanvas(getWidth(), getHeight(), minDesignHeight());
+    root->setCanvasSize(canvas.width, canvas.height);
+    root->setTransform(juce::AffineTransform::scale(static_cast<float>(canvas.scale)));
+    services.zoom.set(canvas.scale);
     return;
   }
   const auto fit = design::fit(getWidth(), getHeight(), minDesignHeight());

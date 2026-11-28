@@ -1,7 +1,7 @@
 // The editor owns the backend, services and root, fitted with one uniform
 // transform. Hosted plugins keep the 1024-wide design and bounded stretch;
 // desktop standalone windows expand the canvas to their whole viewport,
-// with controls zoomed no higher than kMaxScale. Standalone normal dimensions
+// with zoom and canvas area growing together. Standalone normal dimensions
 // live in machine UI preferences rather than in presets. The iPad app keeps
 // its fixed-screen kiosk layout.
 #pragma once
@@ -45,7 +45,8 @@ public:
   bool usesWindowsMultiTouch() const override { return true; }
 
 private:
-  static constexpr int kMaxExtraHeight = 160;  // banner (~44) + hint bar (36) + headroom
+  static constexpr int kMaxExtraHeight =
+      design::kBannerHeight + design::kHintHeight + RecorderBar::kExpandedHeight;
   // How long a taller design box keeps the current scale while the host
   // resize is pending, before shrinking to fit.
   static constexpr int kShrinkGraceMs = 450;

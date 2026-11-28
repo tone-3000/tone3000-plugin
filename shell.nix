@@ -46,7 +46,7 @@ pkgs.mkShell {
       fontconfig
       freetype
       curl
-      libjack2
+      pipewire.jack
       libGL
       libx11
       libxcursor

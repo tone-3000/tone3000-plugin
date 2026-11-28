@@ -75,6 +75,7 @@ target_sources(DspTests PRIVATE
     ../plugin/src/StandaloneStateAutosave.cpp
     ../plugin/src/PitchShift.cpp
     ../plugin/src/StereoOffset.cpp
+    ../plugin/src/TakeRecorder.cpp
     ../plugin/src/TunerDetector.cpp
 )
 

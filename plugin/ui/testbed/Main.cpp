@@ -68,7 +68,7 @@ juce::Image captureScenario(const Scenario& scenario, const juce::var& fixtures,
   }
   mm->runDispatchLoopUntil(scenario.settleMs());
   unnamed = drive::unnamedFocusables(root);
-  return root.createComponentSnapshot(root.getLocalBounds(), true, 2.0f);
+  return host.createComponentSnapshot(host.getLocalBounds(), true, 2.0f);
 }
 
 int runCapture(const juce::StringArray& args) {

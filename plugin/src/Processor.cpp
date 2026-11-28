@@ -834,6 +834,9 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // PREPARATIONS BEFORE RT THREAD
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+  if (wrapperType == wrapperType_Standalone)
+    takeRecorder.prepare(sampleRate, getTotalNumOutputChannels());
+
   hostSampleRate = sampleRate;
   maxBlockSize = samplesPerBlock;
 
@@ -1011,6 +1014,9 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // RELEASE RESOURCES
 // #################
 void TONE3000Processor::releaseResources() {
+  if (wrapperType == wrapperType_Standalone)
+    takeRecorder.release();
+
   juce::Logger::writeToLog("[Processor] releaseResources() called");
 
   // The worker pool only lives while the host is running audio callbacks
@@ -2070,6 +2076,12 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       peakR = peakL;
     outputMeterLevelL.store(peakToDb(peakL));
     outputMeterLevelR.store(peakToDb(peakR));
+  }
+
+  // Playback replaces the final output so the take is not processed twice.
+  if (wrapperType == wrapperType_Standalone && takeRecorder.process(buffer)) {
+    outputMeterLevelL.store(peakToDb(buffer.getMagnitude(0, 0, numSamples)));
+    outputMeterLevelR.store(peakToDb(buffer.getMagnitude(numChannels > 1 ? 1 : 0, 0, numSamples)));
   }
 }
 

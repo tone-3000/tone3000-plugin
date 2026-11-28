@@ -49,6 +49,7 @@
 #include "HintBar.h"
 #include "MainScreen.h"
 #include "PluginHeader.h"
+#include "RecorderBar.h"
 #include "SignInScreen.h"
 #include "ToastView.h"
 #include "TunerView.h"
@@ -164,6 +165,7 @@ private:
 
   Services& services_;
   PluginHeader header_;
+  RecorderBar recorder_;
   HintBar hintBar_;
   MainScreen main_;  // meters + chain gallery
   std::unique_ptr<ToneBrowser> browser_;

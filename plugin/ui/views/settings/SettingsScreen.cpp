@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "core/Design.h"
 #include "core/Fonts.h"
 #include "core/NoDefaultFocus.h"
 #include "core/Paint.h"
@@ -176,7 +177,8 @@ void SettingsScreen::scrollToHeading(const juce::String& label, bool centre) {
 }
 
 juce::Rectangle<int> SettingsScreen::columnBounds() const {
-  const int width = juce::jmin(kMaxWidth, getWidth());
+  const int extra = std::max(0, getWidth() - design::kWidth);
+  const int width = juce::jmin(getWidth(), kBaseWidth + extra / 2, kMaxWidth);
   return {(getWidth() - width) / 2, 0, width, 0};
 }
 

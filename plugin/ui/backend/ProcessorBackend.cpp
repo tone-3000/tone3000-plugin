@@ -20,6 +20,28 @@ ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component
   };
 }
 
+juce::var ProcessorBackend::getRecorderState() {
+  return processor_.wrapperType == juce::AudioProcessor::wrapperType_Standalone
+             ? processor_.takeRecorder.state()
+             : juce::var();
+}
+
+juce::Result ProcessorBackend::startRecording(bool trimStart) {
+  return processor_.takeRecorder.record(trimStart);
+}
+void ProcessorBackend::stopRecorder() {
+  processor_.takeRecorder.stop();
+}
+juce::Result ProcessorBackend::playRecording() {
+  return processor_.takeRecorder.play();
+}
+juce::Result ProcessorBackend::seekRecording(double seconds) {
+  return processor_.takeRecorder.seek(seconds);
+}
+juce::Result ProcessorBackend::saveRecording(const juce::File& destination) {
+  return processor_.takeRecorder.save(destination);
+}
+
 ProcessorBackend::~ProcessorBackend() {
   // The mapper outlives the editor (it's the processor's): detach our hook.
   processor_.midiMapper.onChanged = nullptr;

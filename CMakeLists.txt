@@ -760,6 +760,53 @@ endif()
 set(_juce_x11_cpp "${LIB_DIR}/juce/modules/juce_gui_basics/native/juce_XWindowSystem_linux.cpp")
 if (EXISTS "${_juce_x11_cpp}")
     file(READ "${_juce_x11_cpp}" _juce_x11_src)
+    if (NOT _juce_x11_src MATCHES "T3K_XWAYLAND_DESKTOP_SCALE")
+        set(_scale_anchor "    static double getDisplayScale (const String& name, double dpi)")
+        set(_scale_call "auto scale = DisplayHelpers::getDisplayScale (output->name, d.dpi);")
+        set(_scale_helper [=[    // T3K_XWAYLAND_DESKTOP_SCALE: outputs share an X11 coordinate system.
+    // Their virtual pixels and monitor millimetres are not a per-output UI scale.
+    static std::optional<double> getStandaloneXWaylandScale (::Display* display)
+    {
+        int opcode, event, error;
+        if (! JUCEApplicationBase::isStandaloneApp()
+            || ! X11Symbols::getInstance()->xQueryExtension (display, "XWAYLAND", &opcode, &event, &error))
+            return {};
+
+        if (auto* settings = XWindowSystem::getInstance()->getXSettings())
+        {
+            const auto dpi = settings->getSetting ("Xft/DPI").integerValue;
+            if (dpi > 0)
+                return dpi / (1024.0 * 96.0);
+        }
+
+        const auto root = X11Symbols::getInstance()->xRootWindow (display, 0);
+        const XWindowSystemUtilities::GetXProperty resources (display, root, XA_RESOURCE_MANAGER, 0, 65536, false, XA_STRING);
+        if (resources.success && resources.actualFormat == 8)
+        {
+            const auto text = String::fromUTF8 (reinterpret_cast<const char*> (resources.data), (int) resources.numItems);
+            for (const auto& line : StringArray::fromLines (text))
+                if (line.upToFirstOccurrenceOf (":", false, false).trim() == "Xft.dpi")
+                    if (const auto dpi = line.fromFirstOccurrenceOf (":", false, false).getDoubleValue(); dpi > 0.0)
+                        return dpi / 96.0;
+        }
+
+        // Keep any global toolkit scale, with a 96 DPI fallback for legacy clients.
+        return getDisplayScale ({}, 96.0);
+    }
+
+]=])
+        set(_scale_insert "            auto mainDisplay = X11Symbols::getInstance()->xRRGetOutputPrimary (display, X11Symbols::getInstance()->xRootWindow (display, 0));")
+        foreach(_anchor "${_scale_call}" "${_scale_insert}" "${_scale_anchor}")
+            string(FIND "${_juce_x11_src}" "${_anchor}" _pos)
+            if (_pos EQUAL -1)
+                message(FATAL_ERROR "JUCE X11 scale lookup changed. Update the T3K_XWAYLAND_DESKTOP_SCALE patch.")
+            endif()
+        endforeach()
+        string(REPLACE "${_scale_anchor}" "${_scale_anchor};\n\n${_scale_helper}${_scale_anchor}" _juce_x11_src "${_juce_x11_src}")
+        string(REPLACE "${_scale_insert}" "${_scale_insert}\n            const auto desktopScale = DisplayHelpers::getStandaloneXWaylandScale (display);" _juce_x11_src "${_juce_x11_src}")
+        string(REPLACE "${_scale_call}" "auto scale = desktopScale ? *desktopScale : DisplayHelpers::getDisplayScale (output->name, d.dpi);" _juce_x11_src "${_juce_x11_src}")
+        file(WRITE "${_juce_x11_cpp}" "${_juce_x11_src}")
+    endif()
     if (NOT _juce_x11_src MATCHES "T3K_X11_HINT_OVERFLOW")
         set(_juce_x11_hints_old
 [=[            hints->min_width  = jmax (1, (int) (factor * c->getMinimumWidth())  - leftAndRight);
@@ -790,6 +837,38 @@ if (EXISTS "${_juce_x11_cpp}")
         file(WRITE "${_juce_x11_cpp}" "${_juce_x11_src}")
         message(STATUS "Patched JUCE XWindowSystem: WM size hints bounded (no 1px window on scaled X11 desktops)")
     endif()
+endif()
+
+# KDE fractional scaling can put one XRandR output at x=3841 when its
+# neighbour ends at x=3840. JUCE's exact-edge display graph then leaves
+# the second display with empty logical bounds, breaking pointer hit tests.
+set(_juce_displays_cpp "${LIB_DIR}/juce/modules/juce_gui_basics/desktop/juce_Displays.cpp")
+file(READ "${_juce_displays_cpp}" _juce_displays_src)
+if (NOT _juce_displays_src MATCHES "T3K_X11_DISPLAY_EDGES")
+    set(_edge_anchor "/** Recursive - will calculate and set the logicalArea member of current. */")
+    set(_edge_helper [=[// T3K_X11_DISPLAY_EDGES: XWayland may round adjacent edges one pixel apart.
+static bool displayEdgesMeet (double a, double b)
+{
+   #if JUCE_LINUX
+    return std::abs (a - b) <= 1.0;
+   #else
+    return approximatelyEqual (a, b);
+   #endif
+}
+
+]=])
+    # Both discovery and placement must use the same adjacency rule.
+    string(REGEX MATCHALL "approximatelyEqual [(](physicalArea|otherPhysicalArea)[.]" _edge_checks "${_juce_displays_src}")
+    list(LENGTH _edge_checks _edge_count)
+    string(FIND "${_juce_displays_src}" "${_edge_anchor}" _edge_anchor_pos)
+    if (NOT _edge_count EQUAL 8 OR _edge_anchor_pos EQUAL -1)
+        message(FATAL_ERROR "JUCE display adjacency checks changed. Update the T3K_X11_DISPLAY_EDGES patch.")
+    endif()
+    string(REPLACE "${_edge_anchor}" "${_edge_helper}${_edge_anchor}" _juce_displays_src "${_juce_displays_src}")
+    foreach(_area physicalArea otherPhysicalArea)
+        string(REPLACE "approximatelyEqual (${_area}." "displayEdgesMeet (${_area}." _juce_displays_src "${_juce_displays_src}")
+    endforeach()
+    file(WRITE "${_juce_displays_cpp}" "${_juce_displays_src}")
 endif()
 
 # T3K_UIA_ANNOUNCE: stop Windows users with no screen reader hearing a

@@ -68,6 +68,13 @@ public:
   bool deletePreset(const juce::String& presetId) override;
   bool movePreset(const juce::String& presetId, int delta) override;
 
+  juce::var getRecorderState() override;
+  juce::Result startRecording(bool trimStart) override;
+  void stopRecorder() override;
+  juce::Result playRecording() override;
+  juce::Result seekRecording(double seconds) override;
+  juce::Result saveRecording(const juce::File& destination) override;
+
   juce::var getAudioDeviceState() override;
   juce::var setAudioDeviceType(const juce::String& typeName) override;
   juce::var setAudioDevice(const juce::String& kind, const juce::String& name) override;

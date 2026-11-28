@@ -5,8 +5,7 @@
 // It stays with the anchor while that moves under it (the lane, list or
 // page it sits in scrolling), as a panel nested in the anchor's DOM would
 // have, and goes when the anchor scrolls out of its viewport altogether.
-// The panel takes its anchor's scale: one opened from a counter-scaled
-// subtree (the tone browser's body, at 1x under the window zoom) is 1x too.
+// The panel follows its anchor's scale within the overlay.
 // Keyboard: the panel takes focus when it opens and is its own focus
 // container, so Tab / Shift+Tab and the arrows walk its rows (buttons)
 // without leaving it; Enter presses a row. A list of rows that scrolls is a

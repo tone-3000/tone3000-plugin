@@ -3,6 +3,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include "TakeRecorder.h"
 #include <array>
 #include <atomic>
 #include <map>
@@ -415,6 +416,8 @@ public:
   // preference, not tone. Atomic: hosts may call get/setStateInformation off
   // the message thread.
   std::atomic<double> editorScale{1.0};
+
+  TakeRecorder takeRecorder;
 
   // Design px the user's window is taller than the design box at that scale
   // (the content column stretches by it; see ui/core/WindowFit.h).

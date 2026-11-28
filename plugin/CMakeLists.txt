@@ -369,6 +369,8 @@ target_sources(${PROJECT_NAME}
         include/PresetManager.h
         src/PresetManager.cpp
         include/Processor.h
+        src/TakeRecorder.cpp
+        include/TakeRecorder.h
         src/Processor.cpp
         include/MidiMapper.h
         src/MidiMapper.cpp

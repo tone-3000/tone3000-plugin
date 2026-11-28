@@ -204,14 +204,10 @@ The scale and the stretch persist on the processor as `editorScale` and
 `editorStretch` (with `editorExtraHeight` for the chrome), so a window
 reopens at the shape it was left in.
 
-The shell also publishes `s` as `Services::zoom`. The tone browser's body
-(everything under the ← SELECT TONE row) subscribes and counter-scales by it
-(`setTransform(scale(1/s))` over the same design-space area, bounds in
-screen pixels), so the search box, filter row and cards hold their 1x size
-and a larger window shows more: the controls widen with the column, the
-cards fill two columns, three once three fit at the default 392px card
-width. `Popover` adopts its anchor's scale relative to the overlay layer, so
-the filter menus opened from that body are 1x as well.
+The standalone uses one transform for the whole editor. Above the base
+window size, both controls and available layout space grow. The tone grid
+fits columns to the canvas width and uses the same scale for its cards,
+filters and menus as the header and signal chain.
 
 ### 5.2 Fonts
 Roboto Mono (Regular, Bold) and Arimo (Regular, Bold, Italic, Bold Italic)

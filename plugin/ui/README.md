@@ -153,12 +153,9 @@ from (`port of KnobControl.tsx`); that is lineage, recorded in
 
 ## Conventions
 
-- **Design space.** Everything is laid out in the 1024 × 578 design box;
-  `NativeEditor` applies one `AffineTransform`. Never scale by hand. The one
-  view that holds its size on screen instead (the tone browser's body, so a
-  bigger window shows more results) counter-scales by `Services::zoom`, the
-  factor the shell publishes on every fit; a `Popover` adopts its anchor's
-  scale, so menus opened from it are 1x too. The 578 is a minimum: a taller
+- **Design space.** The base layout is 1024 × 578. The desktop standalone
+  uses extra room for both larger controls and a wider canvas. `NativeEditor`
+  applies one transform to the entire root, including the browser. A taller
   window stretches the column between header and faceplate
   (`core/WindowFit.h`, `PluginRoot::setStretch`), and a screen in that
   column keeps its title under the header and centres the rest in the room,
@@ -285,12 +282,9 @@ browse-intent login, which lands back on this same screen signed in
 (`browser-signed-out*`). Signed in, `ToneBrowser` pins a search box and a `FilterBar`
 above the card grid and the `Paginator` below it; the grid scrolls between
 the two, fading out under each, and asks `ToneSession::searchTones` for one
-page at a time. The ← row zooms with the window; the body under it does
-not: it is laid out in screen pixels under the zoom, the search box and
-filter row keep their 1x height and widen with the column, the cards keep
-their 1x height and widen to fill two columns, and go three-up once three
-fit at the default width (`browser-zoom-wide`, `browser-zoom-three-up`,
-`browser-zoom-menu`; a scenario's `zoom` sizes the testbed window).
+page at a time. Cards share the scale of the heading and filters. The grid
+adds columns as the canvas widens. When all rows fit, pagination follows
+the last row (`browser-zoom-wide`, `browser-zoom-three-up`, `browser-zoom-menu`).
 
 - `BrowserState` (`services/`, one per editor) is what the screen keeps
   between visits: the `ToneQuery`, whether the filter row is unfolded, the

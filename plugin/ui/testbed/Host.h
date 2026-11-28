@@ -29,8 +29,8 @@ public:
   // The resize policy for a window around us (TestbedWindow), tracking the
   // chrome as NativeEditor's does.
   juce::ComponentBoundsConstrainer& constrainer() {
-    return standalone_ ? static_cast<juce::ComponentBoundsConstrainer&>(standaloneBounds_)
-                       : bounds_;
+    if (standaloneCanvas_) return standaloneBounds_;
+    return bounds_;
   }
 
   void setExtraContentHeight(int total, int) override;
@@ -41,7 +41,7 @@ private:
   // The design box at the current chrome: the least the window shows whole.
   int minDesignHeight() const;
 
-  const bool standalone_;
+  const bool standaloneCanvas_;
   const double zoom_;
   const int stretch_;  // the scenario's; the window's own once the user drags it
   int chrome_ = 0;     // the root's strips, reported through setExtraContentHeight

@@ -32,8 +32,7 @@ inline constexpr int kPlateHeight = 108;   // Faceplate.tsx
 // chain gallery's and block detail's room before any stretch).
 inline constexpr int kColumnHeight = kHeight - kHeaderHeight - kPlateHeight;
 
-// Hosted editor scale range; standalone uses this as a control zoom cap,
-// expanding its canvas rather than limiting the native window.
+// Maximum zoom advertised to plugin hosts.
 inline constexpr double kMaxScale = 2.0;
 // How far the column may stretch beyond kHeight (design px, at any scale):
 // one core height covers every landscape screen (an iPad's 4:3 asks for

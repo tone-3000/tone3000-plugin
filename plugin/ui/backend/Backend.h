@@ -108,6 +108,21 @@ public:
   virtual void setAudioInputMetering(bool enabled) = 0;
   virtual juce::var getAudioInputLevels() = 0;
 
+  virtual juce::var getRecorderState() { return {}; }
+  virtual juce::Result startRecording(bool) {
+    return juce::Result::fail("Recording is unavailable in this host.");
+  }
+  virtual void stopRecorder() {}
+  virtual juce::Result playRecording() {
+    return juce::Result::fail("Playback is unavailable in this host.");
+  }
+  virtual juce::Result seekRecording(double) {
+    return juce::Result::fail("Playback is unavailable in this host.");
+  }
+  virtual juce::Result saveRecording(const juce::File&) {
+    return juce::Result::fail("Recording is unavailable in this host.");
+  }
+
   // MIDI mapping (every build)
   virtual juce::var getMidiMapState() = 0;
   virtual void setMidiChannelFilter(int channel) = 0;

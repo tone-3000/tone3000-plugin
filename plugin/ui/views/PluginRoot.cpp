@@ -15,6 +15,7 @@ constexpr int kToastGap = 24;
 PluginRoot::PluginRoot(Services& services)
     : services_(services),
       header_(services),
+      recorder_(services),
       hintBar_(services),
       main_(services),
       faceplate_(services),
@@ -60,6 +61,8 @@ PluginRoot::PluginRoot(Services& services)
   header_.onOpenSettings = [this] { openSettings(); };
 
   addAndMakeVisible(header_);
+  recorder_.onHeightChanged = [this] { updateChromeHeight(); };
+  addChildComponent(recorder_);
   addAndMakeVisible(main_);
   addAndMakeVisible(faceplate_);
   addChildComponent(hintBar_);
@@ -196,8 +199,11 @@ void PluginRoot::updateChromeHeight() {
   const int hintExtra = hintsVisible_ ? design::kHintHeight : 0;
   const int bannerExtra = bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0;
   hintBar_.setVisible(hintsVisible_);
+  recorder_.setVisible(recorder_.isAvailable());
   applyDesignSize();
-  services_.shell.setExtraContentHeight(bannerExtra + hintExtra, hintExtra);
+  const int recordingExtra = recorder_.preferredHeight();
+  services_.shell.setExtraContentHeight(bannerExtra + hintExtra + recordingExtra,
+                                        hintExtra + (recorder_.isAvailable() ? RecorderBar::kControlsHeight : 0));
 }
 
 void PluginRoot::setStretch(int px) {
@@ -209,7 +215,8 @@ void PluginRoot::setStretch(int px) {
 
 void PluginRoot::setCanvasSize(int width, int height) {
   const int chrome = (hintsVisible_ ? design::kHintHeight : 0) +
-                     (bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0);
+                     (bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0) +
+                     recorder_.preferredHeight();
   canvasWidth_ = juce::jmax(design::kWidth, width);
   stretch_ = juce::jmax(0, height - design::kHeight - chrome);
   applyDesignSize();
@@ -218,7 +225,8 @@ void PluginRoot::setCanvasSize(int width, int height) {
 void PluginRoot::applyDesignSize() {
   const int hintExtra = hintsVisible_ ? design::kHintHeight : 0;
   const int bannerExtra = bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0;
-  setSize(canvasWidth_, design::kHeight + stretch_ + bannerExtra + hintExtra);
+  const int recordingExtra = recorder_.preferredHeight();
+  setSize(canvasWidth_, design::kHeight + stretch_ + bannerExtra + hintExtra + recordingExtra);
 }
 
 // Banner choreography
@@ -480,9 +488,12 @@ void PluginRoot::resized() {
   banner_.setBounds(0, 0, getWidth(), AppBanner::kHeight);
   const int hintH = hintsVisible_ ? design::kHintHeight : 0;
   const int coreH = design::kHeight + stretch_;
-  auto column = juce::Rectangle<int>(0, slotH, getWidth(), coreH + hintH);
+  const int recordingExtra = recorder_.preferredHeight();
+  auto column = juce::Rectangle<int>(0, slotH, getWidth(), coreH + hintH + recordingExtra);
   if (hintsVisible_) hintBar_.setBounds(column.removeFromBottom(hintH));
   header_.setBounds(column.removeFromTop(PluginHeader::kHeight));
+  if (recordingExtra > 0)
+    recorder_.setBounds(column.removeFromTop(recordingExtra));
   if (browser_) browser_->setBounds(column);  // the rest, faceplate included
   if (signIn_) signIn_->setBounds(column);
   faceplate_.setBounds(column.removeFromBottom(Faceplate::kHeight));
@@ -490,7 +501,7 @@ void PluginRoot::resized() {
   if (tuner_) tuner_->setBounds(column);
 
   // The toast floats above the faceplate, measured from the overlay's bottom.
-  const int belowColumn = getHeight() - (slotH + coreH + hintH);
+  const int belowColumn = getHeight() - (slotH + coreH + hintH + recordingExtra);
   toast_.setBottomOffset(belowColumn + design::kPlateHeight + hintH + kToastGap);
 }
 
