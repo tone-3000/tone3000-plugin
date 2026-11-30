@@ -94,7 +94,7 @@ inline void processConvolverInChunks(juce::dsp::Convolution& convolver,
       tail->push(chunk, !tailHere);
     convolver.process(juce::dsp::ProcessContextReplacing<float>(chunk));
     if (tail != nullptr)
-      tail->addTo(chunk, offline);
+      tail->addTo(chunk);
   }
 }
 

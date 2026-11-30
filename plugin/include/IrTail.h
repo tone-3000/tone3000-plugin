@@ -1,6 +1,5 @@
 #pragma once
 #include <juce_dsp/juce_dsp.h>
-#include "ChainDomain.h"
 #include <algorithm>
 #include <atomic>
 #include <memory>
@@ -12,6 +11,7 @@
 #endif
 
 // A long IR's tail, convolved on its own thread and mixed back kIrTailSplit samples late.
+// The audio thread finishes whatever the thread has not, so the output never depends on timing.
 constexpr int kIrTailSplit = 1024;
 constexpr int kIrTailChunk = 128;
 
@@ -75,57 +75,43 @@ public:
       wake.post();
   }
 
-  void addTo(const juce::dsp::AudioBlock<float>& block, bool offline) noexcept {
+  // Call after push() with the same block.
+  void addTo(const juce::dsp::AudioBlock<float>& block) noexcept {
     const int n = static_cast<int>(block.getNumSamples());
     const juce::int64 r = mixed.load(std::memory_order_relaxed);
-    if (ready.load(std::memory_order_acquire) < r + n && claim(offline)) {
+    // The thread is behind: finish here, after any chunk it has in flight.
+    if (ready.load(std::memory_order_acquire) < r + n) {
+      claim(true);
       while (processChunk()) {
       }
       release();
     }
-    const int avail = static_cast<int>(
-        juce::jlimit<juce::int64>(0, n, ready.load(std::memory_order_acquire) - r));
     for (size_t ch = 0; ch < block.getNumChannels(); ++ch)
-      forRing(r, avail, [&](int at, int off, int count) {
+      forRing(r, n, [&](int at, int off, int count) {
         juce::FloatVectorOperations::add(block.getChannelPointer(ch) + off,
                                          output.getReadPointer(int(std::min<size_t>(ch, 1)), at),
                                          count);
       });
     mixed.store(r + n, std::memory_order_relaxed);
-    if (avail < n)
-      missed.fetch_add(n - avail, std::memory_order_relaxed);
   }
 
 private:
   void run() override {
     juce::ScopedNoDenormals noDenormals;
-    juce::int64 polledWritten = 0;
-    double polledAt = 0.0, burst = 0.0;
     while (!threadShouldExit()) {
-      for (;;) {
-        const double now = juce::Time::getMillisecondCounterHiRes();
-        const juce::int64 w = written.load(std::memory_order_relaxed);
-        // Above real time (prefetch, catch-up) audio could overtake a chunk in flight here.
-        const double gap = now - polledAt;
-        burst =
-            gap > 20.0
-                ? 2.0 * kMaxThreadedBlock
-                : std::clamp(burst + double(w - polledWritten) - gap * kChainBaseSampleRate / 500,
-                             0.0, 2.0 * kMaxThreadedBlock);
-        polledWritten = w;
-        polledAt = now;
-        if (burst > kMaxThreadedBlock || !threadedTail.load(std::memory_order_relaxed) ||
-            ready.load(std::memory_order_acquire) - mixed.load(std::memory_order_relaxed) <
-                2 * kIrTailChunk ||
-            !claim(false))
-          break;
+      const juce::int64 seen = written.load();
+      // A chunk the audio thread is about to need is left to the audio thread.
+      while (threadedTail.load(std::memory_order_relaxed) &&
+             ready.load(std::memory_order_acquire) - mixed.load(std::memory_order_relaxed) >=
+                 2 * kIrTailChunk &&
+             claim(false)) {
         const bool more = processChunk();
         release();
         if (!more)
           break;
       }
       sleeping.store(true);
-      if (written.load() / kIrTailChunk == polledWritten / kIrTailChunk && !threadShouldExit())
+      if (written.load() / kIrTailChunk == seen / kIrTailChunk && !threadShouldExit())
         wake.wait();
       sleeping.store(false);
     }
@@ -153,17 +139,7 @@ private:
   void release() noexcept { busy.store(false, std::memory_order_release); }
 
   bool processChunk() noexcept {
-    const juce::int64 w = written.load(std::memory_order_acquire);
-    if (w - consumed > kRing / 2) {
-      convolver->reset();
-      const juce::int64 from =
-          std::max(ready.load(std::memory_order_relaxed), w + kIrTailSplit - kRing);
-      forRing(from, int(w + kIrTailSplit - from),
-              [&](int at, int, int count) { output.clear(at, count); });
-      consumed = w;
-      ready.store(w + kIrTailSplit, std::memory_order_release);
-    }
-    if (w - consumed < kIrTailChunk)
+    if (written.load(std::memory_order_acquire) - consumed < kIrTailChunk)
       return false;
     const int numChannels = channels.load(std::memory_order_relaxed);
     for (int ch = 0; ch < numChannels; ++ch)
@@ -182,7 +158,7 @@ private:
 
   std::unique_ptr<juce::dsp::Convolution> convolver;
   juce::AudioBuffer<float> input{2, kRing}, output{2, kRing}, chunk{2, kIrTailChunk};
-  std::atomic<juce::int64> written{0}, mixed{0}, ready{kIrTailSplit}, missed{0};
+  std::atomic<juce::int64> written{0}, mixed{0}, ready{kIrTailSplit};
   std::atomic<int> channels{2};
   std::atomic<bool> busy{false}, threadedTail{false}, sleeping{false};
   IrTailWake wake;

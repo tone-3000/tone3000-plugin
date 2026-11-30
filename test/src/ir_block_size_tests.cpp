@@ -191,7 +191,6 @@ TEST(IrBlockSizeTest, IrSoundIsIndependentOfPromisedAndDeliveredBlockSize) {
   for (const char* irFile : {"cab-ir-test.wav", "reverb-ir-mono-test.wav"}) {
     const juce::String gear = juce::String(irFile).startsWith("cab") ? "cab" : "space";
     auto refProc = makeIrProcessor(irFile, gear, reference.promised);
-    refProc->setNonRealtime(true);
     const auto expected = renderLeft(*refProc, in, reference.delivered);
 
     float peak = 0.0f;
@@ -201,7 +200,6 @@ TEST(IrBlockSizeTest, IrSoundIsIndependentOfPromisedAndDeliveredBlockSize) {
 
     for (const Host host : others) {
       auto proc = makeIrProcessor(irFile, gear, host.promised);
-      proc->setNonRealtime(host.delivered <= IrTail::kMaxThreadedBlock);  // bigger runs it inline
       const auto actual = renderLeft(*proc, in, host.delivered);
       ASSERT_EQ(actual.size(), expected.size());
 
@@ -282,4 +280,26 @@ TEST(IrBlockSizeTest, ReverbRenderEqualsOneJuceConvolution) {
   }
   ASSERT_GT(peak, 1e-3f);
   EXPECT_LT(maxDiff, peak * 1e-4f) << "the split IR renders differently from one convolution";
+}
+
+TEST(IrBlockSizeTest, ReverbTailSurvivesASplitDeviceBuffer) {
+  // Hosts hand a device buffer over in pieces (#218): 1024 frames as 2 x 512, back to back.
+  constexpr int kDevice = 1024, kPiece = 512;
+  const auto in = makeNoise(2 * static_cast<int>(kFs) / kDevice * kDevice, 7, 0.25f);
+  auto proc = makeIrProcessor("reverb-ir-mono-test.wav", "space", kDevice);
+  std::vector<float> out;
+  juce::AudioBuffer<float> buffer(2, kPiece);
+  juce::MidiBuffer midi;
+  auto due = std::chrono::steady_clock::now();
+  for (size_t off = 0; off < in.size(); off += kPiece) {
+    if (off % kDevice == 0)
+      std::this_thread::sleep_until(due += std::chrono::microseconds(21333));
+    buffer.copyFrom(0, 0, in.data() + off, kPiece);
+    buffer.copyFrom(1, 0, in.data() + off, kPiece);
+    proc->processBlock(buffer, midi);
+    out.insert(out.end(), buffer.getReadPointer(0), buffer.getReadPointer(0) + kPiece);
+  }
+  auto offline = makeIrProcessor("reverb-ir-mono-test.wav", "space", kDevice);
+  offline->setNonRealtime(true);
+  EXPECT_TRUE(renderLeft(*offline, in, kPiece) == out) << "the tail thread lost or moved samples";
 }
