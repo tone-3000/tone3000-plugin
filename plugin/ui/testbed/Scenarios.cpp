@@ -523,11 +523,6 @@ const std::map<juce::String, Drive>& drives() {
          if (auto* settings = root.settings()) settings->scrollToHeading("MIDI Inputs", /*centre=*/true);
          wait(300);
        }},
-      {"settings-system-account",
-       [](PluginRoot& root, MockBackend&) {
-         openSystemSettings(root);
-         scrollSettingsTo(root, "Account");
-       }},
   };
   return table;
 }

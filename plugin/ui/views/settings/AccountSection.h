@@ -1,4 +1,4 @@
-// Account (the last section of both settings pages, signed in only): who the
+// Account (the last section of Plugin Settings, signed in only): who the
 // plugin is signed in as, with a link to their profile and tones on
 // tone3000.com. The account lives on the website, so the plugin only links
 // to it.

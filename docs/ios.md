@@ -379,10 +379,10 @@ picker instead (see Known gaps).
   tone3000.com's own register page, so the requirement applies. The account
   lives on the website, which the guideline allows for as long as the app
   links directly to the page where the deletion is done. So while signed
-  in, Settings ends (on both tabs: System Settings is the one the app opens
-  on) with an Account section, `views/settings/AccountSection`, whose
-  **Delete Account** link opens `tone3000.com/settings/delete-account` in
-  the browser: a page that holds only the delete form, and that sends a
+  in, Plugin Settings ends with an Account section,
+  `views/settings/AccountSection`, whose **Delete Account** link opens
+  `tone3000.com/settings/delete-account` in the browser: a page that holds
+  only the delete form, and that sends a
   browser that is not signed in through sign-in and back. Leaving the app
   is what the guideline describes here, unlike for sign-in above. A link to
   the user's profile, with deletion further on in the web settings, is not
