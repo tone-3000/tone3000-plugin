@@ -214,4 +214,36 @@ TEST(StateCacheTest, ActiveModelMissingFromToneJsonLoadsFromEmbeddedCache) {
   EXPECT_TRUE(waitForChainLoaded(reopened));
 }
 
+TEST(StateCacheTest, CachedBytesThatFailToLoadAreDroppedSoRetryRefetches) {
+  // Older builds cached a 401 body as the model and saved it with the state
+  // (issue #303). The file:// URL stands in for the download, no network.
+  const juce::TemporaryFile source(".nam");
+  ASSERT_TRUE(testFile("a2-amp-test.nam").copyFileTo(source.getFile()));
+
+  auto block = makeNamBlockTree("blk-d", 4, 100);
+  block.setProperty("toneJson",
+                    "{\"id\":4,\"title\":\"Test Amp\",\"format\":\"nam\",\"models\":[{\"id\":100,"
+                    "\"name\":\"amp\",\"model_url\":\"" +
+                        juce::URL(source.getFile()).toString(false) + "\"}]}",
+                    nullptr);
+  const char errorBody[] = "{\"error\":\"Unauthorized\"}";
+  block.getChildWithName("ModelCache").getChild(0).setProperty(
+      "data", juce::var(juce::MemoryBlock(errorBody, sizeof(errorBody) - 1)), nullptr);
+
+  ChainTestProcessor proc;
+  proc.restoreFromTree(monoSnapshot(block));
+  ASSERT_TRUE(waitForBlock(proc, "blk-d", [](const juce::var& b) {
+    return static_cast<bool>(b["loadFailed"]);
+  }));
+
+  // The bad bytes don't re-save...
+  juce::MemoryBlock saved;
+  proc.getStateInformation(saved);
+  EXPECT_TRUE(cachedModelIds(parseStateBlob(saved), "blk-d").empty());
+
+  // ...and Retry fetches instead of loading them again.
+  ASSERT_TRUE(proc.retryModelLoad("blk-d"));
+  EXPECT_TRUE(waitForChainLoaded(proc));
+}
+
 }  // namespace

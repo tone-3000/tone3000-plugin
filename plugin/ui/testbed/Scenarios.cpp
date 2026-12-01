@@ -170,6 +170,24 @@ const std::map<juce::String, Drive>& drives() {
          wait(300);
          unhover(root);
        }},
+      // The iOS AUv3: Login lands on the device page itself (no browser
+      // page to go through), the code answering a beat later.
+      {"load-oauth-app-device",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Account:");
+         wait(100);
+         if (auto* login = buttonNamed(root, "Login")) click(root, *login);
+         wait(400);
+         unhover(root);
+       }},
+      {"load-oauth-app-device-expired",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Account:");
+         wait(100);
+         if (auto* login = buttonNamed(root, "Login")) click(root, *login);
+         wait(400);
+         unhover(root);
+       }},
       {"load-oauth-copied",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Account:");
@@ -490,6 +508,11 @@ const std::map<juce::String, Drive>& drives() {
          openSettings(root);
          scrollSettingsTo(root, "Presets");
        }},
+      {"settings-account",
+       [](PluginRoot& root, MockBackend&) {
+         openSettings(root);
+         scrollSettingsTo(root, "Account");
+       }},
       {"settings-system", [](PluginRoot& root, MockBackend&) { openSystemSettings(root); }},
       {"settings-system-mic-denied", [](PluginRoot& root, MockBackend&) { openSystemSettings(root); }},
       {"settings-system-feedback-risk", [](PluginRoot& root, MockBackend&) { openSystemSettings(root); }},
@@ -499,6 +522,11 @@ const std::map<juce::String, Drive>& drives() {
          openSystemSettings(root);
          if (auto* settings = root.settings()) settings->scrollToHeading("MIDI Inputs", /*centre=*/true);
          wait(300);
+       }},
+      {"settings-system-account",
+       [](PluginRoot& root, MockBackend&) {
+         openSystemSettings(root);
+         scrollSettingsTo(root, "Account");
        }},
   };
   return table;

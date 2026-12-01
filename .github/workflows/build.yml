@@ -46,7 +46,7 @@ jobs:
           # macOS universal: build arm64 + x86_64 separately (sccache-friendly),
           # then lipo into one artefact tree before packaging.
           - name: macOS Universal
-            runs-on: macos-14
+            runs-on: macos-15
             os: macos
             arch: universal
           - name: Windows x64
@@ -212,11 +212,11 @@ jobs:
       # sccache key; cold cache pays ~2× compile once, warm cache hits both.
       - name: Build plugin (macOS arm64)
         if: matrix.os == 'macos'
-        run: cmake --build build-arm64 --config ${{ env.BUILD_TYPE }} --parallel
+        run: cmake --build build-arm64 --config ${{ env.BUILD_TYPE }} --parallel $(sysctl -n hw.ncpu)
 
       - name: Build plugin (macOS x86_64)
         if: matrix.os == 'macos'
-        run: cmake --build build-x86_64 --config ${{ env.BUILD_TYPE }} --parallel
+        run: cmake --build build-x86_64 --config ${{ env.BUILD_TYPE }} --parallel $(sysctl -n hw.ncpu)
 
       # The default build already compiles DspTests (registered with ctest),
       # so running the suite costs seconds. macOS runs the native arm64 build.
@@ -529,15 +529,16 @@ jobs:
           path: build/TONE3000-v*-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
-  # iOS Simulator: configure and build the Standalone app for the iPad
-  # Simulator so the iOS target cannot silently rot. No signing, no
-  # installer: the unsigned Simulator .app is uploaded for QA. Xcode is the
+  # iOS Simulator: configure and build the iPad app (with the AUv3 extension
+  # it embeds) for the Simulator so the iOS target cannot silently rot. No
+  # signing, no installer: the unsigned Simulator .app is uploaded for QA.
+  # Xcode is the
   # generator here (the iOS presets need it for the app bundle and the
   # multi-config build), and it does not honour the sccache compiler
   # launchers, so this job builds cold.
   ios-simulator:
     name: iOS Simulator
-    runs-on: macos-14
+    runs-on: macos-15
     environment: builds
     env:
       T3K_PUBLISHABLE_KEY: ${{ secrets.T3K_PUBLISHABLE_KEY }}
@@ -574,6 +575,11 @@ jobs:
           set -euo pipefail
           APP="build-ios/plugin/TONE3000_artefacts/${{ env.BUILD_TYPE }}/Standalone/TONE3000.app"
           test -d "$APP"
+          # The AUv3 ships inside the app (docs/ios.md): an app without it
+          # would still run, so check the extension and its component entry.
+          APPEX="$APP/PlugIns/TONE3000.appex"
+          test -d "$APPEX"
+          plutil -extract NSExtension.NSExtensionAttributes.AudioComponents json -o - "$APPEX/Info.plist" | grep -q '"type"'
           ditto -c -k --keepParent "$APP" \
             "build-ios/TONE3000-v${T3K_VERSION}-ios-simulator.zip"
 

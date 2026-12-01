@@ -2,6 +2,8 @@
 #if !HEADLESS
 #include "NativeEditor.h"
 #endif
+#include "AppData.h"
+#include "StageProfiler.h"
 #include "StandaloneStateAutosave.h"
 #include <cmath>
 #include <mutex>
@@ -45,10 +47,16 @@ TONE3000Processor::TONE3000Processor()
   // Heal the per-user app-data folder before anything writes to it: a
   // root-owned folder fails every settings save and drop-stash write while
   // reads keep working (github issue #76; see ensureWritableDir, which logs
-  // whatever it does). Once per process, like the stash GC below.
+  // whatever it does). Once per process, like the stash GC below. The
+  // folder itself was resolved (and, on iOS, filled from an earlier build's
+  // container) by the member initialisers above, before the logger existed;
+  // say here what that did.
   static std::once_flag appDataHealFlag;
-  std::call_once(appDataHealFlag,
-                 [] { ensureWritableDir(getSettingsFile().getParentDirectory()); });
+  std::call_once(appDataHealFlag, [] {
+    if (const auto adopted = t3k::appdata::adoptionReport(); adopted.isNotEmpty())
+      juce::Logger::writeToLog("[AppData] " + adopted);
+    ensureWritableDir(getSettingsFile().getParentDirectory());
+  });
 
   // One-line snapshot of everything read from the shared machine-wide
   // settings file at construction, plus the file's own path and whether its
@@ -161,6 +169,7 @@ void TONE3000Processor::resolveParamRefs() {
   paramRefs.pitchStep = get("pitchStep");
   paramRefs.pitchTonality = get("pitchTonality");
   paramRefs.pitchWindow = get("pitchWindow");
+  paramRefs.pitchMix = get("pitchMix");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createParameterLayout() {
@@ -363,6 +372,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createPar
       juce::ParameterID{"pitchWindow", 43}, "pitchWindow", windows,
       static_cast<int>(PitchShift::kDefaultWindow),
       juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+  // Dry/wet Mix: the same linear blend as a block's Mix (0 = dry, 1 = the
+  // pure shift, the default), so the dry signal can be mixed back in.
+  layout.add(normParam("pitchMix", 44, 1.0f));
 
   return layout;
 }
@@ -595,6 +607,7 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
       block->convolverMono->prepare(spec);
       if (block->convolverStereo != nullptr)
         block->convolverStereo->prepare(spec);
+      block->resetIr();
 
       // Reset normalization smoother to current gain to prevent jumps on re-prepare
       if (block->loaded) {
@@ -940,9 +953,11 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     chainEditFadeDone.store(true);
 
   // Output-stage gain, primed from the current parameters so a restored
-  // session doesn't glide in from the wrong level.
+  // session doesn't glide in from the wrong level, and from the tuner mute so
+  // a re-prepare while muted (rate / buffer change, device switch) doesn't
+  // blast the output for the glide down.
   outputGainSmoother.reset(sampleRate, 0.02);
-  outputGainSmoother.setCurrentAndTargetValue(mainStageGain(cacheOutputLevel));
+  outputGainSmoother.setCurrentAndTargetValue(tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel));
 
   // Post-chain image matrix (balance × pan, or the mono fold): 20 ms ramps,
   // primed from the current parameters and rig so a restored session doesn't
@@ -1068,6 +1083,7 @@ void TONE3000Processor::updateEqCoefficients() {
 // while powered off; filters reset on re-enable so no stale state rings in.
 void TONE3000Processor::processToneStack(juce::AudioBuffer<float>& buffer) {
   if (cacheToneEqEnabled) {
+    T3K_PROFILE_STAGE("ToneStack");
     if (!toneEqWasEnabled) {
       bassFilter.reset();
       midFilter.reset();
@@ -1155,6 +1171,7 @@ void TONE3000Processor::updateCachedParameters() {
   cachePitch.tonalityHz = tonalityHz < PitchShift::kTonalityOffHz ? tonalityHz : 0.0f;
   cachePitch.window =
       PitchShift::windowFromIndex(static_cast<int>(std::lround(paramRefs.pitchWindow->load())));
+  cachePitch.mix = paramRefs.pitchMix->load();
 }
 
 // ##########################
@@ -1167,6 +1184,7 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
                                              juce::AudioBuffer<float>& buffer,
                                              juce::AudioBuffer<float>& dryScratch, int beginIdx,
                                              int endIdx) {
+  T3K_PROFILE_STAGE("Chain", &blocks == &lanes[1] ? 1 : 0);
   const int numSamples = buffer.getNumSamples();
   const int numChannels = buffer.getNumChannels();
 
@@ -1215,7 +1233,8 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
       // Not processing: park the block's meters at the floor. The EQ view can
       // still be open, so keep its analyzer fed with the pass-through audio.
       block->inputMeterDb.store(-60.0f);
-      block->outputMeterDb.store(-60.0f);
+      block->outputMeterDbL.store(-60.0f);
+      block->outputMeterDbR.store(-60.0f);
       if (block->spectrum.isEnabled())
         block->spectrum.pushSamples(buffer.getReadPointer(0),
                                     numChannels > 1 ? buffer.getReadPointer(1) : nullptr,
@@ -1223,6 +1242,7 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
       continue;
     }
 
+    T3K_PROFILE_STAGE(block->type == ChainBlockType::NAM ? "NamBlock" : "IrBlock", idx);
     // Prepare dry copy before processing for mix (reuse the lane's scratch)
     jassert(dryScratch.getNumChannels() >= numChannels);
     jassert(dryScratch.getNumSamples() >= numSamples);
@@ -1345,7 +1365,8 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
           if (!std::isfinite(modelLoudnessDb) || modelLoudnessDb < -100.0f || modelLoudnessDb > 0.0f) {
             modelLoudnessDb = targetLufs;
           }
-          const float gainAdjustmentDb = juce::jlimit(-12.0f, 12.0f, targetLufs - modelLoudnessDb);
+          // Safety limit only, against wild loudness metadata.
+          const float gainAdjustmentDb = juce::jlimit(-24.0f, 24.0f, targetLufs - modelLoudnessDb);
           blockGain = juce::Decibels::decibelsToGain(gainAdjustmentDb);
         }
         block->namNormalizationSmoother.setTargetValue(blockGain);
@@ -1380,10 +1401,14 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
         // left channel to every audio channel (convolverMono, Stereo::no). Dual mono always
         // takes the mono path: each channel is its own mono chain, and inside a stereo-mode
         // lane (the definition of dual mono) a stereo IR convolves its left channel too.
+        // getChainState reports the same rule per block (irImage).
         const bool noNamAfter = (idx > lastNamIndex);
         const bool useStereoIr = block->irNumChannels > 1 && numChannels > 1 && noNamAfter &&
-                                 !rtDualMono && block->convolverStereo != nullptr;
+                                 !rtDualMono && block->irStereoEnabled &&
+                                 block->convolverStereo != nullptr;
         auto& convolver = useStereoIr ? *block->convolverStereo : *block->convolverMono;
+        IrTail* const tail = (useStereoIr ? block->irTailStereo : block->irTailMono).get();
+        const bool offline = isNonRealtime();
 
         // Convolution runs at the base rate inside the block's island: when
         // the chain is oversampled the island decimates the wet path, hands
@@ -1393,10 +1418,11 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
         // sound bit-identical to the non-oversampled chain.
         block->irBaseRateIsland.processBaseRateIsland(
             buffer.getArrayOfWritePointers(), numChannels, numSamples,
-            [&convolver, numChannels](float* const* baseChannels, int baseFrames) {
+            [&convolver, tail, offline, numChannels](float* const* baseChannels, int baseFrames) {
+              T3K_PROFILE_STAGE("IrConvolve");
               juce::dsp::AudioBlock<float> irBlock(baseChannels, static_cast<size_t>(numChannels),
                                                    static_cast<size_t>(baseFrames));
-              processConvolverInChunks(convolver, irBlock);
+              processConvolverInChunks(convolver, irBlock, tail, offline);
             });
 
         // Unit-energy normalization, always on: an IR file's absolute level
@@ -1446,7 +1472,7 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
     block->outputGainSmoother.setTargetValue(juce::Decibels::decibelsToGain(gainDb));
     block->mixSmoother.setTargetValue(juce::jlimit(0.0f, 1.0f, block->mixNormalized));
 
-    float blockOutputPeak = 0.0f;
+    float blockOutputPeakL = 0.0f, blockOutputPeakR = 0.0f;
     for (int i = 0; i < numSamples; ++i) {
       // wetFadeGain rides the mix (bypass-bound glides crossfade toward
       // dry) and glides the post-mix Out Gain to unity in step, so a
@@ -1462,12 +1488,12 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
       float wetL = buffer.getWritePointer(0)[i] * wetGain;
       float dryL = dryScratch.getReadPointer(0)[i];
       buffer.getWritePointer(0)[i] = (dryL * (1.0f - m) + wetL * m) * postGain;
-      blockOutputPeak = std::max(blockOutputPeak, std::abs(buffer.getWritePointer(0)[i]));
+      blockOutputPeakL = std::max(blockOutputPeakL, std::abs(buffer.getWritePointer(0)[i]));
       if (numChannels > 1) {
         float wetR = buffer.getWritePointer(1)[i] * wetGain;
         float dryR = dryScratch.getReadPointer(1)[i];
         buffer.getWritePointer(1)[i] = (dryR * (1.0f - m) + wetR * m) * postGain;
-        blockOutputPeak = std::max(blockOutputPeak, std::abs(buffer.getWritePointer(1)[i]));
+        blockOutputPeakR = std::max(blockOutputPeakR, std::abs(buffer.getWritePointer(1)[i]));
       }
     }
 
@@ -1483,9 +1509,11 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
 
     // Block output meter: post EQ + mix + Out Gain, i.e. what this block
     // hands to the next one in the chain.
-    const float blockOutputDb =
-        blockOutputPeak > 0.0f ? juce::Decibels::gainToDecibels(blockOutputPeak) : -60.0f;
-    block->outputMeterDb.store(std::max(-60.0f, blockOutputDb));
+    const auto peakDb = [](float peak) {
+      return peak > 0.0f ? std::max(-60.0f, juce::Decibels::gainToDecibels(peak)) : -60.0f;
+    };
+    block->outputMeterDbL.store(peakDb(blockOutputPeakL));
+    block->outputMeterDbR.store(peakDb(numChannels > 1 ? blockOutputPeakR : blockOutputPeakL));
 
     // Feed the EQ editor's analyzer with the block's final output, only while
     // that block's EQ view is actually open in the UI. In dual mono the two
@@ -1737,6 +1765,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   juce::ScopedNoDenormals noDenormals;
   // Times this whole callback against its real-time budget (the CPU readout).
   juce::AudioProcessLoadMeasurer::ScopedTimer loadTimer(loadMeasurer, buffer.getNumSamples());
+  T3K_PROFILE_BLOCK(buffer.getNumSamples(), hostSampleRate);
 
   // Mapped MIDI first, so parameter moves (bypass stomps, expression sweeps)
   // land before this block's cached-parameter refresh below.
@@ -1846,6 +1875,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // re-enabling resets the detector so a stale envelope never gates the
   // first block.
   if (cacheGateEnabled) {
+    T3K_PROFILE_STAGE("Gate");
     if (!gateWasEnabled)
       inputGate.reset();
     inputGate.setParams({cacheGateThreshold, cacheGateRelease, cacheGateHold, cacheGateRange});
@@ -1862,6 +1892,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // (updateLatency), not this path.
   pitchShift.setEnabled(cachePitchEnabled);
   if (pitchShift.isRunning()) {
+    T3K_PROFILE_STAGE("PitchShift");
     pitchShift.setParams(cachePitch);
     pitchShift.process(buffer);
   }
@@ -1952,9 +1983,10 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       if (numChannels == 1 && rtStereoChains)
         std::memcpy(channels[1], channels[0], sizeof(float) * static_cast<size_t>(sliceLen));
 
-      if (chainBoundary != nullptr)
+      if (chainBoundary != nullptr) {
+        T3K_PROFILE_STAGE("Resample");
         chainBoundary->ProcessBlock(channels, channels, sliceLen, chainStageFunc);
-      else
+      } else
         processOversampledChainStage(channels, channels, sliceLen);
 
       // Image stage per slice: on a mono host buffer the scratch channel
@@ -2045,7 +2077,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // meters ride the same pass.
   // ###########
   {
-    outputGainSmoother.setTargetValue(mainStageGain(cacheOutputLevel));
+    // The tuner mute rides the same glide: only honoured while the tuner is open.
+    outputGainSmoother.setTargetValue(tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel));
 
     float peakL = 0.0f, peakR = 0.0f;
     auto* l = buffer.getWritePointer(0);
