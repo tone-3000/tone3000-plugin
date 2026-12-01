@@ -379,10 +379,10 @@ picker instead (see Known gaps).
   tone3000.com's own register page, so the requirement applies. The account
   lives on the website, which the guideline allows for as long as the app
   links directly to the page where the deletion is done. So while signed
-  in, Settings ends (on both tabs: System Settings is the one the app opens
-  on) with an Account section, `views/settings/AccountSection`, whose
-  **Delete Account** link opens `tone3000.com/settings/delete-account` in
-  the browser: a page that holds only the delete form, and that sends a
+  in, Plugin Settings ends with an Account section,
+  `views/settings/AccountSection`, whose **Delete Account** link opens
+  `tone3000.com/settings/delete-account` in the browser: a page that holds
+  only the delete form, and that sends a
   browser that is not signed in through sign-in and back. Leaving the app
   is what the guideline describes here, unlike for sign-in above. A link to
   the user's profile, with deletion further on in the web settings, is not
@@ -422,30 +422,18 @@ picker instead (see Known gaps).
 
 ### Back up user presets to Files or iCloud Drive
 
-In **Settings → Plugin → Presets**, choose **Export all user presets**. Select
+In **Settings → Plugin Settings → Presets**, choose **Export Presets**. Select
 **iCloud Drive** or **On My iPad** in Apple's Files picker and save the ZIP.
 The backup contains every saved user preset, its embedded NAM/IR data, and the
 user preset order. Save any current edits as a preset before exporting. Factory
 presets and global audio, MIDI and app settings are not included.
 
-To restore, choose **Import preset backup**, pick an import mode, and select the
-ZIP in Files. **Add copies** keeps existing presets and appends the imported
-presets in the backup's order. Copies get new IDs and duplicate names get
-`(2)`, `(3)`, etc.
-
-**Replace all user presets** asks for confirmation, then validates and stages
-the entire ZIP before changing anything. It replaces the user preset list and
-its order; importing the same ZIP again does not add duplicates. Factory
-presets, their order, and global audio/MIDI/app settings are kept. The currently
-playing chain stays loaded until you select a restored preset.
-
-Before replacement, existing saved user presets are backed up to a ZIP in
-`PresetBackups`, beside the app's `Presets` folder. If that backup cannot be
-created, replacement stops. A failed restore rolls back the original files and
-order. Recovery ZIPs are retained after a successful restore and can be imported
-through the same picker. Save current edits and keep your own backup in Files
-or iCloud Drive before replacing presets; uninstalling the app also removes its
-local recovery ZIPs.
+To restore, choose **Import Presets** and select the ZIP in Files. Import
+keeps existing presets and appends the imported ones in the backup's order.
+They get new IDs and duplicate names get `(2)`, `(3)`, etc. The whole ZIP is
+validated before anything is added. The same button also takes `.t3kpreset`
+files, one or several at once. To start over from a backup, delete your
+presets first.
 
 This uses Apple's document picker and file providers. iCloud handles uploading
 and downloading the ZIP; no TONE3000 account or cloud backup service is needed.
