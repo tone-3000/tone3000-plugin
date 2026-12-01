@@ -117,8 +117,8 @@ void DragScroller::globalFocusChanged(juce::Component* focused) {
 }
 
 void DragScroller::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
-  // Someone else claimed this burst, so leave the wheel alone until it ends:
-  // otherwise the value and the view would both change.
+  // A knob inside claimed this burst, so leave the wheel alone until it ends:
+  // the pointer drifting off its face mid-gesture must not start a pan.
   if (wheelBurstLive() && burstOwner_.getComponent() != this) return;
 
   // About to pan (or hand the event to the parent Viewport), so this scroller

@@ -314,10 +314,10 @@ scrollbars anywhere; the ways in are:
   A burst therefore belongs to whatever was under the pointer when it began:
   the first actor claims it (`DragScroller::claimWheelBurst`) and the other
   side stands down for the rest of the burst (`wheelBurstOwnedByOther`).
-  This is needed because a `Viewport` is a recursive mouse listener on its
-  content, so it hears the wheel over any descendant whether or not the
-  child handled it — a child cannot "consume" the event. See "Knob wheel" in
-  §5.13 for the other half.
+  The wheel goes to the component under the pointer first and reaches the
+  scroller only when that one passes it up, so a control that takes the
+  wheel passes on what is not its own. See "Knob wheel" in §5.13 for the
+  other half.
 - **Drag, with any pointer** (`ScrollOnDragMode::all`). A finger or a mouse
   that moves 8px before release pans the content, with the viewport's own
   inertia; a shorter press is a click. JUCE leaves out one rule: once a drag
@@ -517,19 +517,22 @@ with the same parameter ids so attachments behave identically in the testbed.
 
 **Knob wheel.** `Knob` also takes the scroll wheel, over the face only (the
 label slot stays a tap target for the type-in editor) and never while the
-editor is open. One click moves what one arrow key moves — 1 % of the range —
-and a forward turn (away from the user) raises the value, the same direction
-as this knob's drag and arrow keys, the EQ curve's Q and the EQ faders. Shift
-divides by 8, the same rule as a drag and as the EQ curve's handler. A
-detented knob (`Options::steps`) steps exactly one detent per click and
-carries fractional clicks, so a slow trackpad gesture still lands on a detent.
-Inertial events are ignored: momentum outlives the finger, and a value that
-creeps after release is a bug.
+editor is open or a drag holds the value. What it does not take (off the
+face, a sideways gesture, a burst the lane began) it passes up. One click
+moves what one arrow key moves — 1 % of the range — and a forward turn (away
+from the user) raises the value, as this knob's drag and arrow keys do; the
+OS's natural-scrolling flip is undone (`isReversed`, as `juce::Slider` does),
+so the knob follows the hand. Shift divides by 8, the same rule as a drag and
+as the EQ curve's handler. A detented knob (`Options::steps`) steps exactly
+one detent per click and carries fractional clicks, so a slow trackpad
+gesture still lands on a detent. Inertial events are ignored: momentum
+outlives the finger, and a value that creeps after release is a bug.
 
 One click is `wheel::kNotchPixels` — `WHEEL_DELTA` (120) through JUCE's
 0.5/256 page scaling, i.e. 120 px — so `kWheelSensitivity` is `kKeyStep / 120`,
-not a hand-picked fraction. An earlier version calibrated against 0.04 pages
-(a trackpad's fine delta) and moved 5.9× too far per click.
+not a hand-picked fraction. That is a Windows click: an X11 click is a little
+under one notch (100 px) and a slow macOS click a sixth of one (20 px), so
+those take more clicks.
 
 A burst of wheel events is one host gesture (`beginGesture` on the first,
 `endGesture` ~250 ms after the last) so automation records one point, not one

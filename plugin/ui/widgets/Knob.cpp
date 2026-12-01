@@ -64,11 +64,10 @@ constexpr float kDetent = 0.02f;
 constexpr float kKeyStep = 0.01f;
 constexpr int kKeyReadoutMs = 600;
 
-// Wheel. A notched click is WHEEL_DELTA (120) through JUCE's 0.5/256 page
-// scaling, which core/Wheel.h converts to wheel::kNotchPixels web px — 120,
-// not the ~20 a trackpad's fine delta averages to. Sensitivity is per web px,
-// set here as one click = one arrow key (kKeyStep) so the two agree: ~1 % of
-// the range per click, where the drag's 0.006 per px would jump far more.
+// Wheel. Sensitivity is per web px (core/Wheel.h), set so one notch
+// (wheel::kNotchPixels, a Windows click) moves what one arrow key does
+// (kKeyStep): ~1 % of the range, where the drag's 0.006 per px would jump
+// far more.
 constexpr double kWheelPixelsPerNotch = wheel::kNotchPixels;
 constexpr float kWheelSensitivity = kKeyStep / static_cast<float>(wheel::kNotchPixels);
 // A gap longer than this starts a new burst; matches DragScroller::kWheelBurstMs
@@ -269,26 +268,30 @@ void Knob::mouseDoubleClick(const juce::MouseEvent& e) {
 
 // Wheel
 void Knob::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+  // Not this knob's, so it goes on up to whatever scrolls around it:
+  // - off the face: the component also covers the label slot (above the face
+  //   for a block trim), which is a tap target, not a second value control;
+  // - a sideways gesture (the dominant axis alone, as DragScroller reads it);
+  // - a burst the lane began: it belongs to whatever was under the pointer
+  //   when it started, so a pan that slides this knob under it must not edit.
+  auto* scroller = scrollingScroller();
+  if (!faceBounds().contains(e.getPosition()) || std::abs(wheel.deltaY) <= std::abs(wheel.deltaX) ||
+      (scroller != nullptr && scroller->wheelBurstOwnedByOther(*this))) {
+    juce::Component::mouseWheelMove(e, wheel);
+    return;
+  }
   // macOS momentum outlives the finger: the burst has ended by then, and a
   // value that keeps creeping after release is a bug, not a gesture.
   if (wheel.isInertial) return;
-  // The face only. The component also covers the label slot (above the face
-  // for a block trim), which is a tap target, not a second value control.
-  if (!faceBounds().contains(e.getPosition())) return;
-  if (editor_ != nullptr) return;  // never fight the field being typed into
+  // Never fight the field being typed into, or the drag that holds the value.
+  if (editor_ != nullptr || dragging_) return;
 
+  // A forward turn (away from the user) raises the value, as this knob's own
+  // drag and arrow keys do. wheel::pixelsY is negative for one; with natural
+  // scrolling the OS flips it, so undo that (as juce::Slider does): the knob
+  // follows the hand, not the page.
   const float px = wheel::pixelsY(wheel);
-  if (juce::exactlyEqual(px, 0.0f)) return;
-  // A forward turn (away from the user) raises the value, as it does for this
-  // knob's own drag and arrow keys, for the EQ curve's Q, and for the EQ's
-  // faders. wheel::pixelsY is negative for a forward turn, so negate once here
-  // and read `forward` as "the way a gesture that increases the value goes".
-  const float forward = -px;
-
-  // A burst belongs to whatever was under the pointer when it began: inside a
-  // scrolling lane, a pan that slides this knob under the pointer must not edit.
-  auto* scroller = scrollingScroller();
-  if (scroller != nullptr && scroller->wheelBurstOwnedByOther(*this)) return;
+  const float forward = wheel.isReversed ? px : -px;
 
   const bool detented = options_.steps && *options_.steps >= 2;
   // Shift refines a continuous knob only; a detented one has nothing finer than

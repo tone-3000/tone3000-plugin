@@ -78,9 +78,8 @@ public:
   // A wheel burst (a run of events with no gap over kWheelBurstMs) belongs to
   // whatever was under the pointer when it began. The first component to act
   // claims it; both this scroller and any knob inside it then consult the
-  // claim. A Viewport is a recursive mouse listener on its content, so it
-  // receives the wheel over any descendant whether the child handled it or
-  // not, and a child cannot consume the event.
+  // claim. The wheel goes to the component under the pointer first, and
+  // reaches this scroller when that one passes it up.
   void claimWheelBurst(const juce::Component& owner);
   // True when a live burst exists and `c` is not its owner.
   bool wheelBurstOwnedByOther(const juce::Component& c) const;

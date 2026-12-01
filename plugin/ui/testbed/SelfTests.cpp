@@ -991,13 +991,14 @@ struct KnobWheelTests : juce::UnitTest {
   // A wheel event delivered to `c`, positioned in its own coordinates: the
   // component under the pointer is the event's component, as JUCE does.
   static void wheelTo(juce::Component& c, juce::Point<float> pos, float deltaY,
-                      juce::ModifierKeys mods = {}, bool inertial = false) {
+                      juce::ModifierKeys mods = {}, bool inertial = false, bool reversed = false) {
     const auto now = juce::Time::getCurrentTime();
     const juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), pos, mods, 0, 0, 0, 0, 0, &c, &c,
                              now, pos, now, 0, false);
     juce::MouseWheelDetails w;
     w.deltaY = deltaY;
     w.isInertial = inertial;
+    w.isReversed = reversed;
     c.mouseWheelMove(e, w);
   }
 
@@ -1051,6 +1052,10 @@ struct KnobWheelTests : juce::UnitTest {
       // The opposite turn lowers it, by the same amount.
       wheelTo(k, faceCentre(k), -kNotch);
       expectWithinAbsoluteError(k.value(), 0.5f, 1.0e-4f);
+
+      // Natural scrolling flips the delta's sign; the knob follows the hand.
+      wheelTo(k, faceCentre(k), -kNotch, {}, /*inertial=*/false, /*reversed=*/true);
+      expectWithinAbsoluteError(k.value(), 0.51f, 1.0e-4f);
 
       Knob fine(options());
       fine.setValue(0.5f);
@@ -1142,6 +1147,10 @@ struct KnobWheelTests : juce::UnitTest {
                                   true);
       k.mouseDown(down);
       expectEquals(ends, 1);  // the wheel gesture closed before the drag's opened
+      // While the drag holds the value the wheel stays out of it.
+      const float held = k.value();
+      wheelTo(k, at, kNotch);
+      expectEquals(k.value(), held);
       const juce::MouseEvent up(juce::Desktop::getInstance().getMainMouseSource(), at, {}, 0, 0, 0, 0, 0, &k, &k,
                                 now, at, now, 1, false);
       k.mouseUp(up);
@@ -1182,9 +1191,8 @@ struct KnobWheelTests : juce::UnitTest {
       expectEquals(dBegins, 0);
     }
 
-    // A Viewport is a recursive mouse listener on its content, so it receives
-    // the wheel over any descendant. Both handlers are driven here, in JUCE's
-    // order: the target first, then the scroller.
+    // The component under the pointer gets the wheel, as JUCE delivers it;
+    // the lane hears only what the knob passes up.
     beginTest("a pan that slides a knob under the pointer does not edit it");
     {
       Rig r;
@@ -1195,8 +1203,17 @@ struct KnobWheelTests : juce::UnitTest {
 
       wheelTo(r.knob, r.knobPos(), kNotch);  // now under the stationary pointer
       expectEquals(r.knob.value(), 0.5f);
-      wheelTo(r.scroller, {10.0f, 10.0f}, kNotch);  // and the pan continues
       expect(r.scroller.getViewPositionX() != afterPan, "the pan continued");
+    }
+
+    beginTest("the wheel over a knob's label pans the lane");
+    {
+      Rig r;
+      r.knob.setValue(0.5f);
+      const auto below = static_cast<float>(r.knob.faceBounds().getBottom() + 4);
+      wheelTo(r.knob, {static_cast<float>(r.knob.getWidth()) / 2.0f, below}, kNotch);
+      expectEquals(r.knob.value(), 0.5f);
+      expect(r.scroller.getViewPositionX() != 1000, "the lane panned");
     }
 
     beginTest("a burst a knob starts edits it and leaves the lane still");
