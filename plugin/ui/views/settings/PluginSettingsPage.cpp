@@ -380,18 +380,18 @@ void PluginSettingsPage::importPresets() {
       [self](int choice) {
         if (self == nullptr) return;
         if (choice == 1) {
-          self->choosePresetBackup(PresetImportMode::addCopies);
+          self->choosePresetBackup(false);
         } else if (choice == 2) {
           juce::AlertWindow::showAsync(
               juce::MessageBoxOptions()
                   .withIconType(juce::MessageBoxIconType::WarningIcon)
                   .withTitle("Replace all user presets?")
                   .withMessage("Presets not in this backup will be removed. A recovery ZIP of your saved user presets will be kept in the app's PresetBackups folder. Factory presets and global settings will be kept.")
-                  .withButton("Replace all")
-                  .withButton("Cancel"),
+                  .withButton("Replace all", 1)
+                  .withButton(juce::MessageBoxButtonOptions("Cancel", 0).withRole(juce::MessageBoxButtonRole::cancel)),
               [self](int result) {
                 if (self == nullptr) return;
-                if (result == 1) self->choosePresetBackup(PresetImportMode::replaceAll);
+                if (result == 1) self->choosePresetBackup(true);
                 else self->setPresetTransferBusy(false);
               });
         } else {
@@ -400,14 +400,14 @@ void PluginSettingsPage::importPresets() {
       });
 }
 
-void PluginSettingsPage::choosePresetBackup(PresetImportMode mode) {
+void PluginSettingsPage::choosePresetBackup(bool replaceAll) {
   juce::Component::SafePointer<PluginSettingsPage> self(this);
   presetChooser_ = std::make_unique<juce::FileChooser>("Import preset backup", juce::File{}, "*.zip");
   presetChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-      [self, mode](const juce::FileChooser& chooser) {
+      [self, replaceAll](const juce::FileChooser& chooser) {
         if (self == nullptr) return;
         const auto url = chooser.getURLResult();
-        juce::MessageManager::callAsync([self, url, mode] {
+        juce::MessageManager::callAsync([self, url, replaceAll] {
           if (self == nullptr) return;
           self->presetChooser_.reset();
           if (url.isEmpty()) {
@@ -415,12 +415,12 @@ void PluginSettingsPage::choosePresetBackup(PresetImportMode mode) {
             return;
           }
           self->services_.toast.show("Importing preset backup...");
-          self->services_.backend.importPresetBackup(url, mode, [self, mode](juce::Result result) {
+          self->services_.backend.importPresetBackup(url, replaceAll, [self, replaceAll](juce::Result result) {
             if (self == nullptr) return;
             self->setPresetTransferBusy(false);
             self->services_.presets.refresh();
             self->services_.toast.show(result.wasOk()
-                ? (mode == PresetImportMode::replaceAll ? "User presets replaced" : "User presets imported")
+                ? (replaceAll ? "User presets replaced" : "User presets imported")
                 : result.getErrorMessage());
           });
         });

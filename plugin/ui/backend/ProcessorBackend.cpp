@@ -171,7 +171,8 @@ void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransfer
   });
 }
 
-void ProcessorBackend::importPresetBackup(const juce::URL& url, PresetImportMode mode, PresetTransferDone done) {
+void ProcessorBackend::importPresetBackup(const juce::URL& url, bool replaceAll, PresetTransferDone done) {
+  const auto mode = replaceAll ? PresetImportMode::replaceAll : PresetImportMode::addCopies;
   juce::WeakReference<ProcessorBackend> self(this);
   juce::Thread::launch([store = processor_.presetStoreForTransfer(), url, mode, self, done = std::move(done)] {
     // Keep the bookmarked URL alive and open it through URL, not File: on
