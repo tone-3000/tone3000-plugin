@@ -4,6 +4,7 @@
 #include "core/Fonts.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
+#include "widgets/Popover.h"
 #include "widgets/TextField.h"
 
 namespace t3k::ui {
@@ -319,6 +320,20 @@ void PluginSettingsPage::setPresetTransferBusy(bool busy) {
   importPresets_.setEnabled(!busy);
 }
 
+// The stock menu and alert go in the overlay layer, like our own popovers: an
+// AUv3 may not open a window of its own, and a host can keep its plugin
+// window above a new one.
+juce::Component* PluginSettingsPage::overlay() {
+  auto* host = findParentComponentOfClass<OverlayHost>();
+  return host != nullptr ? &host->overlayLayer() : nullptr;
+}
+
+// Same for the file pickers, which JUCE presents over a parent there (see
+// LocalFiles::pick).
+juce::Component* PluginSettingsPage::chooserParent() {
+  return juce::SystemStats::isRunningInAppExtensionSandbox() ? getTopLevelComponent() : nullptr;
+}
+
 void PluginSettingsPage::exportPresets() {
   if (presetTransferBusy_) return;
   setPresetTransferBusy(true);
@@ -336,7 +351,14 @@ void PluginSettingsPage::exportPresets() {
       self->services_.toast.show(result.getErrorMessage());
       return;
     }
-    self->presetChooser_ = std::make_unique<juce::FileChooser>("Export all user presets", temp->getFile(), "*.zip");
+#if JUCE_IOS
+    const auto suggested = temp->getFile();  // the picker exports a copy of this file
+#else
+    const auto suggested = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                               .getChildFile(temp->getFile().getFileName());
+#endif
+    self->presetChooser_ = std::make_unique<juce::FileChooser>("Export all user presets", suggested, "*.zip", true,
+                                                               false, self->chooserParent());
     self->presetChooser_->launchAsync(juce::FileBrowserComponent::saveMode |
                                      juce::FileBrowserComponent::canSelectFiles |
                                      juce::FileBrowserComponent::warnAboutOverwriting,
@@ -375,6 +397,7 @@ void PluginSettingsPage::importPresets() {
   menu.addItem(2, "Replace all user presets...");
   menu.showMenuAsync(juce::PopupMenu::Options()
       .withTargetComponent(&importPresets_)
+      .withParentComponent(overlay())
       .withStandardItemHeight(design::kCoarsePointer ? 64 : 0)
       .withMinimumWidth(design::kCoarsePointer ? 320 : 0),
       [self](int choice) {
@@ -388,7 +411,8 @@ void PluginSettingsPage::importPresets() {
                   .withTitle("Replace all user presets?")
                   .withMessage("Presets not in this backup will be removed. A recovery ZIP of your saved user presets will be kept in the app's PresetBackups folder. Factory presets and global settings will be kept.")
                   .withButton("Replace all", 1)
-                  .withButton(juce::MessageBoxButtonOptions("Cancel", 0).withRole(juce::MessageBoxButtonRole::cancel)),
+                  .withButton(juce::MessageBoxButtonOptions("Cancel", 0).withRole(juce::MessageBoxButtonRole::cancel))
+                  .withParentComponent(self->overlay()),
               [self](int result) {
                 if (self == nullptr) return;
                 if (result == 1) self->choosePresetBackup(true);
@@ -402,7 +426,8 @@ void PluginSettingsPage::importPresets() {
 
 void PluginSettingsPage::choosePresetBackup(bool replaceAll) {
   juce::Component::SafePointer<PluginSettingsPage> self(this);
-  presetChooser_ = std::make_unique<juce::FileChooser>("Import preset backup", juce::File{}, "*.zip");
+  presetChooser_ = std::make_unique<juce::FileChooser>("Import preset backup", juce::File{}, "*.zip", true, false,
+                                                       chooserParent());
   presetChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
       [self, replaceAll](const juce::FileChooser& chooser) {
         if (self == nullptr) return;

@@ -48,6 +48,8 @@ private:
   void importPresets();
   void choosePresetBackup(bool replaceAll);
   void setPresetTransferBusy(bool busy);
+  juce::Component* overlay();
+  juce::Component* chooserParent();
 
   Services& services_;
 
