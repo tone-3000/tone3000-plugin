@@ -1,4 +1,4 @@
-﻿#include "Knob.h"
+#include "Knob.h"
 
 #include <cmath>
 
