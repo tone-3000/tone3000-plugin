@@ -1,6 +1,7 @@
 #include "PresetBar.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/Fonts.h"
 #include "core/Help.h"
@@ -8,6 +9,7 @@
 #include "core/Paint.h"
 #include "core/Theme.h"
 #include "widgets/Clickable.h"
+#include "widgets/DragScroller.h"
 #include "widgets/Popover.h"
 #include "widgets/TextField.h"
 
@@ -204,8 +206,6 @@ public:
     addChildComponent(reorderToggle_);
 
     viewport_.setViewedComponent(&content_, false);
-    viewport_.setScrollBarsShown(false, false, true, false);
-    viewport_.setWantsKeyboardFocus(false);  // the rows are the Tab stops
     addAndMakeVisible(viewport_);
   }
 
@@ -268,7 +268,7 @@ private:
   TextField search_;
   GlyphButton pcToggle_{Icon::MidiPort, 15, 7, help::Key::presetPcToggle};
   GlyphButton reorderToggle_{Icon::ArrowUpDown, 15, 7, help::Key::presetReorder};
-  juce::Viewport viewport_;
+  DragScroller viewport_{DragScroller::Axis::vertical, DragScroller::Keys::none};  // the arrows walk the rows
   juce::Component content_;
   std::vector<std::unique_ptr<juce::Component>> items_;  // headers, rows, empty text
   std::vector<Row*> rows_;
@@ -307,6 +307,7 @@ public:
     if (sortable_) {
       grip_ = std::make_unique<GlyphButton>(Icon::GripVertical, 14, 3, help::Key::presetDrag);
       grip_->setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+      grip_->setViewportIgnoreDragFlag(true);  // a drag on the grip sorts the row; the list does not pan
       grip_->addMouseListener(this, false);
       addAndMakeVisible(*grip_);
     } else if (!preset_.factory && !renaming_) {
@@ -337,11 +338,8 @@ public:
     if (active_)
       Icons::draw(g, Icon::Check, juce::Rectangle<float>(14, 14).withCentre(check.toFloat().getCentre()),
                   theme::kWhite);
-    if (pc_) {
-      const auto font = Fonts::mono(11);
-      const auto label = "PC " + juce::String(*pc_);
-      paint::text(g, label, pcArea_, font, kMutedText);
-    }
+    if (pc_)
+      paint::text(g, "PC " + juce::String(*pc_), pcArea_, Fonts::mono(kPcLabelPx), kMutedText);
   }
 
   void resized() override {
@@ -356,9 +354,7 @@ public:
     if (trash_) takeRight(*trash_);
     if (pencil_) takeRight(*pencil_);
     if (pc_) {
-      const auto font = Fonts::mono(11);
-      const int w = juce::roundToInt(Fonts::width(font, "PC " + juce::String(*pc_)));
-      pcArea_ = area.removeFromRight(w);
+      pcArea_ = area.removeFromRight(pcLabelWidth(*pc_));
       area.removeFromRight(8);
     }
     if (rename_) rename_->setBounds(area.withSizeKeepingCentre(area.getWidth(), 25));
@@ -638,6 +634,11 @@ void PresetBar::loadAndClose(const juce::String& id) {
   closePanels();
   if (beforeLoad) beforeLoad();
   services_.presets.load(id);
+}
+
+int PresetBar::pcLabelWidth(int pc) {
+  // Rounded up: a box narrower than the text draws as "PC…".
+  return static_cast<int>(std::ceil(Fonts::width(Fonts::mono(kPcLabelPx), "PC " + juce::String(pc))));
 }
 
 void PresetBar::openSavePanel() {

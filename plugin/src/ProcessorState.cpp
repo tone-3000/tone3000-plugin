@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstring>
 
+#include "AppData.h"
 #include "LegacyParamIds.h"
 
 // #############################
@@ -13,9 +14,7 @@
 // Shared PropertiesFile for preferences that belong to the machine, not the
 // session/preset (multi-core processing, the default A2 size for new
 // blocks, and the machine defaults for the calibration and oversampling
-// parameters). Same app-data root as PresetManager: ~/Library/Application
-// Support/TONE3000 on macOS, %APPDATA%/TONE3000 on Windows,
-// $XDG_CONFIG_HOME/TONE3000 (default ~/.config/TONE3000) on Linux.
+// parameters). Same app-data root as PresetManager (AppData.h).
 namespace {
 
 constexpr auto kMultiCoreKey = "multiCore";
@@ -46,18 +45,13 @@ juce::PropertiesFile::Options userSettingsOptions() {
   // other, since each save rewrites the whole file from its in-memory copy.
   options.applicationName = "preferences";
   options.filenameSuffix = ".settings";
+  // Only read when folderName is relative; set so getDefaultFile() accepts
+  // the options at all on macOS / iOS (it asserts on the legacy default).
   options.osxLibrarySubFolder = "Application Support";
-#if JUCE_LINUX || JUCE_BSD
-  // PropertiesFile puts a bare folderName directly under ~ on Linux, so pass
-  // the XDG config location as an absolute path instead (same root as
-  // PresetManager and the logs).
-  options.folderName =
-      juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-          .getChildFile("TONE3000")
-          .getFullPathName();
-#else
-  options.folderName = "TONE3000";
-#endif
+  // The data root as an absolute path (getDefaultFile() takes one verbatim),
+  // so the file sits beside the presets and the stash on every platform,
+  // including the App Group container on iOS.
+  options.folderName = t3k::appdata::root().getFullPathName();
   return options;
 }
 
@@ -197,6 +191,7 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   blockState.setProperty("enabled", block.enabled, nullptr);
   blockState.setProperty("normalize", block.normalizeEnabled, nullptr);
   blockState.setProperty("slimSize", block.namSlimSize, nullptr);
+  blockState.setProperty("irStereo", block.irStereoEnabled, nullptr);
   blockState.setProperty("inputGain", block.inputGainNormalized, nullptr);
   blockState.setProperty("outputGain", block.outputGainNormalized, nullptr);
   blockState.setProperty("mix", block.mixNormalized, nullptr);
@@ -214,6 +209,7 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
 void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueTree& blockState) {
   block.enabled = static_cast<bool>(blockState.getProperty("enabled", true));
   block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
+  block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
   block.inputGainNormalized = static_cast<float>(blockState.getProperty("inputGain", 0.5f));
   block.outputGainNormalized = static_cast<float>(blockState.getProperty("outputGain", 0.5f));
   block.mixNormalized = static_cast<float>(blockState.getProperty("mix", 1.0f));
@@ -228,10 +224,12 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
     block.namEngine->setSlimmableSize(block.namSlimSize);
 
   if (block.type != ChainBlockType::INSERT) {
-    // A missing Eq child restores as flat. Block EQs always run in the chain
-    // domain (fixed rate).
+    // A missing Eq child restores as flat. The restored bands are then
+    // designed for the live chain rate: this is the creation funnel for
+    // duplicated, pasted and undo/preset-restored blocks, none of which
+    // prepareChain has seen.
     block.eq.restoreFromValueTree(blockState.getChildWithName("Eq"));
-    block.eq.prepare(chainSampleRate());
+    prepareBlockForChainRate(block);
   }
 }
 
@@ -285,6 +283,7 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   // sizes ride the chain snapshot below, with presets and undo.)
   state.setProperty("inputMode", inputModeToString(getInputMode()), nullptr);
   state.setProperty("editorScale", editorScale.load(), nullptr);
+  state.setProperty("editorStretch", editorStretch.load(), nullptr);
   state.setProperty("editorExtraHeight", editorExtraHeight.load(), nullptr);
   state.appendChild(midiMapper.toValueTree(), nullptr);
 
@@ -355,6 +354,8 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   // Older projects have no editorScale; keep the 1x default. The editor
   // clamps to its supported range when it reads this.
   editorScale.store(static_cast<double>(state.getProperty("editorScale", 1.0)));
+  // Older projects were aspect-locked: no stretch.
+  editorStretch.store(static_cast<int>(state.getProperty("editorStretch", 0)));
   // Default matches the UI's default-visible hint bar (see Processor.h).
   editorExtraHeight.store(static_cast<int>(state.getProperty("editorExtraHeight", 36)));
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -9,6 +10,7 @@
 #include "BlockEq.h"
 #include "BlockSpectrum.h"
 #include "ChainOversampler.h"
+#include "IrTail.h"
 #include "NamEngine.h"
 
 // Chain block types
@@ -52,6 +54,49 @@ constexpr double kWetFadeSeconds = 0.025;
 // trailing inserts are trimmed below this baseline so its indented rail ends
 // level with the trunk lane (see alignBranchLaneLengths).
 constexpr int kMinLaneSlots = 5;
+
+// IR convolver block size cap. juce::dsp::Convolution's zero-latency engines
+// size their FFT partition from ProcessSpec::maximumBlockSize and run a full
+// forward + inverse FFT of that size on *every* process() call, however few
+// samples it carries. Preparing from the host's promised maximum ties IR CPU
+// to a number unrelated to the real callback size: Ardour advertises 8192 to
+// every LV2 plugin whatever buffer it actually runs, and one cab IR at
+// 64-sample callbacks then costs ~90% of a core instead of ~2%. So the
+// convolver's prepared block size is the host's base block *capped* at this
+// (irConvolverBlockSizeFor), and the RT path never feeds it more per call
+// (processConvolverInChunks). Hosts at or below the cap get exactly the
+// partition they always did, so nothing changes for them; hosts above it
+// (or over-promising ones) get a 256 partition and chunked input instead
+// of an oversized FFT per callback.
+constexpr int kIrConvolverMaxBlockSize = 256;
+
+// The block size convolvers are prepared with for a chain whose base-rate
+// block is `chainBaseBlockSize` frames (TONE3000Processor::chainBaseBlockSize).
+inline int irConvolverBlockSizeFor(int chainBaseBlockSize) noexcept {
+  return std::min(std::max(chainBaseBlockSize, 1), kIrConvolverMaxBlockSize);
+}
+
+// Feed `block` to a convolver prepared via irConvolverBlockSizeFor in pieces
+// of at most kIrConvolverMaxBlockSize frames. When the base block is at or
+// below the cap this is a single call (the island hands at most the base
+// block per callback); above it, the convolver was prepared at the cap and
+// the loop keeps every call within what it was prepared for.
+inline void processConvolverInChunks(juce::dsp::Convolution& convolver,
+                                     const juce::dsp::AudioBlock<float>& block,
+                                     IrTail* tail = nullptr,
+                                     bool offline = false) {
+  const size_t numSamples = block.getNumSamples();
+  const bool tailHere = offline || numSamples > IrTail::kMaxThreadedBlock;
+  constexpr size_t chunkSize = static_cast<size_t>(kIrConvolverMaxBlockSize);
+  for (size_t start = 0; start < numSamples; start += chunkSize) {
+    auto chunk = block.getSubBlock(start, std::min(chunkSize, numSamples - start));
+    if (tail != nullptr)
+      tail->push(chunk, !tailHere);
+    convolver.process(juce::dsp::ProcessContextReplacing<float>(chunk));
+    if (tail != nullptr)
+      tail->addTo(chunk);
+  }
+}
 
 // Chain block data structure
 struct ChainBlock {
@@ -166,10 +211,11 @@ struct ChainBlock {
   // convolverStereo: IR loaded with Stereo::yes; audio ch0 ⊗ IR ch0, audio ch1 ⊗ IR ch1.
   //   Only created when the IR file actually has >= 2 channels (true stereo IR).
   // The convolution engine is picked at load time by IR length: cab IRs use
-  // JUCE's uniform zero-latency engine, reverb-length IRs the two-stage
-  // non-uniform engine (also zero latency); see prepareBlockModelOffThread.
+  // JUCE's uniform zero-latency engine, reverb-length IRs the same for their
+  // head plus an irTail for the rest; see prepareBlockModelOffThread.
   std::unique_ptr<juce::dsp::Convolution> convolverMono;
   std::unique_ptr<juce::dsp::Convolution> convolverStereo;
+  std::unique_ptr<IrTail> irTailMono, irTailStereo;
   // Convolution always runs at kChainBaseSampleRate: when the chain is
   // oversampled this island decimates the block's wet path to the base rate
   // around the convolver and interpolates back (linear processing gains
@@ -177,6 +223,9 @@ struct ChainBlock {
   // Bypass (zero-cost) at factor 1. See ChainOversampler.h.
   ChainOversampler irBaseRateIsland;
   int irNumChannels{1};  // channels in the loaded IR file (1 or 2)
+  // Off: a stereo IR runs its left channel on both sides. Chain state, on by
+  // default; inert for mono IRs and NAM blocks.
+  bool irStereoEnabled{true};
   // Loaded IR length in base-rate samples (post trim + resample, read off
   // the built engine). Feeds refreshIrTailLength / getTailLengthSeconds so
   // hosts render real reverb tails.
@@ -222,9 +271,11 @@ struct ChainBlock {
   // Per-block meter levels (dB, -60 floor). Written by the audio thread every
   // block, read by the UI via getMeterLevels(). Input is measured post
   // input-gain (what the model actually receives), output post mix + Out
-  // Gain.
+  // Gain. The output is kept per channel (equal on a one-channel lane) so
+  // the card can show a stereo IR's two sides.
   std::atomic<float> inputMeterDb{-60.0f};
-  std::atomic<float> outputMeterDb{-60.0f};
+  std::atomic<float> outputMeterDbL{-60.0f};
+  std::atomic<float> outputMeterDbR{-60.0f};
 
   // Per-block 6-band EQ: on the wet signal after the model by default
   // (before Out Gain and the mix), or between the input gain and the model
@@ -235,6 +286,15 @@ struct ChainBlock {
   // Spectrum analyzer for the EQ editor backdrop. Only fed by the audio thread
   // while the UI has this block's EQ view open (atomic enabled flag).
   BlockSpectrum spectrum;
+
+  void resetIr() {
+    for (auto* convolver : {convolverMono.get(), convolverStereo.get()})
+      if (convolver != nullptr)
+        convolver->reset();
+    for (auto* tail : {irTailMono.get(), irTailStereo.get()})
+      if (tail != nullptr)
+        tail->reset();
+  }
 
   ChainBlock(const std::string& blockId, ChainBlockType blockType)
       : id(blockId), type(blockType), toneId(0), activeModelId(0), loaded(false),

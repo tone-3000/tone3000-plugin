@@ -45,8 +45,9 @@ constexpr SliderDefault kSliders[] = {
     // normalised maps (KnobScale.h).
     {"gateRelease", 0.5f},       {"gateHold", 0.1f},      {"gateRange", 1.0f},
     // Pitch shift at 0 st (centre) with its deck at the defaults: tonality
-    // Off (top), the 30 ms buffer (second of four detents).
+    // Off (top), the 30 ms buffer (second of four detents), Mix fully shifted.
     {"pitchSemitones", 0.5f},    {"pitchTonality", 1.0f},  {"pitchWindow", 1.0f / 3.0f},
+    {"pitchMix", 1.0f},
 };
 struct ToggleDefault {
   const char* id;
@@ -214,6 +215,25 @@ bool MockBackend::setBlockSlimSize(const std::string& blockId, double slimSize) 
   return false;
 }
 
+// The processor's rule for a block that has the choice: the image follows
+// the setting, and the chain puts out stereo while any block runs stereo.
+bool MockBackend::setBlockIrStereo(const std::string& blockId, bool stereo) {
+  auto* blocks = chain_["chain"].getArray();
+  if (blocks == nullptr) return false;
+  bool found = false, anyStereo = false;
+  for (auto& block : *blocks) {
+    if (block["blockId"].toString().toStdString() == blockId) {
+      block.getDynamicObject()->setProperty("irImage", stereo ? "stereo" : "mono-user");
+      found = true;
+    }
+    anyStereo = anyStereo || block["irImage"].toString() == "stereo";
+  }
+  if (!found) return false;
+  chain_.getDynamicObject()->setProperty("stereoIrActive", anyStereo);
+  bumpChain();
+  return true;
+}
+
 bool MockBackend::moveBlockToChain(const std::string& blockId, const juce::String& side, int index) {
   chainMoves_.push_back({blockId, side, index});
   auto* from = chain_[side == "left" ? "chainRight" : "chain"].getArray();
@@ -330,6 +350,26 @@ bool MockBackend::removeMidiMapping(const juce::String& targetId) {
     if (m["targetId"].toString() != targetId)
       kept.add(m);
   midiMap_.getDynamicObject()->setProperty("mappings", kept);
+  notifyMidiMapChanged();
+  return true;
+}
+
+// As MidiMapper::setCcMapping: replace any mapping for the target, and a
+// typed number supersedes a learn armed for the same target.
+bool MockBackend::setMidiCcMapping(const juce::String& targetId, int cc) {
+  if (cc < 0 || cc > 127) return false;
+  juce::Array<juce::var> kept;
+  for (const auto& m : *midiMap_["mappings"].getArray())
+    if (m["targetId"].toString() != targetId)
+      kept.add(m);
+  auto* mapping = new juce::DynamicObject();
+  mapping->setProperty("targetId", targetId);
+  mapping->setProperty("source", "cc");
+  mapping->setProperty("number", cc);
+  kept.add(juce::var(mapping));
+  auto* map = midiMap_.getDynamicObject();
+  map->setProperty("mappings", kept);
+  if (map->getProperty("learnTargetId").toString() == targetId) map->setProperty("learnTargetId", "");
   notifyMidiMapChanged();
   return true;
 }

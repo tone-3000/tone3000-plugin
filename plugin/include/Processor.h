@@ -256,6 +256,10 @@ public:
   // dip the audio.
   bool setBlockSlimSize(const std::string& blockId, double slimSize);
 
+  // Per-block stereo/mono choice for a stereo IR (ChainBlock::irStereoEnabled).
+  // Chain state, undoable. Rides the chain-edit fade like setBlockSlimSize.
+  bool setBlockIrStereo(const std::string& blockId, bool stereo);
+
   // Default NAM A2 size for newly added blocks (machine-wide user setting,
   // like multi-core), in the same slimmable-size domain. Existing blocks
   // keep their own per-block size; this only stamps blocks as loadTone
@@ -416,6 +420,12 @@ public:
   // the message thread.
   std::atomic<double> editorScale{1.0};
 
+  // Design px the user's window is taller than the design box at that scale
+  // (the content column stretches by it; see ui/core/WindowFit.h).
+  // Persisted with editorScale so the window reopens at the shape it was
+  // left in. 0 = the design's own aspect.
+  std::atomic<int> editorStretch{0};
+
   // Extra window height (design px) for persistent chrome strips, currently
   // just the hint bar. Persisted like editorScale so the next editor opens at
   // the height the UI's first paint will actually need, instead of growing a
@@ -479,7 +489,14 @@ public:
 
   // Tuner: enabled by the UI while the tuner screen is visible. Reads the raw
   // (pre-gain, pre-gate) input so gating never starves the pitch detector.
-  void setTunerEnabled(bool enabled) { tuner.setEnabled(enabled); }
+  // Closing the tuner also clears the mute, so the output can't stay silenced
+  // once the screen that offers the toggle is gone.
+  void setTunerEnabled(bool enabled) {
+    tuner.setEnabled(enabled);
+    if (!enabled) tunerMuted.store(false);
+  }
+  // Silences the output (faded) while the tuner screen is open; no effect otherwise.
+  void setTunerMuted(bool muted) { tunerMuted.store(muted); }
   juce::var getTunerReading() { return tuner.getReading(); }
 
   // Auto balance: one-shot chain energy match.
@@ -513,9 +530,9 @@ public:
   static juce::File getLogFile();
 
   // Location of the shared machine-wide settings file (the multi-core
-  // preference). Logged once at startup (see the constructor) so
-  // a "settings don't persist" report can be diagnosed straight from the
-  // log instead of guessed at.
+  // preference), in the app-data root (AppData.h). Logged once at startup
+  // (see the constructor) so a "settings don't persist" report can be
+  // diagnosed straight from the log instead of guessed at.
   static juce::File getSettingsFile();
 
   // PropertiesFile options for the native UI's per-machine preferences
@@ -557,6 +574,12 @@ private:
       block size times the current oversampling factor. */
   int chainDomainBlockSize() const noexcept;
 
+  /** The block size IR convolvers are prepared with right now: the base
+      block capped at kIrConvolverMaxBlockSize (see ChainBlock.h). */
+  int irConvolverBlockSize() const noexcept {
+    return irConvolverBlockSizeFor(chainBaseBlockSize());
+  }
+
   /** The effective chain rate: kChainBaseSampleRate × oversampling factor.
       Safe from any thread (the factor is atomic; it only changes inside the
       full re-prepare paths, never under the audio thread's feet). */
@@ -575,10 +598,18 @@ private:
     // IR convolvers are rate-independent and always built at the base rate.)
     int preparedBlockSize = 0;
 
+    // The block size the convolvers were prepared with (irConvolverBlockSize
+    // at prepare time). The apply step re-prepares them when the live value
+    // differs: a restore-time load sees the 4096 default before prepareToPlay
+    // reports the real host block, and would otherwise sit at the cap on a
+    // host that really runs 64.
+    int preparedIrBlockSize = 0;
+
     std::unique_ptr<NamEngine> namEngine;
 
     std::unique_ptr<juce::dsp::Convolution> convolverMono;
     std::unique_ptr<juce::dsp::Convolution> convolverStereo;
+    std::unique_ptr<IrTail> irTailMono, irTailStereo;
     int irNumChannels = 1;
     int irLengthBaseSamples = 0;  // base-rate kernel length (tail reporting)
     // Kernel length vs the short/long cutoff. The block's classification
@@ -720,6 +751,16 @@ private:
   // Prepare every engine in a chain for the current chain rate (see
   // chainSampleRate) and chain-domain block size. Holds no lock.
   void prepareChain(std::vector<std::unique_ptr<ChainBlock>>& blocks);
+
+  // (Re)design one block's rate-dependent linear stages (EQ biquads, spectrum
+  // analyzer) for the current chain rate. prepareChain covers the blocks that
+  // exist when the chain domain moves (prepareToPlay, oversampling changes);
+  // every path that brings a tone block into the chain mid-session must call
+  // this as well, or the block's EQ runs coefficients designed for the
+  // default 48 kHz inside an oversampled chain and every band lands at
+  // freq × factor (issue #212). Resets the filters' state and the analyzer's
+  // history. Caller holds chainMutex.
+  void prepareBlockForChainRate(ChainBlock& block);
 
   // Recompute the longest loaded IR across both lanes into irTailBaseSamples
   // (base-rate samples; IRs always convolve at the base rate, see
@@ -931,6 +972,12 @@ private:
   // of stepping once per block. Audio thread only.
   juce::SmoothedValue<float> outputGainSmoother;
 
+  // Tuner mute: UI-set flag, faded through outputGainSmoother in the output
+  // stage. Only honoured while the tuner is enabled (setTunerEnabled(false)
+  // clears it).
+  std::atomic<bool> tunerMuted{false};
+  bool tunerMuteActive() const { return tunerMuted.load() && tuner.isEnabled(); }
+
   // Monotonic revision of everything getChainState() reports. Bumped on every
   // chain mutation (structure, params, load completion, stereo/side changes)
   // so the UI can cheaply skip resyncs when nothing changed. Mutable + const:
@@ -1114,6 +1161,7 @@ private:
     std::atomic<float>* pitchStep = nullptr;
     std::atomic<float>* pitchTonality = nullptr;
     std::atomic<float>* pitchWindow = nullptr;
+    std::atomic<float>* pitchMix = nullptr;
   } paramRefs;
   void resolveParamRefs();
 

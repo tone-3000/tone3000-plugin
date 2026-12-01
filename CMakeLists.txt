@@ -148,59 +148,81 @@ endif()
 # Download JUCE using CPM
 CPMAddPackage(
     NAME JUCE
-    GIT_TAG 9.0.3
-    VERSION 9.0.3
+    GIT_TAG 9.0.6
+    VERSION 9.0.6
     GITHUB_REPOSITORY juce-framework/JUCE
     SOURCE_DIR ${LIB_DIR}/juce
 )
 
 # JUCE source patches (idempotent, configure time; JUCE lives in the
-# gitignored libs/). Each one is anchored on a T3K_* marker so a re-run is a
-# no-op, and fails loudly when the JUCE layout moves under it.
+# gitignored libs/). Reconfiguring skips applied patches, and incompatible
+# JUCE source changes fail loudly.
 
-# macOS: when Thread::startRealtimeThread's time-constraint upgrade is
-# rejected by the kernel (thread_policy_set fails, e.g. for very long
-# per-buffer budgets), the new pthread exits BEFORE juce_threadEntryPoint,
-# so closeThreadHandle() never runs and the dead thread's handle stays set.
-# From then on isThreadRunning() reports true forever: a fallback
-# startThread() on the same object silently no-ops, and every stopThread()
-# burns its whole timeout before pthread_cancelling a dangling (detached,
-# already exited) pthread id. Clear the handle on the failure path so the
-# object can be restarted or destroyed cleanly. Idempotent configure-time
-# patch, same rationale as the patches above; applied on every platform
-# (the file only compiles on macOS, patching it elsewhere is harmless and
-# keeps the libs/juce tree identical everywhere).
-set(_juce_threads_mac "${LIB_DIR}/juce/modules/juce_core/native/juce_Threads_mac.mm")
-if (EXISTS "${_juce_threads_mac}")
-    file(READ "${_juce_threads_mac}" _juce_threads_mac_src)
-    if (NOT _juce_threads_mac_src MATCHES "T3K_RT_START_STALE_HANDLE")
-        string(REPLACE
-[=[    return threadId != nullptr
-        && threadData.started.get_future().get();]=]
-[=[    // T3K_RT_START_STALE_HANDLE: a failed realtime upgrade exits the
-    // pthread before juce_threadEntryPoint, so closeThreadHandle() never
-    // runs; clear the stale handle so this Thread can be restarted or
-    // destroyed without stopThread() stalling on a dead thread.
-    const auto started = threadId != nullptr
-        && threadData.started.get_future().get();
-
-    if (! started)
-    {
-        threadHandle = nullptr;
-        threadId = {};
-    }
-
-    return started;]=]
-            _juce_threads_mac_src "${_juce_threads_mac_src}")
-        if (NOT _juce_threads_mac_src MATCHES "T3K_RT_START_STALE_HANDLE")
-            message(FATAL_ERROR
-                "T3K_RT_START_STALE_HANDLE: failed to patch ${_juce_threads_mac}. "
-                "The JUCE source layout likely changed in this version. Update the patch "
-                "anchor in CMakeLists.txt.")
-        endif()
-        file(WRITE "${_juce_threads_mac}" "${_juce_threads_mac_src}")
-        message(STATUS "Patched JUCE Thread (macOS): stale handle cleared when realtime start fails")
+# Ardour can supply an NSS curl with no usable default trust roots (#279).
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Git REQUIRED)
+    set(_juce_nss_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/juce-linux-nss-ca-fallback.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_juce_nss_patch}")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --reverse --check "${_juce_nss_patch}"
+        WORKING_DIRECTORY "${LIB_DIR}/juce"
+        RESULT_VARIABLE _juce_nss_already_applied
+        ERROR_QUIET
+    )
+    if (NOT _juce_nss_already_applied STREQUAL "0")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change "${_juce_nss_patch}"
+            WORKING_DIRECTORY "${LIB_DIR}/juce"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
     endif()
+endif()
+
+# iOS: the explicit-rate shortcut skips the normal scan's final rate
+# negotiation/readback. Pimpl starts at 44.1 kHz, so a 48 kHz USB route can
+# leave updateAvailableBufferSizes using a stale rate. Keep that final step
+# while bypassing the slow scan (one negotiation instead of many).
+set(_juce_ios_audio "${LIB_DIR}/juce/modules/juce_audio_devices/native/juce_Audio_ios.cpp")
+if (EXISTS "${_juce_ios_audio}")
+    file(READ "${_juce_ios_audio}" _juce_ios_audio_src)
+    if (NOT _juce_ios_audio_src MATCHES "T3K_IOS_EXPLICIT_RATE_SYNC")
+        set(_juce_ios_rate_old
+[=[            availableSampleRates = Array<double> (iOSExplicitSampleRates);
+            return;]=])
+        set(_juce_ios_rate_new
+[=[            availableSampleRates = Array<double> (iOSExplicitSampleRates);
+            // T3K_IOS_EXPLICIT_RATE_SYNC: buffer durations need the actual
+            // negotiated rate, just as in the normal rate-discovery path.
+            sampleRate = trySampleRate (sampleRate);
+            return;]=])
+        string(REPLACE "${_juce_ios_rate_old}" "${_juce_ios_rate_new}"
+            _juce_ios_audio_src "${_juce_ios_audio_src}")
+        if (NOT _juce_ios_audio_src MATCHES "T3K_IOS_EXPLICIT_RATE_SYNC")
+            message(FATAL_ERROR "T3K_IOS_EXPLICIT_RATE_SYNC: JUCE source layout changed; update the patch anchor.")
+        endif()
+        file(WRITE "${_juce_ios_audio}" "${_juce_ios_audio_src}")
+        message(STATUS "Patched JUCE iOS audio: synchronize explicit sample rate before buffer setup")
+    endif()
+endif()
+
+# Linux: a host-exported LD_LIBRARY_PATH (Ardour bundle) makes the browser from Process::openDocument load the host's libs and die (#276).
+set(_juce_files_linux "${LIB_DIR}/juce/modules/juce_core/native/juce_Files_linux.cpp")
+file(READ "${_juce_files_linux}" _juce_files_linux_src)
+if (NOT _juce_files_linux_src MATCHES "T3K_OPEN_WITHOUT_HOST_LIBS")
+    string(REPLACE "    const auto cpid = fork();" [=[    // T3K_OPEN_WITHOUT_HOST_LIBS
+    std::vector<char*> env;
+    for (auto** e = environ; *e != nullptr; ++e)
+        if (strncmp (*e, "LD_LIBRARY_PATH=", 16) != 0)
+            env.push_back (*e);
+    env.push_back (nullptr);
+
+    const auto cpid = fork();]=] _juce_files_linux_src "${_juce_files_linux_src}")
+    string(REPLACE "execv (argv[0], (char**) argv);" "execve (argv[0], (char**) argv, env.data());"
+        _juce_files_linux_src "${_juce_files_linux_src}")
+    if (NOT _juce_files_linux_src MATCHES "T3K_OPEN_WITHOUT_HOST_LIBS" OR NOT _juce_files_linux_src MATCHES "execve")
+        message(FATAL_ERROR "T3K_OPEN_WITHOUT_HOST_LIBS: JUCE source layout changed; update the patch anchor.")
+    endif()
+    file(WRITE "${_juce_files_linux}" "${_juce_files_linux_src}")
 endif()
 
 # StandaloneFilterWindow patches (idempotent; JUCE lives in gitignored libs/).
@@ -460,53 +482,6 @@ if (EXISTS "${_juce_adm_cpp}")
     endif()
 endif()
 
-# T3K_ALSA_CLOSE_STUCK_TIMEOUT: ALSAThread::close() waits a fixed 400ms for
-# the audio thread to exit before deciding it's stuck and force-closing the
-# ALSA handles from the message thread (closeNow(), i.e. snd_pcm_close while
-# the audio thread may still be inside snd_pcm_readi/writei). A single i/o
-# period longer than 400ms - a large buffer at a low sample rate - is then
-# indistinguishable from "stuck", and the forced close frees the pcm (and the
-# input/output buffers backing the callback's channel pointers) out from
-# under a thread that's still using them: reliably a use-after-free on any
-# device reconfiguration. Confirmed live with gdb: closeNow() fires on
-# ordinary channel-selection changes with numCallbacks == callbacksToStop
-# (no callback landed during the wait - the thread was mid-read, not
-# wedged), matching this fix exactly. Matches upstream JUCE PR
-# https://github.com/juce-framework/JUCE/pull/1707 (unmerged as of this
-# writing); drop this patch once it lands. Idempotent configure-time patch,
-# same rationale as the patches above.
-set(_juce_alsa_cpp "${LIB_DIR}/juce/modules/juce_audio_devices/native/juce_ALSA_linux.cpp")
-if (EXISTS "${_juce_alsa_cpp}")
-    file(READ "${_juce_alsa_cpp}" _juce_alsa_src)
-    if (NOT _juce_alsa_src MATCHES "T3K_ALSA_CLOSE_STUCK_TIMEOUT")
-        set(_juce_alsa_old
-[=[            const int callbacksToStop = numCallbacks;
-
-            if ((! waitForThreadToExit (400)) && audioIoInProgress && numCallbacks == callbacksToStop)]=])
-        set(_juce_alsa_new
-[=[            const int callbacksToStop = numCallbacks;
-
-            // T3K_ALSA_CLOSE_STUCK_TIMEOUT: a fixed 400ms wait can't tell a
-            // stuck thread from one that's simply mid-read on a large
-            // buffer/low sample rate combination (a 4096-sample buffer at
-            // 8kHz is a 512ms period), so scale the wait by one i/o period,
-            // capped so a genuinely wedged device still closes promptly.
-            const auto ioPeriodMs = sampleRate > 0.0 ? (int) (1000.0 * bufferSize / sampleRate) : 0;
-            const auto stuckTimeoutMs = 400 + jmin (2000, ioPeriodMs);
-
-            if ((! waitForThreadToExit (stuckTimeoutMs)) && audioIoInProgress && numCallbacks == callbacksToStop)]=])
-        string(REPLACE "${_juce_alsa_old}" "${_juce_alsa_new}" _juce_alsa_src "${_juce_alsa_src}")
-        if (NOT _juce_alsa_src MATCHES "T3K_ALSA_CLOSE_STUCK_TIMEOUT")
-            message(FATAL_ERROR
-                "T3K_ALSA_CLOSE_STUCK_TIMEOUT: failed to patch ${_juce_alsa_cpp}. "
-                "The JUCE source layout likely changed in this version. Update the patch "
-                "anchors in CMakeLists.txt.")
-        endif()
-        file(WRITE "${_juce_alsa_cpp}" "${_juce_alsa_src}")
-        message(STATUS "Patched JUCE ALSAThread: scale the stuck-thread close timeout by the i/o period")
-    endif()
-endif()
-
 # T3K_CALLBACK_ENFORCER_NULL_SAFE: CallbackMaxSizeEnforcer sizes its stored
 # channel vectors from the device's active-channel bitsets in
 # audioDeviceAboutToStart, but only fills in the number of channels the
@@ -704,64 +679,140 @@ if (EXISTS "${_juce_peer_mm}")
     endif()
 endif()
 
-# T3K_X11_HINT_OVERFLOW: fix the Linux standalone opening as a bare title bar
-# over a full-width, 1px-high window on scaled X11 desktops (GitHub issue #43).
-# JUCE publishes WM_NORMAL_HINTS min/max from the peer's constrainer multiplied
-# by the display scale. The standalone window's DecoratorConstrainer reports
-# the unset ComponentBoundsConstrainer defaults (max 0x3FFFFFFF), and on any
-# desktop that advertises a window scale of 2 (real HiDPI, or Cinnamon/GNOME
-# fractional scaling at 125%/150%, which round up to 2 in XSettings
-# Gdk/WindowScalingFactor) the published PMaxSize lands within a title-bar's
-# height of INT_MAX. Mutter-family window managers (Muffin on Mint, Mutter on
-# GNOME) add the frame border back onto those hints, overflow int, and clamp
-# the window to the PMinSize floor instead: the window maps at full width but
-# 1px high, showing only its title bar, and the editor (still full-size,
-# but clipped inside the 1px parent) never becomes visible.
-# Clamp the published hints to a bound no real display can reach (1e7 px) so
-# WM-side arithmetic stays finite; genuine limits (this editor publishes
-# 1x..2x of its design box) pass through unchanged. Computing in doubles also
-# keeps the scaled default from overflowing the int cast itself (UB at a
-# scale factor of 3+ in stock JUCE). script/test-linux-window-scale.sh
-# reproduces the collapse against a stock build (hints reach the WM as max
-# 2147483646x2147483609, the window maps at 2048x1) and verifies this fix.
-# Idempotent configure-time patch, same rationale as the patches above;
-# applied on every platform (the file only compiles on Linux, patching it
-# elsewhere is harmless and keeps the libs/juce tree identical everywhere).
-# The file ships with CRLF line endings; file(READ) normalizes them to LF,
-# so the anchor matches as written and the patched file is written back
-# LF-only.
-set(_juce_x11_cpp "${LIB_DIR}/juce/modules/juce_gui_basics/native/juce_XWindowSystem_linux.cpp")
-if (EXISTS "${_juce_x11_cpp}")
-    file(READ "${_juce_x11_cpp}" _juce_x11_src)
-    if (NOT _juce_x11_src MATCHES "T3K_X11_HINT_OVERFLOW")
-        set(_juce_x11_hints_old
-[=[            hints->min_width  = jmax (1, (int) (factor * c->getMinimumWidth())  - leftAndRight);
-            hints->max_width  = jmax (1, (int) (factor * c->getMaximumWidth())  - leftAndRight);
-            hints->min_height = jmax (1, (int) (factor * c->getMinimumHeight()) - topAndBottom);
-            hints->max_height = jmax (1, (int) (factor * c->getMaximumHeight()) - topAndBottom);]=])
-        set(_juce_x11_hints_new
-[=[            // T3K_X11_HINT_OVERFLOW (see the CMakeLists patch comment): the
-            // standalone's unset constrainer maximums (0x3FFFFFFF) times a 2x
-            // display scale put PMaxSize within a title-bar's height of
-            // INT_MAX; mutter-family WMs re-add the frame border, overflow
-            // int, and clamp the window to a full-width, 1px-high strip
-            // (GitHub issue #43). Bound the hints below any real display size
-            // so WM-side arithmetic stays finite; genuine limits pass through
-            // unchanged.
-            const auto boundedHint = [] (double v) { return (int) jlimit (1.0, 1.0e7, v); };
-            hints->min_width  = boundedHint (factor * c->getMinimumWidth()  - leftAndRight);
-            hints->max_width  = boundedHint (factor * c->getMaximumWidth()  - leftAndRight);
-            hints->min_height = boundedHint (factor * c->getMinimumHeight() - topAndBottom);
-            hints->max_height = boundedHint (factor * c->getMaximumHeight() - topAndBottom);]=])
-        string(REPLACE "${_juce_x11_hints_old}" "${_juce_x11_hints_new}" _juce_x11_src "${_juce_x11_src}")
-        if (NOT _juce_x11_src MATCHES "T3K_X11_HINT_OVERFLOW")
+# T3K_UIA_ANNOUNCE: stop Windows users with no screen reader hearing a
+# synthetic voice from the plugin. Stock JUCE implements
+# AccessibilityHandler::postAnnouncement on Windows by speaking the text
+# itself through SAPI (ISpVoice::Speak, in-process, default system voice)
+# whenever UiaClientsAreListening() || SPI_GETSCREENREADER is true.
+# UiaClientsAreListening() is machine-wide and flips on as soon as *any*
+# process registers a UI Automation event handler (Chromium/Electron apps,
+# Magnifier, Game Bar, overlays, ...) and stays on until that process exits,
+# so with Narrator off the plugin would still start reading browser results
+# ("12 tones, page 1 of 3") out loud mid-session, until the next reboot.
+# Raise a UIA notification event (UiaRaiseNotificationEvent, Windows 10
+# 1709+, resolved at runtime) on the focused element instead: a real screen
+# reader (Narrator, NVDA, JAWS) speaks it in its own voice and nothing speaks
+# when none is running. Idempotent configure-time patch, same rationale as
+# the patches above; applied on every platform (the file only compiles on
+# Windows, patching it elsewhere is harmless and keeps libs/juce identical).
+set(_juce_a11y_win_cpp "${LIB_DIR}/juce/modules/juce_gui_basics/native/accessibility/juce_Accessibility_windows.cpp")
+if (EXISTS "${_juce_a11y_win_cpp}")
+    file(READ "${_juce_a11y_win_cpp}" _juce_a11y_win_src)
+    if (NOT _juce_a11y_win_src MATCHES "T3K_UIA_ANNOUNCE")
+        if (_juce_a11y_win_src MATCHES "\r\n")
+            set(_juce_nl "\r\n")
+        else()
+            set(_juce_nl "\n")
+        endif()
+        set(_juce_a11y_announce_old
+[=[void AccessibilityHandler::postAnnouncement (const String& announcementString, AnnouncementPriority priority)
+{
+    if (! areAnyAccessibilityClientsActive())
+        return;
+
+    if (auto* sharedVoice = SpVoiceWrapper::getInstance())
+    {
+        auto voicePriority = [priority]
+        {
+            switch (priority)
+            {
+                case AnnouncementPriority::low:    return SPVPRI_OVER;
+                case AnnouncementPriority::medium: return SPVPRI_NORMAL;
+                case AnnouncementPriority::high:   return SPVPRI_ALERT;
+            }
+
+            jassertfalse;
+            return SPVPRI_OVER;
+        }();
+
+        sharedVoice->voice->SetPriority (voicePriority);
+        sharedVoice->voice->Speak (announcementString.toWideCharPointer(), SPF_ASYNC, nullptr);
+    }
+}]=])
+        set(_juce_a11y_announce_new
+[=[// T3K_UIA_ANNOUNCE (see the CMakeLists patch comment): stock JUCE speaks
+// announcements itself through SAPI whenever UiaClientsAreListening() is
+// true, a machine-wide flag any UIA client process flips on. Hand the text
+// to UI Automation as a notification event instead, so only an actual
+// screen reader reads it (in its own voice) and nothing speaks otherwise.
+static bool t3kRaiseUiaNotification (const String& text, AccessibilityHandler::AnnouncementPriority priority)
+{
+    auto* handler = []() -> AccessibilityHandler*
+    {
+        for (auto* c = Component::getCurrentlyFocusedComponent(); c != nullptr; c = c->getParentComponent())
+            if (auto* h = c->getAccessibilityHandler())
+                return h;
+
+        for (int i = ComponentPeer::getNumPeers(); --i >= 0;)
+            if (auto* peer = ComponentPeer::getPeer (i))
+                if (auto* h = peer->getComponent().getAccessibilityHandler())
+                    return h;
+
+        return nullptr;
+    }();
+
+    if (handler == nullptr)
+        return false;
+
+    bool raised = false;
+
+    getProviderWithCheckedWrapper (*handler, [&] (WindowsUIAWrapper*, ComSmartPtr<IRawElementProviderSimple>& provider)
+    {
+        // HRESULT UiaRaiseNotificationEvent (IRawElementProviderSimple*, NotificationKind,
+        //                                    NotificationProcessing, BSTR displayString,
+        //                                    BSTR activityId) -- Windows 10 1709+, so it is
+        // resolved at runtime; older systems simply stay quiet.
+        using RaiseFunc = HRESULT (WINAPI*) (IRawElementProviderSimple*, int, int, BSTR, BSTR);
+
+        auto uiaModule = ::GetModuleHandleA ("UIAutomationCore.dll");
+
+        if (uiaModule == nullptr)
+            return;
+
+        JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wcast-function-type")
+        auto raise = (RaiseFunc) ::GetProcAddress (uiaModule, "UiaRaiseNotificationEvent");
+        JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+
+        if (raise == nullptr)
+            return;
+
+        const int kind = 2; // NotificationKind_ActionCompleted
+        const int processing = priority == AccessibilityHandler::AnnouncementPriority::high   ? 0  // NotificationProcessing_ImportantAll
+                             : priority == AccessibilityHandler::AnnouncementPriority::medium ? 2  // NotificationProcessing_All
+                                                                                               : 3; // NotificationProcessing_MostRecent
+
+        auto* display  = ::SysAllocString (text.toWideCharPointer());
+        auto* activity = ::SysAllocString (L"JUCE.Announcement");
+
+        raised = SUCCEEDED (raise (provider, kind, processing, display, activity));
+
+        ::SysFreeString (activity);
+        ::SysFreeString (display);
+    });
+
+    return raised;
+}
+
+void AccessibilityHandler::postAnnouncement (const String& announcementString, AnnouncementPriority priority)
+{
+    if (! areAnyAccessibilityClientsActive())
+        return;
+
+    // T3K_UIA_ANNOUNCE: never speak in-process through SAPI (SpVoiceWrapper);
+    // the UIA notification is read by the user's screen reader, if any.
+    t3kRaiseUiaNotification (announcementString, priority);
+}]=])
+        string(REPLACE "\n" "${_juce_nl}" _juce_a11y_announce_old "${_juce_a11y_announce_old}")
+        string(REPLACE "\n" "${_juce_nl}" _juce_a11y_announce_new "${_juce_a11y_announce_new}")
+        string(REPLACE "${_juce_a11y_announce_old}" "${_juce_a11y_announce_new}" _juce_a11y_win_src "${_juce_a11y_win_src}")
+        if (NOT _juce_a11y_win_src MATCHES "T3K_UIA_ANNOUNCE")
             message(FATAL_ERROR
-                "T3K_X11_HINT_OVERFLOW: failed to patch ${_juce_x11_cpp}. "
+                "T3K_UIA_ANNOUNCE: failed to patch ${_juce_a11y_win_cpp}. "
                 "The JUCE source layout likely changed in this version. Update the patch "
                 "anchors in CMakeLists.txt.")
         endif()
-        file(WRITE "${_juce_x11_cpp}" "${_juce_x11_src}")
-        message(STATUS "Patched JUCE XWindowSystem: WM size hints bounded (no 1px window on scaled X11 desktops)")
+        file(WRITE "${_juce_a11y_win_cpp}" "${_juce_a11y_win_src}")
+        message(STATUS "Patched JUCE Accessibility (Windows): announcements go to the screen reader via UIA, not in-process SAPI speech")
     endif()
 endif()
 
@@ -777,6 +828,11 @@ CPMAddPackage(
 )
 
 enable_testing() # Allow running build tests
+
+option(T3K_PROFILE "Record audio callback stage timings to $T3K_PROFILE_OUT (plugin/include/StageProfiler.h)" OFF)
+if (T3K_PROFILE)
+    add_compile_definitions(T3K_PROFILE=1)
+endif()
 
 add_subdirectory(plugin) # Add plugin project
 # The DSP suite is a host-run console binary (it reads test assets off the

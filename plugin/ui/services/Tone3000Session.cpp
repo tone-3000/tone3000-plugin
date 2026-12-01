@@ -9,11 +9,12 @@ namespace t3k::ui {
 namespace {
 constexpr const char* kNoKeyMessage =
     "TONE3000 publishable key not configured. Set T3K_PUBLISHABLE_KEY at build time.";
-constexpr const char* kLoopbackFailed = "Could not start the local sign-in listener. Try again.";
 // The launcher itself refused (AuthFlow::browserProblem; the screen adds
 // what to do instead). A browser that starts and then dies reports nothing
 // here: that is what the always-on fallbacks are for.
 constexpr const char* kBrowserFailed = "Your browser couldn't be opened.";
+// The in-app sheet's counterpart (iOS): the system would not present it.
+constexpr const char* kSheetFailed = "The sign-in window couldn't be opened.";
 // The device flow's outcomes (AuthFlow::Device::error).
 constexpr const char* kDeviceCodeFailed = "Couldn't get a code from TONE3000.";
 constexpr const char* kDeviceExpired = "That code expired.";
@@ -218,7 +219,32 @@ void Tone3000Session::setFlow(AuthFlow::Phase phase, juce::String error) {
 void Tone3000Session::clearAuthError() { setFlow(AuthFlow::Phase::idle); }
 
 juce::String Tone3000Session::openBrowser(const juce::String& url) {
+  if constexpr (webauth::kInApp) {
+    // The sheet is a browser pointed at the same authorize URL: its
+    // redirect lands on the loopback like Safari's would, and handleCallback
+    // dismisses it. Only a sheet closing on its own comes back here.
+    const bool shown =
+        sheet_.start(url, [this](webauth::End end, const juce::String& reason) { sheetEnded(end, reason); });
+    return shown ? juce::String() : juce::String(kSheetFailed);
+  }
   return juce::URL(url).launchInDefaultBrowser() ? juce::String() : juce::String(kBrowserFailed);
+}
+
+void Tone3000Session::sheetEnded(webauth::End end, const juce::String& reason) {
+  // Only while the flow is still waiting on it: a redirect that already
+  // landed has moved the phase on (and dismissed the sheet itself).
+  if (flow_.phase != AuthFlow::Phase::leaving) return;
+  if (end == webauth::End::canceled) {
+    // Cancel on the sheet is the user backing out of the sign-in, the same
+    // as the server's canceled=true redirect: back to where they were.
+    cancelFlow();
+    return;
+  }
+  // It never came up. The page stays, now reading as the fallbacks page:
+  // the link to copy into Safari and the device flow both still work.
+  juce::Logger::writeToLog("Sign-in sheet failed: " + reason);
+  flow_.browserProblem = kSheetFailed;
+  notifyAuthFlowChanged();
 }
 
 void Tone3000Session::login(LoginIntent intent) {
@@ -227,11 +253,28 @@ void Tone3000Session::login(LoginIntent intent) {
     return;
   }
   lastIntent_ = intent;
+  if (config_.signInViaApp) {
+    // The app may have signed in since this editor last looked: then the
+    // gated action simply goes ahead. Otherwise there is no browser to
+    // send anywhere: the device code is the sign-in, the screen opens on
+    // it, and the app's sign-in is watched for alongside.
+    if (adoptAppSignIn()) return;
+    stopDeviceFlow();
+    flow_ = {};
+    flow_.deviceOnly = true;
+    setFlow(AuthFlow::Phase::leaving);
+    startDeviceFlow();
+    appSignInPoll_.start(kAppSignInPollMs, [this] { pollAppSignIn(); });
+    return;
+  }
   stopDeviceFlow();
   // The sign-in screen comes up at once; the browser takes a beat.
   setFlow(AuthFlow::Phase::leaving);
-  if (!loopback_.start()) {
-    setFlow(AuthFlow::Phase::error, kLoopbackFailed);
+  if (!loopback_.start(config_.loopbackAddress)) {
+    // Nothing can take the browser's redirect, so the device code is the
+    // sign-in: the screen opens on it, with no link to copy.
+    juce::Logger::writeToLog("Sign-in: the loopback listener did not start, using the device code");
+    startDeviceFlow();
     return;
   }
   pkce_ = oauth::Pkce::generate();
@@ -250,10 +293,30 @@ void Tone3000Session::retryFlow() { login(lastIntent_); }
 
 void Tone3000Session::cancelFlow() {
   loopback_.stop();
+  sheet_.cancel();
   pkce_.reset();
   stopDeviceFlow();
+  appSignInPoll_.cancel();
   if (flow_.phase == AuthFlow::Phase::leaving || flow_.phase == AuthFlow::Phase::returning)
     setFlow(AuthFlow::Phase::idle);
+}
+
+// Sign-in through the app (Config::signInViaApp)
+bool Tone3000Session::adoptAppSignIn() {
+  prefs_.sync();  // the app writes the tokens; our copy of the file is stale
+  if (!authenticated()) return false;
+  appSignInPoll_.cancel();
+  stopDeviceFlow();  // the code, if one was pending, has nothing left to do
+  // The tokens never passed through setTokens here, so native has no
+  // Bearer yet: push one the same way a remembered login does.
+  ensureNativeAuth({});
+  settleSignIn();
+  return true;
+}
+
+void Tone3000Session::pollAppSignIn() {
+  if (flow_.phase != AuthFlow::Phase::leaving || !flow_.deviceOnly) return;  // cancelled meanwhile
+  if (!adoptAppSignIn()) appSignInPoll_.start(kAppSignInPollMs, [this] { pollAppSignIn(); });
 }
 
 void Tone3000Session::handleCallback(const juce::String& query) {
@@ -262,6 +325,7 @@ void Tone3000Session::handleCallback(const juce::String& query) {
   const auto pkce = *pkce_;
   pkce_.reset();  // single use
   loopback_.stop();
+  sheet_.cancel();   // the redirect has landed; the sheet has nothing more to show
   stopDeviceFlow();  // the browser won the race
 
   const auto cb = oauth::Callback::parse(query, pkce.state);
@@ -287,11 +351,17 @@ void Tone3000Session::handleCallback(const juce::String& query) {
 }
 
 void Tone3000Session::finishSignIn(const Tokens& tokens) {
-  const bool wantsBrowser = lastIntent_ == LoginIntent::browse;
   loopback_.stop();
+  sheet_.cancel();
   pkce_.reset();
   stopDeviceFlow();
+  appSignInPoll_.cancel();
   client_.setTokens(tokens);
+  settleSignIn();
+}
+
+void Tone3000Session::settleSignIn() {
+  const bool wantsBrowser = lastIntent_ == LoginIntent::browse;
   notifySessionChanged();
   refreshUser();
   if (wantsBrowser && onAuthenticated) onAuthenticated();

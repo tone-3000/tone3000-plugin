@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <iostream>
+#include <optional>
 #include <thread>
 
 #include "Drive.h"
@@ -20,9 +21,11 @@
 #include "core/Help.h"
 #include "core/KnobScale.h"
 #include "core/Labels.h"
+#include "core/MidiCatalog.h"
 #include "core/Pitch.h"
 #include "core/RichText.h"
 #include "core/TextFlow.h"
+#include "core/WindowFit.h"
 #include "model/ChainState.h"
 #include "model/Tone.h"
 #include "model/ToneQuery.h"
@@ -31,14 +34,24 @@
 #include "services/OAuth.h"
 #include "services/Pointer.h"
 #include "services/Tone3000Client.h"
+#include "services/Tone3000Session.h"
 #include "services/UiPrefs.h"
 #include "services/UpdateCheck.h"
+#include "views/Faceplate.h"
+#include "views/HintBar.h"
+#include "views/PluginHeader.h"
+#include "views/PresetBar.h"
+#include "views/block/BlockCard.h"
+#include "views/block/BlockDetail.h"
 #include "views/browser/FilterChip.h"
 #include "views/browser/Paginator.h"
 #include "views/browser/ToneCard.h"
+#include "views/gallery/ChainView.h"
 #include "views/gallery/GalleryGeometry.h"
+#include "views/gallery/GalleryLane.h"
 #include "views/gallery/GalleryTile.h"
 #include "widgets/Avatar.h"
+#include "widgets/BackLink.h"
 #include "widgets/ChromeTextButton.h"
 #include "widgets/Clickable.h"
 #include "widgets/DbMeter.h"
@@ -50,6 +63,7 @@
 #include "widgets/Knob.h"
 #include "widgets/form/FormControls.h"
 #include "widgets/Popover.h"
+#include "widgets/QrCode.h"
 #include "widgets/SegmentedText.h"
 
 namespace t3k::ui::testbed {
@@ -596,6 +610,171 @@ struct Tone3000ClientTests : juce::UnitTest {
   }
 };
 
+// Sign-in in a process with no browser (Config::signInViaApp, the iOS
+// AUv3): the device flow is the sign-in, and a sign-in made in the TONE3000
+// app is adopted from the shared preferences. Two UiPrefs on one file stand
+// in for the app's and the plugin's processes.
+struct Tone3000SessionTests : juce::UnitTest {
+  Tone3000SessionTests() : juce::UnitTest("Tone3000Session", "ui") {}
+
+  struct Process {
+    Process(const juce::File& file, juce::InterProcessLock& lock)
+        : props(file,
+                [&] {
+                  juce::PropertiesFile::Options o;
+                  o.millisecondsBeforeSaving = -1;
+                  o.processLock = &lock;
+                  return o;
+                }()),
+          prefs(&props, &lock) {}
+    juce::PropertiesFile props;
+    UiPrefs prefs;
+  };
+
+  struct Ears : ToneSession::Listener {
+    explicit Ears(const ToneSession& s) : session(s) {}
+    const ToneSession& session;
+    int sessionChanges = 0;
+    bool sawScreen = false;  // the flow was seen leaving (the sign-in screen came up)
+    void reset() { sessionChanges = 0, sawScreen = false; }
+    void sessionChanged() override { ++sessionChanges; }
+    void authFlowChanged() override {
+      sawScreen |= session.authFlow().phase == ToneSession::AuthFlow::Phase::leaving;
+    }
+  };
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  void runTest() override {
+    using Phase = ToneSession::AuthFlow::Phase;
+    using DeviceState = ToneSession::AuthFlow::Device::State;
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("main-stereo");
+    if (scenario == nullptr) {
+      expect(false, "main-stereo scenario missing");
+      return;
+    }
+    MockBackend backend(scenario->data);
+    ScriptedHttp http;
+    // The device endpoints as the server answers them: a code at once, then
+    // "not yet" to every poll until `approved` is set.
+    bool approved = false;
+    http.answer = [&](const HttpRequest& r) {
+      const auto path = r.url.toString(false);
+      if (path.endsWith("/oauth/device_authorization"))
+        return jsonResponse(200, R"({"device_code":"D1","user_code":"BCDF-GHJK",
+          "verification_uri":"https://www.tone3000.com/activate",
+          "verification_uri_complete":"https://www.tone3000.com/activate?user_code=BCDF-GHJK",
+          "expires_in":600,"interval":1})");
+      if (path.endsWith("/oauth/token"))
+        return approved ? jsonResponse(200, R"({"access_token":"A2","refresh_token":"R2","expires_in":3600})")
+                        : jsonResponse(400, R"({"error":"authorization_pending"})");
+      return jsonResponse(200, R"({"id":7,"username":"ada"})");
+    };
+    const auto file = juce::File::createTempFile("t3k-session.xml");
+    juce::InterProcessLock lock("TONE3000.ui-preferences.session-test");
+    Process app(file, lock), plugin(file, lock);
+    Tone3000Session::Config config;
+    config.apiOrigin = "https://api.test";
+    config.publishableKey = "pk_test";
+    config.signInViaApp = true;
+    Tone3000Session session(backend, plugin.prefs, http, config);
+    Ears ears(session);
+    session.addListener(&ears);
+    int browserOpens = 0;
+    session.onAuthenticated = [&] { ++browserOpens; };
+    const Tokens tokens{"A1", "R1", juce::Time::currentTimeMillis() + 3'600'000};
+    const auto access = [&] {
+      const auto t = Tokens::fromVar(plugin.prefs.getJson(UiPrefs::kTokens));
+      return t ? t->access : juce::String();
+    };
+    const auto deviceRequests = [&] {
+      return static_cast<int>(std::count_if(http.sent.begin(), http.sent.end(), [](const ScriptedHttp::Sent& s) {
+        return s.url.endsWith("/oauth/device_authorization");
+      }));
+    };
+
+    beginTest("signed out, login goes straight to the device code, no browser");
+    session.login(ToneSession::LoginIntent::plain);
+    const auto& flow = session.authFlow();
+    expect(flow.phase == Phase::leaving && flow.deviceOnly);
+    expect(flow.device && flow.device->state == DeviceState::waiting && flow.device->userCode == "BCDF-GHJK");
+    expect(flow.authorizeUrl.isEmpty());  // nothing to copy: there is no browser path
+    expectEquals(deviceRequests(), 1);
+    expect(!session.authenticated());
+
+    beginTest("the back arrow abandons it: the code poll and the app watch both stop");
+    session.cancelFlow();
+    expect(flow.phase == Phase::idle && !flow.device);
+    const auto polls = static_cast<int>(http.sent.size());
+    app.prefs.setJson(UiPrefs::kTokens, tokens.toVar());  // the app signs in after the dismissal
+    pump(Tone3000Session::kAppSignInPollMs + 300);
+    expect(flow.phase == Phase::idle);
+    expectEquals(ears.sessionChanges, 0);
+    expectEquals(static_cast<int>(http.sent.size()), polls);  // no device poll either
+    app.prefs.remove(UiPrefs::kTokens);
+
+    beginTest("the app signing in while the page is up finishes the flow by itself");
+    ears.reset();
+    session.login(ToneSession::LoginIntent::browse);
+    expect(flow.phase == Phase::leaving && flow.device.has_value());
+    app.prefs.setJson(UiPrefs::kTokens, tokens.toVar());
+    expect(!session.authenticated());  // not until the poll re-reads the file
+    pump(Tone3000Session::kAppSignInPollMs + 300);
+    expect(session.authenticated() && access() == "A1");
+    expect(flow.phase == Phase::idle && !flow.device);
+    expect(ears.sessionChanges >= 1);
+    expectEquals(browserOpens, 1);  // a browse-intent login still lands in the browser
+    expect(session.user().has_value() && session.user()->username == "ada");
+    session.logout();
+    app.prefs.sync();  // the app re-reads the file on its own schedule
+    expect(!session.authenticated() && !app.prefs.getJson(UiPrefs::kTokens).isObject());  // one sign-out for both
+
+    beginTest("the code being approved finishes it, and the app watch stops");
+    ears.reset();
+    http.sent.clear();
+    session.login(ToneSession::LoginIntent::plain);
+    expect(flow.phase == Phase::leaving && flow.deviceOnly);
+    approved = true;
+    pump(1500);  // the server's interval is 1 s
+    expect(session.authenticated() && access() == "A2");
+    expect(flow.phase == Phase::idle);
+    expectEquals(browserOpens, 1);  // plain intent: no browser
+    app.prefs.sync();
+    expect(Tokens::fromVar(app.prefs.getJson(UiPrefs::kTokens)).has_value());  // the app has them too
+    approved = false;
+
+    beginTest("already signed in by the app, a gated action simply goes ahead");
+    ears.reset();
+    http.sent.clear();
+    session.login(ToneSession::LoginIntent::plain);
+    expect(flow.phase == Phase::idle);
+    expect(!ears.sawScreen);  // never showed the page
+    expectEquals(deviceRequests(), 0);
+
+    beginTest("a loopback that will not bind falls back to the device code");
+    session.logout();
+    http.sent.clear();
+    auto unbound = config;
+    unbound.signInViaApp = false;
+    unbound.loopbackAddress = "192.0.2.1";  // TEST-NET-1: on no interface
+    Tone3000Session desktop(backend, plugin.prefs, http, unbound);
+    desktop.login(ToneSession::LoginIntent::plain);
+    const auto& fallback = desktop.authFlow();
+    expect(fallback.phase == Phase::leaving && !fallback.deviceOnly);
+    expect(fallback.device && fallback.device->state == DeviceState::waiting);
+    expect(fallback.authorizeUrl.isEmpty());  // no listener, so no link to copy
+    expectEquals(deviceRequests(), 1);
+    approved = true;
+    pump(1500);
+    expect(desktop.authenticated() && fallback.phase == Phase::idle);
+
+    session.removeListener(&ears);
+    file.deleteFile();
+  }
+};
+
+
 struct DragScrollerTests : juce::UnitTest {
   DragScrollerTests() : juce::UnitTest("DragScroller", "ui") {}
 
@@ -645,6 +824,135 @@ struct DragScrollerTests : juce::UnitTest {
       for (int i = 0; i < 10; ++i) wheel(r.s, 0.0f, -0.001f);  // 0.224px each: 2.24px in all
       expectEquals(r.s.getViewPositionX(), 1002);
     }
+
+    // A vertical page, as Settings has: 300px of view over 2000px of content.
+    struct Page {
+      DragScroller s{DragScroller::Axis::vertical};
+      juce::Component content;
+      Page() {
+        content.setSize(400, 2000);
+        s.setSize(400, 300);
+        s.setViewedComponent(&content, false);
+      }
+    };
+    using KP = juce::KeyPress;
+    const auto key = [](int code, juce::ModifierKeys mods = {}) { return KP(code, mods, 0); };
+
+    beginTest("keys scroll a page: arrows by a line, Page by a page less a line, Home / End to the ends");
+    {
+      Page p;
+      expect(p.s.scrollByKey(key(KP::downKey)));
+      expectEquals(p.s.getViewPositionY(), DragScroller::kKeyLineStep);
+      expect(p.s.scrollByKey(key(KP::pageDownKey)));
+      expectEquals(p.s.getViewPositionY(), 300);  // a line, then a page less a line
+      expect(p.s.scrollByKey(key(KP::upKey)));
+      expectEquals(p.s.getViewPositionY(), 300 - DragScroller::kKeyLineStep);
+      expect(p.s.scrollByKey(key(KP::endKey)));
+      expectEquals(p.s.getViewPositionY(), 1700);
+      expect(p.s.scrollByKey(key(KP::pageUpKey)));
+      expectEquals(p.s.getViewPositionY(), 1700 - (300 - DragScroller::kKeyLineStep));
+      expect(p.s.scrollByKey(key(KP::homeKey)));
+      expectEquals(p.s.getViewPositionY(), 0);
+    }
+
+    beginTest("a key at an end is still spent, and never hands the page's keys on");
+    {
+      Page p;
+      expect(p.s.scrollByKey(key(KP::upKey)));  // already at the top
+      expectEquals(p.s.getViewPositionY(), 0);
+      p.s.scrollByKey(key(KP::endKey));
+      expect(p.s.scrollByKey(key(KP::downKey)));
+      expectEquals(p.s.getViewPositionY(), 1700);
+    }
+
+    beginTest("cross-axis arrows, modified arrows and other keys are not the page's");
+    {
+      Page p;
+      expect(!p.s.scrollByKey(key(KP::leftKey)));
+      expect(!p.s.scrollByKey(key(KP::rightKey)));
+      expect(!p.s.scrollByKey(key(KP::downKey, juce::ModifierKeys::shiftModifier)));
+      expect(!p.s.scrollByKey(key(KP::spaceKey)));
+      expect(!p.s.scrollByKey(key(KP::returnKey)));
+      expectEquals(p.s.getViewPositionY(), 0);
+    }
+
+    beginTest("a page that fits takes no keys (they stay with the host)");
+    {
+      Page p;
+      p.content.setSize(400, 200);
+      expect(!p.s.scrollByKey(key(KP::downKey)));
+      expect(!p.s.scrollByKey(key(KP::endKey)));
+    }
+
+    beginTest("reveal scrolls the least that shows a control with its margin, and not at all when it shows");
+    {
+      Page p;
+      juce::Component control;
+      p.content.addAndMakeVisible(control);
+      control.setBounds(20, 1000, 200, 40);
+      p.s.reveal(control, 48);  // below the view: its bottom edge lands 48px above the view's
+      expectEquals(p.s.getViewPositionY(), 1040 + 48 - 300);
+      const int settled = p.s.getViewPositionY();
+      p.s.reveal(control, 48);  // in view: stays put
+      expectEquals(p.s.getViewPositionY(), settled);
+      p.s.scrollByKey(key(KP::endKey));
+      p.s.reveal(control, 48);  // above the view: its top lands 48px below the view's
+      expectEquals(p.s.getViewPositionY(), 1000 - 48);
+      control.setBounds(20, 1000, 200, 400);  // taller than the view: its top wins
+      p.s.scrollByKey(key(KP::endKey));
+      p.s.reveal(control, 48);
+      expectEquals(p.s.getViewPositionY(), 1000 - 48);
+      juce::Component elsewhere;  // not on the page: ignored
+      elsewhere.setBounds(0, 0, 10, 10);
+      p.s.reveal(elsewhere, 48);
+      expectEquals(p.s.getViewPositionY(), 1000 - 48);
+    }
+
+    beginTest("reveal of a control inside a nested scroller aims at the part of it that scroller shows");
+    {
+      Page p;
+      // A 100px-tall lane at y=1000 on the page, showing one 100px slice of a 1000px strip.
+      juce::Viewport lane;
+      juce::Component strip, control;
+      p.content.addAndMakeVisible(lane);
+      lane.setBounds(0, 1000, 400, 100);
+      strip.setSize(400, 1000);
+      lane.setViewedComponent(&strip, false);
+      strip.addAndMakeVisible(control);
+      control.setBounds(0, 900, 400, 40);  // the lane has scrolled it out of its view
+      p.s.reveal(control, 0);
+      expectEquals(p.s.getViewPositionY(), 1100 - 300);  // the lane's frame, not the control's far-off spot
+      lane.setViewPosition(0, 900);  // now the lane shows it, at the lane's top
+      p.s.scrollByKey(key(KP::homeKey));
+      p.s.reveal(control, 0);
+      expectEquals(p.s.getViewPositionY(), 1040 - 300);
+    }
+
+    beginTest("a menu's list takes no keys itself: its owner walks the rows");
+    {
+      DragScroller list{DragScroller::Axis::vertical, DragScroller::Keys::none};
+      juce::Component rows;
+      rows.setSize(200, 2000);
+      list.setSize(200, 300);
+      list.setViewedComponent(&rows, false);
+      expect(!list.keyPressed(key(KP::downKey)));
+      expectEquals(list.getViewPositionY(), 0);
+      expect(list.scrollByKey(key(KP::downKey)));  // the primitive is still there for an owner that wants it
+      expectEquals(list.getViewPositionY(), DragScroller::kKeyLineStep);
+      Page page;
+      expect(page.s.keyPressed(key(KP::downKey)));  // a page's keys are its own
+      expectEquals(page.s.getViewPositionY(), DragScroller::kKeyLineStep);
+    }
+
+    beginTest("panning() is false for a control at rest, inside a scroller or not");
+    {
+      Page p;
+      juce::Component control;
+      p.content.addAndMakeVisible(control);
+      expect(!DragScroller::panning(control));
+      juce::Component loose;
+      expect(!DragScroller::panning(loose));
+    }
   }
 };
 
@@ -672,6 +980,250 @@ struct ToneModelTests : juce::UnitTest {
     const auto plain = User::parse(juce::JSON::parse(R"({"id":8,"username":"staas","display_name":null})"));
     expect(!plain.isVerified);
     expectEquals(plain.name(), juce::String("staas"));
+  }
+};
+
+struct KnobWheelTests : juce::UnitTest {
+  KnobWheelTests() : juce::UnitTest("Knob wheel", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  // A wheel event delivered to `c`, positioned in its own coordinates: the
+  // component under the pointer is the event's component, as JUCE does.
+  static void wheelTo(juce::Component& c, juce::Point<float> pos, float deltaY,
+                      juce::ModifierKeys mods = {}, bool inertial = false, bool reversed = false) {
+    const auto now = juce::Time::getCurrentTime();
+    const juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), pos, mods, 0, 0, 0, 0, 0, &c, &c,
+                             now, pos, now, 0, false);
+    juce::MouseWheelDetails w;
+    w.deltaY = deltaY;
+    w.isInertial = inertial;
+    w.isReversed = reversed;
+    c.mouseWheelMove(e, w);
+  }
+
+  // One physical click, as JUCE reports it on Windows: WHEEL_DELTA (120)
+  // through the 0.5/256 page scaling, so 0.234375 pages. Positive deltaY is
+  // what JUCE sends for a forward turn (away from the user), which is what
+  // raises a value, so kNotch is a forward click and -kNotch a backward one.
+  // The earlier version used -0.04f: a trackpad fraction, five times too fine,
+  // and with the sign read as "forward".
+  static constexpr float kNotch = 0.5f * 120.0f / 256.0f;
+
+  static Knob::Options options(int steps = 0) {
+    Knob::Options o;
+    o.label = "Test";
+    o.size = 48;
+    o.min = 0.0f;
+    o.max = 1.0f;
+    if (steps > 0) o.steps = steps;
+    return o;
+  }
+
+  static juce::Point<float> faceCentre(Knob& k) { return k.faceBounds().getCentre().toFloat(); }
+
+  // A knob inside a horizontal scrolling lane.
+  struct Rig {
+    DragScroller scroller{DragScroller::Axis::horizontal};
+    juce::Component content;
+    Knob knob;
+    Rig() : knob(options()) {
+      content.setSize(4000, 200);
+      scroller.setSize(400, 200);
+      scroller.setViewedComponent(&content, false);
+      content.addAndMakeVisible(knob);
+      knob.setBounds(1000, 40, 60, Knob::heightFor(48));
+      scroller.setViewPosition(1000, 0);
+    }
+    juce::Point<float> knobPos() const { return knob.faceBounds().getCentre().toFloat(); }
+  };
+
+  void runTest() override {
+    beginTest("one click moves one arrow-key step, forward raises, Shift divides by 8");
+    {
+      // One click is one arrow press (kKeyStep = 1 % of the range), and a
+      // forward turn raises the value -- the same direction as the knob's own
+      // drag and arrow keys, and as the EQ curve and faders one screen away.
+      Knob k(options());
+      k.setValue(0.5f);
+      wheelTo(k, faceCentre(k), kNotch);
+      expectWithinAbsoluteError(k.value(), 0.51f, 1.0e-4f);
+
+      // The opposite turn lowers it, by the same amount.
+      wheelTo(k, faceCentre(k), -kNotch);
+      expectWithinAbsoluteError(k.value(), 0.5f, 1.0e-4f);
+
+      // Natural scrolling flips the delta's sign; the knob follows the hand.
+      wheelTo(k, faceCentre(k), -kNotch, {}, /*inertial=*/false, /*reversed=*/true);
+      expectWithinAbsoluteError(k.value(), 0.51f, 1.0e-4f);
+
+      Knob fine(options());
+      fine.setValue(0.5f);
+      wheelTo(fine, faceCentre(fine), kNotch, juce::ModifierKeys::shiftModifier);
+      expectWithinAbsoluteError(fine.value(), 0.5f + 0.01f / 8.0f, 1.0e-4f);
+    }
+
+    beginTest("the wheel acts over the face only: the label slot is a tap target");
+    {
+      Knob k(options());
+      k.setValue(0.5f);
+      const auto below = static_cast<float>(k.faceBounds().getBottom() + 4);
+      wheelTo(k, {static_cast<float>(k.getWidth()) / 2.0f, below}, kNotch);
+      expectEquals(k.value(), 0.5f);
+    }
+
+    beginTest("inertial momentum after the finger lifts changes nothing");
+    {
+      Knob k(options());
+      k.setValue(0.5f);
+      wheelTo(k, faceCentre(k), kNotch, {}, /*inertial=*/true);
+      expectEquals(k.value(), 0.5f);
+    }
+
+    beginTest("the value clamps at both ends");
+    {
+      Knob k(options());
+      k.setValue(0.99f);
+      for (int i = 0; i < 40; ++i) wheelTo(k, faceCentre(k), kNotch);
+      expectEquals(k.value(), 1.0f);
+      for (int i = 0; i < 400; ++i) wheelTo(k, faceCentre(k), -kNotch);
+      expectEquals(k.value(), 0.0f);
+    }
+
+    beginTest("a detented knob steps one detent per notch and carries fractions");
+    {
+      Knob k(options(/*steps=*/5));  // unit = 0.25
+      k.setValue(0.0f);
+      wheelTo(k, faceCentre(k), kNotch);
+      expectWithinAbsoluteError(k.value(), 0.25f, 1.0e-5f);
+      wheelTo(k, faceCentre(k), kNotch);
+      expectWithinAbsoluteError(k.value(), 0.5f, 1.0e-5f);
+      wheelTo(k, faceCentre(k), -kNotch);
+      expectWithinAbsoluteError(k.value(), 0.25f, 1.0e-5f);
+
+      // A tenth of a notch does nothing; ten of them make exactly one detent.
+      Knob slow(options(/*steps=*/5));
+      slow.setValue(0.0f);
+      for (int i = 0; i < 9; ++i) wheelTo(slow, faceCentre(slow), kNotch / 10.0f);
+      expectEquals(slow.value(), 0.0f);
+      wheelTo(slow, faceCentre(slow), kNotch / 10.0f);
+      expectWithinAbsoluteError(slow.value(), 0.25f, 1.0e-5f);
+    }
+
+    beginTest("a burst brackets one host gesture and swallows echoes until it ends");
+    {
+      Knob k(options());
+      k.setValue(0.5f);
+      int begins = 0, ends = 0;
+      k.onDragStateChange = [&](bool dragging) { (dragging ? begins : ends)++; };
+
+      for (int i = 0; i < 3; ++i) wheelTo(k, faceCentre(k), kNotch);
+      expectEquals(begins, 1);
+      expectEquals(ends, 0);
+
+      const float during = k.value();
+      k.setValue(0.9f);  // an automation echo mid-burst
+      expectEquals(k.value(), during);
+
+      pump(400);  // longer than the burst gap
+      expectEquals(ends, 1);
+      k.setValue(0.1f);  // after the burst an echo lands
+      expectEquals(k.value(), 0.1f);
+    }
+
+    beginTest("a press takes the value over from a burst still in flight");
+    {
+      Knob k(options());
+      k.setValue(0.5f);
+      int begins = 0, ends = 0;
+      k.onDragStateChange = [&](bool dragging) { (dragging ? begins : ends)++; };
+      wheelTo(k, faceCentre(k), kNotch);
+      expectEquals(begins, 1);
+
+      const auto now = juce::Time::getCurrentTime();
+      const auto at = faceCentre(k);
+      const juce::MouseEvent down(juce::Desktop::getInstance().getMainMouseSource(), at,
+                                  juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &k, &k, now, at, now, 1,
+                                  true);
+      k.mouseDown(down);
+      expectEquals(ends, 1);  // the wheel gesture closed before the drag's opened
+      // While the drag holds the value the wheel stays out of it.
+      const float held = k.value();
+      wheelTo(k, at, kNotch);
+      expectEquals(k.value(), held);
+      const juce::MouseEvent up(juce::Desktop::getInstance().getMainMouseSource(), at, {}, 0, 0, 0, 0, 0, &k, &k,
+                                now, at, now, 1, false);
+      k.mouseUp(up);
+    }
+
+    beginTest("a detented knob steps once per notch even from an unsnapped value");
+    {
+      // 0.51 is not on a detent of five. Stepping from the raw accumulator
+      // would emit twice: once to settle onto 0.5, once to step to 0.75.
+      Knob k(options());
+      k.setValue(0.51f);
+      k.setSteps(5);
+      int emits = 0;
+      k.onChange = [&](float) { ++emits; };
+      wheelTo(k, faceCentre(k), kNotch);
+      expectEquals(emits, 1);
+      expectWithinAbsoluteError(k.value(), 0.75f, 1.0e-5f);
+    }
+
+    beginTest("a wheel against a hard stop opens no gesture");
+    {
+      Knob k(options());
+      k.setValue(1.0f);
+      int begins = 0, ends = 0;
+      k.onDragStateChange = [&](bool dragging) { (dragging ? begins : ends)++; };
+      for (int i = 0; i < 3; ++i) wheelTo(k, faceCentre(k), kNotch);
+      expectEquals(k.value(), 1.0f);
+      expectEquals(begins, 0);
+      expectEquals(ends, 0);
+
+      // The same for a detented knob resting on its last detent.
+      Knob d(options(/*steps=*/5));
+      d.setValue(1.0f);
+      int dBegins = 0;
+      d.onDragStateChange = [&](bool dragging) { if (dragging) ++dBegins; };
+      wheelTo(d, faceCentre(d), kNotch);
+      expectEquals(d.value(), 1.0f);
+      expectEquals(dBegins, 0);
+    }
+
+    // The component under the pointer gets the wheel, as JUCE delivers it;
+    // the lane hears only what the knob passes up.
+    beginTest("a pan that slides a knob under the pointer does not edit it");
+    {
+      Rig r;
+      r.knob.setValue(0.5f);
+      wheelTo(r.scroller, {10.0f, 10.0f}, kNotch);  // the lane starts the burst
+      const int afterPan = r.scroller.getViewPositionX();
+      expect(afterPan != 1000, "the lane panned");
+
+      wheelTo(r.knob, r.knobPos(), kNotch);  // now under the stationary pointer
+      expectEquals(r.knob.value(), 0.5f);
+      expect(r.scroller.getViewPositionX() != afterPan, "the pan continued");
+    }
+
+    beginTest("the wheel over a knob's label pans the lane");
+    {
+      Rig r;
+      r.knob.setValue(0.5f);
+      const auto below = static_cast<float>(r.knob.faceBounds().getBottom() + 4);
+      wheelTo(r.knob, {static_cast<float>(r.knob.getWidth()) / 2.0f, below}, kNotch);
+      expectEquals(r.knob.value(), 0.5f);
+      expect(r.scroller.getViewPositionX() != 1000, "the lane panned");
+    }
+
+    beginTest("a burst a knob starts edits it and leaves the lane still");
+    {
+      Rig r;
+      r.knob.setValue(0.5f);
+      wheelTo(r.knob, r.knobPos(), kNotch);
+      expect(r.knob.value() > 0.5f, "the knob moved");
+      expectEquals(r.scroller.getViewPositionX(), 1000);  // the lane did not
+    }
   }
 };
 
@@ -1022,7 +1574,8 @@ struct FocusPolicyTests : juce::UnitTest {
     inputMode->grabKeyboardFocus();
     expect(focused() == inputMode);
     expect(key(*peer, juce::KeyPress::returnKey));  // Enter presses the button
-    pump(30);
+    // The press is a posted message, and a slow paint ahead of it outlasts a fixed pump.
+    for (int i = 0; i < 300 && dynamic_cast<Popover*>(focused()) == nullptr; ++i) pump(10);
     auto* menu = dynamic_cast<Popover*>(focused());
     expect(menu != nullptr);
     if (menu != nullptr) {
@@ -1044,12 +1597,479 @@ struct FocusPolicyTests : juce::UnitTest {
   }
 };
 
+// A scenario in a real window that has OS focus, for tests that drive
+// input through the peer as the OS delivers it. `ok` is false where the
+// window could not take focus (a run from a terminal or CI may not be
+// allowed to); the test logs that and returns.
+struct LiveScenario {
+  LiveScenario(juce::UnitTest& test, const juce::String& scenarioId)
+      : fixtures(Fixtures::load(fixturesDir().getChildFile("scenarios.json"))), scenario(fixtures.find(scenarioId)) {
+    if (scenario == nullptr) {
+      test.expect(false, scenarioId + " scenario missing");
+      return;
+    }
+    backend = std::make_unique<MockBackend>(scenario->data);
+    window = std::make_unique<juce::DocumentWindow>(scenarioId, juce::Colours::black, 0);
+    host = std::make_unique<ScaledHost>(*backend, *scenario, fixtures.root);
+    window->setContentNonOwned(host.get(), true);
+    window->setVisible(true);
+    pump(400);
+    peer = host->getPeer();
+    if (peer == nullptr) {
+      test.expect(false, "no window peer");
+      return;
+    }
+    // JUCE grants keyboard focus only once the OS has focused the window.
+    juce::Process::makeForegroundProcess();
+    window->toFront(true);
+    peer->grabFocus();
+    for (int i = 0; i < 20 && !peer->isFocused(); ++i) pump(50);
+    ok = peer->isFocused();
+    if (!ok) test.logMessage("the window could not take OS focus here; " + scenarioId + " not exercised");
+  }
+  ~LiveScenario() {
+    if (window != nullptr) window->setVisible(false);
+  }
+
+  PluginRoot& root() { return host->pluginRoot(); }
+  // The scenario's own drive (clicks that open its screen), then its settle.
+  void drive() {
+    if (const auto* d = driveFor(scenario->id)) (*d)(root(), *backend);
+    pump(scenario->settleMs());
+  }
+
+  static void pump(int ms) { FocusPolicyTests::pump(ms); }
+  // Pump until `ready` holds, up to a deadline; whether it does. For what
+  // the UI does on a later message (a focus callback, a store's reply): a
+  // fixed pump is too short on a loaded CI machine.
+  static bool until(const std::function<bool()>& ready, int deadlineMs = 3000) {
+    for (int waited = 0; !ready(); waited += 10) {
+      if (waited >= deadlineMs) return false;
+      pump(10);
+    }
+    return true;
+  }
+  static juce::Component* focused() { return FocusPolicyTests::focused(); }
+  bool key(int code, juce::ModifierKeys mods = {}) { return FocusPolicyTests::key(*peer, code, mods); }
+  // Focus a control and wait for the Desktop to tell its listeners (the
+  // scrollers that follow focus). The Desktop posts that; on a CI machine a
+  // paint can hold the queue far longer than a fixed pump, so wait for it.
+  static void focus(juce::Component& target) {
+    struct Watch : juce::FocusChangeListener {
+      bool fired = false;
+      void globalFocusChanged(juce::Component*) override { fired = true; }
+    } watch;
+    if (target.hasKeyboardFocus(false)) return;  // no change, so nothing to wait for
+    juce::Desktop::getInstance().addFocusChangeListener(&watch);
+    target.grabKeyboardFocus();
+    for (int i = 0; i < 300 && !watch.fired; ++i) pump(10);
+    juce::Desktop::getInstance().removeFocusChangeListener(&watch);
+  }
+  // A point of `target` in the peer's space.
+  juce::Point<float> at(juce::Component& target, juce::Point<float> local) {
+    return peer->getComponent().getLocalPoint(&target, local);
+  }
+  juce::Point<float> centre(juce::Component& target) { return at(target, target.getLocalBounds().getCentre().toFloat()); }
+  // A wheel turn (a trackpad gesture is a run of these) at a point.
+  void wheel(juce::Point<float> pos, float deltaX, float deltaY) {
+    using Type = juce::MouseInputSource::InputSourceType;
+    peer->handleMouseWheel(Type::mouse, pos, juce::Time::currentTimeMillis(), {deltaX, deltaY, false, false, false});
+    pump(10);
+  }
+
+  // One pointer (mouse, or finger 1 where the platform has touch sources)
+  // moving through the peer.
+  struct Pointer {
+    LiveScenario& live;
+    juce::MouseInputSource::InputSourceType type = juce::MouseInputSource::InputSourceType::mouse;
+    juce::int64 time = juce::Time::currentTimeMillis();
+    void at(juce::Point<float> pos, bool down) {
+      const bool touch = type == juce::MouseInputSource::InputSourceType::touch;
+      live.peer->handleMouseEvent(type, pos, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys(), 0.0f,
+                                  0.0f, ++time, {}, touch ? 1 : 0);
+      pump(10);
+    }
+    // Press at `from`, move by `delta` in `steps`, release.
+    void drag(juce::Point<float> from, juce::Point<float> delta, int steps = 8) {
+      at(from, true);
+      for (int i = 1; i <= steps; ++i) at(from + delta * (static_cast<float>(i) / static_cast<float>(steps)), true);
+      at(from + delta, false);
+    }
+    void click(juce::Point<float> pos) {
+      at(pos, true);
+      at(pos, false);
+    }
+  };
+  Pointer mouse() { return Pointer{*this}; }
+  // A finger, or nothing where the platform has no touch input source
+  // (macOS): the first touch event would add one to the desktop's list.
+  std::optional<Pointer> finger() {
+    Pointer p{*this, juce::MouseInputSource::InputSourceType::touch};
+    p.at(centre(root()).translated(0, -1000.0f), false);  // a move well off the UI
+    auto& desktop = juce::Desktop::getInstance();
+    for (int i = 0; i < desktop.getNumMouseSources(); ++i)  // the source stays once a platform has made it
+      if (desktop.getMouseSource(i)->getType() == juce::MouseInputSource::InputSourceType::touch) return p;
+    return std::nullopt;
+  }
+
+  Fixtures fixtures;
+  const Scenario* scenario = nullptr;
+  std::unique_ptr<MockBackend> backend;
+  std::unique_ptr<juce::DocumentWindow> window;
+  std::unique_ptr<ScaledHost> host;
+  juce::ComponentPeer* peer = nullptr;
+  bool ok = false;
+};
+
+// The Settings page from the keyboard, in a real window. Issue #203: a
+// pointer with no wheel (a wheel-less mouse; a touchscreen the OS presents
+// as a mouse) had no way to reach the device picker below the fold. With
+// nothing focused the scroll keys move the page and Space / Enter still go
+// to the host; the Tab walk stays on the page and lands every control in
+// view; a focused control passes the keys it does not take on to the page.
+struct SettingsKeyboardTests : juce::UnitTest {
+  SettingsKeyboardTests() : juce::UnitTest("Settings keyboard", "ui") {}
+
+  void runTest() override {
+    using KP = juce::KeyPress;
+    LiveScenario live(*this, "settings-system");  // standalone: the long System page
+    if (!live.ok) return;
+    auto& root = live.root();
+    root.openSettings(SettingsScreen::Tab::system);
+    live.pump(500);
+    auto* settings = root.settings();
+    expect(settings != nullptr);
+    if (settings == nullptr) return;
+    auto& view = settings->scroller();
+    auto* page = view.getViewedComponent();
+    const int maxY = page->getHeight() - view.getMaximumVisibleHeight();
+    expect(maxY > DragScroller::kKeyLineStep * 4, "the System page overflows the window");
+    const auto inView = [&](const juce::Component& c) {
+      const auto box = page->getLocalArea(&c, c.getLocalBounds());
+      const juce::Rectangle<int> visible(0, view.getViewPositionY(), page->getWidth(), view.getMaximumVisibleHeight());
+      return visible.contains(box) || box.getHeight() > visible.getHeight();
+    };
+
+    beginTest("with nothing focused, arrows, Page and Home / End scroll the page");
+    expect(live.focused() == nullptr);
+    expect(live.key(KP::downKey));
+    expectEquals(view.getViewPositionY(), DragScroller::kKeyLineStep);
+    expect(live.key(KP::pageDownKey));
+    expect(view.getViewPositionY() > DragScroller::kKeyLineStep);
+    expect(live.key(KP::endKey));
+    expectEquals(view.getViewPositionY(), maxY);
+    expect(live.key(KP::pageUpKey));
+    expect(view.getViewPositionY() < maxY);
+    expect(live.key(KP::homeKey));
+    expectEquals(view.getViewPositionY(), 0);
+
+    beginTest("Space and Enter are still the host's; a modified arrow is not the page's");
+    expect(!live.key(KP::spaceKey));
+    expect(!live.key(KP::returnKey));
+    expect(!live.key(KP::downKey, juce::ModifierKeys::shiftModifier));
+    expectEquals(view.getViewPositionY(), 0);
+
+    beginTest("a Tab walk stays on the page and wraps; the page follows it below the fold");
+    bool followed = false, wrapped = false;
+    int stops = 0;
+    juce::Component* first = nullptr;
+    for (int i = 0; i < 200; ++i) {
+      expect(live.key(KP::tabKey));
+      live.pump(30);  // the focus callback that reveals is posted
+      auto* f = live.focused();
+      if (f == nullptr || !page->isParentOf(f)) break;  // walked off the page: the chrome underneath
+      if (first == nullptr) first = f;
+      else if (f == first) {
+        wrapped = true;
+        break;
+      }
+      ++stops;
+      expect(inView(*f), "Tab stop " + juce::String(stops) + " (" + f->getName() + ") is out of view");
+      if (view.getViewPositionY() > 0) followed = true;
+    }
+    expect(wrapped, "the cycle came back to its first stop without leaving the page");
+    expect(stops > 3 && followed, "the walk reached controls below the fold and the page followed");
+    live.key(KP::escapeKey);
+    expect(live.focused() == nullptr);
+
+    beginTest("a focused control passes the page's keys up to the page");
+    view.setViewPosition(0, 0);
+    expect(live.key(KP::tabKey));  // the first stop: the Close button
+    live.pump(30);
+    expect(dynamic_cast<Clickable*>(live.focused()) != nullptr);
+    expect(live.key(KP::downKey));
+    expectEquals(view.getViewPositionY(), DragScroller::kKeyLineStep);
+    expect(!live.key(KP::spaceKey));  // and Space still falls through to the host
+    live.key(KP::escapeKey);
+    expect(live.focused() == nullptr);
+  }
+};
+
+// Every scroll surface in the UI, in a real window, moved every way a
+// device can move it: a wheel turn (a trackpad gesture is a run of them;
+// a plain wheel pans a sideways lane too), a mouse drag, a finger where the
+// platform has touch sources, the keys with nothing focused (the screen's
+// main scroller only), the keys bubbling up from a focused control inside
+// (a menu's list leaves them to the menu, which walks its rows instead),
+// and keyboard focus landing on a control out of view, which the surface
+// scrolls to. One table, so a surface added later gets the whole matrix.
+struct ScrollSurfacesTests : juce::UnitTest {
+  ScrollSurfacesTests() : juce::UnitTest("Scroll surfaces", "ui") {}
+
+  struct Surface {
+    const char* name;
+    const char* scenario;
+    // Before the scenario's own drive: lengthen the data so the surface
+    // overflows. After it: open a panel the scenario does not.
+    std::function<void(LiveScenario&)> before, after;
+    std::function<DragScroller*(PluginRoot&)> scroller;
+    bool mainScroller;  // the root's scroll keys with nothing focused go here
+    bool ownKeys;       // Keys::scroll; else a menu's list (its owner walks the rows)
+    // Where a drag starts, in the scroller's space; default its centre. The
+    // chain lane's centre is a tile, which sorts on a drag: the gap pans.
+    std::function<juce::Point<float>(DragScroller&)> grab;
+  };
+
+  static DragScroller* scrollerWhere(juce::Component& root, const std::function<bool(DragScroller&)>& pred) {
+    return dynamic_cast<DragScroller*>(drive::find(root, [&](juce::Component& c) {
+      auto* s = dynamic_cast<DragScroller*>(&c);
+      return s != nullptr && s->isShowing() && pred(*s);
+    }));
+  }
+  static bool overflows(const DragScroller& s) {
+    const auto* content = s.getViewedComponent();
+    if (content == nullptr) return false;
+    return s.axis() == DragScroller::Axis::vertical ? content->getHeight() > s.getMaximumVisibleHeight()
+                                                     : content->getWidth() > s.getMaximumVisibleWidth();
+  }
+  static bool inPopover(const juce::Component& c) { return c.findParentComponentOfClass<Popover>() != nullptr; }
+  // The screen's own scroller along `axis`: showing, overflowing, not a panel's.
+  static std::function<DragScroller*(PluginRoot&)> screenScroller(DragScroller::Axis axis) {
+    return [axis](PluginRoot& root) {
+      return scrollerWhere(root, [&](DragScroller& s) { return s.axis() == axis && overflows(s) && !inPopover(s); });
+    };
+  }
+  // The list inside the open panel.
+  static DragScroller* panelScroller(PluginRoot& root) {
+    return scrollerWhere(root, [](DragScroller& s) { return inPopover(s); });
+  }
+
+  // Eight blocks: the lane overflows the window with room to pan.
+  static void lengthenChain(LiveScenario& live) {
+    auto chain = live.scenario->data["chain"].clone();
+    auto* blocks = chain["chain"].getArray();
+    const auto seed = *blocks;
+    for (int i = 0; blocks->size() < 8; ++i) {
+      auto block = seed[i % seed.size()].clone();
+      block.getDynamicObject()->setProperty("blockId", "blk-long-" + juce::String(i));
+      blocks->add(block);
+    }
+    live.backend->setChain(chain);
+    live.pump(600);  // the store polls the revision
+  }
+  // A dozen more presets: the browser's list overflows its cap.
+  static void lengthenPresets(LiveScenario& live) {
+    for (int i = 0; i < 12; ++i) live.root().services().presets.save("Long list " + juce::String(i + 1));
+    live.pump(100);
+  }
+  // A dozen input devices: the Input device select's list overflows its cap.
+  static void lengthenDevices(LiveScenario& live) {
+    auto device = live.scenario->data["device"].clone();
+    auto* inputs = device["inputDevices"].getArray();
+    for (int i = 0; inputs->size() < 12; ++i) inputs->add("Interface " + juce::String(i + 1));
+    live.backend->setDevice(device);
+    live.pump(200);
+  }
+  static void openInputDeviceSelect(LiveScenario& live) {
+    if (auto* select = drive::find(live.root(), [](juce::Component& c) { return c.getName() == "Input device"; }))
+      drive::click(live.root(), *select);
+    live.pump(300);
+  }
+  // The gap after the first tile.
+  static juce::Point<float> laneGap(DragScroller& lane) {
+    auto* tile = drive::find(lane, [](juce::Component& c) { return dynamic_cast<GalleryTile*>(&c) != nullptr; });
+    if (tile == nullptr) return lane.getLocalBounds().getCentre().toFloat();
+    const auto box = lane.getLocalArea(tile, tile->getLocalBounds()).toFloat();
+    return {box.getRight() + gallery::kTileGap / 2.0f, box.getCentreY()};
+  }
+
+  void runTest() override {
+    using KP = juce::KeyPress;
+    const auto settingsPage = [](PluginRoot& root) {
+      return root.settings() != nullptr ? &root.settings()->scroller() : nullptr;
+    };
+    const Surface surfaces[] = {
+        {"the chain lane", "main-mono", lengthenChain, nullptr, screenScroller(DragScroller::Axis::horizontal), true,
+         true, laneGap},
+        {"a block's detail column with its info open", "main-detail-info", nullptr, nullptr,
+         screenScroller(DragScroller::Axis::vertical), true, true},
+        {"the Settings page", "settings-system", nullptr, nullptr, settingsPage, true, true},
+        {"the tone browser's results", "browser-search", nullptr, nullptr, screenScroller(DragScroller::Axis::vertical),
+         true, true},
+        {"the browser's filter chips", "browser-filters-expanded", nullptr, nullptr,
+         screenScroller(DragScroller::Axis::horizontal), false, true},
+        {"the preset browser's list (a panel's rows)", "chrome-preset-browse", lengthenPresets, nullptr, panelScroller,
+         false, false},
+        {"a select field's options (a panel's rows)", "settings-system", lengthenDevices, openInputDeviceSelect,
+         panelScroller, false, false},
+    };
+    for (const auto& surface : surfaces) run(surface);
+
+    beginTest("a mouse drag on a tile sorts it; the lane around it stays put");
+    {
+      LiveScenario live(*this, "main-mono");
+      if (!live.ok) return;
+      live.drive();
+      lengthenChain(live);
+      auto* lane = screenScroller(DragScroller::Axis::horizontal)(live.root());
+      auto* tile = dynamic_cast<GalleryTile*>(drive::find(live.root(), [](juce::Component& c) {
+        return dynamic_cast<GalleryTile*>(&c) != nullptr && c.isShowing();
+      }));
+      expect(lane != nullptr && tile != nullptr);
+      if (lane == nullptr || tile == nullptr) return;
+      auto mouse = live.mouse();
+      const auto from = live.centre(*tile);
+      mouse.at(from, true);
+      for (int i = 1; i <= 6; ++i) mouse.at(from.translated(-20.0f * i, 0), true);
+      expectEquals(lane->getViewPositionX(), 0);
+      mouse.at(from.translated(-120.0f, 0), false);
+      live.pump(300);
+      expectEquals(lane->getViewPositionX(), 0);
+    }
+
+    beginTest("a mouse drag across a text field selects its text; the page around it stays put");
+    {
+      LiveScenario live(*this, "settings-advanced");
+      if (!live.ok) return;
+      live.drive();
+      auto* settings = live.root().settings();
+      auto* editor = settings != nullptr ? dynamic_cast<juce::TextEditor*>(drive::find(*settings, [](juce::Component& c) {
+        return dynamic_cast<juce::TextEditor*>(&c) != nullptr && c.isShowing();
+      })) : nullptr;
+      expect(editor != nullptr, "a text field on the page");
+      if (editor == nullptr) return;
+      auto& page = settings->scroller();
+      page.reveal(*editor, 0);
+      live.pump(50);
+      const int before = page.getViewPositionY();
+      auto mouse = live.mouse();
+      mouse.drag(live.at(*editor, {2.0f, editor->getHeight() / 2.0f}), {static_cast<float>(editor->getWidth()), 0.0f});
+      live.pump(100);
+      expect(!editor->getHighlightedRegion().isEmpty(), "the drag selected text");
+      expectEquals(page.getViewPositionY(), before);
+    }
+  }
+
+  void run(const Surface& surface) {
+    using KP = juce::KeyPress;
+    beginTest(surface.name);
+    LiveScenario live(*this, surface.scenario);
+    if (!live.ok) return;
+    if (surface.before) surface.before(live);
+    live.drive();
+    if (surface.after) surface.after(live);
+    auto* scroller = surface.scroller(live.root());
+    expect(scroller != nullptr, "the scroller is showing");
+    if (scroller == nullptr) return;
+    const bool vertical = scroller->axis() == DragScroller::Axis::vertical;
+    auto* content = scroller->getViewedComponent();
+    const auto range = [&] {
+      return vertical ? content->getHeight() - scroller->getMaximumVisibleHeight()
+                      : content->getWidth() - scroller->getMaximumVisibleWidth();
+    };
+    // The content has settled (a store's reply, images, a relayout) when
+    // its size has held for a while.
+    for (int held = 0, last = range(); held < 300; held += 10) {
+      live.pump(10);
+      if (range() != last) held = 0, last = range();
+    }
+    expect(range() > DragScroller::kKeyLineStep, "the content overflows the view");
+    if (range() <= DragScroller::kKeyLineStep) return;
+    const auto pos = [&] { return vertical ? scroller->getViewPositionY() : scroller->getViewPositionX(); };
+    const auto rewind = [&] {
+      for (int still = 0; still < 500; still += 10) {  // a drag's momentum outlasts any fixed wait on a slow machine
+        live.pump(10);
+        if (pos() != 0) scroller->setViewPosition(0, 0), still = 0;
+      }
+    };
+    const auto along = [&](float d) { return vertical ? juce::Point<float>(0.0f, d) : juce::Point<float>(d, 0.0f); };
+    const auto inView = [&](const juce::Component& c) {
+      const auto box = content->getLocalArea(&c, c.getLocalBounds());
+      const int start = vertical ? box.getY() : box.getX(), end = vertical ? box.getBottom() : box.getRight();
+      const int visible = vertical ? scroller->getMaximumVisibleHeight() : scroller->getMaximumVisibleWidth();
+      return (start >= pos() && end <= pos() + visible) || end - start > visible;
+    };
+    const int forward = vertical ? KP::downKey : KP::rightKey;
+    const auto middle = surface.grab ? live.at(*scroller, surface.grab(*scroller)) : live.centre(*scroller);
+
+    // A plain wheel turn pans it, whichever way it runs.
+    rewind();
+    live.wheel(middle, 0.0f, -0.5f);
+    expect(pos() > 0, "the wheel pans");
+
+    // A mouse drag pans it.
+    rewind();
+    live.mouse().drag(middle, along(-150.0f));
+    expect(pos() > 0, "a mouse drag pans");
+
+    // A finger pans it, where the platform has touch sources.
+    rewind();
+    if (auto finger = live.finger()) {
+      finger->drag(middle, along(-150.0f));
+      expect(pos() > 0, "a touch drag pans");
+    } else {
+      logMessage("no touch input source on this platform; the touch pan is not exercised");
+    }
+
+    // The keys with nothing focused: the screen's main scroller's. (A
+    // panel holds the focus while it is open, so there is no such state.)
+    rewind();
+    if (live.focused() == nullptr) {
+      const bool took = live.key(forward);
+      if (surface.mainScroller) {
+        expect(took, "the root sends the key here");
+        expectEquals(pos(), DragScroller::kKeyLineStep);
+      } else {
+        expectEquals(pos(), 0, "not the screen's main scroller: the root's keys go elsewhere");
+      }
+    }
+
+    // The keys from a focused control inside.
+    rewind();
+    const auto stops = juce::KeyboardFocusTraverser().getAllComponents(content);
+    expect(stops.size() >= 2, "controls inside to focus");
+    if (stops.size() < 2) return;
+    live.focus(*stops.front());
+    live.until([&] { return inView(*stops.front()); });  // the view has followed the focus, if it had to
+    const int before = pos();
+    expect(live.key(forward), "the key is taken");
+    // The key's work is synchronous: read it before anything else moves the view.
+    if (surface.ownKeys) {
+      expectEquals(pos(), juce::jmin(before + DragScroller::kKeyLineStep, range()), "the scroller took the key");
+      expect(live.focused() == stops.front(), "and the focus stayed");
+    } else {
+      expect(live.focused() == stops[1], "the menu walked to the next row");
+    }
+
+    // Focus landing out of view scrolls into it, both ways. (The focus must
+    // move for the view to follow: start it at the front.)
+    live.focus(*stops.front());
+    rewind();
+    live.focus(*stops.back());
+    expect(live.until([&] { return inView(*stops.back()); }), "the last control is in view once focused");
+    expect(pos() > 0, "the view moved to it");
+    live.focus(*stops.front());
+    expect(live.until([&] { return inView(*stops.front()); }), "and back to the first");
+    live.key(KP::escapeKey);
+  }
+};
+
 // A press on the tone browser's results that pans the list, through the
 // peer and JUCE's own drag-to-scroll: a tap picks, a scroll gesture pans and
-// does not pick the card it started on. macOS has no touch input source, so
-// the mouse stands in with the scroller set to pan on any drag; the Button
-// state the fix corrects is the same either way (the card stays under the
-// pointer while the content pans).
+// does not pick the card it started on. Any pointer pans (DragScroller), so
+// the mouse source stands in for a finger here; the Button state the fix
+// corrects is the same either way (the card stays under the pointer while
+// the content pans).
 struct TouchScrollTests : juce::UnitTest {
   TouchScrollTests() : juce::UnitTest("Touch scroll", "ui") {}
 
@@ -1085,7 +2105,6 @@ struct TouchScrollTests : juce::UnitTest {
     auto* scroller = card != nullptr ? card->findParentComponentOfClass<DragScroller>() : nullptr;
     expect(peer != nullptr && card != nullptr && scroller != nullptr);
     if (peer == nullptr || card == nullptr || scroller == nullptr) return;
-    scroller->setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::all);
     int picks = 0;
     card->onClick = [&] { ++picks; };
     Pointer pointer{*peer};
@@ -1208,7 +2227,7 @@ struct PointerTests : juce::UnitTest {
       pointer.removeListener(&counter);
       return;
     }
-    beginTest("a desktop build follows the last press or move");
+    beginTest("a desktop build follows the last press or wheel turn");
     pointer.sawInput(true);
     expect(pointer.coarse());
     expectEquals(counter.changes, 1);
@@ -1242,7 +2261,34 @@ struct PointerTests : juce::UnitTest {
     root.services().pointer.sawInput(true);
     expect(allAt(1.0f), "shown on touch");
     root.services().pointer.sawInput(false);
-    expect(allAt(0.0f), "hidden again once a mouse moves");
+    expect(allAt(0.0f), "hidden again once a mouse clicks");
+
+    // Through the peer: JUCE synthesises mouse-source moves (a relayout
+    // under the pointer, the peers' pointer-leave handling), so a move must
+    // not take the affordances away from a finger; a press does.
+    beginTest("the tracker follows presses, not moves");
+    juce::DocumentWindow window("pointer", juce::Colours::black, 0);
+    window.setContentNonOwned(&host, true);
+    window.setVisible(true);
+    pump(300);
+    auto* peer = host.getPeer();
+    expect(peer != nullptr);
+    if (peer != nullptr) {
+      using Type = juce::MouseInputSource::InputSourceType;
+      auto& tracked = root.services().pointer;
+      tracked.sawInput(true);  // macOS has no touch source to drive, so seed the finger directly
+      const auto at = peer->getComponent().getLocalBounds().getCentre().toFloat();
+      juce::int64 now = juce::Time::currentTimeMillis();
+      peer->handleMouseEvent(Type::mouse, at, juce::ModifierKeys(), 0.0f, 0.0f, ++now);
+      peer->handleMouseEvent(Type::mouse, at.translated(8, 8), juce::ModifierKeys(), 0.0f, 0.0f, ++now);
+      pump(50);
+      expect(tracked.coarse(), "a mouse move leaves the finger in charge");
+      peer->handleMouseEvent(Type::mouse, at.translated(8, 8), juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, ++now);
+      peer->handleMouseEvent(Type::mouse, at.translated(8, 8), juce::ModifierKeys(), 0.0f, 0.0f, ++now);
+      pump(50);
+      expect(!tracked.coarse(), "a mouse press hands over");
+    }
+    window.setVisible(false);
   }
 };
 
@@ -1563,6 +2609,487 @@ struct BlockSizeToggleTests : juce::UnitTest {
     if (toggle == nullptr) return;
     expect(toggle->isOn(0) && !toggle->isOn(1));
     window.setVisible(false);
+  }
+};
+
+// The block card's "=" button shows when the card opens with Per-Block
+// Normalization on, and follows the setting while open (issue #269).
+struct BlockNormalizeControlTests : juce::UnitTest {
+  BlockNormalizeControlTests() : juce::UnitTest("Block normalize control", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  static Clickable* named(juce::Component& root, const juce::String& name) {
+    return dynamic_cast<Clickable*>(drive::find(root, [&](juce::Component& c) {
+      auto* b = dynamic_cast<Clickable*>(&c);
+      return b != nullptr && b->accessibleName() == name && c.isShowing()
+             && c.findParentComponentOfClass<BlockCard>() != nullptr;
+    }));
+  }
+  static Clickable* button(juce::Component& root) { return named(root, "Normalize"); }
+
+  // The scenario with the setting already saved.
+  static Scenario withSetting(const Scenario& base, bool on) {
+    Scenario copy{base.id, base.data.clone(), base.hasDrive};
+    auto* storage = new juce::DynamicObject();
+    storage->setProperty(UiPrefs::kShowBlockNormalizeControl, on ? "true" : "false");
+    copy.data.getDynamicObject()->setProperty("localStorage", juce::var(storage));
+    return copy;
+  }
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* detail = fixtures.find("main-detail");
+    if (detail == nullptr) {
+      expect(false, "main-detail scenario missing");
+      return;
+    }
+
+    beginTest("a card opened with the setting on shows the button, beside the Out knob");
+    {
+      MockBackend backend(detail->data);
+      juce::DocumentWindow window("block normalize", juce::Colours::black, 0);
+      ScaledHost host(backend, withSetting(*detail, true), fixtures.root);
+      window.setContentNonOwned(&host, true);
+      window.setVisible(true);
+      pump(400);
+      auto& root = host.pluginRoot();
+      auto* card = dynamic_cast<BlockCard*>(
+          drive::find(root, [](juce::Component& c) { return dynamic_cast<BlockCard*>(&c) != nullptr; }));
+      expect(card != nullptr);
+      if (card == nullptr) return;
+      auto* normalize = button(root);
+      expect(normalize != nullptr);
+      if (normalize != nullptr) {
+        // Laid out in the card's bottom-right corner.
+        const auto inCard = card->getLocalArea(normalize, normalize->getLocalBounds());
+        expect(!inCard.isEmpty() && card->getLocalBounds().contains(inCard));
+        expect(inCard.getCentreX() > card->getWidth() / 2 && inCard.getCentreY() > card->getHeight() / 2);
+      }
+
+      beginTest("the button follows the setting while the card is open");
+      root.services().prefs.setBool(UiPrefs::kShowBlockNormalizeControl, false);
+      pump(30);
+      expect(button(root) == nullptr);
+      root.services().prefs.setBool(UiPrefs::kShowBlockNormalizeControl, true);
+      pump(30);
+      expect(button(root) != nullptr);
+
+      beginTest("the EQ view hides it and the tone view brings it back");
+      auto* eq = named(root, "EQ");
+      expect(eq != nullptr);
+      if (eq == nullptr) return;
+      drive::click(root, *eq);
+      pump(30);
+      expect(button(root) == nullptr);
+      // A setting change must not show it over the EQ.
+      root.services().prefs.setBool(UiPrefs::kShowBlockNormalizeControl, false);
+      root.services().prefs.setBool(UiPrefs::kShowBlockNormalizeControl, true);
+      pump(30);
+      expect(button(root) == nullptr);
+      drive::click(root, *eq);
+      pump(30);
+      expect(button(root) != nullptr);
+      window.setVisible(false);
+    }
+
+    beginTest("a card opened with the setting off has no button");
+    {
+      MockBackend backend(detail->data);
+      juce::DocumentWindow window("block normalize", juce::Colours::black, 0);
+      ScaledHost host(backend, withSetting(*detail, false), fixtures.root);
+      window.setContentNonOwned(&host, true);
+      window.setVisible(true);
+      pump(400);
+      auto& root = host.pluginRoot();
+      expect(named(root, "EQ") != nullptr);  // the card is up
+      expect(button(root) == nullptr);
+      window.setVisible(false);
+    }
+  }
+};
+
+// An IR block's card shows whether the IR runs stereo or mono, and why. The
+// glyph is a button only where the choice is the user's, and the output
+// meter splits while an IR runs stereo (issue #122).
+struct IrImageTests : juce::UnitTest {
+  IrImageTests() : juce::UnitTest("IR stereo indicator", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  static Clickable* button(juce::Component& root) {
+    return dynamic_cast<Clickable*>(drive::find(root, [](juce::Component& c) {
+      const auto help = c.getHelpText();
+      return dynamic_cast<Clickable*>(&c) != nullptr && c.isShowing() &&
+             (help.startsWith("Stereo IR") || help.startsWith("Mono IR")) &&
+             c.findParentComponentOfClass<BlockCard>() != nullptr;
+    }));
+  }
+
+  static bool meterSplit(juce::Component& root) {
+    auto* out = dynamic_cast<DbMeter*>(
+        drive::find(root, [](juce::Component& c) { return c.getName() == "output meter"; }));
+    return out != nullptr && out->stereo();
+  }
+
+  // The ids of the Out meter columns the card shows, left to right.
+  static juce::String outColumns(juce::Component& root) {
+    juce::StringArray ids;
+    drive::find(root, [&](juce::Component& c) {
+      auto* m = dynamic_cast<LiveDotMeter*>(&c);
+      if (m != nullptr && c.isShowing() && m->id().contains(":out")) ids.add(m->id());
+      return false;
+    });
+    ids.sort(false);
+    return ids.joinIntoString("|");
+  }
+
+  // What the processor would report for the scenario's IR block (blk-3).
+  static void report(juce::var chain, const char* image) {
+    for (auto& block : *chain["chain"].getArray())
+      if (block["blockId"].toString() == "blk-3") block.getDynamicObject()->setProperty("irImage", image);
+    chain.getDynamicObject()->setProperty("stereoIrActive", juce::String(image) == "stereo");
+  }
+
+  static juce::String reported(MockBackend& backend) {
+    for (const auto& block : *backend.getChainState(-1)["chain"].getArray())
+      if (block["blockId"].toString() == "blk-3") return block["irImage"].toString();
+    return {};
+  }
+
+  // main-detail with the card open on `blockId` and the IR reporting `image`.
+  static Scenario opened(const Scenario& base, const char* blockId, const char* image) {
+    Scenario copy{base.id, base.data.clone(), base.hasDrive};
+    copy.data["sessionStorage"].getDynamicObject()->setProperty("t3k.detailBlockId", blockId);
+    report(copy.data["chain"], image);
+    return copy;
+  }
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* detail = fixtures.find("main-detail");
+    if (detail == nullptr) {
+      expect(false, "main-detail scenario missing");
+      return;
+    }
+
+    {
+      const auto scenario = opened(*detail, "blk-3", "stereo");
+      MockBackend backend(scenario.data);
+      juce::DocumentWindow window("ir stereo", juce::Colours::black, 0);
+      ScaledHost host(backend, scenario, fixtures.root);
+      window.setContentNonOwned(&host, true);
+      window.setVisible(true);
+      pump(400);
+      auto& root = host.pluginRoot();
+
+      beginTest("a stereo IR shows a lit button and splits the output meter");
+      auto* stereo = button(root);
+      expect(stereo != nullptr);
+      if (stereo == nullptr) return;
+      expectEquals(stereo->getHelpText(), help::text(help::Key::irStereo));
+      expect(stereo->isEnabled());
+      expect(meterSplit(root));
+      expectEquals(outColumns(root), juce::String("block:blk-3:out:l|block:blk-3:out:r"));
+
+      beginTest("a click picks mono, and the meters go back to one column");
+      drive::click(root, *stereo);
+      pump(30);
+      expectEquals(reported(backend), juce::String("mono-user"));
+      expectEquals(stereo->getHelpText(), help::text(help::Key::irMonoUser));
+      expect(stereo->isEnabled());
+      expect(!meterSplit(root));
+      expectEquals(outColumns(root), juce::String("block:blk-3:out"));
+
+      beginTest("a second click brings stereo back");
+      drive::click(root, *stereo);
+      pump(30);
+      expectEquals(reported(backend), juce::String("stereo"));
+      expectEquals(stereo->getHelpText(), help::text(help::Key::irStereo));
+      expect(meterSplit(root));
+      expectEquals(outColumns(root), juce::String("block:blk-3:out:l|block:blk-3:out:r"));
+
+      beginTest("Spread on: the IR reads mono, names Spread, and has no choice to make");
+      auto* spread = root.services().backend.parameter("spreadEnabled");
+      spread->setValueNotifyingHost(1.0f);
+      pump(30);
+      expectEquals(stereo->getHelpText(), help::text(help::Key::irMonoSpread));
+      expect(!stereo->isEnabled());
+      expectEquals(outColumns(root), juce::String("block:blk-3:out"));
+      drive::click(root, *stereo);
+      pump(30);
+      expectEquals(reported(backend), juce::String("stereo"));
+      spread->setValueNotifyingHost(0.0f);
+      pump(30);
+      expectEquals(stereo->getHelpText(), help::text(help::Key::irStereo));
+      expect(stereo->isEnabled());
+
+      beginTest("a mono reason from the chain or the rig is display only");
+      const std::pair<const char*, help::Key> reasons[] = {
+          {"mono-file", help::Key::irMonoFile},
+          {"mono-nam-after", help::Key::irMonoNamAfter},
+          {"mono-stereo-chains", help::Key::irMonoStereoChains},
+          {"mono-dual-mono", help::Key::irMonoDualMono},
+          {"mono-output", help::Key::irMonoOutput},
+      };
+      for (const auto& [image, key] : reasons) {
+        auto chain = backend.getChainState(-1);
+        report(chain, image);
+        backend.setChain(chain);
+        // The store sees the chain on a clock tick, which a slow runner can hold past a fixed pump.
+        LiveScenario::until([&] { return stereo->getHelpText() == help::text(key); });
+        expectEquals(stereo->getHelpText(), help::text(key), image);
+        expect(!stereo->isEnabled(), image);
+        drive::click(root, *stereo);
+        pump(30);
+        expectEquals(reported(backend), juce::String(image));
+        expect(!meterSplit(root), image);
+      }
+      window.setVisible(false);
+    }
+
+    beginTest("a block's output level parses per channel, or as one value for both");
+    {
+      const auto levels = MeterLevels::parse(juce::JSON::parse(
+          R"({"blocks": {"a": {"in": -20, "out": -6, "outLR": [-6, -12]}, "b": {"in": -20, "out": -9}}})"));
+      expectEquals(static_cast<int>(levels.blocks.size()), 2);
+      if (levels.blocks.size() != 2) return;
+      expectEquals(levels.blocks[0].outLR[0], -6.0f);
+      expectEquals(levels.blocks[0].outLR[1], -12.0f);
+      expectEquals(levels.blocks[1].outLR[0], -9.0f);
+      expectEquals(levels.blocks[1].outLR[1], -9.0f);
+    }
+
+    beginTest("a NAM block has no stereo/mono button");
+    {
+      const auto scenario = opened(*detail, "blk-2", "stereo");
+      MockBackend backend(scenario.data);
+      juce::DocumentWindow window("ir stereo", juce::Colours::black, 0);
+      ScaledHost host(backend, scenario, fixtures.root);
+      window.setContentNonOwned(&host, true);
+      window.setVisible(true);
+      pump(400);
+      auto& root = host.pluginRoot();
+      expect(drive::find(root, [](juce::Component& c) { return dynamic_cast<BlockCard*>(&c) != nullptr; }) != nullptr);
+      expect(button(root) == nullptr);
+      window.setVisible(false);
+    }
+  }
+};
+
+// Committing a typed CC number swaps the listening row for a mapping row of
+// the same height. The form host only re-flows on a height change, so the
+// card has to place its new rows itself or they sit at 0×0 and the card
+// paints as an empty box until Settings is reopened (issue #220).
+struct MidiMapCommitTests : juce::UnitTest {
+  MidiMapCommitTests() : juce::UnitTest("MIDI mapping commit", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  static juce::Component* named(juce::Component& root, const juce::String& name) {
+    return drive::find(root, [&](juce::Component& c) { return c.getName() == name && c.isShowing(); });
+  }
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("settings-midi-empty");
+    if (scenario == nullptr) {
+      expect(false, "settings-midi-empty scenario missing");
+      return;
+    }
+    MockBackend backend(scenario->data);
+    juce::DocumentWindow window("midi commit", juce::Colours::black, 0);
+    ScaledHost host(backend, *scenario, fixtures.root);
+    window.setContentNonOwned(&host, true);
+    window.setVisible(true);
+    pump(400);
+    auto& root = host.pluginRoot();
+    drive::openSettings(root);
+    drive::scrollSettingsTo(root, "MIDI Mapping");
+    pump(100);
+
+    beginTest("choosing a control arms a listening row with a CC field");
+    expect(named(root, "CC number") == nullptr);
+    root.services().midiMap.startLearn("outputLevel");
+    pump(50);
+    juce::Component::SafePointer<juce::Component> cc(named(root, "CC number"));
+    expect(cc != nullptr);
+    if (cc == nullptr) return;
+    expect(!cc->getParentComponent()->getBounds().isEmpty());
+
+    beginTest("Return commits once the key event has unwound, not under the field's own callback");
+    drive::submit(root, "CC #", "15");
+    const auto& state = root.services().midiMap.state();
+    expect(cc != nullptr, "the CC field was destroyed inside its Return handler");
+    expect(state && state->learnTargetId == "outputLevel");  // still armed until the deferred commit
+    pump(50);
+    expect(cc == nullptr);
+    expect(state && state->learnTargetId.isEmpty());
+    const auto* mapping = state ? state->mappingFor("outputLevel") : nullptr;
+    expect(mapping != nullptr && mapping->number == 15);
+
+    beginTest("the mapping row shows in place");
+    expect(named(root, "CC number") == nullptr);
+    juce::Component::SafePointer<juce::Component> remove(named(root, "Remove"));
+    expect(remove != nullptr, "no mapping row after commit");
+    if (remove == nullptr) return;
+    // The row was placed inside the card, not left at 0×0.
+    auto* row = remove->getParentComponent();
+    expect(row != nullptr && !row->getBounds().isEmpty(), "mapping row has no bounds");
+    expect(row != nullptr && row->getBounds().contains(remove->getBounds()));
+    expect(row != nullptr && row->getWidth() == row->getParentComponent()->getWidth() - 2);
+
+    beginTest("Remove outlives its own click, then the list empties");
+    auto* removeButton = dynamic_cast<juce::Button*>(remove.getComponent());
+    expect(removeButton != nullptr && removeButton->onClick != nullptr);
+    if (removeButton == nullptr || removeButton->onClick == nullptr) return;
+    removeButton->onClick();  // the handler itself; triggerClick() and drive::click() both pump
+    expect(remove != nullptr, "the Remove button was destroyed inside its click handler");
+    expect(state && !state->mappings.empty());  // the change waits for the click to unwind
+    pump(50);
+    expect(remove == nullptr);
+    expect(state && state->mappings.empty());
+    expect(named(root, "Remove") == nullptr);
+    window.setVisible(false);
+  }
+};
+
+// The tuner's speaker toggle: each click flips the backend mute and swaps the
+// button's name (its accessible title), and the choice is saved, so the
+// tuner reopens the way it was left.
+struct TunerMuteTests : juce::UnitTest {
+  TunerMuteTests() : juce::UnitTest("Tuner mute", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  static juce::Button* named(juce::Component& root, const juce::String& name) {
+    return dynamic_cast<juce::Button*>(
+        drive::find(root, [&](juce::Component& c) { return c.getName() == name && c.isShowing(); }));
+  }
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("main-stereo");
+    if (scenario == nullptr) {
+      expect(false, "main-stereo scenario missing");
+      return;
+    }
+    MockBackend backend(scenario->data);
+    juce::DocumentWindow window("tuner mute", juce::Colours::black, 0);
+    ScaledHost host(backend, *scenario, fixtures.root);
+    window.setContentNonOwned(&host, true);
+    window.setVisible(true);
+    pump(400);
+    auto& root = host.pluginRoot();
+    root.setTunerShown(true);
+    pump(100);
+
+    beginTest("the tuner opens unmuted");
+    auto* mute = named(root, "Mute output");
+    expect(mute != nullptr, "no mute toggle on the tuner");
+    if (mute == nullptr) return;
+    expect(!backend.tunerMuted());
+
+    beginTest("a click mutes, and the toggle offers to unmute");
+    mute->onClick();
+    expect(backend.tunerMuted());
+    expect(named(root, "Mute output") == nullptr);
+    expect(named(root, "Unmute output") == mute);
+
+    beginTest("a second click unmutes");
+    mute->onClick();
+    expect(!backend.tunerMuted());
+    expect(named(root, "Mute output") == mute);
+
+    beginTest("closing a muted tuner brings the output back");
+    mute->onClick();
+    root.setTunerShown(false);
+    pump(50);
+    expect(!backend.tunerMuted());
+
+    beginTest("a reopened tuner is still muted");
+    root.setTunerShown(true);
+    pump(100);
+    expect(backend.tunerMuted());
+    auto* unmute = named(root, "Unmute output");
+    expect(unmute != nullptr);
+    if (unmute == nullptr) return;
+
+    beginTest("unmuting is kept the same way");
+    unmute->onClick();
+    root.setTunerShown(false);
+    pump(50);
+    root.setTunerShown(true);
+    pump(100);
+    expect(!backend.tunerMuted());
+    expect(named(root, "Mute output") != nullptr);
+    window.setVisible(false);
+
+    beginTest("a new editor opens the tuner muted too");
+    Scenario saved{scenario->id, scenario->data.clone(), scenario->hasDrive};
+    auto* storage = new juce::DynamicObject();
+    storage->setProperty(UiPrefs::kTunerMuted, "true");
+    saved.data.getDynamicObject()->setProperty("localStorage", juce::var(storage));
+    MockBackend nextBackend(saved.data);
+    ScaledHost nextHost(nextBackend, saved, fixtures.root);
+    nextHost.pluginRoot().setTunerShown(true);
+    pump(100);
+    expect(nextBackend.tunerMuted());
+  }
+};
+
+// The preset browser's "PC n" label gets a box at least as wide as its text;
+// a narrower one draws as "PC…" (issue #257).
+struct PresetPcLabelTests : juce::UnitTest {
+  PresetPcLabelTests() : juce::UnitTest("Preset PC label", "ui") {}
+
+  void runTest() override {
+    beginTest("every program number fits its label");
+    for (int pc = 0; pc < 128; ++pc) {
+      const auto text = Fonts::width(Fonts::mono(PresetBar::kPcLabelPx), "PC " + juce::String(pc));
+      expect(static_cast<float>(PresetBar::pcLabelWidth(pc)) >= text, "PC " + juce::String(pc));
+    }
+  }
+};
+
+// A MIDI control mapped to the tuner opens and closes the tuner screen, and
+// leaves Settings to show it.
+struct TunerMidiToggleTests : juce::UnitTest {
+  TunerMidiToggleTests() : juce::UnitTest("Tuner MIDI toggle", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("main-mono");
+    if (scenario == nullptr) {
+      expect(false, "main-mono scenario missing");
+      return;
+    }
+    MockBackend backend(scenario->data);
+    ScaledHost host(backend, *scenario, fixtures.root);
+    pump(100);
+    auto& root = host.pluginRoot();
+
+    beginTest("the tuner is a mappable toggle");
+    const auto* target = midi::targetById("tuner");
+    expect(target != nullptr && target->kind == midi::TargetKind::toggle);
+
+    beginTest("each press opens or closes the tuner");
+    expect(!root.tunerShown());
+    backend.fireTunerToggle();
+    expect(root.tunerShown());
+    backend.fireTunerToggle();
+    expect(!root.tunerShown());
+
+    beginTest("opening it from Settings closes Settings");
+    root.openSettings();
+    pump(50);
+    expect(root.settings() != nullptr);
+    backend.fireTunerToggle();
+    pump(50);
+    expect(root.tunerShown());
+    expect(root.settings() == nullptr);
   }
 };
 
@@ -1927,11 +3454,245 @@ struct FaceplateDualMonoTests : juce::UnitTest {
   }
 };
 
+// core/WindowFit: the width picks the scale, a taller box stretches the
+// column, a shorter one letterboxes; the constrainer's minimum height follows
+// the width. Then the screens' response to a stretched column, through the
+// same ScaledHost the captures use: header, faceplate and hint bar hold their
+// heights, the titles stay put and the lanes / block card centre in the room.
+struct WindowFitTests : juce::UnitTest {
+  WindowFitTests() : juce::UnitTest("Window fit", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  template <typename T>
+  static T* findView(juce::Component& root) {
+    return dynamic_cast<T*>(drive::find(root, [](juce::Component& c) { return dynamic_cast<T*>(&c) != nullptr; }));
+  }
+
+  // The scenario with the column stretched by `stretch` design px.
+  static Scenario stretched(const Scenario& base, int stretch) {
+    Scenario copy{base.id, base.data.clone(), base.hasDrive};
+    copy.data.getDynamicObject()->setProperty("stretch", stretch);
+    return copy;
+  }
+
+  void runTest() override {
+    using design::fit;
+    constexpr int kMinH = design::kHeight + design::kHintHeight;  // 614: the design box with the hint bar
+
+    beginTest("the design box at any scale fits exactly");
+    expectWithinAbsoluteError(fit(1024, kMinH, kMinH).scale, 1.0, 1e-9);
+    expectEquals(fit(1024, kMinH, kMinH).stretch, 0);
+    expectWithinAbsoluteError(fit(2048, 2 * kMinH, kMinH).scale, 2.0, 1e-9);
+    expectEquals(fit(2048, 2 * kMinH, kMinH).stretch, 0);
+
+    beginTest("a taller box keeps the width's scale and stretches by the surplus");
+    const auto ipad = fit(1024, 768, kMinH);  // a 4:3 screen at 1x
+    expectWithinAbsoluteError(ipad.scale, 1.0, 1e-9);
+    expectEquals(ipad.stretch, 768 - kMinH);
+    const auto scaled = fit(1536, 1152, kMinH);  // the same shape at 1.5x
+    expectWithinAbsoluteError(scaled.scale, 1.5, 1e-9);
+    expectEquals(scaled.stretch, 768 - kMinH);
+    expectEquals(fit(1024, 614 + 7, kMinH).stretch, 7);
+
+    beginTest("the stretch is capped");
+    expectEquals(fit(1024, kMinH + design::kMaxStretch + 300, kMinH).stretch, design::kMaxStretch);
+
+    beginTest("a box too short for its width scales by height and letterboxes, with no stretch");
+    const auto squat = fit(1024, 500, kMinH);
+    expectWithinAbsoluteError(squat.scale, 500.0 / kMinH, 1e-9);
+    expectEquals(squat.stretch, 0);
+    expect(fit(0, 0, kMinH).scale > 0.0, "an unsized box still fits at a positive scale");
+
+    beginTest("the constrainer's height range follows the width");
+    design::FitConstrainer c;
+    c.setMinDesignHeight(kMinH);
+    expectEquals(c.minHeightFor(1024), kMinH);
+    expectEquals(c.minHeightFor(2048), 2 * kMinH);
+    expectEquals(c.maxHeightFor(1024), kMinH + design::kMaxStretch);
+    const juce::Rectangle<int> limits(0, 0, 10000, 10000);
+    auto check = [&](juce::Rectangle<int> b, bool top = false) {
+      const auto previous = b;
+      c.checkBounds(b, previous, limits, top, false, !top, true);
+      return b;
+    };
+    expectEquals(check({0, 0, 1024, 500}).getHeight(), kMinH);                     // under the minimum: raised
+    expectEquals(check({0, 0, 1536, 700}).getHeight(), c.minHeightFor(1536));      // wider: the minimum rises with it
+    expectEquals(check({0, 0, 1024, 700}).getHeight(), 700);                       // taller is allowed
+    expectEquals(check({0, 0, 1024, 5000}).getHeight(), c.maxHeightFor(1024));     // up to the cap
+    expectEquals(check({0, 0, 800, 400}).getWidth(), design::kWidth);              // the width floors at 1x
+    expectEquals(check({0, 0, 800, 400}).getHeight(), kMinH);
+    expectEquals(check({0, 0, 3000, 3000}).getWidth(), juce::roundToInt(design::kWidth * design::kMaxScale));
+    expectEquals(check({0, 100, 1024, 500}, /*top=*/true).getBottom(), 600);        // a top drag keeps the bottom
+    expectEquals(check({0, 100, 1024, 500}, /*top=*/true).getHeight(), kMinH);
+
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* mono = fixtures.find("main-mono");
+    const auto* detail = fixtures.find("main-detail");
+    if (mono == nullptr || detail == nullptr) {
+      expect(false, "main-mono / main-detail scenarios missing");
+      return;
+    }
+    constexpr int kStretch = 160;
+
+    beginTest("the root takes the stretch into its column; header, faceplate and hint bar hold");
+    {
+      MockBackend backend(mono->data);
+      ScaledHost host(backend, stretched(*mono, kStretch), fixtures.root);
+      pump(100);
+      auto& root = host.pluginRoot();
+      expectEquals(host.getHeight(), kMinH + kStretch);
+      expectEquals(root.stretch(), kStretch);
+      expectEquals(root.designHeight(), kMinH + kStretch);
+      expectWithinAbsoluteError(root.services().zoom.factor(), 1.0, 1e-9);
+      auto* header = findView<PluginHeader>(root);
+      auto* plate = findView<Faceplate>(root);
+      auto* hints = findView<HintBar>(root);
+      auto* chain = findView<ChainView>(root);
+      expect(header != nullptr && plate != nullptr && hints != nullptr && chain != nullptr);
+      if (header == nullptr || plate == nullptr || hints == nullptr || chain == nullptr) return;
+      expectEquals(header->getHeight(), design::kHeaderHeight);
+      expectEquals(root.getLocalArea(header, header->getLocalBounds()).getY(), 0);
+      expectEquals(plate->getHeight(), design::kPlateHeight);
+      const auto plateInRoot = root.getLocalArea(plate, plate->getLocalBounds());
+      expectEquals(plateInRoot.getBottom(), design::kHeight + kStretch);
+      const auto hintsInRoot = root.getLocalArea(hints, hints->getLocalBounds());
+      expectEquals(hintsInRoot.getY(), design::kHeight + kStretch);
+      expectEquals(hintsInRoot.getBottom(), root.getHeight());
+      expectEquals(chain->getHeight(), design::kColumnHeight + kStretch);
+
+      beginTest("the gallery keeps its title in place and centres the lanes in the room");
+      const auto scroller = chain->scroller().getBounds();
+      expectEquals(scroller.getY(), ChainView::kPadY);  // the title's row stays under the header
+      expectEquals(scroller.getHeight(), design::kColumnHeight + kStretch - 2 * ChainView::kPadY);
+      auto* lane = findView<GalleryLane>(root);
+      expect(lane != nullptr);
+      if (lane == nullptr) return;
+      const auto laneInChain = chain->getLocalArea(lane, lane->getLocalBounds());
+      // Within a pixel of centre (integer halves on both sides).
+      expectWithinAbsoluteError(laneInChain.getCentreY(), chain->getHeight() / 2, 1);
+    }
+
+    beginTest("without stretch nothing moves");
+    {
+      MockBackend backend(mono->data);
+      ScaledHost host(backend, *mono, fixtures.root);
+      pump(100);
+      auto& root = host.pluginRoot();
+      expectEquals(root.stretch(), 0);
+      expectEquals(host.getHeight(), kMinH);
+      auto* chain = findView<ChainView>(root);
+      expect(chain != nullptr);
+      if (chain == nullptr) return;
+      expectEquals(chain->getHeight(), design::kColumnHeight);
+      expectEquals(chain->scroller().getY(), ChainView::kPadY);
+    }
+
+    beginTest("the block detail keeps its back link in place and centres the card below it");
+    {
+      MockBackend backend(detail->data);
+      ScaledHost host(backend, stretched(*detail, kStretch), fixtures.root);
+      pump(400);
+      auto& root = host.pluginRoot();
+      auto* view = findView<BlockDetail>(root);
+      auto* back = findView<BackLink>(root);
+      auto* card = findView<BlockCard>(root);
+      expect(view != nullptr && back != nullptr && card != nullptr);
+      if (view == nullptr || back == nullptr || card == nullptr) return;
+      expectEquals(view->getHeight(), design::kColumnHeight + kStretch);
+      expectEquals(view->getLocalArea(back, back->getLocalBounds()).getY(), BlockDetail::kPadY);
+      const auto cardInView = view->getLocalArea(card, card->getLocalBounds());
+      expectEquals(cardInView.getY(), kStretch / 2 + BlockDetail::kPadY + BackLink::kHeight + BlockDetail::kBackGap);
+      expectEquals(view->getHeight() - cardInView.getBottom(), kStretch / 2 + BlockDetail::kPadY);
+    }
+
+    beginTest("a stretched window gives the strip its chrome from the stretch, not the scale");
+    {
+      MockBackend backend(mono->data);
+      // Hints off: the window opens at the core height plus the stretch.
+      auto scenario = stretched(*mono, kStretch);
+      scenario.data.getDynamicObject()->setProperty("hints", false);
+      ScaledHost host(backend, scenario, fixtures.root);
+      pump(100);
+      auto& root = host.pluginRoot();
+      expectEquals(root.stretch(), kStretch);
+      expectEquals(host.getHeight(), design::kHeight + kStretch);
+      // A host that refuses the grow: the column gives up the strip's height.
+      const int before = host.getHeight();
+      root.services().hints.setEnabled(true);
+      pump(50);
+      expectEquals(host.getHeight(), before + design::kHintHeight);  // the grow was asked for
+      host.setSize(host.getWidth(), before);  // the refusal
+      pump(50);
+      expectWithinAbsoluteError(root.services().zoom.factor(), 1.0, 1e-9);
+      expectEquals(root.stretch(), kStretch - design::kHintHeight);
+      expectEquals(root.designHeight(), before);
+    }
+  }
+};
+
+// AuthFlow::deviceOnly (the iOS AUv3): Login opens the sign-in screen on
+// the device page itself, with no Copy Link (the app line under the cards
+// is in the scenario capture); the expired code offers New code alone.
+// Drives the `load-oauth-app-device*` scenarios.
+struct DeviceOnlySignInTests : juce::UnitTest {
+  DeviceOnlySignInTests() : juce::UnitTest("Sign-in: device only", "ui") {}
+
+  void runTest() override {
+    using Phase = ToneSession::AuthFlow::Phase;
+    {
+      beginTest("Login lands on the device page: code shown, nothing to copy");
+      LiveScenario live(*this, "load-oauth-app-device");
+      if (live.backend == nullptr || live.peer == nullptr) return;
+      auto& root = live.root();
+      live.drive();  // Account: → Login
+      const auto& flow = root.services().session.authFlow();
+      expect(flow.phase == Phase::leaving && flow.deviceOnly && flow.device.has_value());
+      expect(root.signInShown());
+      auto* screen = drive::find(root, [](juce::Component& c) { return c.getName() == "sign in"; });
+      expect(screen != nullptr);
+      if (screen == nullptr) return;
+      const auto shown = [&](const juce::String& name) {
+        auto* b = drive::buttonNamed(*screen, name);
+        return b != nullptr && b->isShowing();
+      };
+      expect(!shown("Copy Link"), "Copy Link has no URL to copy in an extension");
+      expect(!shown("Sign in on a different device"), "the device page is the page");
+      expect(drive::find(*screen, [](juce::Component& c) { return dynamic_cast<QrCode*>(&c) != nullptr && c.isShowing(); }) !=
+             nullptr);
+
+      beginTest("the back arrow abandons the flow and takes the screen down");
+      if (auto* back = drive::find(*screen, [](juce::Component& c) { return dynamic_cast<BackLink*>(&c) != nullptr; }))
+        drive::click(root, *back);
+      expect(LiveScenario::until([&] { return !root.signInShown(); }));
+      expect(flow.phase == Phase::idle);
+    }
+    {
+      beginTest("an expired code offers New code alone");
+      LiveScenario live(*this, "load-oauth-app-device-expired");
+      if (live.backend == nullptr || live.peer == nullptr) return;
+      auto& root = live.root();
+      live.drive();
+      auto* screen = drive::find(root, [](juce::Component& c) { return c.getName() == "sign in"; });
+      expect(screen != nullptr);
+      if (screen == nullptr) return;
+      auto* newCode = drive::buttonNamed(*screen, "New code");
+      expect(newCode != nullptr && newCode->isShowing());
+      auto* copy = drive::buttonNamed(*screen, "Copy Link");
+      expect(copy == nullptr || !copy->isShowing(), "no authorize URL to copy in an extension");
+    }
+  }
+};
+
+
 HtmlTests htmlTests;
 FontTests fontTests;
 RichFlowTests richFlowTests;
+WindowFitTests windowFitTests;
 AccessibilityTests accessibilityTests;
 FocusPolicyTests focusPolicyTests;
+SettingsKeyboardTests settingsKeyboardTests;
+ScrollSurfacesTests scrollSurfacesTests;
 TouchScrollTests touchScrollTests;
 PopoverFollowTests popoverFollowTests;
 PointerTests pointerTests;
@@ -1939,6 +3700,12 @@ GlowCornerTests glowCornerTests;
 PresetReorderTests presetReorderTests;
 ChainCrossLaneDragTests chainCrossLaneDragTests;
 BlockSizeToggleTests blockSizeToggleTests;
+BlockNormalizeControlTests blockNormalizeControlTests;
+IrImageTests irImageTests;
+MidiMapCommitTests midiMapCommitTests;
+TunerMuteTests tunerMuteTests;
+TunerMidiToggleTests tunerMidiToggleTests;
+PresetPcLabelTests presetPcLabelTests;
 KnobReadoutTests knobReadoutTests;
 FaceplateEffectsTests faceplateEffectsTests;
 FaceplateDualMonoTests faceplateDualMonoTests;
@@ -1949,8 +3716,11 @@ OAuthTests oauthTests;
 LoopbackServerTests loopbackServerTests;
 PaginatorTests paginatorTests;
 DragScrollerTests dragScrollerTests;
+KnobWheelTests knobWheelTests;
 UiPrefsTests uiPrefsTests;
 Tone3000ClientTests tone3000ClientTests;
+Tone3000SessionTests tone3000SessionTests;
+DeviceOnlySignInTests deviceOnlySignInTests;
 ToneModelTests toneModelTests;
 ToneQueryTests toneQueryTests;
 ReadoutTests readoutTests;
