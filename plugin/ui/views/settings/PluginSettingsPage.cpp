@@ -4,7 +4,6 @@
 #include "core/Fonts.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
-#include "widgets/Popover.h"
 #include "widgets/TextField.h"
 
 namespace t3k::ui {
@@ -133,12 +132,12 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
             "Control the plugin from pedals and knobs. Mappings are saved with the plugin and work in your DAW too."),
       midiSection_(services),
       presets_("Presets",
-               "Back up all saved user presets, including their NAM and IR files, to a ZIP. "
-               "Import can add copies or replace all user presets. Save edits before exporting."),
+               "Export your presets, with their NAM and IR files, to a ZIP file as a backup or to move them to "
+               "another device. Import adds the presets in a ZIP, or preset files, to yours."),
       openPresets_("Open presets folder", FormButton::text(form::kBodyPx, false, theme::kLinkBlue)),
       openPresetsBox_(openPresets_, static_cast<float>(openPresets_.preferredHeight())),
-      exportPresets_("Export all user presets", FormButton::cta()),
-      importPresets_("Import preset backup", FormButton::cta()),
+      exportPresets_("Export Presets", FormButton::cta()),
+      importPresets_("Import Presets", FormButton::cta()),
       exportPresetsBox_(exportPresets_, static_cast<float>(exportPresets_.preferredHeight())),
       importPresetsBox_(importPresets_, static_cast<float>(importPresets_.preferredHeight())),
       diagnostics_("Diagnostics", "Copy recent diagnostic logs to the clipboard and paste them into a bug report."),
@@ -320,16 +319,8 @@ void PluginSettingsPage::setPresetTransferBusy(bool busy) {
   importPresets_.setEnabled(!busy);
 }
 
-// The stock menu and alert go in the overlay layer, like our own popovers: an
-// AUv3 may not open a window of its own, and a host can keep its plugin
-// window above a new one.
-juce::Component* PluginSettingsPage::overlay() {
-  auto* host = findParentComponentOfClass<OverlayHost>();
-  return host != nullptr ? &host->overlayLayer() : nullptr;
-}
-
-// Same for the file pickers, which JUCE presents over a parent there (see
-// LocalFiles::pick).
+// An AUv3 may not open a window of its own, so JUCE presents the file
+// pickers over a parent there (see LocalFiles::pick).
 juce::Component* PluginSettingsPage::chooserParent() {
   return juce::SystemStats::isRunningInAppExtensionSandbox() ? getTopLevelComponent() : nullptr;
 }
@@ -337,7 +328,7 @@ juce::Component* PluginSettingsPage::chooserParent() {
 void PluginSettingsPage::exportPresets() {
   if (presetTransferBusy_) return;
   setPresetTransferBusy(true);
-  services_.toast.show("Preparing preset backup...");
+  services_.toast.show("Exporting presets...");
   juce::Component::SafePointer<PluginSettingsPage> self(this);
   // Shared ownership holds the source ZIP through compression, the native
   // export picker and its callback, even if Settings/the editor is closed.
@@ -357,7 +348,7 @@ void PluginSettingsPage::exportPresets() {
     const auto suggested = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                                .getChildFile(temp->getFile().getFileName());
 #endif
-    self->presetChooser_ = std::make_unique<juce::FileChooser>("Export all user presets", suggested, "*.zip", true,
+    self->presetChooser_ = std::make_unique<juce::FileChooser>("Export Presets", suggested, "*.zip", true,
                                                                false, self->chooserParent());
     self->presetChooser_->launchAsync(juce::FileBrowserComponent::saveMode |
                                      juce::FileBrowserComponent::canSelectFiles |
@@ -369,12 +360,12 @@ void PluginSettingsPage::exportPresets() {
 #if JUCE_IOS
             // JUCE passes the existing ZIP to Apple's export-as-copy picker;
             // Apple has already copied it to Files/iCloud before this callback.
-            self->services_.toast.show("Preset backup exported");
+            self->services_.toast.show("Presets exported");
 #else
             const auto target = chooser.getResult();
             juce::TemporaryFile output(target);
             const bool saved = temp->getFile().copyFileTo(output.getFile()) && output.overwriteTargetFileWithTemporary();
-            self->services_.toast.show(saved ? "Preset backup exported" : "Could not save the preset backup");
+            self->services_.toast.show(saved ? "Presets exported" : "Could not save the presets");
 #endif
           }
           // Never destroy the chooser inside its own callback.
@@ -392,61 +383,26 @@ void PluginSettingsPage::importPresets() {
   if (presetTransferBusy_) return;
   setPresetTransferBusy(true);
   juce::Component::SafePointer<PluginSettingsPage> self(this);
-  juce::PopupMenu menu;
-  menu.addItem(1, "Add copies");
-  menu.addItem(2, "Replace all user presets...");
-  menu.showMenuAsync(juce::PopupMenu::Options()
-      .withTargetComponent(&importPresets_)
-      .withParentComponent(overlay())
-      .withStandardItemHeight(design::kCoarsePointer ? 64 : 0)
-      .withMinimumWidth(design::kCoarsePointer ? 320 : 0),
-      [self](int choice) {
-        if (self == nullptr) return;
-        if (choice == 1) {
-          self->choosePresetBackup(false);
-        } else if (choice == 2) {
-          juce::AlertWindow::showAsync(
-              juce::MessageBoxOptions()
-                  .withIconType(juce::MessageBoxIconType::WarningIcon)
-                  .withTitle("Replace all user presets?")
-                  .withMessage("Presets not in this backup will be removed. A recovery ZIP of your saved user presets will be kept in the app's PresetBackups folder. Factory presets and global settings will be kept.")
-                  .withButton("Replace all", 1)
-                  .withButton(juce::MessageBoxButtonOptions("Cancel", 0).withRole(juce::MessageBoxButtonRole::cancel))
-                  .withParentComponent(self->overlay()),
-              [self](int result) {
-                if (self == nullptr) return;
-                if (result == 1) self->choosePresetBackup(true);
-                else self->setPresetTransferBusy(false);
-              });
-        } else {
-          self->setPresetTransferBusy(false);
-        }
-      });
-}
-
-void PluginSettingsPage::choosePresetBackup(bool replaceAll) {
-  juce::Component::SafePointer<PluginSettingsPage> self(this);
-  presetChooser_ = std::make_unique<juce::FileChooser>("Import preset backup", juce::File{}, "*.zip", true, false,
+  presetChooser_ = std::make_unique<juce::FileChooser>("Import Presets", juce::File{}, "*.zip;*.t3kpreset", true, false,
                                                        chooserParent());
-  presetChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-      [self, replaceAll](const juce::FileChooser& chooser) {
+  presetChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
+                                  juce::FileBrowserComponent::canSelectMultipleItems,
+      [self](const juce::FileChooser& chooser) {
         if (self == nullptr) return;
-        const auto url = chooser.getURLResult();
-        juce::MessageManager::callAsync([self, url, replaceAll] {
+        const auto urls = chooser.getURLResults();
+        juce::MessageManager::callAsync([self, urls] {
           if (self == nullptr) return;
           self->presetChooser_.reset();
-          if (url.isEmpty()) {
+          if (urls.isEmpty()) {
             self->setPresetTransferBusy(false);
             return;
           }
-          self->services_.toast.show("Importing preset backup...");
-          self->services_.backend.importPresetBackup(url, replaceAll, [self, replaceAll](juce::Result result) {
+          self->services_.toast.show("Importing presets...");
+          self->services_.backend.importPresets(urls, [self](juce::Result result) {
             if (self == nullptr) return;
             self->setPresetTransferBusy(false);
             self->services_.presets.refresh();
-            self->services_.toast.show(result.wasOk()
-                ? (replaceAll ? "User presets replaced" : "User presets imported")
-                : result.getErrorMessage());
+            self->services_.toast.show(result.wasOk() ? "Presets imported" : result.getErrorMessage());
           });
         });
       });

@@ -10,10 +10,9 @@ constexpr const char* kManifest = "backup.json";
 
 struct ScratchDirectory {
   juce::File dir;
-  bool keep = false;
   explicit ScratchDirectory(const juce::File& parent)
       : dir(parent.getChildFile("t3k-backup-" + juce::Uuid().toString())) {}
-  ~ScratchDirectory() { if (!keep) dir.deleteRecursively(); }
+  ~ScratchDirectory() { dir.deleteRecursively(); }
 };
 
 bool validPreset(const juce::ValueTree& tree) {
@@ -24,12 +23,54 @@ bool validPreset(const juce::ValueTree& tree) {
 }
 
 juce::Result fail(const juce::String& message) { return juce::Result::fail(message); }
+
+// The preset filenames of a backup, in its order, once the whole ZIP checks out.
+juce::Result readBackupIndex(juce::ZipFile& zip, juce::StringArray& presets) {
+  if (zip.getNumEntries() < 2 || zip.getNumEntries() > kMaxPresets + 1)
+    return fail("This is not a TONE3000 preset or preset backup.");
+  std::set<juce::String> names;
+  juce::int64 total = 0;
+  for (int i = 0; i < zip.getNumEntries(); ++i) {
+    const auto* entry = zip.getEntry(i);
+    const auto& name = entry->filename;
+    // No paths or symlinks are ever extracted. Only our flat file format.
+    if (entry->isSymbolicLink || name.isEmpty() || name.containsAnyOf("/\\:") ||
+        name == "." || name == ".." || !names.insert(name).second ||
+        (name != kManifest && !name.endsWith(PresetManager::kFileExtension)) || entry->uncompressedSize <= 0 ||
+        entry->uncompressedSize > (name == kManifest ? 1024 * 1024 : kMaxPresetBytes) ||
+        (total += entry->uncompressedSize) > kMaxBackupBytes)
+      return fail("The backup contains invalid or oversized files.");
+  }
+  const auto manifestIndex = zip.getIndexOfFileName(kManifest);
+  if (manifestIndex < 0) return fail("The backup index is missing.");
+  std::unique_ptr<juce::InputStream> manifestStream(zip.createStreamForEntry(manifestIndex));
+  if (!manifestStream) return fail("Could not read the backup index.");
+  juce::MemoryOutputStream manifestBytes;
+  const auto expectedManifestBytes = zip.getEntry(manifestIndex)->uncompressedSize;
+  if (manifestBytes.writeFromInputStream(*manifestStream, expectedManifestBytes + 1) != expectedManifestBytes)
+    return fail("The backup index is truncated or corrupt.");
+  const auto manifest = juce::JSON::parse(manifestBytes.toUTF8());
+  const auto presetFiles = manifest.getProperty("presets", {});
+  const auto* files = presetFiles.getArray();
+  if (manifest.getProperty("format", "").toString() != "TONE3000 user preset backup" ||
+      static_cast<int>(manifest.getProperty("version", 0)) != 1 || files == nullptr ||
+      files->isEmpty() || files->size() != zip.getNumEntries() - 1)
+    return fail("The backup index is invalid or uses an unsupported version.");
+  for (const auto& item : *files) {
+    const auto filename = item.toString();
+    if (!item.isString() || filename == kManifest || zip.getIndexOfFileName(filename) < 0 ||
+        presets.contains(filename))
+      return fail("The backup index refers to missing or repeated presets.");
+    presets.add(filename);
+  }
+  return juce::Result::ok();
+}
 }
 
 juce::Result PresetManager::exportBackup(const juce::File& archive) const {
   const auto all = entries();
   const auto count = std::count_if(all.begin(), all.end(), [](const Entry& e) { return !e.info.factory; });
-  if (count == 0) return fail("No user presets to export. Save a preset first.");
+  if (count == 0) return fail("No presets to export. Save one first.");
   if (count > kMaxPresets) return fail("Too many presets for one backup.");
   // A damaged file must not silently disappear from a backup.
   if (userDir.findChildFiles(juce::File::findFiles, false, "*.t3kpreset").size() != count)
@@ -74,77 +115,21 @@ juce::Result PresetManager::exportBackup(const juce::File& archive) const {
   return output.overwriteTargetFileWithTemporary() ? juce::Result::ok() : fail("Could not save the backup ZIP.");
 }
 
-juce::Result PresetManager::importBackup(const juce::File& archive, t3k::PresetImportMode mode) const {
-  const bool replaceAll = mode == t3k::PresetImportMode::replaceAll;
-  juce::ZipFile zip(archive);
-  if (zip.getNumEntries() < 2 || zip.getNumEntries() > kMaxPresets + 1)
-    return fail("This is not a TONE3000 preset backup.");
-  std::set<juce::String> names;
-  juce::int64 total = 0;
-  for (int i = 0; i < zip.getNumEntries(); ++i) {
-    const auto* entry = zip.getEntry(i);
-    const auto& name = entry->filename;
-    // No paths or symlinks are ever extracted. Only our flat file format.
-    if (entry->isSymbolicLink || name.isEmpty() || name.containsAnyOf("/\\:") ||
-        name == "." || name == ".." || !names.insert(name).second ||
-        (name != kManifest && !name.endsWith(kFileExtension)) || entry->uncompressedSize <= 0 ||
-        entry->uncompressedSize > (name == kManifest ? 1024 * 1024 : kMaxPresetBytes) ||
-        (total += entry->uncompressedSize) > kMaxBackupBytes)
-      return fail("The backup contains invalid or oversized files.");
-  }
-  const auto manifestIndex = zip.getIndexOfFileName(kManifest);
-  if (manifestIndex < 0) return fail("The backup index is missing.");
-  std::unique_ptr<juce::InputStream> manifestStream(zip.createStreamForEntry(manifestIndex));
-  if (!manifestStream) return fail("Could not read the backup index.");
-  juce::MemoryOutputStream manifestBytes;
-  const auto expectedManifestBytes = zip.getEntry(manifestIndex)->uncompressedSize;
-  if (manifestBytes.writeFromInputStream(*manifestStream, expectedManifestBytes + 1) != expectedManifestBytes)
-    return fail("The backup index is truncated or corrupt.");
-  const auto json = manifestBytes.toUTF8();
-  const auto manifest = juce::JSON::parse(json);
-  const auto presetFiles = manifest.getProperty("presets", {});
-  const auto* files = presetFiles.getArray();
-  if (manifest.getProperty("format", "").toString() != "TONE3000 user preset backup" ||
-      static_cast<int>(manifest.getProperty("version", 0)) != 1 || files == nullptr ||
-      files->isEmpty() || files->size() != zip.getNumEntries() - 1)
-    return fail("The backup index is invalid or uses an unsupported version.");
-
-  // Keep staging on the store's volume so commits are renames. Nothing in
-  // the live store is touched until every preset has been read and validated.
+juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files) const {
+  // Stage on the store's volume so commits are renames. Nothing is added
+  // until every preset has been read and validated.
   if (userDir.createDirectory().failed()) return fail("Could not open the presets folder.");
   ScratchDirectory scratch(userDir);
   if (scratch.dir.createDirectory().failed()) return fail("Could not create the import folder.");
   std::set<juce::String> usedNames;
   juce::StringArray order;
-  juce::StringArray factoryOrder;
   for (const auto& entry : entries()) {
-    if (entry.info.factory) factoryOrder.add(entry.info.id);
-    if (!replaceAll) {
-      order.add(entry.info.id);
-      if (!entry.info.factory) usedNames.insert(entry.info.name.toLowerCase());
-    }
+    order.add(entry.info.id);
+    if (!entry.info.factory) usedNames.insert(entry.info.name.toLowerCase());
   }
-  std::set<juce::String> imported;
   std::vector<juce::File> staged;
-  for (const auto& item : *files) {
-    const auto filename = item.toString();
-    const int index = zip.getIndexOfFileName(filename);
-    if (!item.isString() || filename == kManifest || index < 0 || !imported.insert(filename).second)
-      return fail("The backup index refers to missing or repeated presets.");
-    std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(index));
-    if (!input) return fail("Could not read a preset from the ZIP.");
-    const auto source = scratch.dir.getChildFile("source.tmp");
-    {
-      juce::FileOutputStream stream(source);
-      const auto size = zip.getEntry(index)->uncompressedSize;
-      if (!stream.openedOk() || stream.writeFromInputStream(*input, size + 1) != size)
-        return fail("A preset in the backup is truncated or corrupt.");
-      stream.flush();
-      if (stream.getStatus().failed()) return fail("Could not unpack the backup.");
-    }
-    auto tree = t3k::presetfile::read(source);
-    source.deleteFile();
-    if (!validPreset(tree)) return fail("The backup contains an invalid preset.");
+  // Every import is a copy: a new id, and "Lead (2)" when the name is taken.
+  auto stage = [&](juce::ValueTree tree) {
     const auto original = tree.getProperty("name", "Preset").toString().trim();
     const auto baseName = original.isEmpty() ? juce::String("Preset") : original;
     auto name = baseName;
@@ -154,71 +139,62 @@ juce::Result PresetManager::importBackup(const juce::File& archive, t3k::PresetI
     const auto id = juce::Uuid().toString();
     tree.setProperty("id", id, nullptr);
     tree.setProperty("name", name, nullptr);
-    const auto file = t3k::presetfile::uniqueFile(scratch.dir, t3k::presetfile::sanitizeStem(name));
-    if (!t3k::presetfile::write(file, tree)) return fail("Could not stage the imported presets.");
-    staged.push_back(file);
+    const auto target = t3k::presetfile::uniqueFile(scratch.dir, t3k::presetfile::sanitizeStem(name));
+    if (!t3k::presetfile::write(target, tree)) return false;
+    staged.push_back(target);
     order.add("user:" + id);
-  }
-
-  // Keep an independent ZIP after a successful replacement, too. Create it
-  // only after validating every incoming preset and before touching the store.
-  const auto oldFiles = userDir.findChildFiles(juce::File::findFiles, false, "*.t3kpreset");
-  if (replaceAll && orderFile().exists() && !orderFile().existsAsFile())
-    return fail("Could not replace the preset order. No presets were replaced.");
-  if (replaceAll && !oldFiles.isEmpty()) {
-    const auto backups = userDir.getSiblingFile("PresetBackups");
-    if (backups.createDirectory().failed()) return fail("Could not create the recovery backup folder. No presets were replaced.");
-    const auto recovery = backups.getNonexistentChildFile(
-        "TONE3000-before-restore-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S"), ".zip");
-    const auto result = exportBackup(recovery);
-    if (result.failed()) return fail("Could not back up existing presets. No presets were replaced. " + result.getErrorMessage());
-  }
-
-  std::vector<juce::File> committed;
-  std::vector<std::pair<juce::File, juce::File>> originals;
-  auto rollback = [&]() {
-    bool ok = true;
-    for (const auto& file : committed)
-      if (file.exists() && !file.deleteFile()) ok = false;
-    for (auto it = originals.rbegin(); it != originals.rend(); ++it)
-      if (!it->first.moveFileTo(it->second)) ok = false;
-    if (!ok) scratch.keep = true; // never delete the only copy on rollback failure
-    return ok;
+    return true;
   };
-  auto restoreFailure = [&](const juce::String& message) {
-    return rollback() ? fail(message) : fail(message + " Recovery files were kept in " + scratch.dir.getFullPathName());
-  };
-  if (replaceAll) {
-    const auto previous = scratch.dir.getChildFile("previous");
-    if (previous.createDirectory().failed()) return fail("Could not prepare the restore. No presets were replaced.");
-    auto preserve = [&](const juce::File& original) {
-      const auto saved = previous.getChildFile(original.getFileName());
-      if (!original.moveFileTo(saved)) return false;
-      originals.emplace_back(saved, original);
-      return true;
-    };
-    for (const auto& original : oldFiles)
-      if (!preserve(original)) return restoreFailure("Could not replace existing presets.");
-    if (orderFile().exists() && !preserve(orderFile()))
-      return restoreFailure("Could not replace the preset order.");
-    // Retain the factory order but put the restored user section first.
-    order.addArray(factoryOrder);
-  }
-  for (const auto& file : staged) {
-    const auto target = t3k::presetfile::uniqueFile(userDir, file.getFileNameWithoutExtension());
-    if (!file.moveFileTo(target)) {
-      return restoreFailure("Could not save the imported presets.");
+
+  for (const auto& file : files) {
+    // A preset file opens with its own magic; anything else has to be a backup.
+    if (t3k::presetfile::readHeader(file).valid) {
+      if (file.getSize() > kMaxPresetBytes) return fail("The preset is too large.");
+      const auto tree = t3k::presetfile::read(file);
+      if (!validPreset(tree)) return fail("The preset is invalid.");
+      if (!stage(tree)) return fail("Could not stage the imported presets.");
+      continue;
     }
-    committed.push_back(target);
+    juce::ZipFile zip(file);
+    juce::StringArray presets;
+    if (const auto index = readBackupIndex(zip, presets); index.failed()) return index;
+    for (const auto& filename : presets) {
+      const int entry = zip.getIndexOfFileName(filename);
+      std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(entry));
+      if (!input) return fail("Could not read a preset from the ZIP.");
+      const auto source = scratch.dir.getChildFile("source.tmp");
+      {
+        juce::FileOutputStream stream(source);
+        const auto size = zip.getEntry(entry)->uncompressedSize;
+        if (!stream.openedOk() || stream.writeFromInputStream(*input, size + 1) != size)
+          return fail("A preset in the backup is truncated or corrupt.");
+        stream.flush();
+        if (stream.getStatus().failed()) return fail("Could not unpack the backup.");
+      }
+      const auto tree = t3k::presetfile::read(source);
+      source.deleteFile();
+      if (!validPreset(tree)) return fail("The backup contains an invalid preset.");
+      if (!stage(tree)) return fail("Could not stage the imported presets.");
+    }
+  }
+
+  std::vector<juce::File> added;
+  auto undo = [&](const juce::String& message) {
+    for (const auto& preset : added) preset.deleteFile();
+    return fail(message);
+  };
+  for (const auto& preset : staged) {
+    const auto target = t3k::presetfile::uniqueFile(userDir, preset.getFileNameWithoutExtension());
+    if (!preset.moveFileTo(target)) return undo("Could not save the imported presets.");
+    added.push_back(target);
   }
   // Atomic order update; writeOrder's normal replaceWithText is not a
-  // transaction with our files. Roll back the additions on a write failure.
+  // transaction with our files. Take the additions back on a write failure.
   juce::Array<juce::var> ids;
   for (const auto& id : order) ids.add(id);
   juce::TemporaryFile orderTemp(orderFile());
   if (!orderTemp.getFile().replaceWithText(juce::JSON::toString(juce::var(ids))) ||
-      !orderTemp.overwriteTargetFileWithTemporary()) {
-    return restoreFailure("Could not save the imported preset order.");
-  }
+      !orderTemp.overwriteTargetFileWithTemporary())
+    return undo("Could not save the imported preset order.");
   return juce::Result::ok();
 }

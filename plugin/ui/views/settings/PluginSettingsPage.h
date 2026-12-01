@@ -2,9 +2,9 @@
 // that work in every build: Show Info Bar, Show Gate / Show Pitch Shift
 // (which of the two the faceplate shows), NAM A2 size default, the per-block
 // size / normalization controls, calibration (with its dBu field),
-// oversampling (with its rate), multi-core, MIDI Mapping, Presets (open the
-// user presets folder), diagnostics, the signed-in account's links
-// (AccountSection), and the version / update footer.
+// oversampling (with its rate), multi-core, MIDI Mapping, Presets (export /
+// import the user presets, open their folder), diagnostics, the signed-in
+// account's links (AccountSection), and the version / update footer.
 #pragma once
 
 #include <memory>
@@ -46,9 +46,7 @@ private:
   void showLogStatus(const juce::String& status);
   void exportPresets();
   void importPresets();
-  void choosePresetBackup(bool replaceAll);
   void setPresetTransferBusy(bool busy);
-  juce::Component* overlay();
   juce::Component* chooserParent();
 
   Services& services_;

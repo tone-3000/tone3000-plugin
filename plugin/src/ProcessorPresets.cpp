@@ -239,7 +239,7 @@ bool TONE3000Processor::movePreset(const juce::String& presetId, int delta) {
   return true;
 }
 
-void TONE3000Processor::presetBackupImported() {
+void TONE3000Processor::presetsImported() {
   hostProgramInfoCache.clear();
   updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
 }

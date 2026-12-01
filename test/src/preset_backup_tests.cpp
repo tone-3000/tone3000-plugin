@@ -50,7 +50,7 @@ TEST(PresetBackupTest, RoundTripPreservesDataAndOrderExcludesFactory) {
   const auto archive = tmp.dir.getChildFile("backup.zip");
   ASSERT_TRUE(source.exportBackup(archive).wasOk());
   PresetManager dest(tmp.dir.getChildFile("dest"));
-  ASSERT_TRUE(dest.importBackup(archive).wasOk());
+  ASSERT_TRUE(dest.importPresets(archive).wasOk());
   const auto list = dest.list();
   ASSERT_EQ(list.size(), 2u);
   EXPECT_EQ(list[0].name, "Boost");
@@ -72,8 +72,8 @@ TEST(PresetBackupTest, ImportKeepsExistingAndRepeatedImportsAreCopies) {
   ASSERT_TRUE(source.exportBackup(archive).wasOk());
   PresetManager dest(tmp.dir.getChildFile("dest"));
   const auto original = dest.save("Lead", preset(99));
-  ASSERT_TRUE(dest.importBackup(archive).wasOk());
-  ASSERT_TRUE(dest.importBackup(archive).wasOk());
+  ASSERT_TRUE(dest.importPresets(archive).wasOk());
+  ASSERT_TRUE(dest.importPresets(archive).wasOk());
   const auto list = dest.list();
   ASSERT_EQ(list.size(), 3u);
   EXPECT_EQ(list[0].id, original.id);
@@ -96,7 +96,7 @@ TEST(PresetBackupTest, InvalidLaterPresetDoesNotImportEarlierOne) {
   const auto order = dest.userPresetsDir().getChildFile("order.json");
   order.replaceWithText("[\"" + original.id + "\"]");
   const auto before = order.loadFileAsString();
-  EXPECT_TRUE(dest.importBackup(archive).failed());
+  EXPECT_TRUE(dest.importPresets(archive).failed());
   ASSERT_EQ(dest.list().size(), 1u);
   EXPECT_EQ(dest.list()[0].id, original.id);
   EXPECT_EQ(order.loadFileAsString(), before);
@@ -110,14 +110,14 @@ TEST(PresetBackupTest, RejectsTraversalDuplicateEntriesAndUnsupportedVersion) {
   PresetManager dest(tmp.dir.getChildFile("dest"));
   const auto traversal = tmp.dir.getChildFile("traversal.zip");
   writeZip(traversal, manifest, {{"../a.t3kpreset", file}});
-  EXPECT_TRUE(dest.importBackup(traversal).failed());
+  EXPECT_TRUE(dest.importPresets(traversal).failed());
   EXPECT_FALSE(tmp.dir.getChildFile("a.t3kpreset").exists());
   const auto duplicate = tmp.dir.getChildFile("duplicate.zip");
   writeZip(duplicate, manifest, {{"a.t3kpreset", file}, {"a.t3kpreset", file}});
-  EXPECT_TRUE(dest.importBackup(duplicate).failed());
+  EXPECT_TRUE(dest.importPresets(duplicate).failed());
   const auto version = tmp.dir.getChildFile("version.zip");
   writeZip(version, R"({"format":"TONE3000 user preset backup","version":2,"presets":["a.t3kpreset"]})", {{"a.t3kpreset", file}});
-  EXPECT_TRUE(dest.importBackup(version).failed());
+  EXPECT_TRUE(dest.importPresets(version).failed());
   EXPECT_TRUE(dest.list().empty());
 }
 
@@ -147,124 +147,56 @@ TEST(PresetBackupTest, LegacyFileKeepsNameAndDataInBackup) {
   const auto archive = tmp.dir.getChildFile("backup.zip");
   ASSERT_TRUE(store.exportBackup(archive).wasOk());
   PresetManager dest(tmp.dir.getChildFile("dest"));
-  ASSERT_TRUE(dest.importBackup(archive).wasOk());
+  ASSERT_TRUE(dest.importPresets(archive).wasOk());
   ASSERT_EQ(dest.list().size(), 1u);
   EXPECT_EQ(dest.list()[0].name, "Legacy");
   EXPECT_TRUE(dest.load(dest.list()[0].id).getChildWithName("ChainSnapshot").isEquivalentTo(preset(7).getChildWithName("ChainSnapshot")));
 }
-TEST(PresetBackupTest, ReplaceRestoresUserOrderKeepsFactoryOrderAndCreatesRecoveryZip) {
+
+TEST(PresetBackupTest, SinglePresetFileIsAddedAsACopy) {
   TempDir tmp;
   PresetManager source(tmp.dir.getChildFile("source"));
-  const auto amp = source.save("Amp", preset(1));
-  const auto boost = source.save("Boost", preset(2));
-  ASSERT_TRUE(source.move(boost.id, -1));
-  const auto zip = tmp.dir.getChildFile("backup.zip");
-  ASSERT_TRUE(source.exportBackup(zip).wasOk());
-
-  PresetManager dest(tmp.dir.getChildFile("destination"));
-  const auto extra = dest.save("Extra", preset(99));
-  const auto factoryDir = dest.userPresetsDir().getChildFile("Factory");
-  ASSERT_TRUE(factoryDir.createDirectory().wasOk());
-  for (const auto& name : {"A", "B"}) {
-    auto tree = preset(50);
-    tree.setProperty("id", name, nullptr);
-    tree.setProperty("name", name, nullptr);
-    ASSERT_TRUE(t3k::presetfile::write(factoryDir.getChildFile(juce::String(name) + ".t3kpreset"), tree));
-  }
-  ASSERT_TRUE(dest.move("factory:B", -1));
-  ASSERT_TRUE(dest.importBackup(zip, t3k::PresetImportMode::replaceAll).wasOk());
+  const auto lead = source.save("Lead", preset(1));
+  const auto file = source.userPresetsDir().getChildFile("Lead.t3kpreset");
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  const auto original = dest.save("Lead", preset(99));
+  ASSERT_TRUE(dest.importPresets(file).wasOk());
   const auto list = dest.list();
-  ASSERT_EQ(list.size(), 4u);
+  ASSERT_EQ(list.size(), 2u);
+  EXPECT_EQ(list[0].id, original.id);
+  EXPECT_EQ(list[1].name, "Lead (2)");
+  EXPECT_NE(list[1].id, lead.id);
+  EXPECT_TRUE(dest.load(list[1].id).getChildWithName("ChainSnapshot").isEquivalentTo(
+      preset(1).getChildWithName("ChainSnapshot")));
+  EXPECT_TRUE(file.existsAsFile());
+}
+
+TEST(PresetBackupTest, SeveralFilesAreAddedInOrderOrNotAtAll) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  source.save("Amp", preset(1));
+  source.save("Boost", preset(2));
+  const auto amp = source.userPresetsDir().getChildFile("Amp.t3kpreset");
+  const auto boost = source.userPresetsDir().getChildFile("Boost.t3kpreset");
+  const auto bad = tmp.dir.getChildFile("bad.t3kpreset");
+  ASSERT_TRUE(bad.replaceWithText("not a preset"));
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  EXPECT_TRUE(dest.importPresets({boost, bad}).failed());
+  EXPECT_TRUE(dest.list().empty());
+  ASSERT_TRUE(dest.importPresets({boost, amp}).wasOk());
+  const auto list = dest.list();
+  ASSERT_EQ(list.size(), 2u);
   EXPECT_EQ(list[0].name, "Boost");
   EXPECT_EQ(list[1].name, "Amp");
-  EXPECT_EQ(list[2].id, "factory:B");
-  EXPECT_EQ(list[3].id, "factory:A");
-  EXPECT_TRUE(source.load(amp.id).getChildWithName("ChainSnapshot").isEquivalentTo(
-      dest.load(list[1].id).getChildWithName("ChainSnapshot")));
-
-  const auto recoveryFiles = tmp.dir.getChildFile("PresetBackups")
-      .findChildFiles(juce::File::findFiles, false, "*.zip");
-  ASSERT_EQ(recoveryFiles.size(), 1);
-  PresetManager recovered(tmp.dir.getChildFile("recovered"));
-  ASSERT_TRUE(recovered.importBackup(recoveryFiles[0]).wasOk());
-  ASSERT_EQ(recovered.list().size(), 1u);
-  EXPECT_EQ(recovered.list()[0].name, "Extra");
-  EXPECT_TRUE(recovered.load(recovered.list()[0].id).getChildWithName("ChainSnapshot").isEquivalentTo(
-      preset(99).getChildWithName("ChainSnapshot")));
-  EXPECT_FALSE(dest.load(extra.id).isValid());
 }
 
-TEST(PresetBackupTest, ReplacingTwiceDoesNotAddCopiesOrNameSuffixes) {
+TEST(PresetBackupTest, RejectsAFileThatIsNeitherAPresetNorABackup) {
   TempDir tmp;
-  PresetManager source(tmp.dir.getChildFile("source"));
-  source.save("Lead", preset(1));
-  const auto zip = tmp.dir.getChildFile("backup.zip");
-  ASSERT_TRUE(source.exportBackup(zip).wasOk());
-  PresetManager dest(tmp.dir.getChildFile("destination"));
-  dest.save("Lead", preset(99));
-  for (int i = 0; i < 2; ++i) {
-    ASSERT_TRUE(dest.importBackup(zip, t3k::PresetImportMode::replaceAll).wasOk());
-    ASSERT_EQ(dest.list().size(), 1u);
-    EXPECT_EQ(dest.list()[0].name, "Lead");
-    EXPECT_TRUE(dest.load(dest.list()[0].id).getChildWithName("ChainSnapshot").isEquivalentTo(
-        preset(1).getChildWithName("ChainSnapshot")));
-  }
-  EXPECT_EQ(tmp.dir.getChildFile("PresetBackups").findChildFiles(
-      juce::File::findFiles, false, "*.zip").size(), 2);
-}
-
-TEST(PresetBackupTest, InvalidReplacementDoesNotChangeExistingFilesOrOrder) {
-  TempDir tmp;
-  const auto valid = tmp.dir.getChildFile("valid.t3kpreset");
-  ASSERT_TRUE(t3k::presetfile::write(valid, preset(1)));
-  const auto invalid = tmp.dir.getChildFile("invalid.t3kpreset");
-  ASSERT_TRUE(invalid.replaceWithText("invalid"));
-  const auto zip = tmp.dir.getChildFile("invalid.zip");
-  writeZip(zip, R"({"format":"TONE3000 user preset backup","version":1,"presets":["a.t3kpreset","b.t3kpreset"]})",
-      {{"a.t3kpreset", valid}, {"b.t3kpreset", invalid}});
-  PresetManager dest(tmp.dir.getChildFile("destination"));
-  const auto original = dest.save("Existing", preset(99));
-  const auto order = dest.userPresetsDir().getChildFile("order.json");
-  ASSERT_TRUE(order.replaceWithText("[\"" + original.id + "\"]"));
-  const auto before = order.loadFileAsString();
-  EXPECT_TRUE(dest.importBackup(zip, t3k::PresetImportMode::replaceAll).failed());
-  ASSERT_EQ(dest.list().size(), 1u);
-  EXPECT_EQ(dest.list()[0].id, original.id);
-  EXPECT_EQ(order.loadFileAsString(), before);
-  EXPECT_FALSE(tmp.dir.getChildFile("PresetBackups").exists());
-}
-
-TEST(PresetBackupTest, ReplacementStopsWhenExistingPresetsCannotBeBackedUp) {
-  TempDir tmp;
-  PresetManager source(tmp.dir.getChildFile("source"));
-  source.save("New", preset(1));
-  const auto zip = tmp.dir.getChildFile("backup.zip");
-  ASSERT_TRUE(source.exportBackup(zip).wasOk());
-  PresetManager dest(tmp.dir.getChildFile("destination"));
-  const auto original = dest.save("Existing", preset(99));
-  const auto corrupt = dest.userPresetsDir().getChildFile("Corrupt.t3kpreset");
-  ASSERT_TRUE(corrupt.replaceWithText("keep this file"));
-  EXPECT_TRUE(dest.importBackup(zip, t3k::PresetImportMode::replaceAll).failed());
-  EXPECT_EQ(corrupt.loadFileAsString(), "keep this file");
-  ASSERT_EQ(dest.list().size(), 1u);
-  EXPECT_EQ(dest.list()[0].id, original.id);
-}
-
-TEST(PresetBackupTest, ReplacementRejectsAnUnwritableOrderPathWithoutChangingPresets) {
-  TempDir tmp;
-  PresetManager source(tmp.dir.getChildFile("source"));
-  source.save("New", preset(1));
-  const auto zip = tmp.dir.getChildFile("backup.zip");
-  ASSERT_TRUE(source.exportBackup(zip).wasOk());
-  PresetManager dest(tmp.dir.getChildFile("destination"));
-  const auto original = dest.save("Existing", preset(99));
-  const auto order = dest.userPresetsDir().getChildFile("order.json");
-  order.deleteFile();
-  ASSERT_TRUE(order.createDirectory().wasOk());
-  EXPECT_TRUE(dest.importBackup(zip, t3k::PresetImportMode::replaceAll).failed());
-  EXPECT_TRUE(order.isDirectory());
-  ASSERT_EQ(dest.list().size(), 1u);
-  EXPECT_EQ(dest.list()[0].id, original.id);
+  const auto file = tmp.dir.getChildFile("notes.t3kpreset");
+  ASSERT_TRUE(file.replaceWithText("not a preset"));
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  EXPECT_TRUE(dest.importPresets(file).failed());
+  EXPECT_TRUE(dest.list().empty());
 }
 
 } // namespace

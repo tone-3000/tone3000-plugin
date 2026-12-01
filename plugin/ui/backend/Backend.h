@@ -98,7 +98,8 @@ public:
   virtual void exportPresetBackup(const juce::File&, PresetTransferDone done) {
     done(juce::Result::fail("Preset backup is unavailable in this preview."));
   }
-  virtual void importPresetBackup(const juce::URL&, bool /*replaceAll*/, PresetTransferDone done) {
+  // Backup ZIPs and preset files; their presets are added.
+  virtual void importPresets(const juce::Array<juce::URL>&, PresetTransferDone done) {
     done(juce::Result::fail("Preset backup is unavailable in this preview."));
   }
 

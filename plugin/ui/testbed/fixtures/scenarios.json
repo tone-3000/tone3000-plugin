@@ -26010,7 +26010,7 @@
    "id": "settings-presets",
    "section": "settings",
    "title": "Presets",
-   "description": "The Presets section between MIDI Mapping and Diagnostics: a link that opens the user presets folder in the OS file browser.",
+   "description": "The Presets section between MIDI Mapping and Diagnostics: export the user presets as a ZIP, import a ZIP or preset files, and a link that opens their folder in the OS file browser.",
    "chain": {
     "revision": 1,
     "canUndo": true,
