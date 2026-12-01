@@ -820,7 +820,8 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
 
   if (!stream) {
     juce::Logger::writeToLog("[ModelLoader] Failed to open stream for model URL (network down or "
-                             "unreachable): " + modelUrl);
+                             "unreachable, last HTTP status " + juce::String(statusCode) +
+                             "): " + modelUrl);
     return {};
   }
 
