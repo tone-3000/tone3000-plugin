@@ -1,10 +1,11 @@
-// On ARM, NeuralAmpModelerCore runs A2 models on its planar NEON kernels
-// (NAM/wavenet/a2_planar.h) instead of the portable a2_fast model. They are
-// only allowed to be faster: the same float bits out, sample for sample.
-// This pins that for every submodel in the test files, at block sizes that
-// hit each kernel path (whole tiles, four-frame tiles, 1-3 frame tails) and
-// with the block size changing mid-stream. Off ARM, get_dsp builds the
-// portable model and this compares it with itself.
+// On ARM, and on x86-64 Windows and Linux, NeuralAmpModelerCore runs A2
+// models on its planar kernels (NAM/wavenet/a2_planar.h; NEON and SSE2)
+// instead of the portable a2_fast model. They are only allowed to be faster:
+// the same float bits out, sample for sample. This pins that for every
+// submodel in the test files, at block sizes that hit each kernel path (whole
+// tiles, four-frame tiles, 1-3 frame tails) and with the block size changing
+// mid-stream. Where the kernels are not built (Intel Macs), get_dsp builds
+// the portable model and this compares it with itself.
 #include "test_helpers.h"
 
 #include "NAM/get_dsp.h"
