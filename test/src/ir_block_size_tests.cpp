@@ -215,14 +215,18 @@ TEST(IrBlockSizeTest, IrSoundIsIndependentOfPromisedAndDeliveredBlockSize) {
 }
 
 TEST(IrBlockSizeTest, ReverbIrTailDoesNotSpikeOneCallback) {
-  // Worst/median callback: ~65x with the 8192 head, ~28x with 2048 (#246).
+  // With the tail on the audio thread its FFTs land in single callbacks: ~40
+  // a second take over 10x the median, the worst ~65x (#246). On its own
+  // thread a handful at most do. Counted, in the quietest of five passes,
+  // because a shared CI runner stalls the odd callback whatever the code does:
+  // the worst one there has come out 47x and 78x the median with nothing wrong.
   constexpr int kBlock = 64;
   auto proc = makeIrProcessor("reverb-ir-mono-test.wav", "space", kBlock);
   const auto noise = makeNoise(kBlock, 7, 0.25f);
   juce::AudioBuffer<float> buffer(2, kBlock);
   juce::MidiBuffer midi;
   std::vector<double> took(static_cast<size_t>(kFs) / kBlock);  // 1 s per pass
-  double spike = 1e9;
+  auto spikes = std::ssize(took);
   std::vector<float> in, out;
   auto due = std::chrono::steady_clock::now();  // a host's pace: faster runs the tail inline
   for (int pass = 0; pass < 5; ++pass) {
@@ -236,11 +240,13 @@ TEST(IrBlockSizeTest, ReverbIrTailDoesNotSpikeOneCallback) {
       in.insert(in.end(), noise.begin(), noise.end());
       out.insert(out.end(), buffer.getReadPointer(0), buffer.getReadPointer(0) + kBlock);
     }
-    const double worst = *std::max_element(took.begin(), took.end());
     std::nth_element(took.begin(), took.begin() + took.size() / 2, took.end());
-    spike = std::min(spike, worst / took[took.size() / 2]);
+    const double slow = 10.0 * took[took.size() / 2];
+    spikes = std::min(spikes, std::count_if(took.begin(), took.end(),
+                                            [slow](double t) { return t > slow; }));
   }
-  EXPECT_LT(spike, 45.0) << "worst 64-frame callback is " << spike << "x the median";
+  EXPECT_LT(spikes, 15) << "of " << took.size() << " 64-frame callbacks, " << spikes
+                        << " took over 10x the median";
   auto offline = makeIrProcessor("reverb-ir-mono-test.wav", "space", kBlock);
   offline->setNonRealtime(true);
   EXPECT_EQ(renderLeft(*offline, in, kBlock), out) << "the tail thread lost or moved samples";

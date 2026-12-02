@@ -784,7 +784,7 @@ struct DragScrollerTests : juce::UnitTest {
     const auto now = juce::Time::getCurrentTime();
     const juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), {10.0f, 10.0f}, {}, 0, 0, 0, 0, 0, &s,
                              &s, now, {10.0f, 10.0f}, now, 0, false);
-    juce::MouseWheelDetails w;
+    juce::MouseWheelDetails w{};
     w.deltaX = deltaX;
     w.deltaY = deltaY;
     s.mouseWheelMove(e, w);
@@ -995,7 +995,7 @@ struct KnobWheelTests : juce::UnitTest {
     const auto now = juce::Time::getCurrentTime();
     const juce::MouseEvent e(juce::Desktop::getInstance().getMainMouseSource(), pos, mods, 0, 0, 0, 0, 0, &c, &c,
                              now, pos, now, 0, false);
-    juce::MouseWheelDetails w;
+    juce::MouseWheelDetails w{};  // no defaults of its own: a stray deltaX reads as a sideways gesture
     w.deltaY = deltaY;
     w.isInertial = inertial;
     w.isReversed = reversed;
