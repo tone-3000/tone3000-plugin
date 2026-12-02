@@ -521,6 +521,9 @@ target_link_libraries(${PROJECT_NAME}
 
 # Ensure NAM is built before plugin (force_load path requires lib to exist)
 add_dependencies(${PROJECT_NAME} NAM)
+# and relinked after it: an archive named in a flag isn't a link dependency,
+# so a change to NAM alone would leave the old binaries in place.
+set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS $<TARGET_FILE:NAM>)
 
 # No browser engine anywhere in the plugin: the UI is drawn by JUCE, so
 # juce_gui_extra's WebBrowserComponent (and its WebKitGTK / WebView2 runtime
