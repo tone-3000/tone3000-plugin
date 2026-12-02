@@ -118,8 +118,10 @@ add_library(NAM STATIC
     ${NAM_SRC}/dsp.cpp
     ${NAM_SRC}/get_dsp.cpp
     ${NAM_SRC}/lstm.cpp
+    ${NAM_SRC}/nam_file.cpp
     ${NAM_SRC}/ring_buffer.cpp
     ${NAM_SRC}/util.cpp
+    ${NAM_SRC}/wav.cpp
     ${NAM_SRC}/wavenet/a2_fast.cpp
     ${NAM_SRC}/wavenet/a2_planar.cpp
     ${NAM_SRC}/wavenet/model.cpp
