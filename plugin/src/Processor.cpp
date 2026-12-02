@@ -1362,12 +1362,11 @@ void TONE3000Processor::processChainOnBuffer(std::vector<std::unique_ptr<ChainBl
           if (block->namEngine->hasLoudness()) {
             modelLoudnessDb = static_cast<float>(block->namEngine->getLoudness());
           }
+          // Junk metadata: leave the level alone. Nothing else limits the gain.
           if (!std::isfinite(modelLoudnessDb) || modelLoudnessDb < -100.0f || modelLoudnessDb > 0.0f) {
             modelLoudnessDb = targetLufs;
           }
-          // Safety limit only, against wild loudness metadata.
-          const float gainAdjustmentDb = juce::jlimit(-24.0f, 24.0f, targetLufs - modelLoudnessDb);
-          blockGain = juce::Decibels::decibelsToGain(gainAdjustmentDb);
+          blockGain = juce::Decibels::decibelsToGain(targetLufs - modelLoudnessDb);
         }
         block->namNormalizationSmoother.setTargetValue(blockGain);
 
