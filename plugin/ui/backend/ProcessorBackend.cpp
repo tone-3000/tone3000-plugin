@@ -24,6 +24,7 @@ ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component
 }
 
 ProcessorBackend::~ProcessorBackend() {
+  masterReference.clear();
   // The mapper outlives the editor (it's the processor's): detach our hooks.
   processor_.midiMapper.onChanged = nullptr;
   processor_.midiMapper.onTunerToggle = nullptr;
@@ -160,6 +161,44 @@ bool ProcessorBackend::deletePreset(const juce::String& presetId) {
 }
 bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
   return processor_.movePreset(presetId, delta);
+}
+
+void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransferDone done) {
+  // The worker owns a file-store copy, never an editor or processor pointer.
+  juce::Thread::launch([store = processor_.presetStoreForTransfer(), file, done = std::move(done)] {
+    const auto result = store.exportBackup(file);
+    juce::MessageManager::callAsync([done, result] { done(result); });
+  });
+}
+
+void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) {
+  juce::WeakReference<ProcessorBackend> self(this);
+  juce::Thread::launch([store = processor_.presetStoreForTransfer(), urls, self, done = std::move(done)] {
+    // Keep the bookmarked URLs alive and open them through URL, not File: on
+    // iOS an iCloud/Files document may be outside the app's sandbox.
+    const auto result = [&]() -> juce::Result {
+      constexpr juce::int64 maxBytes = 2LL * 1024 * 1024 * 1024;
+      juce::OwnedArray<juce::TemporaryFile> copies;
+      juce::Array<juce::File> files;
+      for (const auto& url : urls) {
+        auto input = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
+        if (!input) return juce::Result::fail("Could not open " + url.getFileName());
+        const auto local = copies.add(new juce::TemporaryFile())->getFile();
+        juce::FileOutputStream output(local);
+        if (!output.openedOk()) return juce::Result::fail("Could not create the import file.");
+        const auto size = output.writeFromInputStream(*input, maxBytes + 1);
+        output.flush();
+        if (size > maxBytes || output.getStatus().failed())
+          return juce::Result::fail(url.getFileName() + " is too large or could not be read.");
+        files.add(local);
+      }
+      return store.importPresets(files);
+    }();
+    juce::MessageManager::callAsync([self, done, result] {
+      if (self != nullptr && result.wasOk()) self->processor_.presetsImported();
+      done(result);
+    });
+  });
 }
 
 // Audio device settings (standalone only)

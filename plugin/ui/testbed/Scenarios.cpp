@@ -508,6 +508,11 @@ const std::map<juce::String, Drive>& drives() {
          openSettings(root);
          scrollSettingsTo(root, "Presets");
        }},
+      {"settings-account",
+       [](PluginRoot& root, MockBackend&) {
+         openSettings(root);
+         scrollSettingsTo(root, "Account");
+       }},
       {"settings-system", [](PluginRoot& root, MockBackend&) { openSystemSettings(root); }},
       {"settings-system-mic-denied", [](PluginRoot& root, MockBackend&) { openSystemSettings(root); }},
       {"settings-system-feedback-risk", [](PluginRoot& root, MockBackend&) { openSystemSettings(root); }},

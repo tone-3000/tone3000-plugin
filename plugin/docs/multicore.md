@@ -121,3 +121,22 @@ a serial throw.
 When a chain is branched, the lane-level parallel split is the branch lane
 versus the trunk's post-tap remainder rather than left versus right. Mono
 mode never forks lanes; its oversampled NAM blocks still fork their phases.
+
+## Reverb tails
+
+A long IR is split at 1024 samples (`plugin/include/IrTail.h`). The audio
+thread convolves the head with no latency. The tail runs through JUCE's
+non-uniform engine on a thread of its own and is mixed back 1024 samples
+late, which is where it belongs. That keeps the engine's 8192-sample
+partition, which lands in a single call, off the audio thread.
+
+This thread is separate from the worker pool: nothing joins it.
+
+- The output is the same whoever does the work. If the audio thread reaches
+  tail the thread hasn't produced, it waits for the chunk in flight and
+  finishes the rest itself.
+- The thread leaves a chunk alone once the audio thread is within 256
+  samples of needing it.
+- Offline renders and base-rate blocks over 512 samples run the tail on the
+  audio thread.
+- Short IRs (cabs) have no tail and no thread.

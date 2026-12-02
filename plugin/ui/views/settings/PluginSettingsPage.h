@@ -2,12 +2,14 @@
 // that work in every build: Show Info Bar, Show Gate / Show Pitch Shift
 // (which of the two the faceplate shows), NAM A2 size default, the per-block
 // size / normalization controls, calibration (with its dBu field),
-// oversampling (with its rate), multi-core, MIDI Mapping, Presets (open the
-// user presets folder), diagnostics, and the version / update footer.
+// oversampling (with its rate), multi-core, MIDI Mapping, Presets (export /
+// import the user presets, open their folder), diagnostics, the signed-in
+// account's links (AccountSection), and the version / update footer.
 #pragma once
 
 #include <memory>
 
+#include "AccountSection.h"
 #include "MidiMapSection.h"
 #include "core/DelayedCall.h"
 #include "services/ParamBinding.h"
@@ -42,6 +44,10 @@ private:
   void rememberMachineDefault(const ParamBinding& param);
   void setAndRemember(ParamBinding& param, float normalised);
   void showLogStatus(const juce::String& status);
+  void exportPresets();
+  void importPresets();
+  void setPresetTransferBusy(bool busy);
+  juce::Component* chooserParent();
 
   Services& services_;
 
@@ -77,12 +83,18 @@ private:
   FieldRow presets_;
   FormButton openPresets_;
   FormBox openPresetsBox_;
+  FormButton exportPresets_, importPresets_;
+  FormBox exportPresetsBox_, importPresetsBox_;
+  std::unique_ptr<juce::FileChooser> presetChooser_;
+  bool presetTransferBusy_{false};
 
   FieldRow diagnostics_;
   FormButton copyLogs_, revealLogs_;
   FormBox copyLogsBox_, revealLogsBox_;
   Paragraph logStatus_;
   DelayedCall logStatusClear_;
+
+  AccountSection account_;
 
   FormStack footer_;
   FormButton update_;

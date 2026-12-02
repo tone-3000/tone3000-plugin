@@ -475,6 +475,8 @@ public:
 
   // Where user presets are saved (Settings > Presets opens it).
   juce::File getUserPresetsDir() const { return presetManager.userPresetsDir(); }
+  PresetManager presetStoreForTransfer() const { return presetManager; }
+  void presetsImported();
 
   // Re-root the internal preset store at an explicit directory (tests use a
   // temp dir so preset/program behavior can be driven without touching the
@@ -607,6 +609,7 @@ private:
 
     std::unique_ptr<juce::dsp::Convolution> convolverMono;
     std::unique_ptr<juce::dsp::Convolution> convolverStereo;
+    std::unique_ptr<IrTail> irTailMono, irTailStereo;
     int irNumChannels = 1;
     int irLengthBaseSamples = 0;  // base-rate kernel length (tail reporting)
     // Kernel length vs the short/long cutoff. The block's classification

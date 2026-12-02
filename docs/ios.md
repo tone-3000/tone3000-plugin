@@ -374,12 +374,23 @@ picker instead (see Known gaps).
   The app no longer leaves the foreground to sign in, so the listener no
   longer depends on background audio for this. The AUv3 cannot present the
   sheet at all and hands sign-in to the app (see AUv3 above).
-- **Account deletion.** The same rejection notes that an app offering
-  account creation must also offer account deletion in the app (Guideline
-  5.1.1(v)). The sign-in sheet reaches tone3000.com's own register page, so
-  expect review to look for a deletion path too; today there is none in
-  the plugin, and adding one needs an API endpoint (or at least a deep link
-  to the account page) on the TONE3000 side first.
+- **Account deletion.** An app that offers account creation must also offer
+  account deletion (Guideline 5.1.1(v)), and the sign-in sheet reaches
+  tone3000.com's own register page, so the requirement applies. The account
+  lives on the website, which the guideline allows for as long as the app
+  links directly to the page where the deletion is done. So while signed
+  in, Plugin Settings ends with an Account section,
+  `views/settings/AccountSection`, whose **Delete Account** link opens
+  `tone3000.com/settings/delete-account` in the browser: a page that holds
+  only the delete form, and that sends a
+  browser that is not signed in through sign-in and back. Leaving the app
+  is what the guideline describes here, unlike for sign-in above. A link to
+  the user's profile, with deletion further on in the web settings, is not
+  enough: the option has to be named for what it does and land on the
+  deletion page. The link is iOS-only (`design::kIos`); the other
+  builds show the section with the profile link alone. The AUv3 cannot
+  open a URL (see Known gaps), so the section is hidden there and the app
+  carries it.
 
 ## Known gaps
 
@@ -408,3 +419,21 @@ picker instead (see Known gaps).
   notice's download) go through `URL::launchInDefaultBrowser`, which on
   iOS is `UIApplication openURL:`; an app extension is not allowed to open
   URLs that way, so in a host these do nothing. The app is unaffected.
+
+### Back up user presets to Files or iCloud Drive
+
+In **Settings → Plugin Settings → Presets**, choose **Export Presets**. Select
+**iCloud Drive** or **On My iPad** in Apple's Files picker and save the ZIP.
+The backup contains every saved user preset, its embedded NAM/IR data, and the
+user preset order. Save any current edits as a preset before exporting. Factory
+presets and global audio, MIDI and app settings are not included.
+
+To restore, choose **Import Presets** and select the ZIP in Files. Import
+keeps existing presets and appends the imported ones in the backup's order.
+They get new IDs and duplicate names get `(2)`, `(3)`, etc. The whole ZIP is
+validated before anything is added. The same button also takes `.t3kpreset`
+files, one or several at once. To start over from a backup, delete your
+presets first.
+
+This uses Apple's document picker and file providers. iCloud handles uploading
+and downloading the ZIP; no TONE3000 account or cloud backup service is needed.
