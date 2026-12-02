@@ -37,6 +37,17 @@ NamEngine::NamEngine(std::vector<std::unique_ptr<nam::DSP>> modelInstances, int 
   }
 }
 
+// Feed a model in slices of the size it was prepared for (models stream
+// statefully, so slicing is exact).
+static void processInSlices(nam::DSP& model, NAM_SAMPLE* input, NAM_SAMPLE* output, int frames) {
+  for (int offset = 0; offset < frames; offset += NamEngine::kMaxInstanceBlockSize) {
+    NAM_SAMPLE* inputPtrs[] = {input + offset};
+    NAM_SAMPLE* outputPtrs[] = {output + offset};
+    model.process(inputPtrs, outputPtrs,
+                  juce::jmin(NamEngine::kMaxInstanceBlockSize, frames - offset));
+  }
+}
+
 void NamEngine::prepare(int newMaxBlockSize) {
   maxBlockSize = newMaxBlockSize;
 
@@ -50,7 +61,8 @@ void NamEngine::prepare(int newMaxBlockSize) {
   phaseOffset = 0;
 
   for (auto& instance : instances) {
-    instance->ResetAndPrewarm(instanceSampleRate(), static_cast<int>(perPhaseCapacity));
+    instance->ResetAndPrewarm(
+        instanceSampleRate(), juce::jmin(static_cast<int>(perPhaseCapacity), kMaxInstanceBlockSize));
 
     // SlimmableContainer / SlimmableWavenet: after max buffer size is set on the
     // root DSP, SetSlimmableSize re-selects the active tier and ResetAndPrewarms
@@ -153,9 +165,7 @@ void NamEngine::process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool, bo
               return;
             T3K_PROFILE_STAGE("NamPhase");
             try {
-              NAM_SAMPLE* inputPtrs[] = {j.input};
-              NAM_SAMPLE* outputPtrs[] = {j.output};
-              j.model->process(inputPtrs, outputPtrs, j.frames);
+              processInSlices(*j.model, j.input, j.output, j.frames);
             } catch (...) {
               j.failed->store(true, std::memory_order_release);
             }
@@ -170,9 +180,8 @@ void NamEngine::process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool, bo
           if (frames <= 0)
             continue;
           const auto slot = static_cast<size_t>(slotIndex(v, p));
-          NAM_SAMPLE* inputPtrs[] = {slotInputs[slot].data()};
-          NAM_SAMPLE* outputPtrs[] = {slotOutputs[slot].data()};
-          instances[slot]->process(inputPtrs, outputPtrs, frames);
+          processInSlices(*instances[slot], slotInputs[slot].data(), slotOutputs[slot].data(),
+                          frames);
         }
       }
     }
