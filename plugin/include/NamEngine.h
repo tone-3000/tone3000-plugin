@@ -67,6 +67,15 @@ public:
   /** Largest voice count an engine can carry (channel 0 and channel 1). */
   static constexpr int kMaxVoices = 2;
 
+  /** Largest block one model instance is prepared for; process() feeds it
+      anything larger in slices. An A2 model copies a prepared-size stretch
+      of every layer's history on each call, however few frames the call
+      carries, so preparing from the host's promised maximum makes small
+      callbacks expensive: an AUv3 host promises 4096 and runs 64, where one
+      model costs 2-3x (github issue #328). Same idea as
+      kIrConvolverMaxBlockSize. */
+  static constexpr int kMaxInstanceBlockSize = 256;
+
   /** Takes ownership of the model instances, all built from the same model
       config, laid out voice-major: `voices` groups of `phases` instances,
       where `phases` is 1 or `oversampleFactor`. One phase runs at the full

@@ -323,7 +323,7 @@ TEST_P(NamEngineTest, SlicedProcessingMatchesOneShot) {
   oneShot->process(bufferA);
 
   auto sliced = makeNamEngine(testFile(GetParam().file), 1, 1);
-  sliced->prepare(512);  // forces internal 512-frame slicing of the same 4096
+  sliced->prepare(100);  // forces internal 100-frame slicing of the same 4096
   juce::AudioBuffer<float> bufferB(1, total);
   bufferB.copyFrom(0, 0, in.data(), total);
   sliced->process(bufferB);
