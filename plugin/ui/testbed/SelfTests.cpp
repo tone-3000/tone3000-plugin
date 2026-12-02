@@ -3725,10 +3725,16 @@ ToneModelTests toneModelTests;
 ToneQueryTests toneQueryTests;
 ReadoutTests readoutTests;
 
+// JUCE logs each test as it starts, but to the debugger on Windows: a crash
+// there left the CI log empty.
+struct Runner : juce::UnitTestRunner {
+  void logMessage(const juce::String& message) override { std::cout << message << std::endl; }
+};
+
 }  // namespace
 
 int runSelfTests() {
-  juce::UnitTestRunner runner;
+  Runner runner;
   runner.setAssertOnFailure(false);
   runner.runTestsInCategory("ui");
   int failures = 0;
