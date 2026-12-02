@@ -138,6 +138,8 @@ target_link_libraries(DspTests
 )
 
 add_dependencies(DspTests NAM)
+# Relink when NAM changes (see plugin/CMakeLists.txt).
+set_property(TARGET DspTests APPEND PROPERTY LINK_DEPENDS $<TARGET_FILE:NAM>)
 
 include(GoogleTest)
 gtest_discover_tests(DspTests)
