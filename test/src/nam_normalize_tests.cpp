@@ -1,6 +1,7 @@
 // NAM loudness normalization: the block gain is target loudness minus the
-// model's metadata loudness, limited to ±24 dB.
+// model's metadata loudness. Metadata outside -100..0 dB is ignored.
 #include "chain_test_helpers.h"
+#include "json.hpp"
 
 #include <cmath>
 
@@ -19,17 +20,33 @@ double rmsDb(const std::vector<float>& v) {
 class NamNormalizeTest : public ::testing::Test {
 protected:
   void SetUp() override {
+    load(makeNamBlockTree("amp", 1, 100, kModel));
+
+    const auto metadata = juce::JSON::parse(testFile(kModel))["metadata"];
+    ASSERT_TRUE(metadata.hasProperty("loudness"));
+    modelLoudness = static_cast<double>(metadata["loudness"]);
+  }
+
+  void load(const juce::ValueTree& block) {
     juce::ValueTree snapshot("ChainSnapshot"), chain("ChainBlocks");
-    chain.appendChild(makeNamBlockTree("amp", 1, 100, kModel), nullptr);
+    chain.appendChild(block, nullptr);
     snapshot.appendChild(chain, nullptr);
     proc.restoreFromTree(snapshot);
     proc.setPlayConfigDetails(2, 2, kFs, kBlock);
     proc.prepareToPlay(kFs, kBlock);
     ASSERT_TRUE(waitForChainLoaded(proc));
+  }
 
-    const auto metadata = juce::JSON::parse(testFile(kModel))["metadata"];
-    ASSERT_TRUE(metadata.hasProperty("loudness"));
-    modelLoudness = static_cast<double>(metadata["loudness"]);
+  // The test model again, claiming a different loudness.
+  void loadClaiming(double loudness) {
+    auto model = nlohmann::json::parse(testFile(kModel).loadFileAsString().toStdString());
+    model["metadata"]["loudness"] = loudness;
+    const std::string bytes = model.dump();
+    auto block = makeNamBlockTree("amp", 1, 101, kModel);
+    block.getChildWithName("ModelCache")
+        .getChild(0)
+        .setProperty("data", juce::MemoryBlock(bytes.data(), bytes.size()), nullptr);
+    load(block);
   }
 
   // Output level after the gain smoother has settled.
@@ -52,13 +69,23 @@ protected:
   double modelLoudness = 0.0;
 };
 
-TEST_F(NamNormalizeTest, GainFollowsTargetWithinTheLimit) {
+TEST_F(NamNormalizeTest, GainFollowsTarget) {
   EXPECT_NEAR(gainDbAt(modelLoudness - 20.0), -20.0, 0.25);
   EXPECT_NEAR(gainDbAt(0.0), -modelLoudness, 0.25);  // +14 dB for this model
 }
 
-TEST_F(NamNormalizeTest, GainIsLimitedTo24Db) {
-  EXPECT_NEAR(gainDbAt(-60.0), -24.0, 0.25);
+// Nothing limits the gain: a quiet capture comes all the way up to the target.
+TEST_F(NamNormalizeTest, GainIsNotLimited) {
+  EXPECT_NEAR(gainDbAt(-60.0), -60.0 - modelLoudness, 0.25);  // -46 dB
+  loadClaiming(-70.0);
+  EXPECT_NEAR(gainDbAt(-18.0), 52.0, 0.25);
+}
+
+TEST_F(NamNormalizeTest, JunkLoudnessLeavesTheLevelAlone) {
+  for (const double junk : {-150.0, 6.0}) {
+    loadClaiming(junk);
+    EXPECT_NEAR(gainDbAt(-18.0), 0.0, 0.25) << "loudness " << junk;
+  }
 }
 
 }  // namespace

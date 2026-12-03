@@ -88,13 +88,10 @@ endif()
 # never reached this target anyway; both are set explicitly below). All it
 # contributed were the submodule's own dev tools (benchmarks, render,
 # run_tests), which were already excluded from the default build, at the cost
-# of tying our configure to a CMakeLists we don't control:
-#   - it hard-fails with "Unrecognized Platform!" on anything but Darwin,
-#     Linux and Windows, iOS included;
-#   - its tools/CMakeLists.txt calls source_group() with a stray positional
-#     argument, which CMake 4.5 turned into a hard configure error.
-# To build those tools, configure the submodule on its own (with CMake older
-# than 4.5 until that call is fixed upstream):
+# of tying our configure to a CMakeLists we don't control: it hard-fails with
+# "Unrecognized Platform!" on anything but Darwin, Linux and Windows, iOS
+# included.
+# To build those tools, configure the submodule on its own:
 #   cmake -S plugin/NeuralAmpModelerCore -B build-nam-tools
 
 # The one side effect of that project that did reach this build: with no
@@ -118,9 +115,12 @@ add_library(NAM STATIC
     ${NAM_SRC}/dsp.cpp
     ${NAM_SRC}/get_dsp.cpp
     ${NAM_SRC}/lstm.cpp
+    ${NAM_SRC}/nam_file.cpp
     ${NAM_SRC}/ring_buffer.cpp
     ${NAM_SRC}/util.cpp
+    ${NAM_SRC}/wav.cpp
     ${NAM_SRC}/wavenet/a2_fast.cpp
+    ${NAM_SRC}/wavenet/a2_planar.cpp
     ${NAM_SRC}/wavenet/model.cpp
     ${NAM_SRC}/wavenet/slimmable.cpp
 )
@@ -521,6 +521,9 @@ target_link_libraries(${PROJECT_NAME}
 
 # Ensure NAM is built before plugin (force_load path requires lib to exist)
 add_dependencies(${PROJECT_NAME} NAM)
+# and relinked after it: an archive named in a flag isn't a link dependency,
+# so a change to NAM alone would leave the old binaries in place.
+set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS $<TARGET_FILE:NAM>)
 
 # No browser engine anywhere in the plugin: the UI is drawn by JUCE, so
 # juce_gui_extra's WebBrowserComponent (and its WebKitGTK / WebView2 runtime
@@ -640,5 +643,10 @@ if (NOT HEADLESS AND BUILD_CLAP)
         CLAP_FEATURES audio-effect distortion)
 endif()
 
-# Visual Studio Only
-source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/..) 
+# Visual Studio Only. This covers generated sources too, and those are only
+# under the repo when the build dir is.
+cmake_path(SET _repo NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+cmake_path(IS_PREFIX _repo "${CMAKE_BINARY_DIR}" _build_in_repo)
+if(_build_in_repo)
+    source_group(TREE ${_repo})
+endif()
