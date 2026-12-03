@@ -382,15 +382,19 @@ mid-gesture and would read as a mouse. Views that carry such an affordance liste
 places, so a desktop build with a finger on it reads the desktop copy.
 
 ### 5.8a Keyboard focus and accessibility
-Nothing is focused by default, as in a browser, and the host's transport
-keys must keep working while the plugin window is in front: Space and Enter
-that no control takes go back to the host (`NativeEditor::keyPressed`, the
-`keyPassthrough.ts` port). The rules that make both true:
+Nothing is focused by default, as in a browser. When the plugin window is
+in front, `NativeEditor::keyPressed` forwards unhandled Space and Enter
+to the host, following the original `keyPassthrough.ts` behavior.
 
-- **Clicks and screen-reader actions focus controls.** Buttons, knobs,
-  gallery tiles and selection controls retain focus after interaction so
-  NVDA stays inside the plugin. Knob value changes through accessibility
-  APIs also take focus. Background presses keep the existing focus.
+- **Pointer presses** leave buttons, knobs and gallery tiles unfocused
+  unless they already have focus. Text fields can take focus on click.
+  `FocusPolicy::mouseDown` releases an existing plugin focus when the
+  pressed component is outside the focused control's line of ancestry.
+  For example, clicking a knob after tabbing to a gallery tile releases
+  the tile so that Space reaches the host.
+- **Screen-reader actions** can explicitly focus a control. Accessible
+  button presses and toggles focus the button, and accessible knob value
+  changes focus the knob.
 - **Tab / Shift+Tab** walks the controls. JUCE ignores Tab
   with nothing focused, so `PluginRoot::FocusPolicy` listens on the window's
   component and enters the order at either end (focus resting on a
@@ -400,10 +404,16 @@ that no control takes go back to the host (`NativeEditor::keyPressed`, the
   a keyboard focus container, since the chrome it covers is still showing
   to JUCE and must stay out of reach. Every scroller scrolls each stop into
   view (5.8).
-- **Escape** can clear ordinary control focus; dialogs and popovers handle
-  it by closing and restoring focus. Initial window activation has no
-  default focused control. Opening or closing the tone browser transfers
-  existing plugin focus into the visible screen.
+- **Escape** closes the front screen when focus is in the editor and the
+  screen handles Escape as Back. This covers Settings, the tuner, the
+  sign-in screen, the tone browser and an open block detail. Dialogs and
+  popovers handle Escape themselves. When no focused control or screen
+  handles it, Escape clears ordinary plugin focus.
+- **Screen focus** can follow existing plugin focus into the tone browser
+  and return to the opener on close. Opening the tuner focuses its reading
+  if the active editor already holds focus. Closing it returns focus to
+  the tuner button if focus was inside the tuner. A MIDI toggle leaves
+  focus with the DAW when the DAW owns it.
 - **With a control Tab-focused**: Enter presses a button (`juce::Button`);
   Space is not taken by buttons and still reaches the host. Knobs take the
   arrows (Shift: fine), Home/End and Enter (type-in editor); a chip takes
@@ -411,10 +421,11 @@ that no control takes go back to the host (`NativeEditor::keyPressed`, the
   takes Enter to open, Shift+F10 for its menu, and Space + arrows for keyboard sorting (5.9).
   Space/Enter drops the moving tile; Escape cancels. A text field takes
   everything, as it always did.
-- **Popovers** take focus on open and are their own focus container: Tab /
-  arrows walk the rows (scrolling them into view), Enter picks. A panel the
-  keyboard opened (its anchor had focus) or walked returns focus to its
-  anchor on close; clicks now focus the anchor too.
+- **Popovers** take focus on open and are their own focus container.
+  Tab and arrows walk the rows and scroll them into view. Enter picks.
+  Closing restores the focused opener when available. If the keyboard
+  moved into a row after opening, focus can return to the anchor.
+  A mouse-only visit from an unfocused anchor leaves it unfocused.
 - **No focus ring**: the design has none for now (`Clickable` and the tiles
   draw no focus state), so the keyboard path is for screen-reader users
   first.
