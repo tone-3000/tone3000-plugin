@@ -8,10 +8,12 @@
 
 #include "NAM/get_dsp.h"
 #include "NAM/wavenet/a2_fast.h"
+#include "NAM/wavenet/model.h"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -60,6 +62,46 @@ TEST(NamPlanarTest, A2ModelsMatchThePortableFastPathBitForBit) {
         const auto expected = render(*portable, in, blocks);
         const auto actual = render(*shipped, in, blocks);
         EXPECT_EQ(std::memcmp(expected.data(), actual.data(), in.size() * sizeof(NAM_SAMPLE)), 0)
+            << file << ", " << channels << " channels, " << blocks.front() << "-frame callbacks"
+            << (blocks.size() > 1 ? " (mixed)" : "");
+      }
+    }
+  }
+}
+
+// The test above pins the planar kernels to a2_fast, bit for bit. This one
+// closes the chain back to the model a2_fast stands in for: the generic
+// WaveNet, built from the same config straight through parse_config_json so
+// the A2 dispatch never kicks in. That path sums through Eigen in its own
+// order, so this is a tolerance, not bits; 5e-5 is the bound the core's own
+// test_a2_fast uses against synthetic weights, held here on real models, at
+// the small and odd block sizes that test does not reach.
+TEST(NamPlanarTest, A2ModelsMatchTheGenericWaveNet) {
+  const std::vector<std::vector<int>> blockPatterns = {
+      {1}, {2}, {3}, {4}, {7}, {64}, {256}, {64, 47, 1, 256, 3, 32, 2}};
+  constexpr double kTolerance = 5e-5;
+
+  const auto noise = makeNoise(20000, 313, 0.5f);
+  const std::vector<NAM_SAMPLE> in(noise.begin(), noise.end());
+
+  for (const char* file : {"a2-amp-test.nam", "a2-amp-cab-test.nam", "a2-am-test-2.nam"}) {
+    const auto container = nlohmann::json::parse(testFile(file).loadFileAsString().toStdString());
+    for (const auto& entry : container["config"]["submodels"]) {
+      const auto& model = entry["model"];
+      int channels = 0;
+      ASSERT_TRUE(nam::wavenet::a2_fast::is_a2_shape(model["config"], &channels)) << file;
+      const auto weights = model["weights"].get<std::vector<float>>();
+
+      for (const auto& blocks : blockPatterns) {
+        auto genericConfig = nam::wavenet::parse_config_json(model["config"], kFs);
+        auto generic = genericConfig.create(weights, kFs);
+        auto shipped = nam::get_dsp(model);
+        const auto expected = render(*generic, in, blocks);
+        const auto actual = render(*shipped, in, blocks);
+        double maxDiff = 0.0;
+        for (size_t i = 0; i < in.size(); ++i)
+          maxDiff = std::max(maxDiff, std::abs(static_cast<double>(expected[i]) - actual[i]));
+        EXPECT_LT(maxDiff, kTolerance)
             << file << ", " << channels << " channels, " << blocks.front() << "-frame callbacks"
             << (blocks.size() > 1 ? " (mixed)" : "");
       }
