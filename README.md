@@ -475,8 +475,7 @@ source). The CLAP build uses **clap-juce-extensions** and the **CLAP** SDK
 - A2 models on ARM run on the planar NEON kernels Rik Hemsley wrote for
   [NeuralAmpModelerCore #313](https://github.com/sdatkinson/NeuralAmpModelerCore/pull/313),
   carried in [our fork](https://github.com/tone-3000/NeuralAmpModelerCore)
-  until they land upstream. Windows and Linux x86-64 builds run the same
-  kernels on SSE2.
+  until they land upstream. x86-64 builds run the same kernels on SSE2.
 - [NeuralAmpModelerPlugin](https://github.com/sdatkinson/NeuralAmpModelerPlugin):
   the reference NAM plugin; the faceplate tone stack borrows its band voicing
   and the DC blocker matches its behavior.

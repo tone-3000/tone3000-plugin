@@ -88,13 +88,10 @@ endif()
 # never reached this target anyway; both are set explicitly below). All it
 # contributed were the submodule's own dev tools (benchmarks, render,
 # run_tests), which were already excluded from the default build, at the cost
-# of tying our configure to a CMakeLists we don't control:
-#   - it hard-fails with "Unrecognized Platform!" on anything but Darwin,
-#     Linux and Windows, iOS included;
-#   - its tools/CMakeLists.txt calls source_group() with a stray positional
-#     argument, which CMake 4.5 turned into a hard configure error.
-# To build those tools, configure the submodule on its own (with CMake older
-# than 4.5 until that call is fixed upstream):
+# of tying our configure to a CMakeLists we don't control: it hard-fails with
+# "Unrecognized Platform!" on anything but Darwin, Linux and Windows, iOS
+# included.
+# To build those tools, configure the submodule on its own:
 #   cmake -S plugin/NeuralAmpModelerCore -B build-nam-tools
 
 # The one side effect of that project that did reach this build: with no
