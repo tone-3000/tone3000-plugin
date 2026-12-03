@@ -457,6 +457,9 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
   // it when the OS activates it) is nothing focused as far as the UI goes.
   auto* focused = juce::Component::getCurrentlyFocusedComponent();
   if (focused != nullptr && root_.isParentOf(focused)) return false;
+  // Mouse-opened screens can leave focus on the window. The key won't
+  // bubble through PluginRoot in that case.
+  if (key == juce::KeyPress::escapeKey) return root_.closeFrontScreen();
   // Nothing focused: > enters the first group, < the last.
   if (root_.handleGroupKey(key)) return true;
   if (key.isKeyCode(juce::KeyPress::tabKey)) {
@@ -578,9 +581,11 @@ bool PluginRoot::closeFrontScreen() {
   // card is gone (onBack closes it on the next message-loop turn; this
   // is posted after it).
   juce::String blockId;
+  const bool restoreFocus = hasKeyboardFocus(true);
   const auto saved = services_.prefs.session.find(UiPrefs::kDetailBlockId);
   if (saved != services_.prefs.session.end()) blockId = saved->second;
   detail->onBack();
+  if (!restoreFocus) return true;
   juce::MessageManager::callAsync([self = juce::Component::SafePointer<PluginRoot>(this), blockId] {
     if (self == nullptr || self->main_.hasKeyboardFocus(true)) return;
     const auto id = blockId.toStdString();

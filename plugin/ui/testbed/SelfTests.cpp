@@ -1736,6 +1736,24 @@ struct FocusPolicyTests : juce::UnitTest {
     key(*peer, juce::KeyPress::escapeKey);
     expect(focused() == nullptr);
 
+    beginTest("Escape goes back without focusing a control first");
+    auto* tunerButton = drive::byHelpPrefix(root, "Tuner:");
+    expect(tunerButton != nullptr);
+    if (tunerButton != nullptr) {
+      click(*peer, *tunerButton);
+      expect(root.tunerShown());
+      expect(focused() == nullptr);
+      expect(key(*peer, juce::KeyPress::escapeKey));
+      expect(!root.tunerShown());
+      expect(focused() == nullptr);
+    }
+    root.openSettings();
+    expect(root.settings() != nullptr);
+    expect(key(*peer, juce::KeyPress::escapeKey));
+    pump(50);
+    expect(root.settings() == nullptr);
+    expect(!key(*peer, juce::KeyPress::escapeKey), "Escape falls through on the main screen");
+
     beginTest("MIDI tuner toggles leave host focus alone");
     window.setWantsKeyboardFocus(true);
     window.grabKeyboardFocus();
@@ -4808,7 +4826,7 @@ juce::StringArray problems(const Stop& s) {
 // nothing focused, Tab until the walk wraps or leaves the UI.
 std::vector<Stop> tabWalk(LiveScenario& live) {
   std::vector<Stop> stops;
-  live.key(juce::KeyPress::escapeKey);
+  juce::Component::unfocusAllComponents();
   juce::Component* first = nullptr;
   for (int i = 0; i < 400; ++i) {
     if (!live.key(juce::KeyPress::tabKey)) break;
@@ -4818,7 +4836,7 @@ std::vector<Stop> tabWalk(LiveScenario& live) {
     if (first == nullptr) first = f;
     stops.push_back(describe(*f));
   }
-  live.key(juce::KeyPress::escapeKey);
+  juce::Component::unfocusAllComponents();
   // Tone titles on screen are the user's content wherever they appear.
   juce::StringArray titles;
   std::function<void(juce::Component&)> visit = [&](juce::Component& c) {

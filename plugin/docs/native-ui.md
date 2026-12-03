@@ -404,11 +404,12 @@ to the host, following the original `keyPassthrough.ts` behavior.
   a keyboard focus container, since the chrome it covers is still showing
   to JUCE and must stay out of reach. Every scroller scrolls each stop into
   view (5.8).
-- **Escape** closes the front screen when focus is in the editor and the
-  screen handles Escape as Back. This covers Settings, the tuner, the
-  sign-in screen, the tone browser and an open block detail. Dialogs and
-  popovers handle Escape themselves. When no focused control or screen
-  handles it, Escape clears ordinary plugin focus.
+- **Escape** closes the front screen when the plugin window receives the
+  key, including after a mouse open leaves no control focused. This covers
+  Settings, the tuner, the sign-in screen, the tone browser and an open
+  block detail. Dialogs, popovers and text fields handle Escape first.
+  On the main screen, Escape clears ordinary plugin focus or falls
+  through if there is no focused control.
 - **Screen focus** can follow existing plugin focus into the tone browser
   and return to the opener on close. Opening the tuner focuses its reading
   if the active editor already holds focus. Closing it returns focus to
