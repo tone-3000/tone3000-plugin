@@ -413,6 +413,12 @@ that no control takes go back to the host (`NativeEditor::keyPressed`, the
   Backspace/Delete as its ×; the paginator takes Left/Right; a gallery tile
   takes Space/Enter + arrows for keyboard sorting (5.9). A text field takes
   everything, as it always did.
+- **The metronome takeover**, with nothing focused, takes Up/Down (tempo),
+  Left/Right (volume) and Escape (close); Space starts / stops the click in
+  the standalone app only (`ChainState::standalone`), and stays the host's in
+  a DAW. With one of its controls focused the same keys apply, except
+  Escape, which drops the focus. No letter is a hotkey. Under Settings or a modal its keys go to what is in front and its
+  controls drop focus (`PluginRoot::blurMetronome`).
 - **Popovers** take focus on open and are their own focus container: Tab /
   arrows walk the rows (scrolling them into view), Enter picks. A panel the
   keyboard opened (its anchor had focus) or walked returns focus to its

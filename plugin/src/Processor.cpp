@@ -170,6 +170,9 @@ void TONE3000Processor::resolveParamRefs() {
   paramRefs.pitchTonality = get("pitchTonality");
   paramRefs.pitchWindow = get("pitchWindow");
   paramRefs.pitchMix = get("pitchMix");
+  paramRefs.metronomeEnabled = get("metronomeEnabled");
+  paramRefs.metronomeBpm = get("metronomeBpm");
+  paramRefs.metronomeVolume = get("metronomeVolume");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createParameterLayout() {
@@ -375,6 +378,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createPar
   // Dry/wet Mix: the same linear blend as a block's Mix (0 = dry, 1 = the
   // pure shift, the default), so the dry signal can be mixed back in.
   layout.add(normParam("pitchMix", 44, 1.0f));
+
+  // Metronome (its own view, opened from the header). Whole beats per minute.
+  layout.add(std::make_unique<juce::AudioParameterBool>(
+      juce::ParameterID{"metronomeEnabled", 45}, "metronomeEnabled", false));
+  layout.add(std::make_unique<juce::AudioParameterFloat>(
+      juce::ParameterID{"metronomeBpm", 46}, "metronomeBpm",
+      juce::NormalisableRange<float>(20.0f, 400.0f, 1.0f), 100.0f, wholeUnitText("BPM")));
+  layout.add(normParam("metronomeVolume", 47, 0.5f));
 
   return layout;
 }
@@ -951,6 +962,8 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   chainEditFadeGain.setCurrentAndTargetValue(editFadeHeld ? 0.0f : 1.0f);
   if (editFadeHeld)
     chainEditFadeDone.store(true);
+
+  metronome.prepare(sampleRate);
 
   // Output-stage gain, primed from the current parameters so a restored
   // session doesn't glide in from the wrong level, and from the tuner mute so
@@ -2096,6 +2109,22 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     outputMeterLevelL.store(peakToDb(peakL));
     outputMeterLevelR.store(peakToDb(peakR));
   }
+
+  // After the output meter on purpose: the meter and its clip dot judge the
+  // tone, and a practice click must not trip them. The click can still sum
+  // past 0 dBFS on a hot signal; the volume knob is the guard. Being after
+  // the output gain, it also plays through the tuner mute.
+  addMetronomeClick(buffer);
+}
+
+// Volume up to 5x (+14 dB), so half volume cuts through a distorted tone; the
+// metronome keeps a loud click under full scale. Silent in an offline render,
+// so a bounce never prints the click.
+void TONE3000Processor::addMetronomeClick(juce::AudioBuffer<float>& buffer) {
+  const bool running = paramRefs.metronomeEnabled->load() > 0.5f && !isNonRealtime();
+  metronome.process(buffer, running ? paramRefs.metronomeBpm->load() : 0.0f,
+                    5.0f * paramRefs.metronomeVolume->load());
+  metronomeBeats.store(metronome.beats(), std::memory_order_relaxed);
 }
 
 // ##################
