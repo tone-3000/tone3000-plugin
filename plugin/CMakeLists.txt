@@ -643,5 +643,10 @@ if (NOT HEADLESS AND BUILD_CLAP)
         CLAP_FEATURES audio-effect distortion)
 endif()
 
-# Visual Studio Only
-source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/..) 
+# Visual Studio Only. This covers generated sources too, and those are only
+# under the repo when the build dir is.
+cmake_path(SET _repo NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+cmake_path(IS_PREFIX _repo "${CMAKE_BINARY_DIR}" _build_in_repo)
+if(_build_in_repo)
+    source_group(TREE ${_repo})
+endif()
