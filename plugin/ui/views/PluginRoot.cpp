@@ -97,6 +97,7 @@ PluginRoot::PluginRoot(Services& services)
   addAndMakeVisible(overlay_);
   overlay_.addChildComponent(toast_);
 
+  addMouseListener(&focusPolicy_, true);
   services_.hints.addListener(this);
   services_.banners.addListener(this);
   services_.connection.addListener(this);
@@ -121,6 +122,7 @@ PluginRoot::PluginRoot(Services& services)
 }
 
 PluginRoot::~PluginRoot() {
+  removeMouseListener(&focusPolicy_);
   if (keyWindow_ != nullptr) keyWindow_->removeKeyListener(&focusPolicy_);
   services_.session.onAuthenticated = nullptr;
   services_.loadFlow.onShowBrowser = nullptr;
@@ -502,6 +504,15 @@ DragScroller* PluginRoot::frontScroller() {
   return &main_.chainScreen().scroller();
 }
 
+void PluginRoot::FocusPolicy::mouseDown(const juce::MouseEvent& event) {
+  // A text field may already have taken focus in its own mouseDown.
+  auto* focused = juce::Component::getCurrentlyFocusedComponent();
+  auto* pressed = event.eventComponent;
+  if (focused == nullptr || pressed == nullptr || !root_.isParentOf(focused)) return;
+  if (focused == pressed || focused->isParentOf(pressed) || pressed->isParentOf(focused)) return;
+  focused->giveAwayKeyboardFocus();
+}
+
 bool PluginRoot::handleGroupKey(const juce::KeyPress& key) {
   bool forward = true;
   if (!a11y::isGroupKey(key, forward)) return false;
@@ -608,6 +619,10 @@ void PluginRoot::handleBannerAction(BannerAction action) {
 // Takeovers
 void PluginRoot::setTunerShown(bool shown) {
   if (shown == tunerShown()) return;
+  // A MIDI toggle can arrive while the DAW owns focus. Move focus only
+  // within an active editor, and on close only if the tuner held it.
+  const bool moveFocus = frontModal() == nullptr && getPeer() != nullptr && getPeer()->isFocused()
+      && (shown ? hasKeyboardFocus(true) : tuner_->hasKeyboardFocus(true));
   if (shown) {
     tuner_ = std::make_unique<TunerView>(services_);
     tuner_->onClose = [this] { setTunerShown(false); };
@@ -619,10 +634,9 @@ void PluginRoot::setTunerShown(bool shown) {
   syncTakeovers();
   header_.setTunerShown(shown);
   resized();
-  if (shown && tuner_->isShowing()) tuner_->grabKeyboardFocus();
-  else if (!shown && header_.isShowing()) {
-    header_.focusTunerButton();
-  }
+  if (!moveFocus) return;
+  if (shown) tuner_->grabKeyboardFocus();
+  else header_.focusTunerButton();
 }
 
 // The MIDI-mapped tuner control.

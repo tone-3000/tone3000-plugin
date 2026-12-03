@@ -255,8 +255,8 @@ void NativeEditor::resized() {
 // Key presses reach the editor when no control took them (the peer falls
 // back to its component; children pass unused keys up). Space and Enter
 // are the host's transport keys, so they go back to it (keyPassthrough.ts).
-// Controls retain focus after clicks; keys they do not handle still reach
-// this fallback.
+// Clicking outside the focused control releases plugin focus so transport
+// keys can reach this fallback again.
 bool NativeEditor::keyPressed(const juce::KeyPress& key) {
   if (key == juce::KeyPress::spaceKey) return backend_.forwardKeyToHost(Backend::HostKey::space);
   if (key == juce::KeyPress::returnKey) return backend_.forwardKeyToHost(Backend::HostKey::enter);

@@ -1682,10 +1682,17 @@ struct FocusPolicyTests : juce::UnitTest {
     auto* inputMode = drive::byHelpPrefix(root, "Input Mode:");
     expect(knob != nullptr && inputMode != nullptr);
     if (knob == nullptr || inputMode == nullptr) return;
-    expect(key(*peer, juce::KeyPress::tabKey));
-    expect(focused() != nullptr);
-    click(*peer, *knob);
-    expect(focused() != knob, "a click does not focus the knob");
+    auto* tile = drive::find(root, [](juce::Component& c) {
+      return dynamic_cast<GalleryTile*>(&c) != nullptr && c.isShowing() && c.getWantsKeyboardFocus();
+    });
+    expect(tile != nullptr);
+    if (tile != nullptr) {
+      tile->grabKeyboardFocus();
+      expect(focused() == tile);
+      click(*peer, *knob);
+      expect(focused() == nullptr, "clicking away releases the tile's keyboard focus");
+      expect(!key(*peer, juce::KeyPress::spaceKey), "Space falls through to the host instead of moving the tile");
+    }
     knob->grabKeyboardFocus();  // as Tab would
     expect(focused() == knob);
     expect(key(*peer, juce::KeyPress::rightKey));
@@ -1728,6 +1735,17 @@ struct FocusPolicyTests : juce::UnitTest {
     }
     key(*peer, juce::KeyPress::escapeKey);
     expect(focused() == nullptr);
+
+    beginTest("MIDI tuner toggles leave host focus alone");
+    window.setWantsKeyboardFocus(true);
+    window.grabKeyboardFocus();
+    expect(window.hasKeyboardFocus(false));
+    backend.fireTunerToggle();
+    expect(root.tunerShown());
+    expect(window.hasKeyboardFocus(false), "opening the tuner leaves focus with the host");
+    backend.fireTunerToggle();
+    expect(!root.tunerShown());
+    expect(window.hasKeyboardFocus(false), "closing the tuner leaves focus with the host");
     window.setVisible(false);
   }
 };
@@ -1880,8 +1898,12 @@ struct MenuTunerAccessibilityTests : juce::UnitTest {
     menu.close();
     beginTest("tuner exposes live readings, focus and close shortcut");
     live.backend->setTuner(juce::JSON::parse("{\"frequency\":440,\"confidence\":1}"));
-    live.root().setTunerShown(true);
-    LiveScenario::pump(200);
+    auto* tunerButton = drive::byHelpPrefix(live.root(), "Tuner");
+    expect(tunerButton != nullptr);
+    if (tunerButton == nullptr) return;
+    LiveScenario::focus(*tunerButton);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return dynamic_cast<TunerView*>(LiveScenario::focused()) != nullptr; }));
     auto* tuner = dynamic_cast<TunerView*>(drive::find(live.root(), [](juce::Component& c) { return dynamic_cast<TunerView*>(&c) != nullptr; }));
     expect(tuner != nullptr);
     if (tuner == nullptr) return;
@@ -1891,8 +1913,9 @@ struct MenuTunerAccessibilityTests : juce::UnitTest {
     expect(tuner->accessibleReading().contains("A 4"));
     expect(tuner->accessibleReading().contains("440.0 hertz, in tune"));
     expect(tuner->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
-    expect(tuner->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    expect(live.key(juce::KeyPress::escapeKey));
     expect(!live.root().tunerShown());
+    expect(tunerButton->hasKeyboardFocus(false));
   }
 };
 MenuTunerAccessibilityTests menuTunerAccessibilityTests;

@@ -205,13 +205,14 @@ private:
   // The focus rules a browser has and JUCE lacks. Keys with nothing
   // focused go to the window's component, which we are inside of, not
   // above, so Tab-from-nothing and the scroll keys for the screen in
-  // front's scroller listen on the window. Mouse interaction retains
-  // focus inside the plugin for screen-reader users.
-  class FocusPolicy : public juce::KeyListener {
+  // front's scroller listen on the window. Pointer presses on unrelated
+  // controls release keyboard focus so transport keys can reach the host.
+  class FocusPolicy : public juce::KeyListener, public juce::MouseListener {
   public:
     explicit FocusPolicy(PluginRoot& root) : root_(root) {}
     bool keyPressed(const juce::KeyPress& key, juce::Component*) override;
     bool keyStateChanged(bool isKeyDown, juce::Component*) override;
+    void mouseDown(const juce::MouseEvent& event) override;
 
   private:
     PluginRoot& root_;
