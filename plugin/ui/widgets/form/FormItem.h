@@ -42,11 +42,13 @@ protected:
   // Place `child` at the fractional `box` (in this item's coordinates),
   // snapping its edges the way the browser does and handing down the
   // remaining fraction.
-  void placeChild(FormItem& child, juce::Rectangle<float> box) const;
+  // `origin`: the position of a container between this item and `child`
+  // (FormGroup), which the child's bounds are then relative to.
+  void placeChild(FormItem& child, juce::Rectangle<float> box, juce::Point<int> origin = {}) const;
   void placeChild(juce::Component& child, juce::Rectangle<float> box) const;
+  juce::Rectangle<int> snapped(juce::Rectangle<float> box) const;
 
 private:
-  juce::Rectangle<int> snapped(juce::Rectangle<float> box) const;
 
   float subpixelTop_ = 0;
 };
@@ -55,6 +57,17 @@ class FormHost {
 public:
   virtual ~FormHost() = default;
   virtual void itemHeightChanged() = 0;
+};
+
+// A named group of consecutive rows in a stack, for screen readers and the
+// group keys (a11y::makeGroup). It is only a parent: the stack still lays
+// the rows out itself, in one flow, so grouping rows moves nothing (nesting
+// a second stack would re-add the fractional heights in another order and
+// can land a baseline a pixel off).
+class FormGroup : public juce::Component {
+public:
+  explicit FormGroup(const juce::String& title);
+  std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 };
 
 // Vertical stack (a flex column / block flow). Items keep their own
@@ -66,6 +79,9 @@ public:
 
   // Adds (and shows) `item`; `marginTop` is CSS margin-top on the item.
   void add(FormItem& item, float marginTop = 0);
+  // The same, with `item` inside `group` (which the stack shows and sizes
+  // to its rows). A group's rows are added one after another.
+  void add(FormGroup& group, FormItem& item, float marginTop = 0);
   void setGap(float gap);
   // Space after the last item (a trailing margin-bottom).
   void setTrailing(float trailing);
@@ -90,6 +106,7 @@ private:
   struct Entry {
     FormItem* item;
     float marginTop;
+    FormGroup* group = nullptr;
   };
   std::vector<Entry> entries_;
   float gap_;

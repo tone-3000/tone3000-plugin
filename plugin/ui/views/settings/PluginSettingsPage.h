@@ -51,9 +51,9 @@ private:
 
   Services& services_;
 
-  // Sections, each a named group (period / comma stop at each): the rows
-  // below are added to these rather than to the page.
-  FormStack display_{form::kSectionGap}, models_{form::kSectionGap}, processing_{form::kSectionGap};
+  // Sections of several rows, each a named group (period / comma stop at
+  // each): the page still lays their rows out itself.
+  FormGroup display_{"Display"}, models_{"NAM models"}, processing_{"Audio processing"};
 
   ToggleRow infoBar_;
   // View-only toggles for the faceplate's gate / pitch groups; the
