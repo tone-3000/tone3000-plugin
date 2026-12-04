@@ -273,6 +273,11 @@ public:
       tests (which pump audio far faster than the wall clock the release
       waiter runs on) block until the rig is actually audible again. */
   bool isChainEditFadeHeld() const { return chainEditFadePending.load(); }
+  /** How long the last whole-chain restore (preset switch, undo/redo,
+      project restore) kept the output muted, request to release, in ms; -1
+      before the first one. Each restore logs it as "[ChainEdit] Output muted
+      for N ms". */
+  int getLastChainEditMuteMs() const { return lastChainEditMuteMs.load(); }
 
   // Multi-core processing (machine-wide user setting).
   // When on, the chain stage spreads its independent work across the
@@ -672,10 +677,14 @@ private:
       loads call releaseWhenChainLoadsSettle() instead, handing the release
       to a background waiter that holds the mute until the loads land. */
   struct ChainEditFade {
-    explicit ChainEditFade(TONE3000Processor& proc) : p(proc) {
+    /** `rampSeconds` is the length of both glides, down and back up. */
+    explicit ChainEditFade(TONE3000Processor& proc, double rampSeconds = kWetFadeSeconds)
+        : p(proc) {
       // Newer fade session: any deferred waiter still in flight stands down
       // (its generation is stale); this fade owns the release now.
       p.chainEditFadeHoldGeneration.fetch_add(1);
+      p.chainEditFadeSeconds.store(static_cast<float>(rampSeconds));
+      p.chainEditFadeStartMs.store(juce::Time::getMillisecondCounter());
       p.requestChainEditFadeAndWait();
     }
     ~ChainEditFade() {
@@ -963,6 +972,85 @@ private:
   // caps how long a restore may hold the chain muted while models load.
   std::atomic<int> chainEditFadeHoldGeneration{0};
   std::atomic<juce::uint32> chainEditFadeHoldDeadlineMs{0};
+  // Ramp length of the current fade session (see ChainEditFade). The audio
+  // thread reads it whenever the fade changes direction.
+  std::atomic<float> chainEditFadeSeconds{static_cast<float>(kWetFadeSeconds)};
+  // When the current fade session asked for the mute, and how long the last
+  // whole-chain restore kept the output muted (see getLastChainEditMuteMs).
+  std::atomic<juce::uint32> chainEditFadeStartMs{0};
+  std::atomic<int> lastChainEditMuteMs{-1};
+
+  // ##########
+  // Gapless preset switching (see loadPreset in ProcessorPresets.cpp).
+  //
+  // A preset switch is staged: every engine the new chain needs is built
+  // while the current rig keeps playing, then the restore splices the ready
+  // engines in under one switch-ramp mute. The build runs on a single
+  // low-priority thread, so a switch costs at most one core beside the
+  // audio threads on any target.
+  // ##########
+
+  // One engine of a staged switch, keyed by the snapshot block it is for:
+  // the identity it was built against, the bytes to build from, and the
+  // result once built.
+  struct StagedEngine {
+    ChainBlockType type = ChainBlockType::NAM;
+    int toneId = 0;
+    int modelId = 0;
+    double slimSize = 0.0;
+    std::vector<uint8_t> bytes;
+    PreparedBlockModel prepared;
+  };
+  struct StagedPreset {
+    int generation = 0;
+    juce::String presetId;
+    juce::ValueTree preset;
+    std::map<std::string, StagedEngine> engines;  // by snapshot block id
+    juce::uint32 requestedAtMs = 0;
+    int buildMs = 0;
+  };
+
+  /** The engines `snapshot`'s restore will need and can be built ahead from
+      bytes in hand (embedded in the preset, or cached on the live block),
+      following reconcileChainFromTree's reuse rule. Blocks whose bytes need
+      a network fetch are left to the restore, which loads them under the
+      mute. Call with chainMutex held. */
+  std::map<std::string, StagedEngine> planStagedEngines(const juce::ValueTree& snapshot) const;
+  /** Stage job: build every planned engine, then hand the preset to the
+      message thread (handleAsyncUpdate) for the splice. */
+  void buildStagedPreset(const std::shared_ptr<StagedPreset>& staged);
+  /** The splice: mute over the switch ramp, restore the chain (installing
+      `staged`'s engines where it has them), set the faceplate parameters,
+      release. Message thread. */
+  void applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                   StagedPreset* staged = nullptr);
+  /** Restore hook (reconcileChainFromTree): install the engine staged for
+      `block`. False when none fits, and the block loads in the background. */
+  bool installStagedEngine(ChainBlock& block);
+  /** Set every preset-managed parameter from `params` (a preset's Params
+      tree); ids it doesn't carry land on their defaults. */
+  void applyPresetParameters(juce::ValueTree params);
+  /** A new owner takes the chain (a newer switch, undo/redo, project
+      restore, reset): any switch still staging stands down. Returns the
+      generation the caller now holds. */
+  int supersedeStagedPreset();
+
+  // Stamps each switch; a staged build carrying an older value stands down.
+  std::atomic<int> presetStageGeneration{0};
+  // The preset a staged switch is heading for, empty when none is in
+  // flight. Guarded by chainMutex, like activePresetId.
+  juce::String pendingPresetId;
+  // The preset the next relative step or program echo should measure from:
+  // the one being switched to, else the active one. Call with chainMutex held.
+  const juce::String& targetPresetId() const {
+    return pendingPresetId.isNotEmpty() ? pendingPresetId : activePresetId;
+  }
+  // A finished build waiting for the message thread.
+  juce::CriticalSection stagedPresetLock;
+  std::shared_ptr<StagedPreset> readyStagedPreset;
+  // The engines the restore in progress may install; set by applyPreset for
+  // the span of its restore, under chainMutex.
+  std::map<std::string, StagedEngine>* stagedEngines = nullptr;
 
   // Milliseconds timestamp of the last processBlock, for isAudioActive().
   std::atomic<juce::int64> lastAudioCallbackMs{0};
@@ -1095,6 +1183,8 @@ private:
   
   // Thread pool for background model loading
   juce::ThreadPool loadingThreadPool;
+  // Staged preset builds (see "Gapless preset switching" above).
+  juce::ThreadPool presetStagePool;
 
   int maxBlockSize = 0;
   bool eqParamsDirty = true;

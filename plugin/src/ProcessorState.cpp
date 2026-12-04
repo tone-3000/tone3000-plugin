@@ -373,6 +373,7 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   // chain's models settle (deferred release below); the first audible buffers
   // are the finished rig gliding in, never the raw dry input of still-loading
   // blocks.
+  supersedeStagedPreset();
   ChainEditFade editFade(*this);
 
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
