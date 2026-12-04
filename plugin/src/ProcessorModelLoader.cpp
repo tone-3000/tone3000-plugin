@@ -1301,10 +1301,11 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
       if (processor.chainEditFadeHoldGeneration.load() == generation) {
         processor.chainEditFadePending.store(false);
         // Request-to-release time of this restore's mute (see
-        // getLastChainEditMuteMs).
+        // getLastChainEditMute).
         const int mutedMs = static_cast<int>(juce::Time::getMillisecondCounter() -
                                              processor.chainEditFadeStartMs.load());
         processor.lastChainEditMuteMs.store(mutedMs);
+        processor.lastChainEditMuteWaitedOnLoads.store(loadsQueued);
         juce::Logger::writeToLog("[ChainEdit] Output muted for " + juce::String(mutedMs) +
                                  " ms" + (loadsQueued ? " (waited on model loads)" : ""));
       }
