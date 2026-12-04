@@ -37,12 +37,20 @@ enum class ChainSide { Left, Right };
 constexpr int kNumLanes = 2;
 inline int laneIndex(ChainSide side) { return side == ChainSide::Right ? 1 : 0; }
 
-// Wet-path fade time (see ChainBlock::wetFadeGain): every discontinuous
-// per-block transition (engine swap, power toggle, block add/removal)
-// glides the block's wet mix through bypass over this ramp instead of
-// splicing the waveform (audible click). Also the ramp for the global
-// chain-edit fade (reorder/cross-lane moves mute-splice the chain output).
+// Two ramps cover every discontinuous transition, so none splices the
+// waveform (audible click):
+//
+//  - Wet fade: a block glides its wet mix through bypass (power toggle,
+//    block add/removal; see ChainBlock::wetFadeGain), and structural chain
+//    edits mute-splice the chain output (reorder, cross-lane move, undo).
+//  - Switch ramp: a handover between engines that are both ready, the
+//    outgoing one playing and its replacement already built (a preset
+//    switch; a model or tone switch inside a block, see
+//    ChainBlock::swapWetMuteGain). Nothing is waited on under it, so its
+//    two ramps are the whole audible gap: short enough to read as a cut
+//    while playing, long enough not to click.
 constexpr double kWetFadeSeconds = 0.025;
+constexpr double kSwitchFadeSeconds = 0.006;
 
 // Minimum tiles per lane. A lane always presents at least this many blocks
 // (tones + insert placeholders), and always at least one insert placeholder,
@@ -128,6 +136,13 @@ struct ChainBlock {
   // Anything else in the cache is an in-memory audition convenience;
   // persisting those bytes is what bloated DAW projects by hundreds of MB
   // (issue #127).
+  // Is this block the given tone's block? A restore keeps a live block (and
+  // everything loaded on it) for a snapshot entry with the same id when this
+  // holds; insert slots carry no tone.
+  bool holdsTone(ChainBlockType otherType, int otherToneId) const {
+    return type == otherType && (type == ChainBlockType::INSERT || toneId == otherToneId);
+  }
+
   bool referencesModel(int modelId) const {
     if (modelId == activeModelId)
       return true;
@@ -182,11 +197,11 @@ struct ChainBlock {
   //    that END at bypass (power off, removal, failure drop, fresh-block
   //    fade-in; unity dry is what plays afterwards anyway).
   //  - true (wet mute): engine swaps end back at wet, and their dry input
-  //    was never audible; at 100% mix crossfading through it blasts ~50 ms
-  //    of the un-cabbed/un-ampped signal (a raw amp head into no cab is a
-  //    loud bright burst). Instead `swapWetMuteGain` mutes just the wet
-  //    term while the dry share of the user's mix holds steady: the old
-  //    engine dips to silence, engines swap, the new one fades in from
+  //    was never audible; at 100% mix crossfading through it blasts the
+  //    un-cabbed/un-ampped signal (a raw amp head into no cab is a loud
+  //    bright burst). `swapWetMuteGain` mutes just the wet term over the
+  //    switch ramp while the dry share of the user's mix holds steady: the
+  //    old engine dips to silence, engines swap, the new one fades in from
   //    silence. wetFadeGain stays at 1 throughout.
   // Both gains are plain multipliers in the mix loop, so the shapes compose
   // (a power toggle mid-swap still glides to bypass through wetFadeGain).

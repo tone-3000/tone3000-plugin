@@ -36,7 +36,11 @@ TONE3000Processor::TONE3000Processor()
       // 2 threads for background loading, +1 so a chain-edit-fade release
       // waiter (releaseChainEditFadeWhenLoadsSettle) never serializes the
       // very loads it is waiting on.
-      loadingThreadPool(3) {
+      loadingThreadPool(3),
+      presetStagePool(juce::ThreadPoolOptions{}
+                          .withThreadName("Preset Stage")
+                          .withNumberOfThreads(1)
+                          .withDesiredThreadPriority(juce::Thread::Priority::low)) {
   // Attach the file logger first thing: state restore (and the background
   // model loads it queues) runs before prepareToPlay, and its diagnostics
   // used to vanish because the logger didn't exist yet.
@@ -417,6 +421,18 @@ void TONE3000Processor::handleAsyncUpdate() {
   // deferred program change here (last one wins, like MidiMapper's PC path).
   if (const int program = pendingHostProgram.exchange(-1); program >= 0)
     applyHostProgram(program);
+
+  // A staged preset switch finished building: splice it in, unless a newer
+  // owner took the chain meanwhile (see supersedeStagedPreset).
+  std::shared_ptr<StagedPreset> staged;
+  {
+    juce::ScopedLock lock(stagedPresetLock);
+    staged = std::move(readyStagedPreset);
+  }
+  if (staged != nullptr && staged->generation == presetStageGeneration.load())
+    applyPreset(staged->presetId, staged->preset, staged.get());
+  // `staged` dies here, outside chainMutex, with the outgoing engines it
+  // took over: engine teardown is too heavy to run under the lock.
 }
 
 // Message thread. Boundary plus a powered pitch shifter's window; read from
@@ -524,7 +540,15 @@ TONE3000Processor::~TONE3000Processor() {
   parameters.removeParameterListener("osFactor", this);
   for (const auto& paramId : presetParameterIds())
     parameters.removeParameterListener(paramId, this);
+  // Stage jobs read the processor and re-arm the async update cancelled
+  // below, so they stop first.
+  supersedeStagedPreset();
+  presetStagePool.removeAllJobs(true, 10000);
   cancelPendingUpdate();
+  {
+    juce::ScopedLock lock(stagedPresetLock);
+    readyStagedPreset.reset();
+  }
 
   releaseResources();
 
@@ -638,7 +662,7 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
     block->namNormalizationSmoother.setCurrentAndTargetValue(1.0f);
     block->wetFadeGain.reset(chainRate, kWetFadeSeconds);
     block->wetFadeGain.setCurrentAndTargetValue(block->enabled ? 1.0f : 0.0f);
-    block->swapWetMuteGain.reset(chainRate, kWetFadeSeconds);
+    block->swapWetMuteGain.reset(chainRate, kSwitchFadeSeconds);
     block->swapWetMuteGain.setCurrentAndTargetValue(1.0f);
 
     prepareBlockForChainRate(*block);
@@ -2042,13 +2066,26 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // ##########
   {
     const bool editPending = chainEditFadePending.load();
-    chainEditFadeGain.setTargetValue(editPending ? 0.0f : 1.0f);
+    const float fadeTarget = editPending ? 0.0f : 1.0f;
+    if (fadeTarget != chainEditFadeGain.getTargetValue()) {
+      // The fade changes direction: take this session's ramp length (see
+      // ChainEditFade). reset() snaps the smoother to its target, so the
+      // current gain is carried across it.
+      const float current = chainEditFadeGain.getCurrentValue();
+      chainEditFadeGain.reset(getSampleRate(), chainEditFadeSeconds.load());
+      chainEditFadeGain.setCurrentAndTargetValue(current);
+    }
+    chainEditFadeGain.setTargetValue(fadeTarget);
     if (chainEditFadeGain.isSmoothing()) {
       for (int i = 0; i < numSamples; ++i) {
         const float g = chainEditFadeGain.getNextValue();
         for (int ch = 0; ch < numChannels; ++ch)
           buffer.getWritePointer(ch)[i] *= g;
       }
+      // The ramp landed on silence inside this buffer and the rest of it is
+      // already zeroed, so the splice can go in before the next callback.
+      if (editPending && !chainEditFadeGain.isSmoothing())
+        chainEditFadeDone.store(true);
     } else if (editPending && chainEditFadeGain.getCurrentValue() <= 0.001f) {
       // Fully faded: hold silence until the editor thread finishes its splice.
       buffer.clear();

@@ -134,8 +134,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     // swapped tone (same id, different tone) rebuilds like a fresh block.
     std::unique_ptr<ChainBlock> block;
     auto it = existing.find(blockId);
-    if (it != existing.end() && it->second->type == type &&
-        (type == ChainBlockType::INSERT || it->second->toneId == toneId)) {
+    if (it != existing.end() && it->second->holdsTone(type, toneId)) {
       block = std::move(it->second);
       existing.erase(it);
     } else {
@@ -196,14 +195,21 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
                                    juce::String(block->id) + "); will refetch");
         }
       }
+      // A staged preset switch has this engine ready (see loadPreset) and
+      // it goes in right here; everything else loads in the background,
+      // and the restore's fade waits for it.
+      const bool staged = installStagedEngine(*block);
       // One release-level line per reloading block: enough to diagnose
       // "stuck loading after relaunch" reports from a user's log file.
       juce::Logger::writeToLog(
           "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
           " model " + juce::String(activeModelId) +
-          (block->modelCache.count(activeModelId) != 0 ? " (cached)" : " (needs fetch)") +
-          " queued for load");
-      queueActiveModelLoad(*block);
+          (staged ? " installed from staged build"
+                  : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
+                                                                             : " (needs fetch)") +
+                        " queued for load"));
+      if (!staged)
+        queueActiveModelLoad(*block);
     }
 
     target.push_back(std::move(block));
@@ -286,6 +292,8 @@ bool TONE3000Processor::undoChain() {
       return false;
   }
 
+  supersedeStagedPreset();
+
   // A restore can restructure the chain arbitrarily; mute-splice it like
   // any structural edit. Constructed before the lock: the audio thread
   // needs chainMutex to run the fade down.
@@ -314,6 +322,8 @@ bool TONE3000Processor::redoChain() {
     if (!chainHistory.canRedo())
       return false;
   }
+
+  supersedeStagedPreset();
 
   // See undoChain: mute-splice the restore.
   ChainEditFade editFade(*this);

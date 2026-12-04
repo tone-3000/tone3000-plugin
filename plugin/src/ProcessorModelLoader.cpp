@@ -1298,8 +1298,16 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
         juce::Thread::sleep(60);
 
       juce::ScopedLock lock(processor.chainMutex);
-      if (processor.chainEditFadeHoldGeneration.load() == generation)
+      if (processor.chainEditFadeHoldGeneration.load() == generation) {
         processor.chainEditFadePending.store(false);
+        // Request-to-release time of this restore's mute (see
+        // getLastChainEditMuteMs).
+        const int mutedMs = static_cast<int>(juce::Time::getMillisecondCounter() -
+                                             processor.chainEditFadeStartMs.load());
+        processor.lastChainEditMuteMs.store(mutedMs);
+        juce::Logger::writeToLog("[ChainEdit] Output muted for " + juce::String(mutedMs) +
+                                 " ms" + (loadsQueued ? " (waited on model loads)" : ""));
+      }
       return jobHasFinished;
     }
   };
@@ -1485,7 +1493,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // steady the whole time, so the un-processed input is never exposed. A
   // bypass-shaped entry (fresh block, or the fade never engaged) crossfades
   // in from dry via wetFadeGain, exactly as before.
-  block.swapWetMuteGain.reset(chainSampleRate(), kWetFadeSeconds);
+  block.swapWetMuteGain.reset(chainSampleRate(), kSwitchFadeSeconds);
   if (muteWetSwap) {
     // wetFadeGain stayed at 1 through the whole swap (the audio thread owns
     // it and it wasn't part of this fade); leave it alone so a concurrent
