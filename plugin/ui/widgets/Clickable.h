@@ -33,10 +33,15 @@ public:
   // Never shown in the hint bar.
   virtual juce::String spokenKeys() const { return {}; }
 
+  // A button (checkable when toggleable); one that is also an
+  // a11y::ContextMenuTarget offers its menu to the screen reader too.
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
   void mouseDrag(const juce::MouseEvent& e) override;
   void mouseUp(const juce::MouseEvent& e) override;
+
+private:
+  juce::String spokenHelp() const;
 };
 
 }  // namespace t3k::ui

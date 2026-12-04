@@ -142,9 +142,7 @@ UpdateNotice::UpdateNotice(Backdrop backdrop, const UpdateInfo& info)
     : ModalLayer(std::move(backdrop)), card_(std::make_unique<Card>(*this, info)) {
   setName("update notice");
   setTitle("Update available: v" + info.version);
-  juce::String copy;
-  for (const auto& run : Html::toRichText(info.messageHtml)) copy += run.text;
-  setDescription(copy);
+  setDescription(plainText(Html::toRichText(info.messageHtml)));
   onEscape = [this] { remind(kDismissDays); };
   setContent(*card_);
 }

@@ -29,7 +29,6 @@ public:
     juce::String error;         // non-empty: the retry prompt
     std::optional<Tone> tone;   // the fetched catalog tone
     juce::String pageUrl;       // public tone page
-    juce::String modelName;     // selected model (not shown; kept for callers)
   };
   void setState(State state);
 

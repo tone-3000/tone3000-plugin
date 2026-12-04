@@ -1,5 +1,7 @@
 #include "HintBar.h"
 
+#include "widgets/Accessible.h"
+
 #include "core/Design.h"
 #include "core/Fonts.h"
 #include "core/Help.h"
@@ -40,27 +42,12 @@ void HintBar::CpuReadout::paint(juce::Graphics& g) {
 }
 
 std::unique_ptr<juce::AccessibilityHandler> HintBar::CpuReadout::createAccessibilityHandler() {
-  class Value : public juce::AccessibilityTextValueInterface {
-  public:
-    explicit Value(MeterStore& meters) : meters_(meters) {}
-    bool isReadOnly() const override { return true; }
-    juce::String getCurrentValueAsString() const override {
-      return juce::String(juce::roundToInt(meters_.cpuPercent())) + " percent";
-    }
-    void setValueAsString(const juce::String&) override {}
-
-  private:
-    MeterStore& meters_;
-  };
-  struct Handler : juce::AccessibilityHandler {
-    using juce::AccessibilityHandler::AccessibilityHandler;
-    juce::String getTitle() const override { return "CPU"; }
-    juce::String getHelp() const override { return help::spokenHelp("CPU", getComponent().getHelpText()); }
-  };
-  juce::AccessibilityHandler::Interfaces interfaces;
-  interfaces.value = std::make_unique<Value>(meters_);
-  return std::make_unique<Handler>(*this, juce::AccessibilityRole::staticText, juce::AccessibilityActions(),
-                                   std::move(interfaces));
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::staticText;
+  spec.value = [this] { return juce::String(juce::roundToInt(meters_.cpuPercent())) + " percent"; };
+  spec.title = a11y::fixed("CPU");
+  spec.help = [this] { return help::spokenHelp("CPU", getHelpText()); };
+  return a11y::handler(*this, std::move(spec));
 }
 
 // Bar

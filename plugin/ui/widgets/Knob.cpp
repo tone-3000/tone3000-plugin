@@ -1,4 +1,5 @@
 #include "Knob.h"
+#include "widgets/Accessible.h"
 
 #include <cmath>
 
@@ -131,8 +132,7 @@ void Knob::setValue(float normalised) {
   value_ = v;
   repaint();
   syncReadout();
-  if (auto* handler = getAccessibilityHandler())
-    handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+  a11y::valueChanged(*this);
 }
 
 void Knob::emit(float v) {
@@ -142,8 +142,7 @@ void Knob::emit(float v) {
   repaint();
   syncReadout();
   if (changed)
-    if (auto* handler = getAccessibilityHandler())
-      handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+    a11y::valueChanged(*this);
   if (onChange) onChange(v);
 }
 
@@ -440,18 +439,18 @@ private:
 }  // namespace
 
 std::unique_ptr<juce::AccessibilityHandler> Knob::createAccessibilityHandler() {
-  juce::AccessibilityHandler::Interfaces interfaces;
-  interfaces.value = std::make_unique<KnobValue>(*this, options_, [this](float v) {
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::slider;
+  spec.interfaces.value = std::make_unique<KnobValue>(*this, options_, [this](float v) {
     if (isShowing()) grabKeyboardFocus();
     nudgeTo(v);
   });
   // A knob in a group with an advanced panel (the right-click / Shift+F10
   // target) offers it as the slider's menu: VoiceOver's VO+Shift+M, the
   // context-menu command of NVDA, JAWS and Narrator.
-  juce::AccessibilityActions actions;
   handlerHasMenu_ = findParentComponentOfClass<SecondaryPressTarget>() != nullptr;
   if (handlerHasMenu_)
-    actions.addAction(juce::AccessibilityActionType::showMenu, [this] {
+    spec.actions.addAction(juce::AccessibilityActionType::showMenu, [this] {
       if (auto* target = findParentComponentOfClass<SecondaryPressTarget>()) {
         if (isShowing()) grabKeyboardFocus();
         target->keyboardContextMenu();
@@ -459,24 +458,14 @@ std::unique_ptr<juce::AccessibilityHandler> Knob::createAccessibilityHandler() {
     });
   // The hint without the name it opens with, then the keys. Screen readers
   // only: the hint bar shows the hint as it always has.
-  struct Handler : juce::AccessibilityHandler {
-    Handler(Knob& knob, Interfaces interfaces, juce::AccessibilityActions actions, bool resettable)
-        : juce::AccessibilityHandler(knob, juce::AccessibilityRole::slider, std::move(actions),
-                                     std::move(interfaces)),
-          knob_(knob),
-          resettable_(resettable) {}
-    juce::String getHelp() const override {
-      auto text = help::spokenHelp(knob_.getTitle(), knob_.getHelpText());
-      if (text.isNotEmpty() && !text.endsWithChar('.')) text << ".";
-      text << " Arrows adjust, Shift for fine steps, Enter to type a value.";
-      if (resettable_) text << " Delete resets.";
-      return text.trim();
-    }
-    Knob& knob_;
-    bool resettable_;
+  spec.help = [this] {
+    auto text = help::spokenHelp(getTitle(), getHelpText());
+    if (text.isNotEmpty() && !text.endsWithChar('.')) text << ".";
+    text << " Arrows adjust, Shift for fine steps, Enter to type a value.";
+    if (options_.defaultValue.has_value()) text << " Delete resets.";
+    return text.trim();
   };
-  return std::make_unique<Handler>(*this, std::move(interfaces), std::move(actions),
-                                   options_.defaultValue.has_value());
+  return a11y::handler(*this, std::move(spec));
 }
 
 // Readout / editor
@@ -550,6 +539,9 @@ void Knob::openEditor() {
   editor_->onBlur = [this] { commitEdit(); };
   addAndMakeVisible(*editor_);
   resized();
+  // Opened from the keyboard, the knob gets the focus back when the entry
+  // ends; opened with a click it never had it, and the host keeps its keys.
+  editorReturnsFocus_ = hasKeyboardFocus(false);
   editor_->focus();
   repaint();
   syncReadout();  // the slot is the editor's now
@@ -584,13 +576,16 @@ void Knob::commitEdit() {
 
 void Knob::closeEditor() {
   if (editor_ == nullptr) return;
-  const bool restoreFocus = editor_->hasKeyboardFocus(true);
+  const bool restoreFocus = editorReturnsFocus_ && editor_->hasKeyboardFocus(true);
   // Hiding the editor drops its focus, which would re-enter through onBlur:
   // detach first, delete once the stack has unwound.
   auto editor = std::move(editor_);
   editor->onBlur = nullptr;
   editor->onEnter = nullptr;
   editor->onEscape = nullptr;
+  // JUCE hands a removed child's focus to its parent: drop it first, so an
+  // entry opened with a click ends with nothing focused.
+  if (!restoreFocus) editor->giveAwayKeyboardFocus();
   removeChildComponent(editor.get());
   auto* raw = editor.release();
   juce::MessageManager::callAsync([raw] { delete raw; });

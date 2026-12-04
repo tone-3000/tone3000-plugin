@@ -47,12 +47,22 @@ void ChainScreen::openDetail(const std::string& blockId) {
   resized();
 }
 
+bool ChainScreen::back() {
+  if (!detail_) return false;
+  detail_->onBack();
+  return true;
+}
+
 void ChainScreen::closeDetail() {
   services_.prefs.session.erase(UiPrefs::kDetailBlockId);
   if (!detail_) return;
+  // The keyboard was in the card: back to the tile it was opened from.
+  const bool focusInside = detail_->hasKeyboardFocus(true);
+  const auto blockId = detail_->blockId();
   detail_.reset();
   gallery_.setVisible(true);
   resized();
+  if (focusInside) gallery_.focusTile(blockId);
 }
 
 void ChainScreen::returnToGallery() {

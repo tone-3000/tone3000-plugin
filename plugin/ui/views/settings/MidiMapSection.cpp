@@ -480,8 +480,8 @@ void MidiMapSection::commitCc() {
 // have gone by then (Settings closed), so the action is skipped if so.
 void MidiMapSection::defer(std::function<void()> action) {
   juce::MessageManager::callAsync(
-      [safe = juce::Component::SafePointer<MidiMapSection>(this), action = std::move(action)] {
-        if (safe != nullptr) action();
+      [safe = juce::Component::SafePointer<MidiMapSection>(this), run = std::move(action)] {
+        if (safe != nullptr) run();
       });
 }
 

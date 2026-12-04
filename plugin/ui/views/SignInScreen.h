@@ -69,8 +69,6 @@ public:
   // The ← path: abandon the sign-in (or clear a failed one). Escape runs it
   // too (PluginRoot).
   void back();
-  // Keyboard focus onto the page's first control, as it opens.
-  void focusFirstControl();
 
 private:
   // A line of grey copy that is a button ("Sign in on a different device"):

@@ -1,4 +1,5 @@
 #include "ImageDeckPanel.h"
+#include "widgets/Accessible.h"
 
 #include <functional>
 
@@ -103,8 +104,7 @@ private:
     if (next == state_) return;
     const bool worse = static_cast<int>(next) > static_cast<int>(state_);
     state_ = next;
-    if (auto* handler = getAccessibilityHandler())
-      handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+    a11y::valueChanged(*this);
     const auto now = juce::Time::getMillisecondCounter();
     if (worse && isShowing() && (lastAnnounceMs_ == 0 || now - lastAnnounceMs_ >= kAnnounceGapMs)) {
       lastAnnounceMs_ = now;
@@ -118,31 +118,14 @@ private:
   juce::uint32 lastAnnounceMs_ = 0;
 };
 
-namespace {
 // The LED as read-only text: "Mono safety, Mono safe".
-class LedValue : public juce::AccessibilityTextValueInterface {
-public:
-  explicit LedValue(std::function<juce::String()> read) : read_(std::move(read)) {}
-  bool isReadOnly() const override { return true; }
-  juce::String getCurrentValueAsString() const override { return read_(); }
-  void setValueAsString(const juce::String&) override {}
-
-private:
-  std::function<juce::String()> read_;
-};
-}  // namespace
-
 std::unique_ptr<juce::AccessibilityHandler> ImageDeckPanel::Led::createAccessibilityHandler() {
-  juce::AccessibilityHandler::Interfaces interfaces;
-  interfaces.value = std::make_unique<LedValue>([this] { return spoken(state_); });
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::staticText;
+  spec.value = [this] { return spoken(state_); };
   // Spoken help: what the states mean, in words, without the hint's symbols.
-  struct Handler : juce::AccessibilityHandler {
-    Handler(juce::Component& led, Interfaces interfaces)
-        : juce::AccessibilityHandler(led, juce::AccessibilityRole::staticText, juce::AccessibilityActions(),
-                                     std::move(interfaces)) {}
-    juce::String getHelp() const override { return "Live check of how the output survives a mono sum."; }
-  };
-  return std::make_unique<Handler>(*this, std::move(interfaces));
+  spec.help = a11y::fixed("Live check of how the output survives a mono sum.");
+  return a11y::handler(*this, std::move(spec));
 }
 
 // Section

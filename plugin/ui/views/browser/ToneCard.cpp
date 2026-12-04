@@ -10,7 +10,6 @@
 #include "core/Labels.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
-#include "widgets/SecondaryPress.h"
 
 namespace t3k::ui {
 
@@ -20,32 +19,6 @@ const juce::String kDotSeparator = juce::String::fromUTF8(" \xC2\xB7 ");
 constexpr float kBadgeHeight = 14;
 constexpr float kBadgeWidth = kBadgeHeight * 17.5f / 20.0f;
 constexpr float kBadgeGap = 6;
-}  // namespace
-
-namespace {
-class ToneCardAccessibility : public juce::AccessibilityHandler {
-public:
-  explicit ToneCardAccessibility(ToneCard& card)
-      : juce::AccessibilityHandler(card, juce::AccessibilityRole::button,
-            juce::AccessibilityActions()
-                .addAction(juce::AccessibilityActionType::press, [&card] {
-                  if (!card.canSelect()) return;
-                  if (card.isShowing()) card.grabKeyboardFocus();
-                  card.triggerClick();
-                })
-                .addAction(juce::AccessibilityActionType::showMenu, [&card] {
-                  if (!card.canSelect()) return;
-                  if (card.isShowing()) card.grabKeyboardFocus();
-                  card.openMenu(card.getLocalBounds().getCentre());
-                })), card_(card) {}
-  juce::String getTitle() const override { return card_.accessibleName(); }
-  // Spoken only (the card has no hint-bar text, as before).
-  juce::String getHelp() const override {
-    return card_.canSelect() ? "Enter selects. Shift+F10: open on web." : juce::String();
-  }
-private:
-  ToneCard& card_;
-};
 }  // namespace
 
 ToneCard::ToneCard(ImageLoader& images, const Tone& tone)
@@ -90,19 +63,13 @@ void ToneCard::openMenu(juce::Point<int> point) {
   menu_->openAtPoint(*this, point);
 }
 
-bool ToneCard::keyPressed(const juce::KeyPress& key) {
-  // Only with keyboard focus (a click never focuses the card); the mouse
-  // has no menu here.
-  if ((key.isKeyCode(juce::KeyPress::F10Key) && key.getModifiers().isShiftDown()) ||
-      key.isKeyCode(kWindowsApplicationsKey)) {
-    keyboardContextMenu();
-    return true;
-  }
-  return Clickable::keyPressed(key);
+void ToneCard::keyboardContextMenu() {
+  if (canSelect()) openMenu(getLocalBounds().getCentre());
 }
 
-std::unique_ptr<juce::AccessibilityHandler> ToneCard::createAccessibilityHandler() {
-  return std::make_unique<ToneCardAccessibility>(*this);
+// Spoken only (the card has no hint-bar text).
+juce::String ToneCard::spokenKeys() const {
+  return canSelect() ? "Enter selects. Shift+F10: open on web." : juce::String();
 }
 
 void ToneCard::setLoading(bool loading) {

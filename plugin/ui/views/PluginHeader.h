@@ -26,6 +26,7 @@ public:
 
   void setTunerShown(bool shown);
   void focusTunerButton() { if (tuner_.isShowing()) tuner_.grabKeyboardFocus(); }
+  void focusAccount() { if (account_.isShowing()) account_.grabKeyboardFocus(); }
 
   std::function<void(bool show)> onToggleTuner;
   std::function<void(bool stereo)> onStereoToggle;

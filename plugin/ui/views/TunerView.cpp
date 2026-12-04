@@ -6,6 +6,7 @@
 #include "core/Pitch.h"
 #include "core/Theme.h"
 #include "core/Help.h"
+#include "widgets/Accessible.h"
 
 namespace t3k::ui {
 
@@ -115,11 +116,10 @@ void TunerView::setMuted(bool muted) {
 // never the whole takeover.
 void TunerView::feedChanged() {
   const auto& s = feed_.state();
-  const auto reading = accessibleReading();
   if (hasKeyboardFocus(false) && s.hasSignal && !announcedSignal_) {
     announcedSignal_ = true;
-    if (auto* handler = getAccessibilityHandler()) handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
-    help::announce(reading);
+    a11y::valueChanged(*this);
+    help::announce(accessibleReading());
   }
   const bool inTune = s.hasSignal && std::abs(s.cents) <= pitch::kInTuneCents;
   const bool flat = s.hasSignal && s.cents < -pitch::kInTuneCents;
@@ -252,24 +252,12 @@ bool TunerView::keyPressed(const juce::KeyPress& key) {
   return false;
 }
 std::unique_ptr<juce::AccessibilityHandler> TunerView::createAccessibilityHandler() {
-  class Reading : public juce::AccessibilityTextValueInterface {
-  public:
-    explicit Reading(TunerView& view) : view_(view) {}
-    bool isReadOnly() const override { return true; }
-    juce::String getCurrentValueAsString() const override { return view_.accessibleReading(); }
-    void setValueAsString(const juce::String&) override {}
-  private:
-    TunerView& view_;
-  };
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::staticText;
+  spec.value = [this] { return accessibleReading(); };
   // Spoken only: the keys.
-  struct Handler : juce::AccessibilityHandler {
-    using juce::AccessibilityHandler::AccessibilityHandler;
-    juce::String getHelp() const override { return "Play one note. Enter or R repeats the reading. Escape closes the tuner."; }
-  };
-  juce::AccessibilityHandler::Interfaces interfaces;
-  interfaces.value = std::make_unique<Reading>(*this);
-  return std::make_unique<Handler>(*this, juce::AccessibilityRole::staticText, juce::AccessibilityActions(),
-                                   std::move(interfaces));
+  spec.help = a11y::fixed("Play one note. Enter or R repeats the reading. Escape closes the tuner.");
+  return a11y::handler(*this, std::move(spec));
 }
 
 }  // namespace t3k::ui

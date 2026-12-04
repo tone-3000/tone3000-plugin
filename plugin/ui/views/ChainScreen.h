@@ -28,6 +28,8 @@ public:
   // Launch the Select flow (add at an insert slot, or swap a tone block).
   std::function<void(ChainSide side, const std::string& targetBlockId)> onSelectTone;
 
+  // Escape's Back: the open card's back arrow. False with no card open.
+  bool back();
   // Preset load / reset: close the detail view and rewind the gallery.
   void returnToGallery();
 

@@ -99,6 +99,7 @@ void PluginHeader::sessionChanged() {
   const auto& session = services_.session;
   account_.setAuthenticated(session.authenticated());
   const auto user = session.user();
+  account_.setDisplayName(user ? user->name() : juce::String());
   const auto url = user ? user->avatarUrl : juce::String();
   if (url == avatarUrl_ && (url.isNotEmpty() || !session.authenticated())) return;
   avatarUrl_ = url;

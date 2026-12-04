@@ -1,5 +1,7 @@
 #include "Popover.h"
 
+#include "Accessible.h"
+
 #include <algorithm>
 
 #include "SecondaryPress.h"
@@ -210,18 +212,12 @@ std::unique_ptr<juce::ComponentTraverser> Popover::createKeyboardFocusTraverser(
 
 std::unique_ptr<juce::AccessibilityHandler> Popover::createAccessibilityHandler() {
   // Screen readers only: the keys, never in the hint bar (no help text).
-  struct Handler : juce::AccessibilityHandler {
-    Handler(Popover& panel, bool dialog)
-        : juce::AccessibilityHandler(panel, dialog ? juce::AccessibilityRole::dialogWindow
-                                                   : juce::AccessibilityRole::popupMenu),
-          dialog_(dialog) {}
-    juce::String getHelp() const override {
-      return dialog_ ? "Up and Down or Tab move between controls. Left and Right adjust. Escape closes."
-                     : "Up and Down move. Enter chooses. Escape closes.";
-    }
-    bool dialog_;
-  };
-  return std::make_unique<Handler>(*this, holdsControls(*this));
+  const bool dialog = holdsControls(*this);
+  a11y::Spec spec;
+  spec.role = dialog ? juce::AccessibilityRole::dialogWindow : juce::AccessibilityRole::popupMenu;
+  spec.help = a11y::fixed(dialog ? "Up and Down or Tab move between controls. Left and Right adjust. Escape closes."
+                                 : "Up and Down move. Enter chooses. Escape closes.");
+  return a11y::handler(*this, std::move(spec));
 }
 
 void Popover::focusRow(bool next) {

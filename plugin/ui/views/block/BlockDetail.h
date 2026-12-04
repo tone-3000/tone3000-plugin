@@ -28,6 +28,7 @@ public:
   static constexpr int kBackGap = 16;
 
   BlockDetail(Services& services, const std::string& blockId);
+  const std::string& blockId() const { return blockId_; }
   ~BlockDetail() override;
 
 

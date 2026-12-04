@@ -29,11 +29,7 @@ private:
   juce::String href_;
 };
 
-juce::String RichTextView::plainText() const {
-  juce::String text;
-  for (const auto& run : runs_) text += run.text;
-  return text;
-}
+juce::String RichTextView::plainText() const { return t3k::ui::plainText(runs_); }
 
 std::unique_ptr<juce::AccessibilityHandler> RichTextView::createAccessibilityHandler() {
   return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::staticText);

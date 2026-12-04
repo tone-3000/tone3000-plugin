@@ -43,6 +43,9 @@ public:
   // Launch the Select flow: `insertBlockId` adds, a tone block's id swaps.
   std::function<void(ChainSide side, const std::string& targetBlockId)> onSelectTone;
 
+  // Keyboard focus to a block's tile, or the first control if it is gone.
+  void focusTile(const std::string& blockId);
+
   // The lane: the main screen's scroller.
   DragScroller& scroller() { return *scroller_; }
 
@@ -74,6 +77,7 @@ private:
   void chainChanged(const ChainState& state) override;
   void syncFromNative();
   void applyLanes();
+  void describeTiles();
   void layoutColumn();
   GalleryLane& lane(ChainSide side) { return side == ChainSide::left ? left_ : right_; }
   std::optional<ChainSide> laneOf(const Lanes& lanes, const std::string& id) const;

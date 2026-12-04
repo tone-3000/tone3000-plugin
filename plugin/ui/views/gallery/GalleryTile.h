@@ -13,6 +13,7 @@
 
 #include "core/DelayedCall.h"
 #include "services/Services.h"
+#include "widgets/Accessible.h"
 #include "widgets/ContextMenu.h"
 
 namespace t3k::ui {
@@ -32,7 +33,7 @@ public:
   virtual bool tileKey(GalleryTile& tile, const juce::KeyPress& key) = 0;
 };
 
-class GalleryTile : public juce::Component, public juce::FileDragAndDropTarget {
+class GalleryTile : public juce::Component, public juce::FileDragAndDropTarget, public a11y::ContextMenuTarget {
 public:
   GalleryTile(Services& services, std::string blockId, int size);
   ~GalleryTile() override;
@@ -50,8 +51,10 @@ public:
   void mouseDrag(const juce::MouseEvent& e) override;
   void mouseUp(const juce::MouseEvent& e) override;
   bool keyPressed(const juce::KeyPress& key) override;
+  // Shift+F10 on the focused tile: the action sheet (not mid-move).
+  void keyboardContextMenu() override;
   // A button to screen readers: press opens, show-menu opens the action
-  // sheet. The subclass names it with setTitle().
+  // sheet. The subclass names it with setTitle(); ChainView describes it.
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
   bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
@@ -66,10 +69,6 @@ protected:
   // An OS file drag is hovering (upload glyph + green dashed border).
   virtual void dropArmedChanged(bool /*armed*/) {}
   virtual void travellingChanged(bool /*travelling*/) {}
-  // A lasting state a screen reader should hear on every visit ("loading",
-  // "load failed"), lower case; empty for none. Read before the tile's
-  // description unless that already says it.
-  virtual juce::String accessibleStatus() const { return {}; }
 
   bool dropArmed() const { return dropArmed_; }
   bool menuOpen() const { return menu_ != nullptr && menu_->isOpen(); }

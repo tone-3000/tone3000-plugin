@@ -17,7 +17,7 @@
 //   DragScroller::claimWheelBurst); what is not the knob's goes on up.
 // On a touch screen: double tap resets, tapping the label opens the editor,
 // and a touch-and-hold fires onLongPress (the right-click of the platform).
-// From the keyboard (Tab or click to focus the knob): arrows step
+// From the keyboard (Tab to the knob; a click never focuses it): arrows step
 // the value (Shift: fine), Home/End go to the ends, Enter opens the type-in
 // editor, Delete or Backspace resets to the default. Screen readers see a
 // slider named by the label, valued in units; inside a group with an
@@ -133,6 +133,7 @@ private:
   void openEditor();
   void commitEdit();
   void closeEditor();
+  bool editorReturnsFocus_ = false;
   void endDrag();
   // One wheel burst is one host gesture: begin on the first event, end after
   // kWheelBurstMs of quiet (the same gap DragScroller calls a new burst).

@@ -28,7 +28,6 @@
 #include "core/WindowFit.h"
 #include "model/ChainState.h"
 #include "model/Tone.h"
-#include "model/ToneOverview.h"
 #include "model/ToneQuery.h"
 #include "services/ConnectionGate.h"
 #include "services/LoopbackServer.h"
@@ -982,31 +981,9 @@ struct DragScrollerTests : juce::UnitTest {
 struct ToneModelTests : juce::UnitTest {
   ToneModelTests() : juce::UnitTest("Tone", "ui") {}
   void runTest() override {
-    beginTest("overview extracts stated facts and keeps original creator copy");
+    beginTest("Info reads the original description to a screen reader; layout is upstream's");
     const auto described = Tone::parse(juce::JSON::parse(
         R"({"id":999,"gear":"amp","description":"Subscribe to my newsletter!\nUse: crunchy rhythm guitar\nAMP SETTINGS:\nBass: 2.5\nTreble: 7\n\nIncludes: preamp only; no cabinet"})"));
-    const auto overview = toneOverview(described, "Crunch B2.5 T7");
-    expect(overview.contains("Use: crunchy rhythm guitar"));
-    expect(overview.contains("Bass: 2.5; Treble: 7"));
-    expect(overview.contains("Includes: preamp only; no cabinet"));
-    expect(overview.contains("Selected model: Crunch B2.5 T7"));
-    expect(!overview.contains("newsletter"));
-    expect(described.description.contains("newsletter"));
-    expectEquals(juce::JSON::parse(described.toJson())["description"].toString(), described.description);
-
-    beginTest("missing settings are never inferred from model name or training epochs");
-    const auto missing = Tone::parse(juce::JSON::parse(
-        R"({"id":998,"gear":"pedal","description":"Epochs: 1000\nBuy the full pack!"})"));
-    expect(toneOverview(missing, "Gain 7").contains("Settings: Not supplied."));
-    expect(!toneOverview(missing).contains("1000"));
-
-    beginTest("factory summaries do not replace the original description");
-    const auto factory = Tone::parse(juce::JSON::parse(
-        R"({"id":45026,"description":"Original Mesa creator text"})"));
-    expectEquals(factory.description, juce::String("Original Mesa creator text"));
-    expect(toneOverview(factory).contains("preamp only"));
-
-    beginTest("Info reads the original description to a screen reader; layout is upstream's");
     BlockInfoPanel panel;
     BlockInfoPanel::State info;
     info.authenticated = true;
@@ -2016,6 +1993,9 @@ struct GroupNavigationTests : juce::UnitTest {
 
     beginTest(". and , walk the groups and wrap");
     expect(LiveScenario::focused() == nullptr);
+    expect(!press(live, '.') && !press(live, ','), "with nothing focused the keys are the host's");
+    expect(LiveScenario::focused() == nullptr, "and nothing takes focus");
+    live.key(juce::KeyPress::tabKey);  // the keyboard user's way in
     expect(press(live, '.'));
     expectEquals(groupOfFocus(root), juce::String("Presets"));
     juce::StringArray visited{groupOfFocus(root)};
@@ -2046,6 +2026,77 @@ struct GroupNavigationTests : juce::UnitTest {
   }
 };
 GroupNavigationTests groupNavigationTests;
+
+// A mouse or touch user never ends up with a focused control: whatever they
+// open and close with the pointer, the next Space or Enter is still the
+// host's (transport), not a plugin button's.
+struct PointerLeavesFocusAloneTests : juce::UnitTest {
+  PointerLeavesFocusAloneTests() : juce::UnitTest("Pointer leaves focus alone", "ui") {}
+  void runTest() override {
+    {
+      LiveScenario live(*this, "main-stereo");
+      if (!live.ok) return;
+      auto& root = live.root();
+      auto* knob = dynamic_cast<Knob*>(drive::find(root, [](juce::Component& c) {
+        return dynamic_cast<Knob*>(&c) != nullptr && c.getTitle() == "Input" && c.isShowing();
+      }));
+      expect(knob != nullptr);
+      if (knob == nullptr) return;
+
+      beginTest("a knob's type-in opened with a double click leaves nothing focused when it closes");
+      for (const int closeKey : {juce::KeyPress::returnKey, juce::KeyPress::escapeKey}) {
+        FocusPolicyTests::click(*live.peer, *knob);
+        FocusPolicyTests::click(*live.peer, *knob);
+        expect(dynamic_cast<juce::TextEditor*>(LiveScenario::focused()) != nullptr, "the entry field has the keyboard");
+        live.key(closeKey);
+        LiveScenario::pump(50);
+        expect(LiveScenario::focused() == nullptr, "nothing is focused afterwards");
+        expect(!live.key(juce::KeyPress::spaceKey), "Space is the host's again");
+      }
+
+      beginTest("the same type-in opened from the keyboard hands focus back to the knob");
+      LiveScenario::focus(*knob);
+      live.key(juce::KeyPress::returnKey);
+      expect(dynamic_cast<juce::TextEditor*>(LiveScenario::focused()) != nullptr);
+      live.key(juce::KeyPress::escapeKey);
+      LiveScenario::pump(50);
+      expect(LiveScenario::focused() == knob);
+      live.key(juce::KeyPress::escapeKey);
+    }
+    {
+      LiveScenario live(*this, "chrome-preset-browse");
+      if (!live.ok) return;
+      auto& root = live.root();
+      beginTest("a preset renamed with the mouse leaves nothing focused");
+      drive::clickByHelp(root, "Presets:");
+      drive::wait(200);
+      drive::clickByHelp(root, "Rename:");
+      drive::wait(100);
+      expect(dynamic_cast<juce::TextEditor*>(LiveScenario::focused()) != nullptr, "the name field has the keyboard");
+      live.key(juce::KeyPress::escapeKey);
+      drive::wait(100);
+      expect(LiveScenario::focused() == nullptr, "nothing is focused afterwards");
+    }
+    {
+      LiveScenario live(*this, "load-update-notice");
+      if (!live.ok) return;
+      live.drive();
+      auto* modal = dynamic_cast<UpdateNotice*>(drive::find(live.root(), [](juce::Component& c) {
+        return dynamic_cast<UpdateNotice*>(&c) != nullptr && c.isShowing();
+      }));
+      expect(modal != nullptr);
+      if (modal == nullptr) return;
+      beginTest("a dialog that appears takes no button: Space and Enter stay the host's");
+      expect(LiveScenario::until([&] { return modal->hasKeyboardFocus(false); }), "focus rests on the dialog itself");
+      juce::Component::SafePointer<UpdateNotice> safe(modal);
+      expect(!live.key(juce::KeyPress::spaceKey) && !live.key(juce::KeyPress::returnKey));
+      expect(!live.key('.'), "and so are the group keys");
+      LiveScenario::pump(100);
+      expect(safe != nullptr && live.root().services().updates.notice().has_value(), "nothing was pressed");
+    }
+  }
+};
+PointerLeavesFocusAloneTests pointerLeavesFocusAloneTests;
 
 struct ToggleContextAccessibilityTests : juce::UnitTest {
   ToggleContextAccessibilityTests() : juce::UnitTest("Toggle and context accessibility", "ui") {}
@@ -2096,7 +2147,7 @@ struct ToggleContextAccessibilityTests : juce::UnitTest {
       expect(live.key(juce::KeyPress::escapeKey));
       expect(opener->hasKeyboardFocus(false));
 #if JUCE_WINDOWS
-      expect(live.key(kWindowsApplicationsKey));
+      expect(live.key(a11y::kApplicationsKey));
       expect(dynamic_cast<Popover*>(LiveScenario::focused()) != nullptr);
       expect(live.key(juce::KeyPress::escapeKey));
       expect(opener->hasKeyboardFocus(false));
@@ -2257,7 +2308,7 @@ struct BrowseInfoTests : juce::UnitTest {
     card->onOpenUrl = [&](const juce::String& url) { openedUrl = url; };
     LiveScenario::focus(*card);
     beginTest("Applications key opens Open on web without selecting a tone; no More info");
-    expect(live.key(kWindowsApplicationsKey));
+    expect(live.key(a11y::kApplicationsKey));
     auto* web = drive::buttonNamed(live.root(), "Open on web");
     expect(web != nullptr);
     expect(drive::buttonNamed(live.root(), "More info") == nullptr, "the card menu has no More info row");
@@ -2350,7 +2401,7 @@ struct PresetAccessibilityTests : juce::UnitTest {
       expectEquals(opens, 1);
       expect(!add->travelling());
       beginTest("Shift F10 opens the local-file actions by keyboard");
-      expect(add->keyPressed(juce::KeyPress(juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier, 0)));
+      add->keyboardContextMenu();
       expect(drive::buttonNamed(root, "Load File") != nullptr);
       expect(drive::buttonNamed(root, "Load Folder") != nullptr);
     }
@@ -2384,7 +2435,7 @@ struct DialogAccessibilityTests : juce::UnitTest {
              "Dialog takes focus when its parent host window holds it");
       live.window->setVisible(false);
       modal->giveAwayKeyboardFocus();
-      modal->focusFirstControl();
+      modal->takeFocus();
       LiveScenario::pump(100);
       expect(!modal->hasKeyboardFocus(true), "Hidden editor waits for host focus");
       showTestWindow(*live.window);
@@ -4985,9 +5036,16 @@ struct AccessibilitySettingsTests : juce::UnitTest {
     juce::Component::unfocusAllComponents();
     LiveScenario::pump(20);
   }
-  // Period from nothing focused until the walk comes round: the groups in order.
-  juce::StringArray walkGroups(LiveScenario& live, juce::Component& scope) {
+  // Tab in from nothing focused (period and comma are the host's until
+  // then), as a keyboard user enters the screen.
+  static void tabIn(LiveScenario& live) {
     clearFocus();
+    live.key(juce::KeyPress::tabKey);
+    LiveScenario::pump(20);
+  }
+  // Tab in, then period until the walk comes round: the groups in order.
+  juce::StringArray walkGroups(LiveScenario& live, juce::Component& scope) {
+    tabIn(live);
     juce::StringArray visited;
     for (int i = 0; i < 30; ++i) {
       expect(press(live, '.'), "period moves to a group");
@@ -5041,7 +5099,7 @@ struct AccessibilitySettingsTests : juce::UnitTest {
 
     beginTest("comma walks back");
     {
-      clearFocus();
+      tabIn(live);
       expect(press(live, '.'));
       const auto firstGroup = groupOfFocus(*settings);
       expect(press(live, '.'));

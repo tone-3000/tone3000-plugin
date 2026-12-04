@@ -4,10 +4,8 @@
 #include "core/Help.h"
 #include "core/NoDefaultFocus.h"
 #include "core/Theme.h"
+#include "widgets/Accessible.h"
 #include "widgets/AccessibleGroup.h"
-#include "widgets/SecondaryPress.h"
-#include "views/block/BlockDetail.h"
-#include "views/gallery/GalleryTile.h"
 
 namespace t3k::ui {
 
@@ -15,23 +13,10 @@ namespace {
 // Faceplate.tsx PLATE_HEIGHT; the toast floats 24px above it.
 constexpr int kToastGap = 24;
 
-// The first descendant of `root` of type T that `match` accepts.
-template <typename T, typename Match>
-T* findDescendant(juce::Component& root, Match&& match) {
-  for (auto* child : root.getChildren()) {
-    if (auto* found = dynamic_cast<T*>(child); found != nullptr && match(*found)) return found;
-    if (auto* found = findDescendant<T>(*child, match)) return found;
-  }
-  return nullptr;
-}
-
-template <typename T>
-T* findDescendant(juce::Component& root) {
-  return findDescendant<T>(root, [](T&) { return true; });
-}
-
-bool canTakeFocus(const juce::Component* c) {
-  return c != nullptr && c->isShowing() && c->isEnabled() && c->getWantsKeyboardFocus();
+bool envFlag(const char* name) { return juce::SystemStats::getEnvironmentVariable(name, "") == "1"; }
+bool dialogPreviewEnabled() {
+  static const bool enabled = envFlag("T3K_DIALOG_PREVIEW");
+  return enabled;
 }
 }  // namespace
 
@@ -46,8 +31,8 @@ PluginRoot::PluginRoot(Services& services)
       pointerTracker_(services.pointer, *this) {
   setOpaque(true);
   setFocusContainerType(FocusContainerType::keyboardFocusContainer);
-  // Read when a screen reader enters the plugin; Settings can turn the keys off.
-  setDescription("Press greater than or less than to move to the next or previous group of controls.");
+  // Read when a screen reader enters the plugin.
+  setDescription("With a control focused, period and comma move to the next and previous group of controls.");
 
   header_.onToggleTuner = [this](bool show) { setTunerShown(show); };
   header_.onStereoToggle = [this](bool stereo) {
@@ -111,12 +96,11 @@ PluginRoot::PluginRoot(Services& services)
   updateNoticeChanged();
   authFlowChanged();
   sessionChanged();
-  // Queue after the initial store notifications so the sample is present
+  // Queued after the initial store notifications so the sample is present
   // when the host first hands keyboard focus to this editor.
-  if (juce::SystemStats::getEnvironmentVariable("T3K_DIALOG_PREVIEW", "") == "1"
-      && juce::SystemStats::getEnvironmentVariable("T3K_DIALOG_PREVIEW_ON_OPEN", "") == "1") {
+  if (dialogPreviewEnabled() && envFlag("T3K_DIALOG_PREVIEW_ON_OPEN")) {
     juce::MessageManager::callAsync([self = juce::Component::SafePointer(this)] {
-      if (self != nullptr) self->previewDialog(0);
+      if (self != nullptr) self->previewDialog(DialogPreview::update);
     });
   }
 }
@@ -154,10 +138,7 @@ juce::Image PluginRoot::snapshotBeneathOverlay(float scale) {
 
 template <typename Modal, typename... Args>
 std::unique_ptr<Modal> PluginRoot::openModal(Args&&... args) {
-  if (frontModal() == nullptr && modalReturnFocus_ == nullptr) {
-    auto* focused = juce::Component::getCurrentlyFocusedComponent();
-    if (focused != nullptr && isParentOf(focused)) modalReturnFocus_ = focused;
-  }
+  if (frontModal() == nullptr && !modalOpener_.remembered()) modalOpener_.remember(*this);
   auto modal = std::make_unique<Modal>([this](float scale) { return snapshotBeneathOverlay(scale); },
                                        std::forward<Args>(args)...);
   modal->setBounds(getLocalBounds());
@@ -168,20 +149,11 @@ std::unique_ptr<Modal> PluginRoot::openModal(Args&&... args) {
 void PluginRoot::restackModals() {
   if (updateNotice_) updateNotice_->toFront(false);
   if (connectionModal_) connectionModal_->toFront(false);
-  auto* top = frontModal();
-  for (auto* dialog : {static_cast<ModalLayer*>(updateNotice_.get()), static_cast<ModalLayer*>(connectionModal_.get())})
-    if (dialog != nullptr && dialog != top) dialog->cancelPendingFocus();
-  if (top != nullptr) {
-    if (focusedModal_ != top) {
-      focusedModal_ = top;
-      top->focusFirstControl();
-    }
-  } else {
-    focusedModal_ = nullptr;
-    if (modalReturnFocus_ != nullptr && modalReturnFocus_->isShowing() && modalReturnFocus_->isEnabled())
-      modalReturnFocus_->grabKeyboardFocus();
-    modalReturnFocus_ = nullptr;
-  }
+  // The dialog in front holds the keyboard while it is up; when the last
+  // one goes, focus returns to the control it opened over.
+  if (connectionModal_ && updateNotice_) updateNotice_->releaseFocus();
+  if (auto* top = frontModal()) top->takeFocus();
+  else modalOpener_.restore();
 }
 
 ModalLayer* PluginRoot::frontModal() const {
@@ -189,8 +161,21 @@ ModalLayer* PluginRoot::frontModal() const {
   return updateNotice_.get();
 }
 
-// Opt-in local QA path: no version endpoint, download, or saved snooze.
-void PluginRoot::previewDialog(int kind) {
+// Sample dialogs for the manual screen-reader checks in a real host
+// (testbed/accessibility.md), off unless the process was started with
+// T3K_DIALOG_PREVIEW=1: Ctrl+Alt+Shift+U / O / S. No version endpoint,
+// download, retry or saved snooze.
+bool PluginRoot::previewDialogKey(const juce::KeyPress& key) {
+  const auto mods = key.getModifiers();
+  if (!mods.isCtrlDown() || !mods.isAltDown() || !mods.isShiftDown() || !dialogPreviewEnabled()) return false;
+  if (key.isKeyCode('U')) previewDialog(DialogPreview::update);
+  else if (key.isKeyCode('O')) previewDialog(DialogPreview::offline);
+  else if (key.isKeyCode('S')) previewDialog(DialogPreview::insecure);
+  else return false;
+  return true;
+}
+
+void PluginRoot::previewDialog(DialogPreview kind) {
   if (frontModal() != nullptr) return;
   const auto close = [self = juce::Component::SafePointer(this)] {
     juce::MessageManager::callAsync([self] {
@@ -200,13 +185,14 @@ void PluginRoot::previewDialog(int kind) {
       self->restackModals();
     });
   };
-  if (kind == 0) {
+  if (kind == DialogPreview::update) {
     auto modal = openModal<UpdateNotice>(UpdateInfo{"0.0.0-test",
         "<p>This is an accessibility test. No update is required. Tab through the buttons, then press Escape to close.</p>", ""});
     modal->onRemindLater = [close](int) { close(); };
     updateNotice_ = std::move(modal);
   } else {
-    auto modal = openModal<ConnectionModal>(kind == 1 ? ConnectionGate::Problem::offline : ConnectionGate::Problem::insecure, false);
+    auto modal = openModal<ConnectionModal>(
+        kind == DialogPreview::offline ? ConnectionGate::Problem::offline : ConnectionGate::Problem::insecure, false);
     modal->onDismiss = close;
     modal->onRetry = close;
     connectionModal_ = std::move(modal);
@@ -223,8 +209,7 @@ void PluginRoot::authFlowChanged() {
     const bool inFlight = self->services_.session.authFlow().phase != ToneSession::AuthFlow::Phase::idle;
     if (inFlight == self->signInShown()) return;
     if (inFlight) {
-      auto* focused = getCurrentlyFocusedComponent();
-      self->signInOpener_ = focused != nullptr && self->isParentOf(focused) ? focused : nullptr;
+      self->signInOpener_.remember(*self);
       self->announceSignIn_ = !self->services_.session.authenticated();
       self->signIn_ = std::make_unique<SignInScreen>(self->services_);
       // Right above the browser when there is one (it is where a browse
@@ -235,54 +220,32 @@ void PluginRoot::authFlowChanged() {
       self->addChildComponent(*self->signIn_, self->getIndexOfChildComponent(below) + 1);
       self->services_.hints.setHover({});
     } else {
-      auto* focused = getCurrentlyFocusedComponent();
-      const bool focusInside =
-          focused != nullptr && (focused == self->signIn_.get() || self->signIn_->isParentOf(focused));
+      const bool focusInside = self->signIn_->hasKeyboardFocus(true);
       if (self->services_.session.authenticated()) self->sessionChanged();  // announces the landing
-      // Focus out of the page before it goes: back to what opened it, else
-      // the account button, which now reads as signed in.
-      auto* account = findDescendant<AccountMenu>(self->header_);
-      if (focusInside) {
-        if (canTakeFocus(self->signInOpener_)) self->signInOpener_->grabKeyboardFocus();
-        else if (canTakeFocus(account)) account->grabKeyboardFocus();
-      }
       self->signIn_.reset();
       self->syncTakeovers();
       self->resized();
-      // An opener under the page (the browser's sign-in prompt) shows again
-      // only now.
-      if (focusInside && !self->hasKeyboardFocus(true))
-        focusOpenerOr(self->signInOpener_, self->browser_ ? static_cast<juce::Component*>(self->browser_.get())
-                                                          : static_cast<juce::Component*>(&self->main_));
-      self->signInOpener_ = nullptr;
+      // The keyboard was on the page: back to what opened it (a control the
+      // page covered shows again only now), else the account button, which
+      // now reads as signed in.
+      if (focusInside && !self->signInOpener_.restore()) self->header_.focusAccount();
+      self->signInOpener_.forget();
       return;
     }
     self->syncTakeovers();
     self->resized();
     // Into the page as it opens, when the keyboard was in the plugin.
-    if (self->signInOpener_ != nullptr && self->signIn_ != nullptr) self->signIn_->focusFirstControl();
+    if (self->signInOpener_.remembered() && self->signIn_ != nullptr) a11y::focusFirst(*self->signIn_);
   });
 }
 
+// A sign-in started here speaks its landing once (the account button's own
+// description follows the session in PluginHeader).
 void PluginRoot::sessionChanged() {
-  const auto& session = services_.session;
-  const auto user = session.user();
-  const juce::String name = user ? user->name() : juce::String();
-  if (auto* account = findDescendant<AccountMenu>(header_)) account->setDisplayName(name);
-  if (session.authenticated() && announceSignIn_) {
-    announceSignIn_ = false;
-    help::announce(name.isNotEmpty() ? "Signed in as " + name : juce::String("Signed in"));
-  }
-}
-
-void PluginRoot::focusOpenerOr(juce::Component* opener, juce::Component* fallback) {
-  if (canTakeFocus(opener)) {
-    opener->grabKeyboardFocus();
-    return;
-  }
-  if (fallback == nullptr || !fallback->isShowing()) return;
-  const auto order = juce::KeyboardFocusTraverser().getAllComponents(fallback);
-  if (!order.empty()) order.front()->grabKeyboardFocus();
+  if (!announceSignIn_ || !services_.session.authenticated()) return;
+  announceSignIn_ = false;
+  const auto user = services_.session.user();
+  help::announce(user && user->name().isNotEmpty() ? "Signed in as " + user->name() : juce::String("Signed in"));
 }
 
 // Store changes arrive from inside a modal's own button handler, so the
@@ -378,8 +341,7 @@ void PluginRoot::bannerChanged() {
 }
 
 void PluginRoot::describeBanner(const BannerSpec& spec) {
-  juce::String text;
-  for (const auto& run : spec.content) text << run.text;
+  const auto text = plainText(spec.content);
   banner_.setDescription(text);
   // Its buttons keep their visible labels as names ("Open Settings",
   // "Ignore") and carry the alert as context.
@@ -421,47 +383,36 @@ std::unique_ptr<juce::ComponentTraverser> PluginRoot::createKeyboardFocusTravers
 }
 
 bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Component*) {
-  if ((key.isKeyCode(juce::KeyPress::F10Key) && key.getModifiers().isShiftDown())
-#if JUCE_WINDOWS
-      || key.isKeyCode(kWindowsApplicationsKey)
-#endif
-      ) {
-    if (root_.frontModal() != nullptr) return false;
-    auto* focused = juce::Component::getCurrentlyFocusedComponent();
-    for (auto* c = focused; c != nullptr && root_.isParentOf(c); c = c->getParentComponent()) {
-      if (auto* target = dynamic_cast<SecondaryPressTarget*>(c)) {
-        target->keyboardContextMenu();
-        return true;
-      }
-      if (auto* tile = dynamic_cast<GalleryTile*>(c))
-        return tile->keyPressed(juce::KeyPress(juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier, 0));
-    }
-  }
-  if (key.getModifiers().isCtrlDown() && key.getModifiers().isAltDown() && key.getModifiers().isShiftDown()
-      && juce::SystemStats::getEnvironmentVariable("T3K_DIALOG_PREVIEW", "") == "1") {
-    if (key.isKeyCode('U')) { root_.previewDialog(0); return true; }
-    if (key.isKeyCode('O')) { root_.previewDialog(1); return true; }
-    if (key.isKeyCode('S')) { root_.previewDialog(2); return true; }
-  }
-  if (auto* modal = root_.frontModal()) {
-    if (key == juce::KeyPress::escapeKey || key.isKeyCode(juce::KeyPress::tabKey))
-      return modal->keyPressed(key);
-    auto* focused = juce::Component::getCurrentlyFocusedComponent();
-    if (focused == nullptr || !modal->isParentOf(focused)) {
-      modal->focusFirstControl();
-      return true; // never activate a control behind the dialog
-    }
-    return false;
-  }
+  if (root_.previewDialogKey(key)) return true;
   // Focus resting on the window itself (a standalone DocumentWindow takes
   // it when the OS activates it) is nothing focused as far as the UI goes.
   auto* focused = juce::Component::getCurrentlyFocusedComponent();
-  if (focused != nullptr && root_.isParentOf(focused)) return false;
-  // Mouse-opened screens can leave focus on the window. The key won't
-  // bubble through PluginRoot in that case.
+  if (focused != nullptr && !root_.isParentOf(focused)) focused = nullptr;
+
+  // A dialog is the whole UI while it is up: Tab and Escape are its own
+  // even before it has the focus, and a key that would act on a control
+  // behind it moves the focus to it instead. Other keys it leaves alone,
+  // so Space and Enter still reach the host.
+  if (auto* modal = root_.frontModal()) {
+    if (key == juce::KeyPress::escapeKey || key.isKeyCode(juce::KeyPress::tabKey)) return modal->keyPressed(key);
+    if (focused == nullptr || focused == modal || modal->isParentOf(focused)) return false;
+    modal->takeFocus();
+    return true;
+  }
+  // Shift+F10 (and the Applications key): the context menu or Advanced
+  // panel of the focused control, or of the group it sits in.
+  if (a11y::isContextMenuKey(key)) {
+    for (auto* c = focused; c != nullptr && c != &root_; c = c->getParentComponent())
+      if (auto* target = dynamic_cast<a11y::ContextMenuTarget*>(c)) {
+        target->keyboardContextMenu();
+        return true;
+      }
+    return false;
+  }
+  if (focused != nullptr) return false;
+  // A screen opened with the mouse leaves nothing focused, so its Escape
+  // arrives here rather than through PluginRoot::keyPressed.
   if (key == juce::KeyPress::escapeKey) return root_.closeFrontScreen();
-  // Nothing focused: > enters the first group, < the last.
-  if (root_.handleGroupKey(key)) return true;
   if (key.isKeyCode(juce::KeyPress::tabKey)) {
     // The Settings takeover is its own Tab cycle while it is up: its content
     // is out of the root's order, and the chrome under it must stay out of
@@ -484,11 +435,9 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
 bool PluginRoot::FocusPolicy::keyStateChanged(bool, juce::Component*) {
 #if JUCE_WINDOWS
   // JUCE reports VK_APPS through key-state callbacks rather than keyPressed.
-  const bool down = juce::KeyPress::isKeyCurrentlyDown(kWindowsApplicationsKey);
-  const bool invoke = down && !applicationsKeyDown_;
+  const bool down = juce::KeyPress::isKeyCurrentlyDown(a11y::kApplicationsKey);
+  if (down && !std::exchange(applicationsKeyDown_, down)) return keyPressed(juce::KeyPress(a11y::kApplicationsKey), nullptr);
   applicationsKeyDown_ = down;
-  if (invoke)
-    return keyPressed(juce::KeyPress(kWindowsApplicationsKey), nullptr);
 #endif
   return false;
 }
@@ -516,19 +465,18 @@ void PluginRoot::FocusPolicy::mouseDown(const juce::MouseEvent& event) {
   focused->giveAwayKeyboardFocus();
 }
 
-bool PluginRoot::handleGroupKey(const juce::KeyPress& key) {
-  bool forward = true;
-  if (!a11y::isGroupKey(key, forward)) return false;
-  if (frontModal() != nullptr) return false;
-  auto* focused = getCurrentlyFocusedComponent();
-  if (focused != nullptr) {
-    if (overlay_.isParentOf(focused)) return false;  // a menu or deck: its own keys
-    for (auto* c = focused; c != nullptr; c = c->getParentComponent())
-      if (dynamic_cast<juce::TextEditor*>(c) != nullptr) return false;  // typing
-  }
-  juce::Component* scope = settingsInFront();
-  if (scope == nullptr) scope = this;
-  auto* group = a11y::moveToGroup(*scope, forward);
+// A text field, a menu or deck, or a dialog has the keyboard: a key that
+// bubbles out of it is still not the screen's to act on.
+bool PluginRoot::keysBelongElsewhere(const juce::Component& focused) const {
+  if (frontModal() != nullptr || overlay_.isParentOf(&focused)) return true;
+  for (auto* c = &focused; c != nullptr && c != this; c = c->getParentComponent())
+    if (dynamic_cast<const juce::TextEditor*>(c) != nullptr) return true;
+  return false;
+}
+
+bool PluginRoot::moveToGroup(bool forward) {
+  auto* settings = settingsInFront();
+  auto* group = a11y::moveToGroup(settings != nullptr ? static_cast<juce::Component&>(*settings) : *this, forward);
   if (group == nullptr) return false;
 #if JUCE_MAC
   // NVDA and Narrator name a group as focus enters it; VoiceOver reads only
@@ -538,17 +486,19 @@ bool PluginRoot::handleGroupKey(const juce::KeyPress& key) {
   return true;
 }
 
+// Keys bubble up to here from a focused control, so this is the keyboard
+// user's path only: with nothing focused (any mouse or touch use) every key
+// goes to FocusPolicy and, unclaimed there, on to the host.
 bool PluginRoot::keyPressed(const juce::KeyPress& key) {
-  if (handleGroupKey(key)) return true;
-  if (key != juce::KeyPress::escapeKey) return false;
   auto* focused = getCurrentlyFocusedComponent();
   if (focused == nullptr || !isParentOf(focused)) return false;
-  // A field, a menu or a dialog that let Escape through still only drops
-  // focus, as before; elsewhere Escape is the screen's Back.
-  bool typing = false;
-  for (auto* c = focused; c != nullptr && c != this; c = c->getParentComponent())
-    if (dynamic_cast<juce::TextEditor*>(c) != nullptr) typing = true;
-  if (!typing && frontModal() == nullptr && !overlay_.isParentOf(focused) && closeFrontScreen()) return true;
+  const bool screenKeys = !keysBelongElsewhere(*focused);
+  bool forward = true;
+  if (a11y::isGroupKey(key, forward)) return screenKeys && moveToGroup(forward);
+  if (key != juce::KeyPress::escapeKey) return false;
+  // Escape is the screen's Back; with no screen open, or from a field, menu
+  // or dialog that let it through, it drops the focus.
+  if (screenKeys && closeFrontScreen()) return true;
   focused->giveAwayKeyboardFocus();
   return true;
 }
@@ -574,25 +524,8 @@ bool PluginRoot::closeFrontScreen() {
     });
     return true;
   }
-  if (!main_.isVisible()) return false;
-  auto* detail = findDescendant<BlockDetail>(main_.chainScreen(), [](BlockDetail& d) { return d.isVisible(); });
-  if (detail == nullptr || !detail->onBack) return false;
-  // The card's back arrow, then focus back on the block's tile once the
-  // card is gone (onBack closes it on the next message-loop turn; this
-  // is posted after it).
-  juce::String blockId;
-  const bool restoreFocus = hasKeyboardFocus(true);
-  const auto saved = services_.prefs.session.find(UiPrefs::kDetailBlockId);
-  if (saved != services_.prefs.session.end()) blockId = saved->second;
-  detail->onBack();
-  if (!restoreFocus) return true;
-  juce::MessageManager::callAsync([self = juce::Component::SafePointer<PluginRoot>(this), blockId] {
-    if (self == nullptr || self->main_.hasKeyboardFocus(true)) return;
-    const auto id = blockId.toStdString();
-    auto* tile = findDescendant<GalleryTile>(self->main_, [&id](GalleryTile& t) { return t.blockId() == id; });
-    focusOpenerOr(tile, &self->main_);
-  });
-  return true;
+  // An open block card: its back arrow, focus returning to the block's tile.
+  return main_.isVisible() && main_.chainScreen().back();
 }
 
 void PluginRoot::bannerShow() {
@@ -600,11 +533,7 @@ void PluginRoot::bannerShow() {
   bannerPhase_ = BannerPhase::shown;
   banner_.setVisible(true);
   resized();
-  if (const auto& spec = services_.banners.active()) {
-    juce::String text;
-    for (const auto& run : spec->content) text << run.text;
-    help::announce(text);
-  }
+  if (const auto& spec = services_.banners.active()) help::announce(plainText(spec->content));
 }
 
 void PluginRoot::handleBannerAction(BannerAction action) {
@@ -653,9 +582,10 @@ void PluginRoot::tunerToggleRequested() {
 
 void PluginRoot::setBrowserShown(bool shown) {
   if (shown == browserShown()) return;
+  // The keyboard follows the screen only when it is already in the plugin.
   const bool transferFocus = hasKeyboardFocus(true);
   if (shown) {
-    browserOpener_ = transferFocus ? getCurrentlyFocusedComponent() : nullptr;
+    browserOpener_.remember(*this);
     browser_ = std::make_unique<ToneBrowser>(services_);
     // Closing without picking abandons any pending swap / insert target.
     browser_->onClose = [this] {
@@ -675,18 +605,16 @@ void PluginRoot::setBrowserShown(bool shown) {
   }
   syncTakeovers();
   resized();
-  if (transferFocus) {
-    juce::MessageManager::callAsync([self = juce::Component::SafePointer(this), shown] {
-      if (self == nullptr || self->browserShown() != shown || self->hasKeyboardFocus(true)) return;
-      // Into the browser as it opens; on close back to what opened it.
-      if (shown) {
-        focusOpenerOr(nullptr, self->browser_.get());
-      } else {
-        focusOpenerOr(self->browserOpener_, &self->main_);
-        self->browserOpener_ = nullptr;
-      }
-    });
+  if (!transferFocus) {
+    if (!shown) browserOpener_.forget();
+    return;
   }
+  juce::MessageManager::callAsync([self = juce::Component::SafePointer(this), shown] {
+    if (self == nullptr || self->browserShown() != shown || self->hasKeyboardFocus(true)) return;
+    // Into the browser as it opens; on close back to what opened it.
+    if (shown) a11y::focusFirst(*self->browser_);
+    else self->browserOpener_.restore(&self->main_);
+  });
 }
 
 // What a takeover covers is hidden, not left painting underneath: the meters
@@ -742,12 +670,7 @@ void PluginRoot::openSettings(SettingsScreen::Tab tab) {
   // back to) would strand the keyboard: Tab walks only the Settings page,
   // and Escape would act on a control the screen covers. Move it to the
   // page's first control and remember the opener for the way back.
-  auto* focused = getCurrentlyFocusedComponent();
-  if (focused != nullptr && isParentOf(focused)) {
-    settingsOpener_ = focused;
-    const auto order = settings_->createKeyboardFocusTraverser()->getAllComponents(settings_.get());
-    if (!order.empty()) order.front()->grabKeyboardFocus();
-  }
+  if (settingsOpener_.remember(*this)) a11y::focusFirst(*settings_);
 }
 
 void PluginRoot::closeSettings() {
@@ -755,13 +678,11 @@ void PluginRoot::closeSettings() {
   // Deferred: the close click comes from a button inside the screen.
   juce::MessageManager::callAsync([safe = juce::Component::SafePointer<PluginRoot>(this)] {
     if (safe == nullptr || safe->settings_ == nullptr) return;
-    auto* focused = getCurrentlyFocusedComponent();
-    const bool focusInside = focused != nullptr && safe->settings_->isParentOf(focused);
+    const bool focusInside = safe->settings_->hasKeyboardFocus(true);
     safe->settings_.reset();
     // Keyboard focus was on the page: return it to what opened Settings.
-    if (focusInside && safe->settingsOpener_ != nullptr && safe->settingsOpener_->isShowing())
-      safe->settingsOpener_->grabKeyboardFocus();
-    safe->settingsOpener_ = nullptr;
+    if (focusInside) safe->settingsOpener_.restore();
+    safe->settingsOpener_.forget();
   });
 }
 

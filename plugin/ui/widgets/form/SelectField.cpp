@@ -1,4 +1,5 @@
 #include "SelectField.h"
+#include "widgets/Accessible.h"
 
 #include <algorithm>
 
@@ -136,8 +137,7 @@ void SelectField::setOptions(std::vector<Option> options) {
   if (isOpen()) dropdown_->rebuild();
   repaint();
   if (oldLabel != selectedLabel())
-    if (auto* handler = getAccessibilityHandler())
-      handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+    a11y::valueChanged(*this);
 }
 
 void SelectField::setValue(std::optional<juce::String> value) {
@@ -145,8 +145,7 @@ void SelectField::setValue(std::optional<juce::String> value) {
   value_ = std::move(value);
   if (isOpen()) dropdown_->rebuild();
   repaint();
-  if (auto* handler = getAccessibilityHandler())
-    handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+  a11y::valueChanged(*this);
 }
 
 void SelectField::setPlaceholder(const juce::String& text) {
@@ -206,41 +205,8 @@ bool SelectField::keyPressed(const juce::KeyPress& key) {
   return false;
 }
 
-namespace {
-class SelectValue : public juce::AccessibilityTextValueInterface {
-public:
-  explicit SelectValue(SelectField& field) : field_(field) {}
-  bool isReadOnly() const override { return true; }
-  juce::String getCurrentValueAsString() const override { return field_.selectedLabel(); }
-  void setValueAsString(const juce::String&) override {}
-private:
-  SelectField& field_;
-};
-
-class SelectHandler : public juce::AccessibilityHandler {
-public:
-  explicit SelectHandler(SelectField& field)
-      : juce::AccessibilityHandler(field, juce::AccessibilityRole::comboBox,
-            juce::AccessibilityActions()
-                .addAction(juce::AccessibilityActionType::press, [&field] { pressed(field); })
-                .addAction(juce::AccessibilityActionType::showMenu, [&field] { pressed(field); }),
-            {std::make_unique<SelectValue>(field)}), field_(field) {}
-  juce::AccessibleState getCurrentState() const override {
-    auto state = juce::AccessibilityHandler::getCurrentState().withExpandable();
-    return field_.isOpen() ? state.withExpanded() : state.withCollapsed();
-  }
-private:
-  // A screen reader's press is a keyboard open: focus the field first.
-  static void pressed(SelectField& field) {
-    if (field.isShowing() && field.getWantsKeyboardFocus()) field.grabKeyboardFocus();
-    field.open();
-  }
-  SelectField& field_;
-};
-}  // namespace
-
 std::unique_ptr<juce::AccessibilityHandler> SelectField::createAccessibilityHandler() {
-  return std::make_unique<SelectHandler>(*this);
+  return a11y::comboBox(*this, [this] { return selectedLabel(); }, [this] { open(); }, [this] { return isOpen(); });
 }
 
 void SelectField::pick(const juce::String& value) {

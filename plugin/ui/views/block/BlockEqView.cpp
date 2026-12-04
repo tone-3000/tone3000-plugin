@@ -1,5 +1,7 @@
 #include "BlockEqView.h"
 
+#include "widgets/Accessible.h"
+
 #include <cmath>
 
 #include "EditableChip.h"
@@ -735,22 +737,15 @@ public:
 private:
   BlockEqView::Graph& graph_;
 };
-
-struct GraphHandler : juce::AccessibilityHandler {
-  GraphHandler(BlockEqView::Graph& graph, Interfaces interfaces)
-      : juce::AccessibilityHandler(graph, juce::AccessibilityRole::slider, juce::AccessibilityActions(),
-                                   std::move(interfaces)),
-        graph_(graph) {}
-  juce::String getTitle() const override { return graph_.bandTitle(); }
-  juce::String getHelp() const override { return "Arrows choose a band, Delete resets it."; }
-  BlockEqView::Graph& graph_;
-};
 }  // namespace
 
 std::unique_ptr<juce::AccessibilityHandler> BlockEqView::Graph::createAccessibilityHandler() {
-  juce::AccessibilityHandler::Interfaces interfaces;
-  interfaces.value = std::make_unique<BandSelectValue>(*this);
-  return std::make_unique<GraphHandler>(*this, std::move(interfaces));
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::slider;
+  spec.interfaces.value = std::make_unique<BandSelectValue>(*this);
+  spec.title = [this] { return bandTitle(); };
+  spec.help = a11y::fixed("Arrows choose a band, Delete resets it.");
+  return a11y::handler(*this, std::move(spec));
 }
 
 // Sliders view
@@ -1054,11 +1049,6 @@ BlockEqView::BlockEqView(Services& services, std::string blockId)
 }
 
 BlockEqView::~BlockEqView() = default;
-
-void BlockEqView::focusControls() {
-  juce::KeyboardFocusTraverser traverser;
-  if (auto* first = traverser.getDefaultComponent(this)) first->grabKeyboardFocus();
-}
 
 void BlockEqView::setBands(const std::vector<EqBand>& bands) {
   if (dragging_) return;

@@ -23,7 +23,7 @@ public:
       : Clickable({}), pointer_(pointer) {
     setHelpText(help::text(helpKey));
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    onClick = [action = std::move(action)] { juce::MessageManager::callAsync(action); };
+    onClick = [run = std::move(action)] { juce::MessageManager::callAsync(run); };
     pointer_.addListener(this);
     pointerChanged();
   }

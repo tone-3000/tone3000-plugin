@@ -1,4 +1,5 @@
 #include "ModelSelect.h"
+#include "widgets/Accessible.h"
 
 #include "LoadingDots.h"
 #include "Popover.h"
@@ -185,38 +186,9 @@ public:
   }
 
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
-    class Value : public juce::AccessibilityTextValueInterface {
-    public:
-      explicit Value(Trigger& t) : t_(t) {}
-      bool isReadOnly() const override { return true; }
-      juce::String getCurrentValueAsString() const override { return t_.valueText ? t_.valueText() : juce::String(); }
-      void setValueAsString(const juce::String&) override {}
-
-    private:
-      Trigger& t_;
-    };
-    struct Handler : juce::AccessibilityHandler {
-      Handler(Trigger& t, juce::AccessibilityActions actions, Interfaces interfaces)
-          : juce::AccessibilityHandler(t, juce::AccessibilityRole::comboBox, std::move(actions), std::move(interfaces)),
-            t_(t) {}
-      juce::String getHelp() const override { return "Enter opens the model list."; }
-      juce::AccessibleState getCurrentState() const override {
-        auto state = juce::AccessibilityHandler::getCurrentState().withExpandable();
-        return t_.listOpen && t_.listOpen() ? state.withExpanded() : state.withCollapsed();
-      }
-      Trigger& t_;
-    };
-    auto press = [this] {
-      if (isShowing()) grabKeyboardFocus();  // the list hands focus back on close
-      if (onClick) onClick();
-    };
-    juce::AccessibilityHandler::Interfaces interfaces;
-    interfaces.value = std::make_unique<Value>(*this);
-    return std::make_unique<Handler>(*this,
-                                     juce::AccessibilityActions()
-                                         .addAction(juce::AccessibilityActionType::press, press)
-                                         .addAction(juce::AccessibilityActionType::showMenu, press),
-                                     std::move(interfaces));
+    return a11y::comboBox(
+        *this, [this] { return valueText ? valueText() : juce::String(); }, [this] { if (onClick) onClick(); },
+        [this] { return listOpen && listOpen(); }, "Enter opens the model list.");
   }
 };
 }  // namespace
@@ -262,8 +234,7 @@ void ModelSelect::setValue(const juce::String& id) {
   syncSteppers();
   syncList();
   repaint();
-  if (auto* handler = trigger_->getAccessibilityHandler())
-    handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+  a11y::valueChanged(*trigger_);
 }
 
 // "Clean, 3 of 12" (the painted name and n/N tally, for screen readers).

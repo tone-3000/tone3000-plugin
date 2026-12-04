@@ -75,12 +75,9 @@ Use a normal REAPER launch, enter the TONE3000 editor with F6, then:
    verify context-action routing, but the native key-state delivery and
    NVDA's actual speech require this manual pass.
 
-## Manual result
-
-On 2026-10-06, the user confirmed the dialog-on-open test worked after the
-announcement was deferred until dialog focus. Repeat the manual test after
-changes to dialogs, editor activation or accessibility announcements.
-
+Repeat the dialog checks after changes to dialogs, editor activation or
+accessibility announcements. A dialog that opens should be read (title and
+message) with focus on the dialog itself; Tab moves to its first button.
 
 ## Menu, page and tuner keyboard checks
 
@@ -113,9 +110,10 @@ left to right as they read.
 1. VoiceOver: in the plugin, VO+Right walks the top-level groups.
    VO+Shift+Down enters a group; VO+Shift+Up leaves it. Check each group
    speaks its name.
-2. Press period and comma, with VoiceOver on and off. Focus moves to the
-   first control of the next or previous group and wraps at the ends. With
-   nothing focused, period goes to the first group and comma to the last.
+2. Tab into the plugin, then press period and comma, with VoiceOver on and
+   off. Focus moves to the first control of the next or previous group and
+   wraps at the ends. With nothing focused the two keys do nothing here and
+   reach the host, like any other key.
    On macOS the group's name is announced; NVDA and Narrator name the group
    as focus enters it. Shift+period (>) and Shift+comma (<) do nothing.
 3. Check period and comma still type in text fields (preset name, tone

@@ -18,12 +18,12 @@
 #include "widgets/Clickable.h"
 #include "widgets/FormatBadge.h"
 #include "widgets/ToneImage.h"
+#include "widgets/Accessible.h"
 #include "widgets/ContextMenu.h"
-#include "widgets/SecondaryPress.h"
 
 namespace t3k::ui {
 
-class ToneCard : public Clickable, public SecondaryPressTarget {
+class ToneCard : public Clickable, public a11y::ContextMenuTarget {
 public:
   static constexpr int kPad = 12;
   static constexpr int kImage = 112;
@@ -53,10 +53,8 @@ public:
   // showMenu action on a focused card): "Open on web". A right-click does
   // nothing here, as before.
   void openMenu(juce::Point<int> point);
-  void keyboardContextMenu() override { openMenu(getLocalBounds().getCentre()); }
-  void secondaryPress(const juce::MouseEvent&) override {}
-  bool keyPressed(const juce::KeyPress& key) override;
-  std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
+  void keyboardContextMenu() override;
+  juce::String spokenKeys() const override;
 
   void paintButton(juce::Graphics& g, bool highlighted, bool down) override;
   void resized() override;

@@ -1,4 +1,5 @@
 #include "FormRows.h"
+#include "widgets/Accessible.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,9 +64,7 @@ ToggleRow::ToggleRow(const juce::String& label, RichText description)
   toggle_.setName(label);
   // The description under the switch is what it does; screen readers read
   // it after the switch's name and state.
-  juce::String spoken;
-  for (const auto& run : description) spoken << run.text;
-  toggle_.setDescription(spoken.replace("  ", " ").trim());
+  toggle_.setDescription(plainText(description).replace("  ", " ").trim());
   toggle_.onChange = [this](bool on) {
     if (onChange) onChange(on);
   };
@@ -113,31 +112,6 @@ void ToggleRow::resized() {
 }
 
 // RadioOption
-namespace {
-
-// A radio button: checked while selected, pressed to select.
-class RadioOptionHandler : public juce::AccessibilityHandler {
-public:
-  explicit RadioOptionHandler(RadioOption& option)
-      : juce::AccessibilityHandler(option, juce::AccessibilityRole::radioButton, actions(option)), option_(option) {}
-
-  juce::AccessibleState getCurrentState() const override {
-    auto state = juce::AccessibilityHandler::getCurrentState().withCheckable();
-    return option_.selected() ? state.withChecked() : state;
-  }
-
-private:
-  static juce::AccessibilityActions actions(RadioOption& option) {
-    juce::AccessibilityActions result;
-    result.addAction(juce::AccessibilityActionType::press, [&option] { option.choose(); });
-    return result;
-  }
-
-  RadioOption& option_;
-};
-
-}  // namespace
-
 RadioOption::RadioOption(const juce::String& label, const juce::String& description)
     : label_(label), description_(description) {
   setName(label);
@@ -159,8 +133,7 @@ void RadioOption::setSelected(bool selected) {
   selected_ = selected;
   repaint();
   if (changed)
-    if (auto* handler = getAccessibilityHandler())
-      handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+    a11y::valueChanged(*this);
 }
 
 void RadioOption::choose() {
@@ -201,7 +174,8 @@ bool RadioOption::keyPressed(const juce::KeyPress& key) {
 }
 
 std::unique_ptr<juce::AccessibilityHandler> RadioOption::createAccessibilityHandler() {
-  return std::make_unique<RadioOptionHandler>(*this);
+  // A radio button: checked while selected, pressed to select.
+  return a11y::checkable(*this, juce::AccessibilityRole::radioButton, [this] { choose(); }, [this] { return selected(); });
 }
 
 float RadioOption::heightFor(float width) const {

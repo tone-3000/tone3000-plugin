@@ -1,4 +1,5 @@
 #include "ModalLayer.h"
+
 #include <algorithm>
 
 #include "core/Blur.h"
@@ -13,22 +14,21 @@ ModalLayer::ModalLayer(Backdrop backdrop) : backdrop_(std::move(backdrop)) {
   setFocusContainerType(FocusContainerType::keyboardFocusContainer);
 }
 
-void ModalLayer::focusFirstControl() {
-  focusRequested_ = true;
-  pendingFocus_ = true;
-  if (!isShowing() || getPeer() == nullptr || !getPeer()->isFocused()) return;
-  const auto order = juce::KeyboardFocusTraverser().getAllComponents(this);
-  if (order.empty()) grabKeyboardFocus();
-  else order.front()->grabKeyboardFocus();
-  pendingFocus_ = !hasKeyboardFocus(true);
-  if (!pendingFocus_) help::announce(getTitle() + ". " + getDescription());
+// Focus goes to the dialog itself, not to a control in it: a screen reader
+// reads the dialog, Tab walks its controls, and Space and Enter still fall
+// through to the host until the user has Tabbed to a button (so an update
+// notice opening in a DAW never turns a transport key into "Download").
+void ModalLayer::takeFocus() {
+  holdsFocus_ = true;
+  // The host has the keyboard: wait for it to hand it over (timerCallback).
+  if (hasKeyboardFocus(true) || !isShowing() || getPeer() == nullptr || !getPeer()->isFocused()) return;
+  grabKeyboardFocus();
+  if (hasKeyboardFocus(true)) help::announce(getTitle() + ". " + getDescription());
 }
 
 void ModalLayer::timerCallback() {
   refresh();
-  const auto* focused = getCurrentlyFocusedComponent();
-  const bool hostHasFocus = focused == nullptr || focused->isParentOf(this);
-  if (pendingFocus_ || (focusRequested_ && hostHasFocus)) focusFirstControl();
+  if (holdsFocus_) takeFocus();
 }
 
 bool ModalLayer::keyPressed(const juce::KeyPress& key) {
@@ -37,13 +37,14 @@ bool ModalLayer::keyPressed(const juce::KeyPress& key) {
     return true;
   }
   if (!key.isKeyCode(juce::KeyPress::tabKey)) return false;
+  // Tab stays inside, wrapping; from the dialog itself it enters at either end.
   const auto order = juce::KeyboardFocusTraverser().getAllComponents(this);
   if (order.empty()) return true;
-  const auto at = std::find(order.begin(), order.end(), getCurrentlyFocusedComponent());
+  const bool back = key.getModifiers().isShiftDown();
   const int count = static_cast<int>(order.size());
-  const int index = at == order.end() ? (key.getModifiers().isShiftDown() ? 0 : -1)
-                                    : static_cast<int>(at - order.begin());
-  order[static_cast<size_t>((index + (key.getModifiers().isShiftDown() ? count - 1 : 1)) % count)]->grabKeyboardFocus();
+  const auto at = std::find(order.begin(), order.end(), getCurrentlyFocusedComponent());
+  const int index = at == order.end() ? (back ? 0 : -1) : static_cast<int>(at - order.begin());
+  order[static_cast<size_t>((index + (back ? count - 1 : 1)) % count)]->grabKeyboardFocus();
   return true;
 }
 

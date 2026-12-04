@@ -1,4 +1,5 @@
 #include "EditableChip.h"
+#include "widgets/Accessible.h"
 
 #include "core/Fonts.h"
 #include "core/Paint.h"
@@ -49,8 +50,7 @@ void EditableChip::setSpokenValue(const juce::String& spoken) {
   spoken_ = spoken;
   // Only a focused chip speaks its changes (a dot drag moves all three).
   if (hasKeyboardFocus(false))
-    if (auto* handler = getAccessibilityHandler())
-      handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+    a11y::valueChanged(*this);
 }
 
 void EditableChip::setDisabledLook(bool disabled) {
@@ -179,28 +179,21 @@ public:
 private:
   EditableChip& chip_;
 };
-
-struct ChipHandler : juce::AccessibilityHandler {
-  ChipHandler(EditableChip& chip, Interfaces interfaces, juce::AccessibilityActions actions)
-      : juce::AccessibilityHandler(chip, juce::AccessibilityRole::slider, std::move(actions), std::move(interfaces)),
-        chip_(chip) {}
-  // The hint bar's copy speaks of clicking; the keys are what a reader needs.
-  juce::String getHelp() const override {
-    return chip_.isDisabledLook() ? juce::String() : juce::String("Arrows adjust, Enter to type a value.");
-  }
-  EditableChip& chip_;
-};
 }  // namespace
 
 std::unique_ptr<juce::AccessibilityHandler> EditableChip::createAccessibilityHandler() {
-  juce::AccessibilityHandler::Interfaces interfaces;
-  interfaces.value = std::make_unique<ChipValue>(*this);
-  juce::AccessibilityActions actions;
-  actions.addAction(juce::AccessibilityActionType::press, [this] {
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::slider;
+  spec.interfaces.value = std::make_unique<ChipValue>(*this);
+  spec.actions.addAction(juce::AccessibilityActionType::press, [this] {
     if (isShowing()) grabKeyboardFocus();
     beginKeyboardEdit();
   });
-  return std::make_unique<ChipHandler>(*this, std::move(interfaces), std::move(actions));
+  // The hint bar's copy speaks of clicking; the keys are what a reader needs.
+  spec.help = [this] {
+    return isDisabledLook() ? juce::String() : juce::String("Arrows adjust, Enter to type a value.");
+  };
+  return a11y::handler(*this, std::move(spec));
 }
 
 }  // namespace t3k::ui

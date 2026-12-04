@@ -1,4 +1,5 @@
 #include "InputChannelPicker.h"
+#include "widgets/Accessible.h"
 
 #include <algorithm>
 
@@ -53,8 +54,7 @@ public:
     // The role follows the mode (radio in mono, check box in stereo) and a
     // handler's role is fixed, so a mode switch builds a new one.
     if (roleChanged) invalidateAccessibilityHandler();
-    else if (auto* handler = getAccessibilityHandler())
-      handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+    else a11y::valueChanged(*this);
   }
 
   void choose() {
@@ -75,7 +75,8 @@ public:
   }
 
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
-    return std::make_unique<Handler>(*this);
+    return a11y::checkable(*this, square_ ? juce::AccessibilityRole::toggleButton : juce::AccessibilityRole::radioButton,
+                           [this] { choose(); }, [this] { return selected_; });
   }
   void setLevel(float db) {
     meter_.setLevel(db);
@@ -114,31 +115,6 @@ public:
   }
 
 private:
-  class Handler : public juce::AccessibilityHandler {
-  public:
-    explicit Handler(ChannelRow& row)
-        : juce::AccessibilityHandler(row,
-                                     row.square_ ? juce::AccessibilityRole::toggleButton
-                                                 : juce::AccessibilityRole::radioButton,
-                                     actions(row)),
-          row_(row) {}
-
-    juce::AccessibleState getCurrentState() const override {
-      auto state = juce::AccessibilityHandler::getCurrentState().withCheckable();
-      return row_.selected() ? state.withChecked() : state;
-    }
-
-  private:
-    static juce::AccessibilityActions actions(ChannelRow& row) {
-      juce::AccessibilityActions result;
-      result.addAction(juce::AccessibilityActionType::press, [&row] { row.choose(); });
-      if (row.square_) result.addAction(juce::AccessibilityActionType::toggle, [&row] { row.choose(); });
-      return result;
-    }
-
-    ChannelRow& row_;
-  };
-
   // Move to the neighbouring row (wrapping); mono picks it as well.
   bool step(int delta) {
     auto* parent = getParentComponent();

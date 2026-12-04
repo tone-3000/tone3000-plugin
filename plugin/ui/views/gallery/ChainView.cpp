@@ -156,32 +156,46 @@ void ChainView::applyLanes() {
   left_.setItems(lanes_.left, tile);
   right_.setItems(lanes_.right, tile);
   right_.setVisible(stereo());
-  for (const auto side : {ChainSide::left, ChainSide::right}) {
-    const auto& items = lanes_.of(side);
-    for (size_t i = 0; i < items.size(); ++i) {
-      const auto& item = items[i];
-      if (auto* tile = lane(side).tileFor(item.blockId)) {
-        juce::String context = stereo() ? (side == ChainSide::left ? "Left chain, " : "Right chain, ") : "Chain, ";
-        context += "position " + juce::String(static_cast<int>(i) + 1) + " of " + juce::String(static_cast<int>(items.size()));
-        if (item.isTone()) {
-          context += item.params.enabled ? ", enabled" : ", bypassed";
-          context += item.loadFailed ? ", load failed" : (item.modelLoading || !item.loaded ? ", loading" : ", loaded");
-        } else context += ", add tone slot";
-        // Short: read on every visit. The move keys are spoken when a move
-        // starts ("Moving ...").
-        tile->setDescription(context + ". Enter opens, Space moves, Shift+F10 for more.");
-      }
-    }
-  }
   for (auto* l : {&left_, &right_}) {
     l->setBranch(stereo(), stereo() ? state.branch : std::nullopt, stereo() && !dragging_);
     l->setCanPaste(state.canPasteBlock);
   }
+  describeTiles();
   layoutColumn();
   if (!focusedId.empty())
     if (const auto side = laneOf(lanes_, focusedId))
-      if (auto* tile = lane(*side).tileFor(focusedId))
-        if (tile->isShowing() && !tile->hasKeyboardFocus(false)) tile->grabKeyboardFocus();
+      if (auto* moved = lane(*side).tileFor(focusedId))
+        if (moved->isShowing() && !moved->hasKeyboardFocus(false)) moved->grabKeyboardFocus();
+}
+
+void ChainView::focusTile(const std::string& blockId) {
+  GalleryTile* tile = nullptr;
+  if (const auto side = laneOf(lanes_, blockId)) tile = lane(*side).tileFor(blockId);
+  if (tile != nullptr && tile->isShowing()) tile->grabKeyboardFocus();
+  else a11y::focusFirst(*this);
+}
+
+// What a screen reader reads after a tile's name, on every visit: its lane
+// (the lane group's own title), position and state, then the keys. The move
+// keys are spoken when a move starts ("Moving ...").
+void ChainView::describeTiles() {
+  for (const auto side : {ChainSide::left, ChainSide::right}) {
+    const auto& items = lanes_.of(side);
+    for (size_t i = 0; i < items.size(); ++i) {
+      const auto& item = items[i];
+      auto* tile = lane(side).tileFor(item.blockId);
+      if (tile == nullptr) continue;
+      juce::String text = lane(side).getTitle() + ", position " + juce::String(static_cast<int>(i) + 1) + " of " +
+                          juce::String(static_cast<int>(items.size()));
+      if (item.isTone()) {
+        text << (item.params.enabled ? ", enabled" : ", bypassed")
+             << (item.loadFailed ? ", load failed" : item.modelLoading || !item.loaded ? ", loading" : ", loaded");
+      } else {
+        text << ", add tone slot";
+      }
+      tile->setDescription(text + ". Enter opens, Space moves, Shift+F10 for more.");
+    }
+  }
 }
 
 std::optional<ChainSide> ChainView::laneOf(const Lanes& lanes, const std::string& id) const {

@@ -24,11 +24,12 @@
 //     already has
 //   shown --banner clears--> hidden: the strip goes and the window shrinks.
 //
-// Controls take focus on click, keyboard navigation and screen-reader
-// activation. Background presses retain focus; popovers and dialogs move
-// focus into their controls and restore it on close. No default control is
-// focused on initial activation. Tab enters the visible screen, and keys
-// not handled by a control can pass to the host through NativeEditor.
+// Keyboard focus is the keyboard user's alone (docs/native-ui.md 5.8a).
+// Nothing is focused by default and no click or touch focuses a control, so
+// with the mouse every key the UI does not claim reaches the host through
+// NativeEditor. Tab enters the screen in front; from there a control keeps
+// focus until Escape or a press elsewhere, and a screen, menu or dialog
+// opened from a focused control takes focus and hands it back on close.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -49,6 +50,7 @@
 #include "modals/UpdateNotice.h"
 #include "settings/SettingsScreen.h"
 #include "services/Services.h"
+#include "widgets/Accessible.h"
 #include "widgets/Popover.h"
 
 namespace t3k::ui {
@@ -132,9 +134,10 @@ private:
   std::unique_ptr<Modal> openModal(Args&&... args);
   void restackModals();
   ModalLayer* frontModal() const;
-  void previewDialog(int kind);
-  juce::Component::SafePointer<juce::Component> modalReturnFocus_;
-  juce::Component::SafePointer<ModalLayer> focusedModal_;
+  // Manual screen-reader QA only (T3K_DIALOG_PREVIEW=1): sample dialogs.
+  enum class DialogPreview { update, offline, insecure };
+  bool previewDialogKey(const juce::KeyPress& key);
+  void previewDialog(DialogPreview kind);
   void updateChromeHeight();
   // Our own size: the core, the stretch and the chrome strips showing.
   void applyDesignSize();
@@ -159,24 +162,25 @@ private:
   // keys go with nothing focused; none under a modal or on a screen that
   // does not scroll.
   DragScroller* frontScroller();
-  // Period and comma move between groups of controls (widgets/AccessibleGroup.h) on
-  // the screen in front. Not in a text field, a menu or under a dialog, and
-  // not when Plugin Settings has them off: printable keys belong to the
-  // host otherwise (WCAG 2.1.4).
-  bool handleGroupKey(const juce::KeyPress& key);
+  // Period and comma move between groups of controls
+  // (widgets/AccessibleGroup.h) on the screen in front, once a control has
+  // focus. With nothing focused they are the host's, like every other
+  // printable key (WCAG 2.1.4).
+  bool moveToGroup(bool forward);
+  // Focus is in a text field, a menu or deck, or a dialog is up: a key that
+  // bubbles out of it is not the screen's.
+  bool keysBelongElsewhere(const juce::Component& focused) const;
   // Escape's close: the screen in front, by its Back / Close path. False
   // when none is open.
   bool closeFrontScreen();
   // The banner's copy as its description and its buttons', so it can be
   // read again after the one-time announcement.
   void describeBanner(const BannerSpec& spec);
-  // `opener` if it can take focus, else the first control in `fallback`.
-  static void focusOpenerOr(juce::Component* opener, juce::Component* fallback);
 
-  // What had keyboard focus when Settings opened, to hand it back on close.
-  juce::Component::SafePointer<juce::Component> settingsOpener_;
-  // The same for the tone browser and the sign-in screen.
-  juce::Component::SafePointer<juce::Component> browserOpener_, signInOpener_;
+  // What had keyboard focus when a dialog, Settings, the tone browser or
+  // the sign-in screen opened, to hand it back on close. Empty after a
+  // mouse or touch open, which then leaves focus alone.
+  a11y::FocusReturn modalOpener_, settingsOpener_, browserOpener_, signInOpener_;
   // A sign-in started here and not yet announced as landed.
   bool announceSignIn_ = false;
   Services& services_;
@@ -216,7 +220,9 @@ private:
 
   private:
     PluginRoot& root_;
-    bool applicationsKeyDown_ = false;
+#if JUCE_WINDOWS
+    bool applicationsKeyDown_ = false;  // Windows reports the key as a state
+#endif
   };
   FocusPolicy focusPolicy_{*this};
   juce::Component::SafePointer<juce::Component> keyWindow_;

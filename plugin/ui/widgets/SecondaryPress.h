@@ -8,11 +8,9 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-namespace t3k::ui {
+#include "Accessible.h"
 
-// JUCE's Windows extended-key encoding (VK_APPS | 0x10000). The extended
-// bit prevents the VK_APPS value from being interpreted as the ']' character.
-inline constexpr int kWindowsApplicationsKey = 0x1005d;
+namespace t3k::ui {
 
 // The press that means "context", the way a browser fires contextmenu: any
 // non-primary button, plus Ctrl-click on macOS (isPopupMenu carries that
@@ -21,11 +19,11 @@ inline bool isSecondaryPress(const juce::MouseEvent& e) {
   return !e.source.isTouch() && (!e.mods.isLeftButtonDown() || e.mods.isPopupMenu());
 }
 
-class SecondaryPressTarget {
+// Its keyboard twin is ContextMenuTarget::keyboardContextMenu (Shift+F10
+// with a control of the group focused).
+class SecondaryPressTarget : public a11y::ContextMenuTarget {
 public:
-  virtual ~SecondaryPressTarget() = default;
   virtual void secondaryPress(const juce::MouseEvent& e) = 0;
-  virtual void keyboardContextMenu() = 0;
 };
 
 // Called by a control from its mouseDown for a non-primary press. Returns

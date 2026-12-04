@@ -1,4 +1,5 @@
 #include "SignInScreen.h"
+#include "widgets/Accessible.h"
 
 #include <algorithm>
 #include <cmath>
@@ -88,25 +89,14 @@ SignInScreen::DeviceCards::SpokenText::SpokenText(bool focusable) {
 void SignInScreen::DeviceCards::SpokenText::set(const juce::String& title, const juce::String& value) {
   value_ = value;
   setTitle(title);
-  if (auto* handler = getAccessibilityHandler())
-    handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+  a11y::valueChanged(*this);
 }
 
 std::unique_ptr<juce::AccessibilityHandler> SignInScreen::DeviceCards::SpokenText::createAccessibilityHandler() {
-  class Value : public juce::AccessibilityTextValueInterface {
-  public:
-    explicit Value(const juce::String& value) : value_(value) {}
-    bool isReadOnly() const override { return true; }
-    juce::String getCurrentValueAsString() const override { return value_; }
-    void setValueAsString(const juce::String&) override {}
-
-  private:
-    const juce::String& value_;
-  };
-  juce::AccessibilityHandler::Interfaces interfaces;
-  interfaces.value = std::make_unique<Value>(value_);
-  return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::staticText,
-                                                      juce::AccessibilityActions(), std::move(interfaces));
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::staticText;
+  spec.value = [this] { return value_; };
+  return a11y::handler(*this, std::move(spec));
 }
 
 // DeviceCards
@@ -226,12 +216,6 @@ void SignInScreen::back() {
   auto& session = services_.session;
   if (session.authFlow().phase == Phase::error) session.clearAuthError();
   else session.cancelFlow();
-}
-
-void SignInScreen::focusFirstControl() {
-  if (!isShowing()) return;
-  const auto order = juce::KeyboardFocusTraverser().getAllComponents(this);
-  if (!order.empty()) order.front()->grabKeyboardFocus();
 }
 
 void SignInScreen::copyLink() {

@@ -30,9 +30,15 @@ public:
 
   // The dialog body; it sizes itself and is kept centred.
   void setContent(juce::Component& content);
+
+  // Keyboard. Escape runs onEscape (the dialog's own Close); Tab and
+  // Shift+Tab stay inside. While it is the dialog in front it holds the
+  // keyboard focus (takeFocus), taking it again whenever the host hands
+  // the editor the keyboard; releaseFocus stops that for a dialog another
+  // one covers.
   std::function<void()> onEscape;
-  void focusFirstControl();
-  void cancelPendingFocus() { pendingFocus_ = false; focusRequested_ = false; }
+  void takeFocus();
+  void releaseFocus() { holdsFocus_ = false; }
   bool keyPressed(const juce::KeyPress& key) override;
 
   void paint(juce::Graphics& g) override;
@@ -51,8 +57,7 @@ private:
   Backdrop backdrop_;
   juce::Image blurred_;
   juce::Component* content_ = nullptr;
-  bool pendingFocus_ = false;
-  bool focusRequested_ = false;
+  bool holdsFocus_ = false;
 };
 
 }  // namespace t3k::ui

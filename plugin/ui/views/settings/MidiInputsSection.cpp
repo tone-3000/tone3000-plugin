@@ -1,4 +1,5 @@
 #include "MidiInputsSection.h"
+#include "widgets/Accessible.h"
 
 #include "core/Fonts.h"
 #include "core/Paint.h"
@@ -29,14 +30,12 @@ public:
 
   static int height() { return 2 * kRowPadY + ChoiceIndicator::kSize; }
   const juce::String& id() const { return input_.id; }
-  bool inputEnabled() const { return input_.enabled; }
 
   void setEnabled(bool enabled) {
     if (input_.enabled == enabled) return;
     input_.enabled = enabled;
     repaint();
-    if (auto* handler = getAccessibilityHandler())
-      handler->notifyAccessibilityEvent(juce::AccessibilityEvent::valueChanged);
+    a11y::valueChanged(*this);
   }
 
   void toggle() {
@@ -53,7 +52,8 @@ public:
   }
 
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
-    return std::make_unique<Handler>(*this);
+    return a11y::checkable(*this, juce::AccessibilityRole::toggleButton, [this] { toggle(); },
+                           [this] { return input_.enabled; });
   }
 
   void paint(juce::Graphics& g) override {
@@ -84,27 +84,6 @@ public:
   }
 
 private:
-  class Handler : public juce::AccessibilityHandler {
-  public:
-    explicit Handler(InputRow& row)
-        : juce::AccessibilityHandler(row, juce::AccessibilityRole::toggleButton, actions(row)), row_(row) {}
-
-    juce::AccessibleState getCurrentState() const override {
-      auto state = juce::AccessibilityHandler::getCurrentState().withCheckable();
-      return row_.inputEnabled() ? state.withChecked() : state;
-    }
-
-  private:
-    static juce::AccessibilityActions actions(InputRow& row) {
-      juce::AccessibilityActions result;
-      result.addAction(juce::AccessibilityActionType::press, [&row] { row.toggle(); });
-      result.addAction(juce::AccessibilityActionType::toggle, [&row] { row.toggle(); });
-      return result;
-    }
-
-    InputRow& row_;
-  };
-
   MidiInputDevice input_;
   std::function<void(bool)> onToggle_;
 };

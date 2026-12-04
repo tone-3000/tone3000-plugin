@@ -386,8 +386,16 @@ Nothing is focused by default, as in a browser. When the plugin window is
 in front, `NativeEditor::keyPressed` forwards unhandled Space and Enter
 to the host, following the original `keyPassthrough.ts` behavior.
 
+- **The rule**: keyboard focus belongs to the keyboard user. Nothing a
+  mouse or a finger does leaves a control focused, so the host keeps its
+  keys; whatever opens from an already-focused control (a screen, a menu,
+  a dialog, a type-in field) takes the focus and hands it back on close.
+  The shared pieces are in `widgets/Accessible.h` (`a11y::FocusReturn`,
+  `a11y::focusFirst`, one `a11y::handler` built from a `Spec`).
 - **Pointer presses** leave buttons, knobs and gallery tiles unfocused
-  unless they already have focus. Text fields can take focus on click.
+  unless they already have focus. Text fields can take focus on click; a
+  field a click opened (a knob's type-in, a preset rename) leaves nothing
+  focused when it closes.
   `FocusPolicy::mouseDown` releases an existing plugin focus when the
   pressed component is outside the focused control's line of ancestry.
   For example, clicking a knob after tabbing to a gallery tile releases
@@ -422,14 +430,19 @@ to the host, following the original `keyPassthrough.ts` behavior.
   takes Enter to open, Shift+F10 for its menu, and Space + arrows for keyboard sorting (5.9).
   Space/Enter drops the moving tile; Escape cancels. A text field takes
   everything, as it always did.
+- **Period / comma** move between the named groups of controls
+  (`widgets/AccessibleGroup.h`) once a control has focus. With nothing
+  focused they are the host's, like every printable key; so are they in a
+  text field, a menu or under a dialog.
 - **Popovers** take focus on open and are their own focus container.
   Tab and arrows walk the rows and scroll them into view. Enter picks.
   Closing restores the focused opener when available. If the keyboard
   moved into a row after opening, focus can return to the anchor.
   A mouse-only visit from an unfocused anchor leaves it unfocused.
-- **No focus ring**: the design has none for now (`Clickable` and the tiles
-  draw no focus state), so the keyboard path is for screen-reader users
-  first.
+- **Focus rings**: buttons and tiles draw none (the design has none for
+  now), so the keyboard path is for screen-reader users first. The EQ
+  graph, chips and faders and the clip LEDs draw one, on keyboard focus
+  only: a click never focuses them, so a pointer user never sees it.
 
 - **Advanced panels**: Shift+F10 and the Windows Applications key open
   Gate, Pitch and Spread/Align panels from their focused controls. Escape
@@ -485,8 +498,12 @@ focused tile; Left/Right move it, Up/Down change stereo lanes, Space/Enter
 drop it, and Escape cancels. Focus follows the block through lane changes,
 commit and cancellation. These routes are covered by live-window tests.
 
-Update and connection dialogs expose their complete messages, take focus when
-the editor becomes active, contain Tab/Shift+Tab, and dismiss with Escape.
+Update and connection dialogs expose their complete messages, contain
+Tab/Shift+Tab, and dismiss with Escape. While the editor has the keyboard,
+focus rests on the dialog itself, never on one of its buttons: a screen
+reader reads the dialog, Tab enters its controls, and Space and Enter keep
+reaching the host until the user has Tabbed to a button (an update notice
+appearing mid-session must not turn the transport key into "Download").
 The update's Close/Escape action retains its existing one-day reminder policy.
 Closing restores the opening control if it still exists. Rich message text is
 readable, and inline links have keyboard targets without changing painting.

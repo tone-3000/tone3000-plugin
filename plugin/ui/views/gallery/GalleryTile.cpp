@@ -1,7 +1,7 @@
 #include "GalleryTile.h"
 
 #include "GalleryGeometry.h"
-#include "widgets/SecondaryPress.h"
+#include "widgets/Accessible.h"
 
 namespace t3k::ui {
 
@@ -16,7 +16,6 @@ GalleryTile::GalleryTile(Services& services, std::string blockId, int size)
   // as the web didn't.
   setWantsKeyboardFocus(true);
   setMouseClickGrabsKeyboardFocus(false);
-  setDescription("Enter opens, Space moves, Shift+F10 for more.");
 }
 
 GalleryTile::~GalleryTile() {
@@ -62,11 +61,8 @@ void GalleryTile::openMenu(juce::Point<int> at) {
     juce::MessageManager::callAsync([old] { delete old; });
   }
   menu_ = std::make_unique<ContextMenu>(menuItems());
-  const bool keyboardOpened = hasKeyboardFocus(false);
-  menu_->onDismiss = [this, keyboardOpened] {
-    menuDismissedMs_ = juce::Time::currentTimeMillis();
-    if (keyboardOpened && isShowing()) grabKeyboardFocus();
-  };
+  // Opened from the keyboard, the menu hands focus back itself (Popover).
+  menu_->onDismiss = [this] { menuDismissedMs_ = juce::Time::currentTimeMillis(); };
   menu_->openAtPoint(*this, at);
 }
 
@@ -169,40 +165,24 @@ bool GalleryTile::keyPressed(const juce::KeyPress& key) {
     open();
     return true;
   }
-  if (!travelling_ && ((key.isKeyCode(juce::KeyPress::F10Key) && key.getModifiers().isShiftDown()) ||
-                       key.isKeyCode(kWindowsApplicationsKey))) {
-    openMenu(getLocalBounds().getCentre());
-    return true;
-  }
   if (auto* h = host()) return h->tileKey(*this, key);
   return false;
 }
 
+void GalleryTile::keyboardContextMenu() {
+  if (!travelling_) openMenu(getLocalBounds().getCentre());
+}
+
 std::unique_ptr<juce::AccessibilityHandler> GalleryTile::createAccessibilityHandler() {
   // The hint (title, then mouse gestures) stays in the hint bar; a screen
-  // reader has the title as the name and the keys in the description.
-  struct Handler : juce::AccessibilityHandler {
-    Handler(GalleryTile& tile, juce::AccessibilityRole role, juce::AccessibilityActions actions)
-        : juce::AccessibilityHandler(tile, role, std::move(actions)), tile_(tile) {}
-    juce::String getHelp() const override { return {}; }
-    // The load state rides on the description, so it is there on every
-    // visit, not only in the one-time announcement.
-    juce::String getDescription() const override {
-      const auto description = tile_.getDescription();
-      const auto status = tile_.accessibleStatus();
-      if (status.isEmpty() || description.containsIgnoreCase(status)) return description;
-      const auto lead = status.substring(0, 1).toUpperCase() + status.substring(1);
-      return description.isEmpty() ? lead : lead + ". " + description;
-    }
-
-  private:
-    GalleryTile& tile_;
-  };
-  return std::make_unique<Handler>(
-      *this, juce::AccessibilityRole::button,
-      juce::AccessibilityActions()
-          .addAction(juce::AccessibilityActionType::press, [this] { open(); })
-          .addAction(juce::AccessibilityActionType::showMenu, [this] { openMenu(getLocalBounds().getCentre()); }));
+  // reader has the title as the name, and the lane, position, state and
+  // keys in the description (ChainView::applyLanes).
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::button;
+  spec.actions.addAction(juce::AccessibilityActionType::press, [this] { open(); })
+      .addAction(juce::AccessibilityActionType::showMenu, [this] { keyboardContextMenu(); });
+  spec.help = a11y::fixed({});
+  return a11y::handler(*this, std::move(spec));
 }
 
 }  // namespace t3k::ui

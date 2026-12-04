@@ -317,6 +317,9 @@ private:
   std::vector<std::unique_ptr<juce::Component>> items_;  // headers, rows, empty text
   std::vector<Row*> rows_;
   juce::String renamingId_;
+  // The rename began from a focused pencil, which gets the focus back when
+  // it ends; one begun with a click leaves nothing focused.
+  bool renameFromKeyboard_ = false;
   bool reordering_ = false;
   std::optional<std::vector<PresetInfo>> ordered_;
   bool dragging_ = false;
@@ -363,6 +366,7 @@ public:
       pencil_ = std::make_unique<GlyphButton>(Icon::Pencil, 13, 3, help::Key::presetRename);
       pencil_->setTitle("Rename " + preset_.name);
       pencil_->onClick = [this] {
+        panel_.renameFromKeyboard_ = pencil_->hasKeyboardFocus(false);
         panel_.renamingId_ = preset_.id;
         panel_.rebuild();
       };
@@ -499,6 +503,9 @@ private:
 void PresetBar::BrowsePanel::rebuild() {
   // A focused row control is destroyed below: note it to put focus back.
   const auto focus = rememberFocus();
+  // A rename begun with a click ends with nothing focused: JUCE hands the
+  // destroyed field's focus up to the panel, which drops it below.
+  const bool dropFocus = !focus && content_.hasKeyboardFocus(true);
   // A keyboard move does not survive its rows (a drop has already ended it).
   if (keyMoveId_.isNotEmpty()) {
     keyMoveId_.clear();
@@ -563,6 +570,7 @@ void PresetBar::BrowsePanel::rebuild() {
   setSize(kWidth, kBorder * 2 + kPad + kSearchHeight + listHeight);
   resized();
   reposition();
+  if (dropFocus) giveAwayKeyboardFocus();
   for (auto* row : rows_)
     if (row->preset().id == renamingId_) row->focusRename();
   if (focus && !content_.hasKeyboardFocus(true)) restoreFocus(*focus);
@@ -570,7 +578,7 @@ void PresetBar::BrowsePanel::rebuild() {
 
 std::optional<PresetBar::BrowsePanel::FocusMemory> PresetBar::BrowsePanel::rememberFocus() const {
   for (size_t i = 0; i < rows_.size(); ++i)
-    if (const int part = rows_[i]->focusedPart(); part != Row::none)
+    if (const int part = rows_[i]->focusedPart(); part != Row::none && (part != Row::rename || renameFromKeyboard_))
       return FocusMemory{rows_[i]->preset().id, static_cast<int>(i), part};
   return std::nullopt;
 }
