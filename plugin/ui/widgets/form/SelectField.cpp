@@ -1,4 +1,7 @@
 #include "SelectField.h"
+#include "widgets/Accessible.h"
+
+#include <algorithm>
 
 #include "FormStyle.h"
 #include "core/Icons.h"
@@ -27,6 +30,10 @@ public:
   }
 
   void rebuild() {
+    const bool restoreFocus = hasKeyboardFocus(true);
+    std::optional<juce::String> focusedValue;
+    for (const auto& row : rows_)
+      if (row->hasKeyboardFocus(false)) focusedValue = row->optionValue();
     rows_.clear();
     const int width = owner_.getWidth() - 2 * kBorder;
     int y = 0;
@@ -41,6 +48,18 @@ public:
     content_.setSize(width, y);
     setSize(owner_.getWidth(), std::min(y, kListMaxHeight) + 2 * kBorder);
     viewport_.setBounds(contentBounds());
+    if (restoreFocus) focusOption(focusedValue);
+  }
+
+  void focusOption(std::optional<juce::String> preferred = std::nullopt) {
+    if (!isShowing() || rows_.empty()) return;
+    const auto wanted = preferred ? preferred : owner_.value_;
+    for (const auto& row : rows_)
+      if (wanted && row->optionValue() == *wanted) {
+        row->grabKeyboardFocus();
+        return;
+      }
+    rows_.front()->grabKeyboardFocus();
   }
 
   void paint(juce::Graphics& g) override {
@@ -55,7 +74,11 @@ private:
   public:
     Row(const Option& option, bool active) : Clickable(option.label), option_(option), active_(active) {
       setMouseCursor(juce::MouseCursor::PointingHandCursor);
+      setToggleable(true);
+      setToggleState(active, juce::dontSendNotification);
+      setDescription(option.sublabel);
     }
+    const juce::String& optionValue() const { return option_.value; }
 
     void paintButton(juce::Graphics& g, bool highlighted, bool) override {
       if (active_ || highlighted) {
@@ -92,6 +115,11 @@ private:
 // SelectField
 SelectField::SelectField(const juce::String& name) : dropdown_(std::make_unique<Dropdown>(*this)) {
   setName(name);
+  setTitle(name);
+  // A Tab stop for the keyboard; a click never focuses it (the host keeps
+  // its keys), as before.
+  setWantsKeyboardFocus(true);
+  setMouseClickGrabsKeyboardFocus(false);
   setMouseCursor(juce::MouseCursor::PointingHandCursor);
   dropdown_->onDismiss = [this] { repaint(); };
 }
@@ -99,15 +127,25 @@ SelectField::SelectField(const juce::String& name) : dropdown_(std::make_unique<
 SelectField::~SelectField() { dropdown_->close(); }
 
 void SelectField::setOptions(std::vector<Option> options) {
+  // Device polling must not destroy the focused option when nothing changed.
+  if (options.size() == options_.size() && std::equal(options.begin(), options.end(), options_.begin(),
+      [](const Option& a, const Option& b) {
+        return a.value == b.value && a.label == b.label && a.sublabel == b.sublabel;
+      })) return;
+  const auto oldLabel = selectedLabel();
   options_ = std::move(options);
   if (isOpen()) dropdown_->rebuild();
   repaint();
+  if (oldLabel != selectedLabel())
+    a11y::valueChanged(*this);
 }
 
 void SelectField::setValue(std::optional<juce::String> value) {
+  if (value_ == value) return;
   value_ = std::move(value);
   if (isOpen()) dropdown_->rebuild();
   repaint();
+  a11y::valueChanged(*this);
 }
 
 void SelectField::setPlaceholder(const juce::String& text) {
@@ -116,8 +154,10 @@ void SelectField::setPlaceholder(const juce::String& text) {
 }
 
 void SelectField::setDisabled(bool disabled) {
+  if (disabled_ == disabled) return;
   disabled_ = disabled;
   if (disabled) close();
+  setWantsKeyboardFocus(!disabled);
   setMouseCursor(disabled ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
   repaint();
 }
@@ -125,9 +165,13 @@ void SelectField::setDisabled(bool disabled) {
 bool SelectField::isOpen() const { return dropdown_->isOpen(); }
 
 void SelectField::open() {
-  if (disabled_ || isOpen()) return;
+  if (disabled_ || !isEnabled() || options_.empty() || isOpen()) return;
+  // Opened from the keyboard: focus lands on the chosen row and returns
+  // here on close. A click leaves focus alone, so nothing stays focused.
+  const bool keyboard = hasKeyboardFocus(false);
   dropdown_->rebuild();
   dropdown_->open(*this, Popover::Align::left, kListGap);
+  if (keyboard) dropdown_->focusOption();
   repaint();
 }
 
@@ -141,6 +185,28 @@ const SelectField::Option* SelectField::selected() const {
   for (const auto& o : options_)
     if (o.value == *value_) return &o;
   return nullptr;
+}
+
+juce::String SelectField::selectedLabel() const {
+  if (const auto* option = selected()) return option->label;
+  return placeholder_;
+}
+
+bool SelectField::keyPressed(const juce::KeyPress& key) {
+  if (disabled_ || !isEnabled()) return false;
+  using KP = juce::KeyPress;
+  if (key.isKeyCode(KP::upKey) || key.isKeyCode(KP::downKey))
+    if (auto* menu = findParentComponentOfClass<Popover>()) return menu->keyPressed(key);
+  if (key == KP::returnKey || key == KP::spaceKey || key == KP::downKey || key == KP::upKey
+      || key == KP::F4Key || (key.isKeyCode(KP::downKey) && key.getModifiers().isAltDown())) {
+    open();
+    return true;
+  }
+  return false;
+}
+
+std::unique_ptr<juce::AccessibilityHandler> SelectField::createAccessibilityHandler() {
+  return a11y::comboBox(*this, [this] { return selectedLabel(); }, [this] { open(); }, [this] { return isOpen(); });
 }
 
 void SelectField::pick(const juce::String& value) {

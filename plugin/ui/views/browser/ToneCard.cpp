@@ -23,6 +23,7 @@ constexpr float kBadgeGap = 6;
 
 ToneCard::ToneCard(ImageLoader& images, const Tone& tone)
     : Clickable(tone.title), tone_(tone), image_(images) {
+  onOpenUrl = [](const juce::String& target) { juce::URL(target).launchInDefaultBrowser(); };
 
   image_.setCornerRadius(kImageCorner);
   image_.setTone(tone_.images.empty() ? juce::String() : tone_.images.front(), tone_.gear, /*local=*/false);
@@ -41,7 +42,35 @@ ToneCard::ToneCard(ImageLoader& images, const Tone& tone)
   syncState();
 }
 
-ToneCard::~ToneCard() = default;
+ToneCard::~ToneCard() {
+  if (menu_) menu_->close();
+}
+
+juce::String ToneCard::webUrl() const {
+  if (tone_.url.startsWithIgnoreCase("https://") || tone_.url.startsWithIgnoreCase("http://")) return tone_.url;
+  return "https://www.tone3000.com/tones/" + juce::String(tone_.id);
+}
+
+void ToneCard::openMenu(juce::Point<int> point) {
+  if (menu_ && menu_->isOpen()) return;
+  // A dismissed row may still be executing its callback.
+  if (auto* old = menu_.release()) juce::MessageManager::callAsync([old] { delete old; });
+  menu_ = std::make_unique<ContextMenu>(std::vector<ContextMenu::Item>{
+      {"Open on web", Icon::ExternalLink, help::Key::viewOnT3k,
+       [this] { if (onOpenUrl) onOpenUrl(webUrl()); }},
+  });
+  menu_->setTitle(tone_.title + " menu");
+  menu_->openAtPoint(*this, point);
+}
+
+void ToneCard::keyboardContextMenu() {
+  if (canSelect()) openMenu(getLocalBounds().getCentre());
+}
+
+// Spoken only (the card has no hint-bar text).
+juce::String ToneCard::spokenKeys() const {
+  return canSelect() ? "Enter selects. Shift+F10: open on web." : juce::String();
+}
 
 void ToneCard::setLoading(bool loading) {
   if (loading == loading_) return;
@@ -65,6 +94,9 @@ void ToneCard::setDisabled(bool disabled) {
 
 void ToneCard::syncState() {
   setEnabled(!disabled_);
+  // Screen readers only: the creator's description, and why a dimmed card
+  // does nothing (a disabled card is still in the screen reader's tree).
+  setDescription((disabled_ ? juce::String("Unavailable in the plugin. ") : juce::String()) + tone_.description.trim());
   // JUCE has no not-allowed cursor; the dimmed card carries the meaning.
   setMouseCursor(disabled_ ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
   // opacity: DISABLED_OPACITY while disabled and not the card being picked.

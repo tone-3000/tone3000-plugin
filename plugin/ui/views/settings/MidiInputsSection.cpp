@@ -1,4 +1,5 @@
 #include "MidiInputsSection.h"
+#include "widgets/Accessible.h"
 
 #include "core/Fonts.h"
 #include "core/Paint.h"
@@ -12,12 +13,19 @@ const juce::String kEmptyCopy = "No MIDI devices found. Connect one and it will 
 
 // InputRow
 // Check indicator, device name, and "enabled" on the right while it is.
+// Screen readers: a check box named after the device, checked while it is
+// enabled; Space or Enter toggles it.
 class MidiInputsSection::InputRow : public juce::Component {
 public:
   InputRow(MidiInputDevice input, std::function<void(bool)> onToggle)
       : input_(std::move(input)), onToggle_(std::move(onToggle)) {
     setName(input_.name);
+    setTitle(input_.name);
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    // Keyboard and screen readers only: a click does not move focus, so the
+    // mouse behaves as before.
+    setWantsKeyboardFocus(true);
+    setMouseClickGrabsKeyboardFocus(false);
   }
 
   static int height() { return 2 * kRowPadY + ChoiceIndicator::kSize; }
@@ -27,6 +35,25 @@ public:
     if (input_.enabled == enabled) return;
     input_.enabled = enabled;
     repaint();
+    a11y::valueChanged(*this);
+  }
+
+  void toggle() {
+    if (isShowing()) grabKeyboardFocus();
+    onToggle_(!input_.enabled);
+  }
+
+  bool keyPressed(const juce::KeyPress& key) override {
+    if (key.getModifiers().isAnyModifierKeyDown()) return false;
+    const int code = key.getKeyCode();
+    if (code != juce::KeyPress::spaceKey && code != juce::KeyPress::returnKey) return false;
+    toggle();
+    return true;
+  }
+
+  std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
+    return a11y::checkable(*this, juce::AccessibilityRole::toggleButton, [this] { toggle(); },
+                           [this] { return input_.enabled; });
   }
 
   void paint(juce::Graphics& g) override {

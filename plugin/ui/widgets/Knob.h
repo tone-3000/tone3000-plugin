@@ -19,7 +19,9 @@
 // and a touch-and-hold fires onLongPress (the right-click of the platform).
 // From the keyboard (Tab to the knob; a click never focuses it): arrows step
 // the value (Shift: fine), Home/End go to the ends, Enter opens the type-in
-// editor. Screen readers see a slider named by the label, valued in units.
+// editor, Delete or Backspace resets to the default. Screen readers see a
+// slider named by the label, valued in units; inside a group with an
+// advanced panel (Gate, Pitch, Spread) the slider's menu action opens it.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -119,6 +121,8 @@ private:
   // with the readout shown for a moment.
   void nudgeTo(float normalised);
   bool resetToDefault();
+  // Delete / Backspace: the reset as one host gesture, announced.
+  bool keyboardReset();
   void applyLive(float raw, bool fine);
   // The value applyLive would emit for `raw`; pure, so the wheel can test
   // whether an event would change anything before opening a gesture.
@@ -129,6 +133,7 @@ private:
   void openEditor();
   void commitEdit();
   void closeEditor();
+  bool editorReturnsFocus_ = false;
   void endDrag();
   // One wheel burst is one host gesture: begin on the first event, end after
   // kWheelBurstMs of quiet (the same gap DragScroller calls a new burst).
@@ -162,6 +167,9 @@ private:
   juce::int64 lastTapMs_ = 0;
   juce::Point<float> lastTapPos_;
   bool touchPress_ = false;
+  // Whether the current accessibility handler was built with the group's
+  // menu action; a reparent that changes it rebuilds the handler.
+  bool handlerHasMenu_ = false;
 
   DelayedCall readoutTimer_, holdTimer_, wheelTimer_;
   // Only set while this knob sits inside a scrolling lane (see the wheel

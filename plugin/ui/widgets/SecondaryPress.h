@@ -8,6 +8,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "Accessible.h"
+
 namespace t3k::ui {
 
 // The press that means "context", the way a browser fires contextmenu: any
@@ -17,9 +19,10 @@ inline bool isSecondaryPress(const juce::MouseEvent& e) {
   return !e.source.isTouch() && (!e.mods.isLeftButtonDown() || e.mods.isPopupMenu());
 }
 
-class SecondaryPressTarget {
+// Its keyboard twin is ContextMenuTarget::keyboardContextMenu (Shift+F10
+// with a control of the group focused).
+class SecondaryPressTarget : public a11y::ContextMenuTarget {
 public:
-  virtual ~SecondaryPressTarget() = default;
   virtual void secondaryPress(const juce::MouseEvent& e) = 0;
 };
 
