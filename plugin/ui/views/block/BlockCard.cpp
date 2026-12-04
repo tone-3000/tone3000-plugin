@@ -1,5 +1,7 @@
 #include "BlockCard.h"
 
+#include "widgets/Accessible.h"
+
 #include <algorithm>
 
 #include "core/CustomIcons.h"
@@ -156,6 +158,7 @@ BlockCard::~BlockCard() {
 
 // Construction
 void BlockCard::buildHeader() {
+  pre_.setToggleable(true);
   power_.onClick = [this] {
     enabled_ = !enabled_;
     services_.chain.setBlockParam(block_.blockId, "enabled", enabled_);
@@ -517,6 +520,9 @@ void BlockCard::setShowEq(bool show) {
     body_.addAndMakeVisible(*eqEditor_);
   }
   setBodyView();
+  if (showEq_ && eq_.hasKeyboardFocus(false)) {
+    if (a11y::focusFirst(*eqEditor_) == nullptr) eqPower_.grabKeyboardFocus();
+  }
 }
 
 void BlockCard::setShowInfo(bool show) {
@@ -530,6 +536,7 @@ void BlockCard::setShowInfo(bool show) {
   }
   setBodyView();
   if (onInfoVisible) onInfoVisible(showInfo_);
+  if (showInfo_ && !infoLoading_ && info_.hasKeyboardFocus(false)) meta_.info().focusContent();
 }
 
 void BlockCard::setBodyView() {
@@ -736,6 +743,7 @@ void BlockCard::fetchInfo(bool background) {
         syncMeta();
         setSize(kWidth, preferredHeight());
         resized();
+        if (showInfo_ && !infoLoading_ && info_.hasKeyboardFocus(false)) meta_.info().focusContent();
       }));
 }
 

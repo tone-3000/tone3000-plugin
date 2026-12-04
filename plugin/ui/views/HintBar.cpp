@@ -1,5 +1,7 @@
 #include "HintBar.h"
 
+#include "widgets/Accessible.h"
+
 #include "core/Design.h"
 #include "core/Fonts.h"
 #include "core/Help.h"
@@ -37,6 +39,15 @@ void HintBar::CpuReadout::paint(juce::Graphics& g) {
   paint::text(g, value,
               row.withX(juce::roundToInt(x0 + wLabel + kCpuGap)).withWidth(juce::roundToInt(wValue) + 2),
               font, theme::kMuted);
+}
+
+std::unique_ptr<juce::AccessibilityHandler> HintBar::CpuReadout::createAccessibilityHandler() {
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::staticText;
+  spec.value = [this] { return juce::String(juce::roundToInt(meters_.cpuPercent())) + " percent"; };
+  spec.title = a11y::fixed("CPU");
+  spec.help = [this] { return help::spokenHelp("CPU", getHelpText()); };
+  return a11y::handler(*this, std::move(spec));
 }
 
 // Bar
