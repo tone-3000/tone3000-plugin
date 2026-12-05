@@ -26,6 +26,7 @@
 #include "NoiseGate.h"
 #include "PitchShift.h"
 #include "Spread.h"
+#include "MergeMixer.h"
 #include "StereoOffset.h"
 #include "PresetManager.h"
 #include "TunerDetector.h"
@@ -172,7 +173,7 @@ public:
   // is queued for background loading.
   bool swapTone(const std::string& blockId, const juce::String& toneJsonString);
   // Best-effort tone metadata re-sync: merge a fresh /tones/{id} API payload
-  // into every non-local block holding that tone (both lanes). The stored
+  // into every non-local block holding that tone (every lane). The stored
   // models array is preserved per block (native persists only the active
   // model, and its model_url backs retries/reloads); everything else (title,
   // artwork, counts, url, ...) is taken from the fresh payload. Purely
@@ -191,8 +192,9 @@ public:
   bool retryModelLoad(const std::string& blockId);
   bool removeChainBlock(const std::string& blockId);
   bool reorderChainBlocks(const std::vector<std::string>& newOrder);
-  // Move a block into the other lane at the given index (stereo mode drag
-  // across chains). Engines move with the block; insert slots can't move.
+  // Move a block into another live lane ("left", "right", "head", "tail")
+  // at the given index: the drag across lanes. Engines move with the block.
+  // Empty slots cross lanes only on a routed rig (branched or merged).
   bool moveBlockToChain(const std::string& blockId, const juce::String& side, int index);
   // Clone a tone block (model, EQ, gains, mix, every persisted setting)
   // into `side` at `index` (absolute lane index, inserts included). A clone
@@ -281,11 +283,11 @@ public:
 
   // Multi-core processing (machine-wide user setting).
   // When on, the chain stage spreads its independent work across the
-  // RtWorkerPool realtime threads: in stereo mode the two lanes run
-  // concurrently (the Right/branch lane on a worker, the other on the audio
+  // RtWorkerPool realtime threads: in stereo mode the two chains run
+  // concurrently (the Right chain on a worker, the Left on the audio
   // thread), and with oversampling active each NAM block's phase instances
   // run concurrently too (see NamEngine). Off = everything runs sequentially
-  // on the audio thread as before. Output is bit-identical either way; the
+  // on the audio thread. Output is bit-identical either way; the
   // toggle trades single-core headroom for several busy cores, so it
   // persists per machine, never with presets/sessions.
   bool getMultiCoreEnabled() const { return multiCoreEnabled.load(); }
@@ -340,23 +342,38 @@ public:
   // Editor teardown: one call instead of one per open EQ view.
   void disableAllBlockSpectrums();
 
-  // Stereo mode: two independent Left/Right chains.
+  // Stereo mode: the Left and Right chains run side by side.
   void setStereoMode(bool enabled);
   bool isStereoMode() const { return stereoEnabled.load(); }
 
-  // Chain branching (stereo mode).
-  // A single optional tap point: the *branch* lane takes its input from the
-  // *trunk* lane's signal after one of the trunk's tone blocks, instead of
-  // from its own channel input. Only the branch lane's input source changes
-  // (its blocks are untouched), so reverting to independent chains is trivial.
-  // `side` names the trunk lane; `afterBlockId` the tone block whose output
-  // is tapped. Calling it while already branched re-points the tap (either
-  // lane, one move, no clearing first). Undoable; cleared automatically
-  // when the tapped block leaves the trunk lane. Turning stereo mode off
-  // only makes the branch dormant; it re-engages when stereo comes back
-  // (like the right lane itself).
+  // Chain routing: the two chains of a stereo rig can share blocks at
+  // either end. The shared blocks live in lanes of their own, so the rig is
+  // four lanes in signal order:
+  //
+  //   Head ──┬── Left ──┬── Tail
+  //          └── Right ─┘
+  //
+  // A branch makes the Head live: its blocks run once and feed both chains.
+  // A merge makes the Tail live: the MergeMixer mixes the chains onto one
+  // bus and the Tail's blocks run on it (stereo, or mono when a NAM follows;
+  // see MergeMixer.h). Branch point and merge point are the boundaries
+  // between lanes. They belong to no block and no chain, so nothing an edit
+  // does moves or removes them.
+  //
+  // setChainBranch(side, afterBlockId), "branch here": the blocks of chain
+  // `side` up to and including the slot `afterBlockId` become the Head.
+  // setChainMerge(side, afterBlockId), "merge here": the blocks of chain
+  // `side` after that slot become the Tail.
+  // There is one branch and one merge at most, and neither moves: a set
+  // call on a rig that already has that routing is rejected. The clear
+  // calls return the shared blocks to the chain they were taken from.
+  // Routing is set and cleared in stereo mode; each call is one undo step.
+  // Mono mode plays the Left path through the same rig, Head → Left → Tail,
+  // so only the Right chain drops out.
   bool setChainBranch(const juce::String& side, const std::string& afterBlockId);
   bool clearChainBranch();
+  bool setChainMerge(const juce::String& side, const std::string& afterBlockId);
+  bool clearChainMerge();
 
   // How a stereo source feeds the chain(s). Interfaces usually expose stereo
   // pairs (line 1+2) even when only one jack is plugged in, and a DAW's
@@ -707,37 +724,29 @@ private:
     return juce::Time::currentTimeMillis() - lastAudioCallbackMs.load() < 150;
   }
 
-  // Run one chain (the per-block loop) over the supplied working buffer. The buffer may have
-  // 1 channel (a single side in stereo mode) or 1-2 channels (mono mode). All per-channel work
-  // is keyed on buffer.getNumChannels(). Runs inside the chain domain (48 kHz; see
+  // Run one lane (the per-block loop) over the supplied working buffer. The
+  // buffer may have 1 channel (one chain of stereo mode) or 1-2 channels
+  // (mono mode, or the tail's bus). All per-channel work is keyed on
+  // buffer.getNumChannels(). Runs inside the chain domain (48 kHz; see
   // ChainDomain.h). Must be called while holding `chainMutex`.
-  // `dryScratch` is the dry-copy scratch the per-block mix blends against,
-  // per lane (see laneDryScratch) so the two lanes never share mutable state
-  // and can run concurrently.
-  // `beginIdx`/`endIdx` bound the block range [beginIdx, endIdx) so the
-  // branched routing can split one lane around the tap point; the defaults
-  // run the whole lane (endIdx -1 = blocks.size()). Whole-chain context
-  // (lastNamIndex) is always computed over the full lane regardless of the
-  // range; the range is a routing split, not a different chain.
-  void processChainOnBuffer(std::vector<std::unique_ptr<ChainBlock>>& blocks,
-                            juce::AudioBuffer<float>& buffer,
-                            juce::AudioBuffer<float>& dryScratch, int beginIdx = 0,
-                            int endIdx = -1);
+  // Each lane blends against its own dry-copy scratch (laneDryScratch), so
+  // lanes never share mutable state and the two chains can run concurrently.
+  // When a NAM follows in a later lane (namFollows) every NAM here is
+  // mid-chain and takes the calibrated hand-off, so parallel paths reach
+  // the next NAM under the same level convention.
+  void processLane(ChainSide side, juce::AudioBuffer<float>& buffer);
 
-  // Run two independent chain sections, the `worker*` one on an RtWorkerPool
-  // thread and the `local*` one on the calling (audio) thread, when this
-  // callback forked (rtParallelLanes); strictly sequentially otherwise. The
-  // sections are lane-disjoint by construction (different Lane, buffer and
-  // scratch), so both schedules produce bit-identical output. Caller holds
-  // chainMutex; the worker inherits that protection because it runs entirely
-  // inside this call.
-  void processLanePair(Lane& workerBlocks, juce::AudioBuffer<float>& workerBuffer,
-                       juce::AudioBuffer<float>& workerScratch, int workerBeginIdx,
-                       Lane& localBlocks, juce::AudioBuffer<float>& localBuffer,
-                       juce::AudioBuffer<float>& localScratch, int localBeginIdx);
+  // Run the two chains, Right on an RtWorkerPool thread and Left on the
+  // calling (audio) thread, when this callback forked (rtParallelLanes);
+  // strictly sequentially otherwise. The chains are disjoint by
+  // construction (different Lane, buffer and scratch), so both schedules
+  // produce bit-identical output. Caller holds chainMutex; the worker
+  // inherits that protection because it runs entirely inside this call.
+  void processChainPair(juce::AudioBuffer<float>& leftBuffer,
+                        juce::AudioBuffer<float>& rightBuffer);
 
-  // The whole chain stage at the chain rate: lane L (and lane R in stereo
-  // mode) over the given channel pointers. Called either directly (48k host)
+  // The whole chain stage at the chain rate: the lanes in signal order (see
+  // SharedLane below) over the given channel pointers. Called either directly (48k host)
   // or as the boundary resampler's encapsulated callback. `inputs`/`outputs`
   // both carry 2 pointers (on a mono host buffer the second one is the
   // scratch channel); processing is in place on `outputs` after an
@@ -771,7 +780,7 @@ private:
   // history. Caller holds chainMutex.
   void prepareBlockForChainRate(ChainBlock& block);
 
-  // Recompute the longest loaded IR across both lanes into irTailBaseSamples
+  // Recompute the longest loaded IR across all lanes into irTailBaseSamples
   // (base-rate samples; IRs always convolve at the base rate, see
   // ChainBlock::irBaseRateIsland). Called wherever the set of live IR engines
   // can change: model apply, block removal, snapshot restore. Caller must
@@ -782,22 +791,21 @@ private:
   // The chain the UI edits/adds to right now (Left in mono mode, or the active side in stereo).
   std::vector<std::unique_ptr<ChainBlock>>& activeChain();
 
-  // Enforce the lane's insert-slot invariant after any structural change:
-  // insertCount == max(kMinLaneSlots - toneCount, 1). Shortfalls append fresh
+  // Enforce a lane's baseline of empty slots after any structural change:
+  // insertCount == max(kMinLaneSlots - `slotsBefore` - toneCount, 1), so a
+  // lane always shows at least kMinLaneSlots columns and ends in a free
+  // slot. `slotsBefore` is what the lane already has to its left on screen
+  // (the head, for the chains; head and chains, for the tail). Shortfalls append fresh
   // placeholders (UUID ids) at the end; overshoot trims inserts from the end
-  // so slots the user positioned earlier in the lane stay put. Inserts own no
-  // engines, so add/remove is trivially cheap. Caller holds chainMutex.
-  void normalizeLaneInserts(Lane& l);
+  // so slots the user positioned earlier in the lane stay put. Inserts own
+  // no engines, so add/remove is trivially cheap. Caller holds chainMutex.
+  void normalizeLaneInserts(Lane& l, int slotsBefore = 0);
 
-  // Post-structural-change bookkeeping bundle: re-baseline both lanes
-  // (normalizeLaneInserts), re-resolve the branch tap, then keep the lanes'
-  // visible ends even while a branch is active by trimming the branch lane's
-  // surplus *trailing* insert placeholders (trim-only; see the definition
-  // for the geometry). Structural mutators call this instead of bare
-  // normalizeLaneInserts + refreshBranchTapIndex. Caller holds chainMutex.
-  void alignBranchLaneLengths();
+  // Post-structural-change bookkeeping: give every lane its shape for the
+  // routing (see the definition). Caller holds chainMutex.
+  void alignLaneLengths();
 
-  // Find a block by id across both chains (ids are globally unique). Returns nullptr if absent.
+  // Find a block by id across all lanes (ids are globally unique). Returns nullptr if absent.
   ChainBlock* findBlockById(const std::string& blockId);
 
   // Shared tail of duplicateChainBlock/pasteChainBlock: land a freshly built
@@ -807,6 +815,17 @@ private:
   // Caller holds chainMutex and has already recorded history.
   std::string landToneBlock(std::unique_ptr<ChainBlock> block, const juce::String& side,
                             int index);
+
+  // The lane an edit call names ("left" / "right" / "head" / "tail"), or
+  // nullptr when that lane is not live: Right needs stereo mode, the head an
+  // active branch, the tail an active merge. Anything unrecognized is Left.
+  // Caller holds chainMutex.
+  Lane* editableLane(const juce::String& side);
+  // Whether a lane is part of the rig right now: Left always, Right in
+  // stereo mode, a shared lane while its routing is set.
+  bool laneLive(ChainSide side) const;
+  // The lane a new tone lands in: the one the UI armed, while it is live.
+  ChainSide activeEditSide() const;
 
   // State (de)serialization helpers.
   // serializeBlockSettings/applyBlockSettings cover everything user-editable
@@ -828,7 +847,7 @@ private:
                                    juce::ValueTree& chainState, bool includeModelData);
 
   // Undo/redo internals (ProcessorHistory.cpp).
-  // Snapshot both chains + stereo mode as a ValueTree. History snapshots stay
+  // Snapshot every lane, the routing and the stereo mode as a ValueTree. History snapshots stay
   // settings-only; presets embed the model bytes so they load offline.
   // Caller must hold chainMutex.
   juce::ValueTree captureChainSnapshot(bool includeModelData = false) const;
@@ -842,7 +861,11 @@ private:
   // background load. Caller must hold chainMutex, and must destroy the
   // returned retired blocks *after* releasing it (engine teardown is heavy).
   [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot);
-  void reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target, Lane& retired);
+  // One lane of a restore. `live` holds the rig's blocks by id, from every
+  // lane, so a block the snapshot has in another lane moves there with its
+  // engine; each block the lane takes leaves the pool.
+  using BlockPool = std::map<std::string, std::unique_ptr<ChainBlock>>;
+  void reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target, BlockPool& live);
   // Queue a background download+prepare of `block`'s active model, resolving
   // url/name from its tone JSON. Used by undo/redo when a restored block's
   // model isn't cached in memory anymore. When the model can't even be
@@ -934,9 +957,9 @@ private:
   // would play its Left chain alone instead of the mono sum.
   std::atomic<bool> standaloneMonoOutput{false};
 
-  // The two chains: lanes[0] = Left/primary (the only lane in mono mode),
-  // lanes[1] = Right (stereo mode). Kept as one array so per-lane logic
-  // (find, meters, serialization, reconciliation) is written once.
+  // The lanes, indexed by ChainSide (see ChainBlock.h). Kept as one array so
+  // per-lane logic (find, meters, serialization, reconciliation) is written
+  // once.
   std::array<Lane, kNumLanes> lanes;
   Lane& lane(ChainSide side) { return lanes[static_cast<size_t>(laneIndex(side))]; }
   const Lane& lane(ChainSide side) const { return lanes[static_cast<size_t>(laneIndex(side))]; }
@@ -947,18 +970,83 @@ private:
   ChainSide pendingAddSide{ChainSide::Left};
   juce::CriticalSection chainMutex;
 
-  // Chain branch state (see the public setChainBranch).
-  // All guarded by chainMutex (the audio thread reads them with the lock
-  // held). `branchAfterBlockId` empty = no branch (today's independent
-  // chains). `rtBranchTapIndex` is the id resolved to a trunk-lane index for
-  // the RT path (-1 when no branch or while the branch lies dormant in mono
-  // mode); refreshBranchTapIndex re-resolves it after every structural change
-  // and clears the branch when the tapped block no longer lives in the trunk
-  // lane (removed, moved across, stale restore).
-  ChainSide branchSourceSide{ChainSide::Left};
-  std::string branchAfterBlockId;
-  int rtBranchTapIndex{-1};
-  void refreshBranchTapIndex();
+  // Routing state (see the public setChainBranch / setChainMerge), guarded
+  // by chainMutex. A shared lane is live while `active`; `home` is the
+  // chain its blocks were taken from and return to when the routing is
+  // cleared. Invariant: not active ⇒ that shared lane is empty.
+  //
+  // processChainStage is one fixed sequence over the lanes, where every
+  // topology is the same sequence with empty segments:
+  //   head    lane(Head), then (stereo mode) copied to both chains
+  //   chains  lane(Left) ∥ lane(Right) in stereo mode, lane(Left) in mono
+  //   merge   (stereo mode) both chains mixed onto one bus (MergeMixer)
+  //   tail    lane(Tail) on the bus, like a mono chain
+  struct SharedLane {
+    bool active{false};
+    ChainSide home{ChainSide::Left};
+  };
+  SharedLane chainBranch;  // lane(Head)
+  SharedLane chainMerge;   // lane(Tail)
+  // The chains run through the MergeMixer: merged, in stereo mode.
+  bool mergeMixing() const { return chainMerge.active && stereoEnabled.load(); }
+  // The gestures behind the public calls: `laneSide` is the shared lane
+  // (Head for a branch, Tail for a merge), `shared` its routing state.
+  bool setSharedLane(SharedLane& shared, ChainSide laneSide, const juce::String& side,
+                     const std::string& afterBlockId);
+  bool clearSharedLane(SharedLane& shared, ChainSide laneSide);
+  // A branched stereo rig has a single (mono) source: the head runs on one
+  // signal, and a stereo feed would silently drop a channel.
+  bool branchNeedsMonoInput() const { return chainBranch.active && stereoEnabled.load(); }
+  // Put the input mode on a definite channel when the rig needs one.
+  // (Presets don't carry the input mode, and mono mode takes any feed, so
+  // every way into a branched stereo rig calls this.)
+  void enforceBranchInputMode() {
+    if (branchNeedsMonoInput() && isStereoFeed(getInputMode()))
+      inputMode.store(static_cast<int>(InputMode::Left));
+  }
+
+  // NAM level context, shared by the audio loop and getChainState. Call
+  // with chainMutex held.
+  // The index of the lane's last loaded, enabled NAM, or -1.
+  static int lastNamIndex(const Lane& l);
+  static bool laneHasNam(const Lane& l) { return lastNamIndex(l) >= 0; }
+  // A loaded, enabled NAM runs downstream of `side` in a later lane: the
+  // head is followed by the chains and the tail, each chain by the tail.
+  bool namFollows(ChainSide side) const;
+  // The index NAMs of `side` have to be ahead of to be mid-chain: past the
+  // lane's end when a NAM follows it.
+  int midChainLimit(ChainSide side) const {
+    return namFollows(side) ? static_cast<int>(lane(side).size()) : lastNamIndex(lane(side));
+  }
+  // The merge bus is mono: a loaded, enabled NAM sits in the tail.
+  bool mergeTailHasNam() const { return laneHasNam(lane(ChainSide::Tail)); }
+
+  // The merge point's DSP, at the chain rate. `mergeMixerSnapPending` makes
+  // the audio thread jump the mixer straight to the live parameters on its
+  // next merged callback instead of gliding there: raised by every callback
+  // that does not run the mixer and whenever it is re-prepared, so the
+  // mixer starts from the parameters each time it comes into use (which
+  // always happens under silence). Guarded by chainMutex.
+  MergeMixer mergeMixer;
+  bool mergeMixerSnapPending{true};
+  MergeMixerParams mergeMixerParams(bool stereoBus) const;
+  // Size everything that lives in the chain domain for its current rate and
+  // block size. Caller holds chainMutex.
+  void prepareChainDomainBuffers();
+
+  // Auto-align on a merged rig. The probe measures the two chains against
+  // each other, but a merged rig's chains never reach the chain output.
+  // So while the probe owns the chain input (`rtMergeProbeBypass`, resolved
+  // per callback from AutoOffset::renderProbeInput; the output is fully
+  // muted for exactly that window) the chain stage leaves the two chain
+  // signals on the output channels unsummed, where the image stage's
+  // capture tap reads them exactly as it reads two unmerged chains: same
+  // rate, same boundary path, no second code path in AutoOffset. The tail
+  // meanwhile runs on silence in `mergeProbeTailScratch` (chain domain,
+  // output discarded), so a reverb in it rings out under the mute instead
+  // of swallowing the sweep and playing it back after the unmute.
+  bool rtMergeProbeBypass = false;
+  juce::AudioBuffer<float> mergeProbeTailScratch;
 
   // Global chain-edit fade (see ChainEditFade / requestChainEditFadeAndWait).
   // The gain rides the host-rate buffer right after the chain stage; the
@@ -1130,6 +1218,9 @@ private:
   // rtStereoChains follows the *mode* alone: stereo chains run on any rig
   // (a mono rig hears them summed; see processImageStage).
   int rtChainChannels = 2;
+  // The rig can reproduce stereo this callback (see processBlock); a merged
+  // chain's bus is stereo only then.
+  bool rtStereoRig = true;
   bool rtStereoChains = false;
   // Dual mono in effect for this callback: dualMonoEngaged() on a stereo
   // buffer, resolved once at the top of processBlock (before the input
@@ -1140,7 +1231,7 @@ private:
   // is two real channels) and Balance trims the two voices against each
   // other.
   bool rtDualMono = false;
-  // True when this callback's chain stage should fork the two lanes across
+  // True when this callback's chain stage should fork the two chains across
   // cores (see RtWorkerPool.h): multi-core enabled, workers healthy, stereo
   // chains active, and both sides of the parallel section actually carry
   // work. Resolved once per processBlock under chainMutex.
@@ -1166,12 +1257,12 @@ private:
   void audioWorkgroupContextChanged(const juce::AudioWorkgroup& workgroup) override {
     rtWorkerPool.setAudioWorkgroup(workgroup);
   }
-  // Does the lane do any audible processing from `beginIdx` on? Gates the
-  // fork: dispatching an idle lane costs more than running its (empty) loop
-  // inline. A block still gliding through its wet fade counts as work.
-  static bool laneHasWork(const Lane& l, int beginIdx = 0) {
-    for (size_t i = static_cast<size_t>(juce::jmax(0, beginIdx)); i < l.size(); ++i)
-      if (l[i]->type != ChainBlockType::INSERT && l[i]->loaded)
+  // Does the lane do any audible processing? Gates the fork: dispatching an
+  // idle lane costs more than running its (empty) loop inline. A block
+  // still gliding through its wet fade counts as work.
+  static bool laneHasWork(const Lane& l) {
+    for (const auto& block : l)
+      if (block->type != ChainBlockType::INSERT && block->loaded)
         return true;
     return false;
   }
@@ -1415,7 +1506,13 @@ private:
   std::atomic<juce::int64> autoBalanceSamples{0};
   std::atomic<juce::int64> autoBalanceElapsed{0};  // wall samples since arm, for the timeout
   float autoBalanceMatchedDb = 0.0f;               // result, valid in Measured
-  void runAutoBalanceStage(const juce::AudioBuffer<float>& buffer, int numSamples);
+  // The tap listens wherever the two chains are still separate: after the
+  // chain stage at the host rate, or at the merge point at the chain rate
+  // on a merged rig. The counters are in samples of the tap's rate, which
+  // the audio thread publishes here for the poll's progress readout.
+  std::atomic<double> autoBalanceTapRate{48000.0};
+  void runAutoBalanceStage(const float* left, const float* right, int numSamples,
+                           double tapRate);
 
   // Post-chain stereo image engines, one per chain mode (the modes are
   // exclusive; the inactive one is force-idled, and mode switches happen under

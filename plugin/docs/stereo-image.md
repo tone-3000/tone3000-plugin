@@ -12,6 +12,7 @@ Implementation:
 - Spread: `plugin/include/Spread.h` / `plugin/src/Spread.cpp`
 - Align: `plugin/include/StereoOffset.h` / `plugin/src/StereoOffset.cpp`
 - Shared deck primitives: `plugin/include/ImageDeck.h`
+- Align and the mono sum at a chain merge: `plugin/include/MergeMixer.h`
 - Tests: `test/src/spread_tests.cpp`
 
 ## Spread (mono chain mode)
@@ -159,6 +160,46 @@ dims them, showing a MONO chip on the pan rail. Align keeps running too
 (time-aligning two chains matters most right before they are summed), so
 auto-align and the correlation LED stay meaningful. Pinned by
 `ProcessorTest.StereoChainsFoldToMonoWithoutAStereoOutput`.
+
+## Merged chains
+
+A chain merge (stereo mode; design in
+[`chain-merge-spec.md`](chain-merge-spec.md)) joins the two chains inside
+the chain stage, and the blocks after it (the tail lane) are shared by
+both. Everything that relates the two chains to each
+other has to act before those shared blocks, so it moves from the image
+stage to the merge point (`plugin/include/MergeMixer.h`, at the chain
+rate). The image stage is the identity for a merged rig.
+
+The merge joins the chains, not the channels. Its bus is stereo unless a
+loaded, enabled NAM sits after the merge (or the rig is mono); then the
+chains are summed to one signal for it.
+
+- **Align**: the corrective delay only, by a second `StereoOffset` prepared
+  at the chain rate. The deck sections (wobble, crossover, diffuse) are
+  held off whatever their parameters say, and the UI dims them: the shared
+  blocks may still sum the chains, where they would be a chorus, a low-band
+  misalignment and a comb. Auto-align works: during the probe the two
+  chains are left unmixed for the capture and the tail runs on silence. The
+  correlation LED reads the merge point's aligner.
+- **Balance, pan, solo, polarity**: the image matrix above, on the same
+  20 ms smoothers. On a stereo bus it is balance × constant-power pan, so
+  at the default pans each chain keeps its side and a merge with nothing
+  after it sounds exactly like the unmerged rig. On a mono bus it is the
+  mono-output law, `½(balL·L + balR·R)`; the pans are inert and the pan
+  rail shows the MONO chip as it does on a mono rig. Gains are keyed by
+  side: the chains are symmetric and neither owns the tail.
+  Auto balance measures at the merge point.
+- **IRs after the merge** follow the mono chain rule: a mono IR convolves
+  each side of the bus on its own, a stereo IR runs in true stereo, as long
+  as no NAM follows.
+
+Behind a merge the image stage is an identity: its own Align and matrix
+idle, so nothing is applied twice. On a mono bus the merged signal is the
+same on both channels unless a stereo IR in the tail images it again, which
+the tail allows exactly as a mono chain does. The parameters keep their values, so
+removing the merge brings the stereo image back as it was. Pinned by
+`test/src/merge_tests.cpp` and `test/src/merge_mixer_tests.cpp`.
 
 ## Mono safety
 

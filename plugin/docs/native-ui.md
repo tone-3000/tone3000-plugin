@@ -273,7 +273,7 @@ run through `core/Tween` (`AlphaTween` for opacity), which is
 `juce_animation`'s `ValueAnimatorBuilder` + `VBlankAnimatorUpdater`: one
 frame per display refresh, CSS `ease`, snapped when the owner isn't showing.
 Decoration snaps: the banner strip, the toast, the tile chrome and the
-gallery's branch dots appear and disappear in one frame.
+gallery's routing dots appear and disappear in one frame.
 
 ### 5.7 Overlays and dismissal
 `PluginRoot::overlays()` returns the top layer. `Popover` positions itself
@@ -364,7 +364,7 @@ scrollbars anywhere; the ways in are:
 Edge fades are painted over the viewport by the owner.
 
 What a mouse reveals on hover (the tile's power / swap / trash strip, the
-branch dots in the stereo gaps) has to stay up for a finger, which can't
+routing dots in the stereo gaps) has to stay up for a finger, which can't
 hover. The web read that off `pointer: coarse`; here it is
 `Services::pointer`, decided at run time rather than per build, because a
 Windows or Linux tablet runs the desktop build and a convertible is both
@@ -377,7 +377,7 @@ turns them off again. Moves are deliberately not consulted: JUCE synthesises
 mouse-source moves (`Component::sendFakeMouseMove` on any relayout under the
 pointer, the peers' pointer-leave handling), and on a tablet those arrive
 mid-gesture and would read as a mouse. Views that carry such an affordance listen (`ToneTile`,
-`GalleryLane::BranchGap`). The hint copy stays compile-time
+`GalleryLane::RoutingGap`). The hint copy stays compile-time
 (`design::kCoarsePointer`): its touch wording is more than a word swap in
 places, so a desktop build with a finger on it reads the desktop copy.
 

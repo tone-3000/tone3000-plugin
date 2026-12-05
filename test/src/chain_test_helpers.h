@@ -1,5 +1,6 @@
 #pragma once
-// Chain-level test rig shared by branch_tests.cpp and duplicate_tests.cpp:
+// Chain-level test rig shared by the chain tests (branch, merge, duplicate,
+// snapshot migration, ...):
 // a processor with state-restore access, block-tree builders with model
 // bytes embedded (cache-first loads, no network), and stereo drive/compare
 // helpers for asserting on the audible output.
@@ -157,7 +158,19 @@ inline void seedStereoChains(ChainTestProcessor& proc, const std::vector<juce::S
   proc.restoreFromTree(state);
 }
 
-// Wait until every tone block in both lanes reports loaded AND the chain-edit
+// A lane of the UI-facing chain state ("chainHead", "chain", "chainRight",
+// "chainTail") as block ids, empty slots written "+": {"blk-a", "+"}.
+using LaneIds = std::vector<std::string>;
+inline LaneIds laneOf(const juce::var& state, const char* key) {
+  LaneIds out;
+  if (const auto* items = state[key].getArray())
+    for (const auto& item : *items)
+      out.push_back(item["kind"].toString() == "insert" ? "+"
+                                                        : item["blockId"].toString().toStdString());
+  return out;
+}
+
+// Wait until every tone block in every lane reports loaded AND the chain-edit
 // mute has released. Restores hold the mute until their loads settle (plus a
 // grace period) on a *wall-clock* waiter; tests pump audio much faster than
 // realtime, so without this second condition a test can burn through seconds

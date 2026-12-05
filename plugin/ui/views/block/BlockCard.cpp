@@ -334,7 +334,7 @@ void BlockCard::syncFromBlock() {
   normalizeWrap_.setMouseCursor(juce::MouseCursor::NormalCursor);
   normalizeWrap_.setVisible(showsNormalize());
 
-  irImage_->set(block_.irImage, spreadEnabled_.boolValue());
+  irImage_->set(block_.irImage, spreadActive());
   irImage_->setVisible(showsIrImage());
   // The Out meter follows the glyph: two columns while the IR runs stereo.
   const bool stereoOut = irRunsStereo();
@@ -487,7 +487,14 @@ bool BlockCard::normalizeOverridden() const {
 bool BlockCard::showsIrImage() const { return body() == Body::tone && block_.irImage != IrImage::none; }
 
 // Spread builds its image from the left channel, so the IR's stereo is not heard under it.
-bool BlockCard::irRunsStereo() const { return block_.irImage == IrImage::stereo && !spreadEnabled_.boolValue(); }
+// Spread is a mono-chain feature: with stereo chains it never runs, whatever
+// its parameter holds, so it takes no IR's stereo away there (an IR after a
+// chain merge images like one in a mono chain).
+bool BlockCard::spreadActive() const {
+  return spreadEnabled_.boolValue() && !services_.chain.state().stereoEnabled;
+}
+
+bool BlockCard::irRunsStereo() const { return block_.irImage == IrImage::stereo && !spreadActive(); }
 
 bool BlockCard::favorited() const {
   if (favoriteOverride_) return favoriteOverride_->on;

@@ -34,8 +34,13 @@ void MainScreen::syncMeters() {
   // is on (stereo mode, mono-mode spread, dual mono's two voices, or an IR
   // running in stereo) AND the rig can reproduce it (dualMonoActive and
   // stereoIrActive already imply that).
-  outputMeter_.setStereo(((chain.stereoEnabled || spreadEnabled_.boolValue()) && chain.stereoOutput) ||
-                         chain.dualMonoActive || chain.stereoIrActive);
+  // Merged chains stay two-sided unless the merge sums them (an amp after
+  // it): then one bar, unless a stereo IR in the tail images the sum again
+  // (stereoIrActive).
+  const bool stereoChains = chain.stereoEnabled && !(chain.merge && chain.merge->mono);
+  const bool spread = !chain.stereoEnabled && spreadEnabled_.boolValue();
+  outputMeter_.setStereo(((stereoChains || spread) && chain.stereoOutput) || chain.dualMonoActive ||
+                         chain.stereoIrActive);
 }
 
 void MainScreen::resized() {

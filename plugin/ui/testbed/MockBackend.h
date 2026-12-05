@@ -62,6 +62,8 @@ public:
   bool swapChains() override { return true; }
   bool setChainBranch(const juce::String& side, const std::string& after) override;
   bool clearChainBranch() override;
+  bool setChainMerge(const juce::String& side, const std::string& after) override;
+  bool clearChainMerge() override;
   void setStereoMode(bool) override {}
   void setInputMode(const juce::String& mode) override;
   void setActiveEditChain(const juce::String&) override {}
@@ -151,6 +153,9 @@ private:
   static juce::var okResult();
   void bumpChain();
   void notifyMidiMapChanged();
+  // Set or clear the "branch" / "merge" routing.
+  bool setRouting(const juce::String& routing, const juce::String& side, const std::string& after);
+  bool clearRouting(const juce::String& routing);
 
   // Parameters need a processor for change gestures; this one has no audio.
   struct Params;

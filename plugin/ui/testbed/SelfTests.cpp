@@ -1915,38 +1915,393 @@ struct MenuTunerAccessibilityTests : juce::UnitTest {
 };
 MenuTunerAccessibilityTests menuTunerAccessibilityTests;
 
-struct BranchAccessibilityTests : juce::UnitTest {
-  BranchAccessibilityTests() : juce::UnitTest("Branch accessibility", "ui") {}
-  void runTest() override {
-    beginTest("keyboard activation removes and sets routing while retaining focus");
-    LiveScenario live(*this, "main-stereo-branched");
-    expect(live.ok);
-    if (!live.ok) return;
-    auto* junction = dynamic_cast<Clickable*>(drive::byHelpPrefix(live.root(), "Branch Point:"));
-    expect(junction != nullptr);
-    if (junction == nullptr) return;
-    const auto title = junction->getTitle();
-    LiveScenario::focus(*junction);
-    auto* handler = junction->getAccessibilityHandler();
-    expect(handler != nullptr);
-    if (handler == nullptr) return;
-    expect(handler->getCurrentState().isChecked());
+// The routing dots on the chains' gaps, the menu they open (Branch here,
+// Merge here), the shared lanes, and the dots on the branch and merge points.
+struct RoutingTests : juce::UnitTest {
+  RoutingTests() : juce::UnitTest("Chain routing", "ui") {}
+
+  static juce::AccessibilityHandler* handlerOf(juce::Component* c) {
+    return c != nullptr ? c->getAccessibilityHandler() : nullptr;
+  }
+  // The shown routing dot after the tone titled `tone` in the lane of `side`.
+  static Clickable* gapAfter(PluginRoot& root, ChainSide side, const juce::String& tone) {
+    return dynamic_cast<Clickable*>(drive::find(root, [&](juce::Component& c) {
+      auto* lane = dynamic_cast<GalleryLane*>(c.getParentComponent());
+      return lane != nullptr && lane->side() == side && dynamic_cast<Clickable*>(&c) != nullptr &&
+             c.getTitle() == "Routing after " + tone;
+    }));
+  }
+  static juce::StringArray menuRows(PluginRoot& root) {
+    juce::StringArray labels;
+    drive::find(root, [&](juce::Component& c) {
+      if (auto* row = dynamic_cast<MenuRow*>(&c); row != nullptr && row->isShowing()) labels.add(row->getButtonText());
+      return false;
+    });
+    return labels;
+  }
+  // Press the dot (as a screen reader would), then the menu row.
+  bool pick(PluginRoot& root, Clickable* gap, const juce::String& row) {
+    auto* handler = handlerOf(gap);
+    expect(handler != nullptr, "no routing dot for " + row);
+    if (handler == nullptr) return false;
+    LiveScenario::focus(*gap);
     handler->getActions().invoke(juce::AccessibilityActionType::press);
-    expect(LiveScenario::until([&] { return !live.root().services().chain.state().branch.has_value(); }));
-    auto* focused = dynamic_cast<Clickable*>(LiveScenario::focused());
-    expect(focused != nullptr && focused->getTitle().startsWith("Branch after "));
-    if (focused == nullptr) return;
-    auto* nextHandler = focused->getAccessibilityHandler();
-    expect(nextHandler != nullptr);
-    if (nextHandler == nullptr) return;
-    expect(!nextHandler->getCurrentState().isChecked());
-    nextHandler->getActions().invoke(juce::AccessibilityActionType::press);
-    expect(LiveScenario::until([&] { return live.root().services().chain.state().branch.has_value(); }));
-    focused = dynamic_cast<Clickable*>(LiveScenario::focused());
-    expect(focused != nullptr && focused->getTitle() == title);
+    juce::Button* button = nullptr;
+    const bool open = LiveScenario::until([&] {
+      button = drive::buttonNamed(root, row);
+      return button != nullptr && button->isShowing();
+    });
+    expect(open, "no menu row " + row + "; rows: " + menuRows(root).joinIntoString(", "));
+    if (!open) return false;
+    handlerOf(button)->getActions().invoke(juce::AccessibilityActionType::press);
+    return true;
+  }
+  static ToneTile* toneTile(PluginRoot& root, const std::string& blockId) {
+    return dynamic_cast<ToneTile*>(drive::find(root, [&](juce::Component& c) {
+      auto* t = dynamic_cast<ToneTile*>(&c);
+      return t != nullptr && t->blockId() == blockId;
+    }));
+  }
+  // The pan rail's MONO chip: the chains are summed at the merge.
+  static bool monoChipShown(PluginRoot& root) {
+    auto* chip = drive::byHelpPrefix(root, "Merged:");
+    return chip != nullptr && chip->isShowing();
+  }
+  static GalleryLane* laneOf(PluginRoot& root, ChainSide side) {
+    return dynamic_cast<GalleryLane*>(drive::find(root, [&](juce::Component& c) {
+      auto* lane = dynamic_cast<GalleryLane*>(&c);
+      return lane != nullptr && lane->side() == side;
+    }));
+  }
+
+  static juce::StringArray kinds(const std::vector<ChainItem>& items) {
+    juce::StringArray out;
+    for (const auto& item : items) out.add(item.isInsert ? "+" : juce::String(item.blockId));
+    return out;
+  }
+
+  void runTest() override {
+    const juce::String amp = "'02 Vox AC30/6 Top Boost";
+    const juce::String cab = "UK Greenback - Marshall 1960TV 4x12 M201";
+
+    // The rows of the menu the dot opens, read and closed again.
+    const auto offered = [this](LiveScenario& live, Clickable* gap) -> juce::String {
+      expect(gap != nullptr, "no routing dot");
+      if (gap == nullptr) return {};
+      LiveScenario::focus(*gap);
+      handlerOf(gap)->getActions().invoke(juce::AccessibilityActionType::press);
+      expect(LiveScenario::until([&] { return !menuRows(live.root()).isEmpty(); }));
+      const auto rows = menuRows(live.root()).joinIntoString(", ");
+      expect(live.key(juce::KeyPress::escapeKey));
+      expect(LiveScenario::until([&] { return menuRows(live.root()).isEmpty(); }));
+      return rows;
+    };
+
+    beginTest("Branch here moves the start of that chain into the shared lane; the branch point removes it");
+    {
+      LiveScenario live(*this, "main-stereo");  // L: amp cab ins / R: r1 r2 ins
+      expect(live.ok);
+      if (!live.ok) return;
+      const auto& chain = live.root().services().chain;
+      auto* left = laneOf(live.root(), ChainSide::left);
+      auto* right = laneOf(live.root(), ChainSide::right);
+      auto* head = laneOf(live.root(), ChainSide::head);
+      expect(left != nullptr && right != nullptr && head != nullptr);
+      if (left == nullptr || right == nullptr || head == nullptr) return;
+      expect(!head->isVisible(), "no shared lane until the chains branch");
+      expectEquals(offered(live, gapAfter(live.root(), ChainSide::left, amp)), juce::String("Branch here, Merge here"));
+
+      if (!pick(live.root(), gapAfter(live.root(), ChainSide::left, amp), "Branch here")) return;
+      expect(LiveScenario::until([&] { return chain.state().branch.has_value() && head->isVisible(); }));
+      expectEquals(kinds(head->items()).joinIntoString(" "), juce::String("blk-l1"));
+      expect(kinds(left->items()).joinIntoString(" ").startsWith("blk-l2 +"));
+      expect(head->tileFor("blk-l1") != nullptr, "the tile moved into the shared lane");
+      // The shared lane sits ahead of the chains, centred between them.
+      expect(head->getRight() <= left->getX());
+      expectEquals(left->getX(), right->getX());
+      expectEquals(head->getBounds().getCentreY(), (left->getBounds().getCentreY() + right->getBounds().getCentreY()) / 2);
+      expectEquals(head->getTitle(), juce::String("Shared chain before the branch"));
+      // A branch keeps both chains on their own side: no MONO chip.
+      expect(!monoChipShown(live.root()));
+      // The focus went with the routing, to the dot that removes it.
+      expect(LiveScenario::until([&] {
+        auto* dot = drive::byHelpPrefix(live.root(), "Branch Point:");
+        return dot != nullptr && dot->hasKeyboardFocus(false);
+      }), "focus is on Remove branch after branching from the keyboard");
+
+      // There is one branch: the gaps offer the merge only, on both chains.
+      expectEquals(offered(live, gapAfter(live.root(), ChainSide::left, cab)), juce::String("Merge here"));
+      const auto r1 = chain.state().lane(ChainSide::right).front().tone.title;
+      expectEquals(offered(live, gapAfter(live.root(), ChainSide::right, r1)), juce::String("Merge here"));
+      // The shared lane has no routing of its own.
+      expect(gapAfter(live.root(), ChainSide::head, amp) == nullptr);
+
+      // The branch point's dot: the shared blocks go back to the front of
+      // the chain the branch was made on.
+      auto* junction = dynamic_cast<Clickable*>(drive::byHelpPrefix(live.root(), "Branch Point:"));
+      expect(junction != nullptr && junction->isShowing());
+      if (junction == nullptr) return;
+      expectEquals(junction->getTitle(), juce::String("Remove branch"));
+      LiveScenario::focus(*junction);
+      handlerOf(junction)->getActions().invoke(juce::AccessibilityActionType::press);
+      expect(LiveScenario::until([&] { return !chain.state().branch.has_value(); }));
+      expect(LiveScenario::until([&] { return !head->isVisible(); }));
+      expect(kinds(left->items()).joinIntoString(" ").startsWith("blk-l1 blk-l2"));
+      expect(chain.state().chainHead.empty());
+      // The focus stays at that gap, on its routing dot.
+      expect(LiveScenario::until([&] {
+        auto* gap = gapAfter(live.root(), ChainSide::left, amp);
+        return gap != nullptr && gap->hasKeyboardFocus(false);
+      }), "focus is on the routing dot where the branch was");
+      expectEquals(offered(live, gapAfter(live.root(), ChainSide::left, amp)), juce::String("Branch here, Merge here"));
+    }
+
+    beginTest("Merge here on either chain moves the rest of that chain into the shared lane; the merge point removes it");
+    {
+      LiveScenario live(*this, "main-stereo");  // L: amp cab ins / R: r1 r2 ins
+      expect(live.ok);
+      if (!live.ok) return;
+      const auto& chain = live.root().services().chain;
+      auto* left = laneOf(live.root(), ChainSide::left);
+      auto* right = laneOf(live.root(), ChainSide::right);
+      auto* tail = laneOf(live.root(), ChainSide::tail);
+      expect(left != nullptr && right != nullptr && tail != nullptr);
+      if (left == nullptr || right == nullptr || tail == nullptr) return;
+      expect(!tail->isVisible(), "no shared lane until the chains merge");
+      const auto tailKinds = [&] { return kinds(chain.state().chainTail).joinIntoString(" "); };
+      const auto monoChip = [&] { return monoChipShown(live.root()); };
+      const auto removeMerge = [&] {
+        auto* junction = dynamic_cast<Clickable*>(drive::byHelpPrefix(live.root(), "Merge Point:"));
+        expect(junction != nullptr && junction->isShowing());
+        if (junction == nullptr) return false;
+        expectEquals(junction->getTitle(), juce::String("Remove merge"));
+        LiveScenario::focus(*junction);
+        handlerOf(junction)->getActions().invoke(juce::AccessibilityActionType::press);
+        expect(LiveScenario::until([&] { return !chain.state().merge.has_value(); }));
+        expect(LiveScenario::until([&] { return !tail->isVisible(); }));
+        expect(chain.state().chainTail.empty());
+        expect(LiveScenario::until([&] {
+          auto* focused = juce::Component::getCurrentlyFocusedComponent();
+          return focused != nullptr && focused->getTitle().startsWith("Routing after ");
+        }), "focus is on a routing dot after the merge is removed");
+        return true;
+      };
+
+      // After the cab: both chains end on their last block, and the free
+      // slots are the shared lane's.
+      if (!pick(live.root(), gapAfter(live.root(), ChainSide::left, cab), "Merge here")) return;
+      expect(LiveScenario::until([&] { return chain.state().merge.has_value() && tail->isVisible(); }));
+      expectEquals(kinds(left->items()).joinIntoString(" "), juce::String("blk-l1 blk-l2"));
+      expectEquals(kinds(right->items()).joinIntoString(" "), juce::String("blk-r1 blk-r2"));
+      expectEquals(tailKinds(), juce::String("+ + +"));
+      // The shared lane sits after the chains, centred between them.
+      expect(tail->getX() >= left->getRight());
+      expectEquals(tail->getBounds().getCentreY(), (left->getBounds().getCentreY() + right->getBounds().getCentreY()) / 2);
+      expectEquals(tail->getTitle(), juce::String("Shared chain after the merge"));
+      expect(tail->tileFor("blk-l1") == nullptr);
+
+      // No amp follows the merge: the chains stay on a stereo bus, so the
+      // rail keeps its pans and shows no MONO chip.
+      expect(!chain.state().merge->mono);
+      expect(!monoChip(), "a merge with no amp after it keeps the pans");
+
+      // There is one merge: the gaps offer the branch only, on both chains.
+      const auto r1 = chain.state().lane(ChainSide::right).front().tone.title;
+      expectEquals(offered(live, gapAfter(live.root(), ChainSide::left, amp)), juce::String("Branch here"));
+      expectEquals(offered(live, gapAfter(live.root(), ChainSide::right, r1)), juce::String("Branch here"));
+
+      // The merge point's dot: the shared blocks go back to the end of the
+      // chain the merge was made on.
+      if (!removeMerge()) return;
+      expect(kinds(left->items()).joinIntoString(" ").startsWith("blk-l1 blk-l2 +"));
+
+      // From the Right chain: its second block becomes shared, and comes
+      // back to the Right chain.
+      if (!pick(live.root(), gapAfter(live.root(), ChainSide::right, r1), "Merge here")) return;
+      expect(LiveScenario::until([&] { return tailKinds().startsWith("blk-r2"); }));
+      expectEquals(kinds(right->items()).joinIntoString(" "), juce::String("blk-r1"));
+      expect(tail->tileFor("blk-r2") != nullptr, "the tile moved into the shared lane");
+      if (!removeMerge()) return;
+      expect(kinds(right->items()).joinIntoString(" ").startsWith("blk-r1 blk-r2"));
+      expect(!monoChip());
+    }
+
+    beginTest("the routing menu's rows are pictures; their names stay for the hint bar and screen readers");
+    {
+      LiveScenario live(*this, "main-stereo");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto* gap = gapAfter(live.root(), ChainSide::left, amp);
+      expect(gap != nullptr);
+      if (gap == nullptr) return;
+      LiveScenario::focus(*gap);
+      handlerOf(gap)->getActions().invoke(juce::AccessibilityActionType::press);
+      expect(LiveScenario::until([&] { return menuRows(live.root()).size() == 2; }));
+      int rows = 0;
+      drive::find(live.root(), [&](juce::Component& c) {
+        if (auto* row = dynamic_cast<MenuRow*>(&c); row != nullptr && row->isShowing()) {
+          ++rows;
+          expect(row->getWidth() <= ContextMenu::kGlyphRowWidth, "a glyph row is as narrow as its picture");
+          expect(row->getHelpText().isNotEmpty());
+        }
+        return false;
+      });
+      expectEquals(rows, 2);
+      expect(live.key(juce::KeyPress::escapeKey));
+    }
+
+    beginTest("an amp after the merge sums the chains: the rail shows MONO until the merge is removed");
+    {
+      LiveScenario live(*this, "main-stereo-merged-amp");  // L: + / R: r1 / shared: amp cab
+      expect(live.ok);
+      if (!live.ok) return;
+      const auto& chain = live.root().services().chain;
+      const auto monoChip = [&] { return monoChipShown(live.root()); };
+      expect(chain.state().merge && chain.state().merge->mono);
+      expect(monoChip(), "the rail's MONO chip names the merge into an amp");
+
+      auto* junction = dynamic_cast<Clickable*>(drive::byHelpPrefix(live.root(), "Merge Point:"));
+      expect(junction != nullptr);
+      if (junction == nullptr) return;
+      LiveScenario::focus(*junction);
+      handlerOf(junction)->getActions().invoke(juce::AccessibilityActionType::press);
+      expect(LiveScenario::until([&] { return !chain.state().merge.has_value(); }));
+      expect(!monoChip());
+    }
+
+    beginTest("a block is carried across the merge with the keyboard, into the shared lane and back");
+    {
+      LiveScenario live(*this, "main-stereo-merged");  // L: amp / R: r1 / shared: cab
+      expect(live.ok);
+      if (!live.ok) return;
+      const auto& chain = live.root().services().chain;
+      const auto locate = [&] { return toneTile(live.root(), "blk-r1"); };
+      auto* tile = locate();
+      expect(tile != nullptr);
+      if (tile == nullptr) return;
+      expect(tile->getDescription().contains("Right chain"));
+      LiveScenario::focus(*tile);
+      expect(live.key(juce::KeyPress::spaceKey));
+      expect(live.key(juce::KeyPress::rightKey));  // off the chain's end: into the shared lane
+      tile = locate();
+      expect(tile != nullptr && tile->getDescription().contains("Shared chain after the merge"));
+      expect(live.key(juce::KeyPress::leftKey));  // and back to the chain it came from
+      tile = locate();
+      expect(tile != nullptr && tile->getDescription().contains("Right chain"));
+      expect(live.key(juce::KeyPress::rightKey));
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] {
+        return !chain.state().chainTail.empty() && chain.state().chainTail.front().blockId == "blk-r1";
+      }));
+      // The chain it left is a dry path into the merge: one empty slot.
+      expectEquals(kinds(chain.state().lane(ChainSide::right)).joinIntoString(" "), juce::String("+"));
+      tile = locate();
+      expect(tile != nullptr && tile->hasKeyboardFocus(false), "Drop retains block focus");
+    }
+
+    beginTest("branch and merge together: head, the two chains, tail, with a dot on each point");
+    {
+      LiveScenario live(*this, "main-stereo-branch-merge");  // head: amp / L: cab / R: r1 / tail: neve
+      expect(live.ok);
+      if (!live.ok) return;
+      auto* head = laneOf(live.root(), ChainSide::head);
+      auto* left = laneOf(live.root(), ChainSide::left);
+      auto* right = laneOf(live.root(), ChainSide::right);
+      auto* tail = laneOf(live.root(), ChainSide::tail);
+      expect(head != nullptr && left != nullptr && right != nullptr && tail != nullptr);
+      if (head == nullptr || left == nullptr || right == nullptr || tail == nullptr) return;
+      // Signal order, left to right; the shared lanes on the middle line.
+      expect(head->isVisible() && tail->isVisible());
+      expect(head->getRight() <= left->getX());
+      expectEquals(left->getX(), right->getX());
+      expect(tail->getX() >= std::max(left->getRight(), right->getRight()));
+      const int middle = (left->getBounds().getCentreY() + right->getBounds().getCentreY()) / 2;
+      expectEquals(head->getBounds().getCentreY(), middle);
+      expectEquals(tail->getBounds().getCentreY(), middle);
+      // The same gap on both sides of the chains.
+      expectEquals(left->getX() - head->getRight(), tail->getX() - left->getRight());
+
+      auto* branch = dynamic_cast<Clickable*>(drive::byHelpPrefix(live.root(), "Branch Point:"));
+      auto* merge = dynamic_cast<Clickable*>(drive::byHelpPrefix(live.root(), "Merge Point:"));
+      expect(branch != nullptr && merge != nullptr);
+      if (branch == nullptr || merge == nullptr) return;
+      expect(branch->isShowing() && merge->isShowing());
+      expectEquals(branch->getTitle(), juce::String("Remove branch"));
+      expectEquals(merge->getTitle(), juce::String("Remove merge"));
+      expect(branch->getScreenX() < left->getScreenX());
+      expect(merge->getScreenX() >= left->getScreenX() + left->getWidth());
+      // Both routings are set: no gap has anything to offer.
+      expect(gapAfter(live.root(), ChainSide::left, cab) == nullptr);
+      expect(gapAfter(live.root(), ChainSide::head, amp) == nullptr);
+      expect(gapAfter(live.root(), ChainSide::tail, "AMS Neve 88R LB") == nullptr);
+
+      // Left off the start of a chain carries a block into the shared lane
+      // before the branch; Right brings it back.
+      const auto locate = [&] { return toneTile(live.root(), "blk-l2"); };
+      auto* tile = locate();
+      expect(tile != nullptr && tile->getDescription().contains("Left chain"));
+      if (tile == nullptr) return;
+      LiveScenario::focus(*tile);
+      expect(live.key(juce::KeyPress::spaceKey));
+      expect(live.key(juce::KeyPress::leftKey));
+      tile = locate();
+      expect(tile != nullptr && tile->getDescription().contains("Shared chain before the branch"));
+      expect(live.key(juce::KeyPress::rightKey));
+      tile = locate();
+      expect(tile != nullptr && tile->getDescription().contains("Left chain"));
+      expect(live.key(juce::KeyPress::escapeKey));
+    }
+
+    beginTest("the mock backend refuses what native refuses and shapes the lanes as native does");
+    {
+      const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+      const auto* scenario = fixtures.find("main-stereo-branch-merge");  // head: l1 / L: l2 / R: r1 / tail: l3
+      expect(scenario != nullptr);
+      if (scenario == nullptr) return;
+      MockBackend backend(scenario->data);
+      const auto state = [&] { return ChainState::parse(backend.getChainState(-1)); };
+      const auto lane = [&](ChainSide side) { return kinds(state().lane(side)).joinIntoString(" "); };
+
+      // One branch and one merge; neither moves.
+      expect(!backend.setChainBranch("right", "blk-r1"));
+      expect(!backend.setChainMerge("left", "blk-l2"));
+      expectEquals(lane(ChainSide::head), juce::String("blk-l1"));
+
+      // Removed, the head goes back to the front of its chain; a routing is
+      // made on a chain, not on a shared lane.
+      expect(backend.clearChainBranch());
+      expect(!state().branch && state().chainHead.empty());
+      expectEquals(lane(ChainSide::left), juce::String("blk-l1 blk-l2"));
+      expect(!backend.clearChainBranch());
+      expect(!backend.setChainBranch("tail", "blk-l3"));
+      // Branched after the chain's last block: that chain is a dry path.
+      expect(backend.setChainBranch("left", "blk-l2"));
+      expectEquals(lane(ChainSide::head), juce::String("blk-l1 blk-l2"));
+      expectEquals(lane(ChainSide::left), juce::String("+"));
+
+      // Blocks and empty slots cross the branch and the merge freely.
+      expect(backend.moveBlockToChain("blk-l2", "tail", 0));
+      expectEquals(lane(ChainSide::head), juce::String("blk-l1"));
+      expect(lane(ChainSide::tail).startsWith("blk-l2 blk-l3"));
+      expect(backend.moveBlockToChain("blk-l3", "right", 1));
+      expectEquals(lane(ChainSide::right), juce::String("blk-r1 blk-l3"));
+      const auto slot = state().chainTail.back().blockId;
+      expect(backend.moveBlockToChain(slot, "right", 0));
+      expectEquals(lane(ChainSide::right), juce::String("+ blk-r1 blk-l3"));
+      expect(!state().chainTail.empty() && state().chainTail.back().isInsert, "the shared lane keeps a free slot");
+
+      // Unmerged, the shared blocks return to the end of the chain the merge
+      // was made on, and the tail is not a lane.
+      expect(backend.clearChainMerge());
+      expect(!state().merge && state().chainTail.empty());
+      expect((lane(ChainSide::left) + " " + lane(ChainSide::right)).contains("blk-l2"));
+      expect(!backend.moveBlockToChain("blk-l2", "tail", 0));
+      expect(!backend.clearChainMerge());
+      expect(state().branch.has_value(), "removing the merge leaves the branch");
+    }
   }
 };
-BranchAccessibilityTests branchAccessibilityTests;
+RoutingTests routingTests;
 
 struct GroupNavigationTests : juce::UnitTest {
   GroupNavigationTests() : juce::UnitTest("Group navigation", "ui") {}
@@ -3511,8 +3866,10 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
 
     beginTest("the gallery shows the store's new lanes");
     const auto& state = root.services().chain.state();
-    expectEquals(static_cast<int>(state.chain.size()), 2);
-    expect(state.chainRight.has_value() && state.chainRight->size() == 4
+    // Each chain keeps its baseline of free slots, as native shapes them.
+    expectEquals(static_cast<int>(state.chain.size()), 5);
+    expect(!state.chain.empty() && state.chain.front().blockId == "blk-l2");
+    expect(state.chainRight.has_value() && state.chainRight->size() == 5
            && (*state.chainRight)[1].blockId == "blk-l1");
     auto* moved = tile(root, "blk-l1");
     expect(moved != nullptr);
@@ -4556,7 +4913,11 @@ struct WindowFitTests : juce::UnitTest {
       const auto scroller = chain->scroller().getBounds();
       expectEquals(scroller.getY(), ChainView::kPadY);  // the title's row stays under the header
       expectEquals(scroller.getHeight(), design::kColumnHeight + kStretch - 2 * ChainView::kPadY);
-      auto* lane = findView<GalleryLane>(root);
+      // The chain's own lane (the shared lanes are hidden on an unrouted rig).
+      auto* lane = dynamic_cast<GalleryLane*>(drive::find(root, [](juce::Component& c) {
+        auto* l = dynamic_cast<GalleryLane*>(&c);
+        return l != nullptr && l->side() == ChainSide::left;
+      }));
       expect(lane != nullptr);
       if (lane == nullptr) return;
       const auto laneInChain = chain->getLocalArea(lane, lane->getLocalBounds());
@@ -4809,7 +5170,7 @@ struct Stop {
   juce::String name, role, value, state, help, description;
   bool content = false;  // names the user's content (a tone or preset title)
   // The name with any tone title in it taken out: what the word limit
-  // applies to ("Branch after <title>" is two words of ours).
+  // applies to ("Routing after <title>" is two words of ours).
   juce::String ownWords;
   // The description is copy printed beside the control (a settings
   // switch's line): reading it out matches the screen.

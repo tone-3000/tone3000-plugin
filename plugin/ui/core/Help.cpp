@@ -133,7 +133,7 @@ std::map<Key, String> buildTable() {
   t[Key::settings] = U("Settings: plugin and audio options.");
   t[Key::account] = U("Account: settings and TONE3000 sign-out.");
   t[Key::monoMode] = U("Mono: one chain, both outputs.");
-  t[Key::stereoMode] = U("Stereo: independent Left/Right chains.");
+  t[Key::stereoMode] = U("Stereo: Left and Right chains, side by side.");
 
   // Presets
   t[Key::presetPrev] = U("Previous Preset: step back through the list.");
@@ -206,8 +206,18 @@ std::map<Key, String> buildTable() {
   t[Key::invertRight] =
       U("Invert R: flip the Right chain polarity. Fixes chains that hollow out or cancel.");
   t[Key::swapChains] = U("Swap Chains: exchange Left/Right chains.");
-  t[Key::branchGap] = U("Branch: feed the other chain from this point in this chain.");
-  t[Key::branchJunction] = U("Branch Point: the other chain starts here. Click: make chains independent.");
+  t[Key::routingGap] = U("Routing: split the chain into two here, or join the two chains into one here.");
+  t[Key::branchJunction] = U("Branch Point: the blocks before it feed both chains. Click: remove the branch.");
+  t[Key::mergeJunction] = U("Merge Point: both chains join here and share the blocks after it. Click: remove the merge.");
+  t[Key::branchHere] = U("Branch: split here. The blocks up to this point become shared and feed both chains.");
+  t[Key::mergeHere] =
+      U("Merge: join both chains here. The blocks after this point become shared; an amp among them sums the chains to mono.");
+  t[Key::mergedSum] =
+      U("Merged: an amp follows the merge, so the chains are summed to mono for it. Bal/S/Ø still shape the blend; pans are off.");
+  t[Key::alignDeckMerged] =
+      U("Wobble, Crossover, Diffuse: off while the chains are merged. Only the Align delay acts at the merge.");
+  t[Key::panMerged] =
+      U("Pan: unavailable, the amp after the merge sums the chains to mono (see MONO).");
 
   // Block card
   t[Key::blockIn] = knobDesktop("In", "block input gain, ±24 dB.");

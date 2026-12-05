@@ -348,12 +348,9 @@ juce::String MidiMapSection::targetContext(const juce::String& targetId) const {
   const juce::String lane = block->right ? "Chain R" : stereo ? "Chain L" : "Chain";
   const juce::String sep = juce::String::fromUTF8(" \xc2\xb7 ");
   if (block->right && !stereo) return lane + sep + "Stereo off";
-  const auto& items = block->right ? *chain.chainRight : chain.chain;
-  int seen = 0;
-  for (const auto& item : items) {
-    if (!item.isTone()) continue;
-    if (seen++ == block->index) return lane + sep + item.tone.title;
-  }
+  // Positions count along the side's signal path, like the processor's.
+  const auto path = chain.pathBlocks(block->right ? ChainSide::right : ChainSide::left);
+  if (block->index < static_cast<int>(path.size())) return lane + sep + path[static_cast<size_t>(block->index)]->tone.title;
   return lane + sep + "Empty slot";
 }
 

@@ -21,6 +21,7 @@ add_test(NAME EqPinchTests COMMAND EqPinchTests)
 juce_add_console_app(DspTests PRODUCT_NAME "DspTests")
 
 target_sources(DspTests PRIVATE
+    src/chain_snapshot_migration_tests.cpp
     src/auto_offset_tests.cpp
     src/branch_tests.cpp
     src/clipboard_tests.cpp
@@ -38,6 +39,8 @@ target_sources(DspTests PRIVATE
     src/ir_stereo_tests.cpp
     src/ir_temp_file_tests.cpp
     src/local_load_tests.cpp
+    src/merge_mixer_tests.cpp
+    src/merge_tests.cpp
     src/midi_map_tests.cpp
     src/multicore_tests.cpp
     src/nam_block_size_tests.cpp

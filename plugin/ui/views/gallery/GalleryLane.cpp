@@ -1,6 +1,9 @@
 #include "GalleryLane.h"
 
+#include <algorithm>
+
 #include "GalleryGeometry.h"
+#include "core/CustomIcons.h"
 #include "core/Design.h"
 #include "core/Help.h"
 #include "core/Icons.h"
@@ -10,42 +13,79 @@
 namespace t3k::ui {
 
 namespace {
-// Diameter of the branch dots: half the power-button chrome footprint.
-constexpr int kBranchDot = theme::kIconBoxSize / 2;
+// Diameter of the routing dots: half the power-button chrome footprint.
+constexpr int kRoutingDot = theme::kIconBoxSize / 2;
 }  // namespace
 
-// Full-gap hover zone wrapping a branch dot: the whole 24px connector run is
+// Full-gap hover zone wrapping a routing dot: the whole 24px connector run is
 // the hit/hover area; the filled white disc stays hidden until then (always
-// shown while the pointer is a finger, which can't hover a 24px gap).
-class GalleryLane::BranchGap : public Clickable, private Pointer::Listener {
+// shown while the pointer is a finger, which can't hover a 24px gap). Its
+// owner decides what a press does: open the routing menu holding `rows`
+// (a chain's gap), or remove a routing (a branch or merge point).
+class GalleryLane::RoutingGap : public Clickable, private Pointer::Listener {
 public:
-  BranchGap(Pointer& pointer, help::Key helpKey, std::function<void()> action)
-      : Clickable({}), pointer_(pointer) {
-    setHelpText(help::text(helpKey));
+  // What a chain's gap is and offers: the lane keeps its dots while this
+  // holds, so a resync leaves an open menu and the keyboard focus alone.
+  struct Spec {
+    std::string afterBlockId;
+    juce::String title;
+    int index = 0, tile = 0;
+    bool canBranch = false, canMerge = false;
+    bool operator==(const Spec&) const = default;
+  };
+
+  RoutingGap(Pointer& pointer, Spec spec, std::vector<ContextMenu::Item> rows)
+      : Clickable({}), spec_(std::move(spec)), rows_(std::move(rows)), pointer_(pointer) {
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    onClick = [run = std::move(action)] { juce::MessageManager::callAsync(run); };
     pointer_.addListener(this);
     pointerChanged();
   }
-  ~BranchGap() override { pointer_.removeListener(this); }
+  ~RoutingGap() override { pointer_.removeListener(this); }
+
+  const Spec& spec() const { return spec_; }
+  const std::vector<ContextMenu::Item>& rows() const { return rows_; }
+  // Held lit while its menu is up (the pointer has left for the rows).
+  void setMenuOpen(bool open) {
+    if (menuOpen_ && !open) closedMs_ = juce::Time::getMillisecondCounter();
+    menuOpen_ = open;
+    pointerChanged();
+  }
+  // The press being released is the one that just dismissed this dot's menu
+  // (any outside press does): the click closes it rather than reopening it.
+  // Asked once per click: the answer is spent.
+  bool pressClosedMenu() {
+    const auto apart = closedMs_ > downMs_ ? closedMs_ - downMs_ : downMs_ - closedMs_;
+    const bool closed = closedMs_ != 0 && downMs_ != 0 && apart < 50;
+    closedMs_ = 0;
+    return closed;
+  }
+  void mouseDown(const juce::MouseEvent& e) override {
+    downMs_ = juce::Time::getMillisecondCounter();
+    Clickable::mouseDown(e);
+  }
 
   void focusGained(FocusChangeType) override { setAlpha(1.0f); }
   void focusLost(FocusChangeType) override { pointerChanged(); }
   void mouseEnter(const juce::MouseEvent&) override { setAlpha(1.0f); }
   void mouseExit(const juce::MouseEvent&) override {
-    if (!pointer_.coarse() && !hasKeyboardFocus(false)) setAlpha(0.0f);
+    setAlpha(menuOpen_ || pointer_.coarse() || hasKeyboardFocus(false) ? 1.0f : 0.0f);
   }
   void pointerChanged() override {
-    if (!isMouseOver()) setAlpha(pointer_.coarse() || hasKeyboardFocus(false) ? 1.0f : 0.0f);
+    if (isMouseOver()) return;
+    setAlpha(menuOpen_ || pointer_.coarse() || hasKeyboardFocus(false) ? 1.0f : 0.0f);
   }
 
   void paintButton(juce::Graphics& g, bool, bool) override {
     g.setColour(theme::kWhite);
-    g.fillEllipse(getLocalBounds().toFloat().withSizeKeepingCentre(kBranchDot, kBranchDot));
+    g.fillEllipse(getLocalBounds().toFloat().withSizeKeepingCentre(kRoutingDot, kRoutingDot));
   }
 
 private:
+  Spec spec_;
+  std::vector<ContextMenu::Item> rows_;
   Pointer& pointer_;
+  bool menuOpen_ = false;
+  juce::uint32 downMs_ = 0, closedMs_ = 0;
 };
 
 GalleryLane::GalleryLane(Services& services, ChainSide side) : services_(services), side_(side) {
@@ -53,7 +93,7 @@ GalleryLane::GalleryLane(Services& services, ChainSide side) : services_(service
   setInterceptsMouseClicks(false, true);
 }
 
-GalleryLane::~GalleryLane() = default;
+GalleryLane::~GalleryLane() { closeRoutingMenu(); }
 
 GalleryTile* GalleryLane::tileFor(const std::string& blockId) const {
   const auto it = tiles_.find(blockId);
@@ -91,7 +131,7 @@ void GalleryLane::setItems(const std::vector<ChainItem>& items, int tileSize) {
       addAndMakeVisible(*tile);
     }
     if (auto* add = dynamic_cast<AddTile*>(tile.get())) {
-      add->setRouting(AddTile::routingFor(static_cast<int>(i), static_cast<int>(items_.size())));
+      add->setRouting(railAt(static_cast<int>(i)));
       add->setCanPaste(canPaste_);
     } else if (auto* tone = dynamic_cast<ToneTile*>(tile.get())) {
       tone->setBlock(item);
@@ -101,22 +141,40 @@ void GalleryLane::setItems(const std::vector<ChainItem>& items, int tileSize) {
   }
   tiles_ = std::move(next);  // dropped tiles (and their menus) go here
 
-  setSize(gallery::laneWidth(static_cast<int>(items_.size()), tile_), tile_);
-  rebuildBranchGaps();
+  setSize(gallery::laneWidth(slots(), tile_), tile_);
+  syncRoutingGaps();
   resized();
   repaint();
 }
 
-void GalleryLane::setBranch(bool stereo, const std::optional<ChainBranch>& branch,
-                            bool interactive) {
-  stereo_ = stereo;
-  branch_ = branch;
-  branchInteractive_ = interactive;
-  // The same lane names the tiles' descriptions use (ChainView).
-  const juce::String title = !stereo ? "Chain" : side_ == ChainSide::left ? "Left chain" : "Right chain";
+void GalleryLane::setRouting(bool stereo, bool canBranch, bool canMerge) {
+  canBranch_ = canBranch && isChain(side_);
+  canMerge_ = canMerge && isChain(side_);
+  const auto title = laneName(side_, stereo);
   if (getTitle() != title) setTitle(title);
-  rebuildBranchGaps();
-  resized();
+  syncRoutingGaps();
+}
+
+void GalleryLane::setRailEnds(bool leadIn, bool leadOut) {
+  if (leadIn_ == leadIn && leadOut_ == leadOut) return;
+  leadIn_ = leadIn;
+  leadOut_ = leadOut;
+  applyRail();
+}
+
+AddTile::Routing GalleryLane::railAt(int index) const {
+  const bool left = index > 0 || leadIn_;
+  const bool right = index < slots() - 1 || leadOut_;
+  return left && right ? AddTile::Routing::both
+         : left        ? AddTile::Routing::left
+         : right       ? AddTile::Routing::right
+                       : AddTile::Routing::none;
+}
+
+void GalleryLane::applyRail() {
+  for (size_t i = 0; i < items_.size(); ++i)
+    if (auto* add = dynamic_cast<AddTile*>(tileFor(items_[i].blockId))) add->setRouting(railAt(static_cast<int>(i)));
+  repaint();
 }
 
 void GalleryLane::setCanPaste(bool canPaste) {
@@ -158,38 +216,108 @@ void GalleryLane::wire(GalleryTile& tile) {
   }
 }
 
-// Every gap following a tone block carries a set-branch dot, except the
-// active tap gap on the trunk lane, whose dot clears the branch instead.
-void GalleryLane::rebuildBranchGaps() {
-  std::optional<int> focusedX;
+std::unique_ptr<juce::Component> GalleryLane::makeJunction(Services& services, help::Key hint, const juce::String& title,
+                                                           std::function<void()> onClear) {
+  auto dot = std::make_unique<RoutingGap>(services.pointer, RoutingGap::Spec{}, std::vector<ContextMenu::Item>{});
+  dot->setHelpText(help::text(hint));
+  dot->setTitle(title);
+  // The click hides the dot itself: act once this call has unwound, if the
+  // dot (and so its owner) is still there.
+  dot->onClick = [safe = juce::Component::SafePointer<juce::Component>(dot.get()), onClear = std::move(onClear)] {
+    juce::MessageManager::callAsync([safe, onClear] {
+      if (safe != nullptr) onClear();
+    });
+  };
+  return dot;
+}
+
+// A dot on every gap between a tone block and the next slot, opening a menu
+// of the routings the rig can still take: "Branch here" shares this chain's
+// blocks up to the gap (they become the head), "Merge here" shares the ones
+// after it (the tail). The rows are glyphs: the pictures say it, the hint bar
+// and the accessible names carry the words.
+void GalleryLane::syncRoutingGaps() {
+  std::vector<RoutingGap::Spec> wanted;
+  if (canBranch_ || canMerge_)
+    for (int i = 0; i + 1 < static_cast<int>(items_.size()); ++i)
+      if (const auto& item = items_[static_cast<size_t>(i)]; item.isTone())
+        wanted.push_back({item.blockId, "Routing after " + item.tone.title, i, tile_, canBranch_, canMerge_});
+  if (std::equal(wanted.begin(), wanted.end(), gaps_.begin(), gaps_.end(),
+                 [](const RoutingGap::Spec& spec, const auto& gap) { return spec == gap->spec(); }))
+    return;
+
+  // The dot of the same gap keeps the keyboard focus across the rebuild.
+  std::string focused;
   for (const auto& gap : gaps_)
-    if (gap->hasKeyboardFocus(false)) focusedX = gap->getX();
+    if (gap->hasKeyboardFocus(false)) focused = gap->spec().afterBlockId;
+  closeRoutingMenu();
   gaps_.clear();
-  if (!stereo_) return;
-  const bool trunk = branch_.has_value() && branch_->side == side_;
-  const int tapIndex = trunk ? indexOf(branch_->afterBlockId) : -1;
-  const int count = static_cast<int>(items_.size());
-  for (int i = 0; i < count - 1; ++i) {
-    const auto& item = items_[static_cast<size_t>(i)];
-    if (item.isInsert) continue;
-    const bool tap = trunk && i == tapIndex;
-    if (!tap && !branchInteractive_) continue;
-    auto gap = tap ? std::make_unique<BranchGap>(services_.pointer, help::Key::branchJunction,
-                                                 [safe = juce::Component::SafePointer<GalleryLane>(this)] { if (safe != nullptr && safe->onClearBranch) safe->onClearBranch(); })
-                   : std::make_unique<BranchGap>(services_.pointer, help::Key::branchGap,
-                                                 [safe = juce::Component::SafePointer<GalleryLane>(this), id = item.blockId] {
-                                                   if (safe != nullptr && safe->onSetBranch) safe->onSetBranch(id);
-                                                 });
-    gap->setTitle((tap ? "Remove branch after " : "Branch after ") + item.tone.title);
-    gap->setToggleable(true);
-    gap->setToggleState(tap, juce::dontSendNotification);
-    gap->setBounds(design::snap(gallery::gapCentreX(i + 1, tile_) - gallery::kTileGap / 2.0f), 0,
+  const auto safe = juce::Component::SafePointer<GalleryLane>(this);
+  // The action rebuilds the gaps (and so the menu it came from): it runs
+  // once the row's click has unwound.
+  const auto row = [safe](const char* name, help::Key hint, const char* glyph, const std::string& id,
+                          std::function<void(const std::string&)> GalleryLane::* act) {
+    return ContextMenu::Item{name, std::nullopt, hint, [safe, id, act] {
+      juce::MessageManager::callAsync([safe, id, act] {
+        if (safe != nullptr && safe.getComponent()->*act) (safe.getComponent()->*act)(id);
+      });
+    }, /*disabled=*/false, glyph};
+  };
+  for (auto& spec : wanted) {
+    const auto& id = spec.afterBlockId;
+    std::vector<ContextMenu::Item> rows;
+    if (canBranch_) rows.push_back(row("Branch here", help::Key::branchHere, custom_icons::kRouteBranch, id, &GalleryLane::onSetBranch));
+    if (canMerge_) rows.push_back(row("Merge here", help::Key::mergeHere, custom_icons::kRouteMerge, id, &GalleryLane::onSetMerge));
+    auto gap = std::make_unique<RoutingGap>(services_.pointer, spec, std::move(rows));
+    gap->setHelpText(help::text(help::Key::routingGap));
+    gap->setTitle(spec.title);
+    gap->onClick = [this, g = gap.get()] {
+      if (g->pressClosedMenu()) return;
+      openRoutingMenu(*g);
+    };
+    gap->setBounds(design::snap(gallery::gapCentreX(spec.index + 1, tile_) - gallery::kTileGap / 2.0f), 0,
                    gallery::kTileGap, tile_);
     addAndMakeVisible(*gap);
-    gap->toFront(false);
-    if (focusedX && gap->getX() == *focusedX && gap->isShowing()) gap->grabKeyboardFocus();
     gaps_.push_back(std::move(gap));
   }
+  if (!focused.empty()) focusGap(focused);
+}
+
+bool GalleryLane::gapFocused() const {
+  return std::any_of(gaps_.begin(), gaps_.end(), [](const auto& gap) { return gap->hasKeyboardFocus(false); });
+}
+
+bool GalleryLane::focusGap(const std::string& afterBlockId) {
+  for (auto& gap : gaps_) {
+    if (!afterBlockId.empty() && gap->spec().afterBlockId != afterBlockId) continue;
+    if (!gap->isShowing()) return false;
+    gap->grabKeyboardFocus();
+    return true;
+  }
+  return false;
+}
+
+void GalleryLane::openRoutingMenu(RoutingGap& gap) {
+  closeRoutingMenu();
+  routingMenu_ = std::make_unique<ContextMenu>(gap.rows());
+  routingMenu_->setTitle("Routing");
+  gap.setMenuOpen(true);
+  routingMenu_->onDismiss = [g = juce::Component::SafePointer<RoutingGap>(&gap)] {
+    if (g != nullptr) g->setMenuOpen(false);
+  };
+  // Just under the dot, clear of the connector line.
+  routingMenu_->openAt(gap, {gap.getWidth() / 2 - ContextMenu::kPad, gap.getHeight() / 2 + kRoutingDot});
+}
+
+// The menu may be the caller (a row's click): it is closed now and freed
+// once that call has unwound.
+void GalleryLane::closeRoutingMenu() {
+  if (auto* old = routingMenu_.release()) {
+    old->onDismiss = nullptr;
+    old->close();
+    juce::MessageManager::callAsync([old] { delete old; });
+  }
+  for (auto& gap : gaps_) gap->setMenuOpen(false);
 }
 
 void GalleryLane::resized() {
@@ -198,27 +326,30 @@ void GalleryLane::resized() {
       tile->setBounds(gallery::tileX(static_cast<int>(i), tile_), 0, tile_, tile_);
 }
 
-// The ghost rail: one plus circle per slot, connector lines between them,
-// each line extended past the icon boxes by plusCircleInset so it meets the
-// drawn ring (stopping at the box edge reads as a hairline gap).
+// The rail: a plus circle per slot and a line into each side of it that
+// railAt names, from the neighbouring circle or from the lane's edge. A line
+// runs past the icon box by plusCircleInset so it meets the drawn ring.
 void GalleryLane::paint(juce::Graphics& g) {
-  const int count = static_cast<int>(items_.size());
-  if (count == 0) return;
+  const int count = slots();
   const int icon = gallery::plusIconSize(tile_);
-  const float inset = gallery::plusCircleInset(icon);
+  const float reach = icon / 2.0f - gallery::plusCircleInset(icon);  // centre to the ring
+  const float pitch = static_cast<float>(tile_ + gallery::kTileGap);
   const float cy = tile_ / 2.0f;
   // Tiles repaint on every meter tick; only draw the slots that actually
   // fall in the dirty area rather than re-rendering the SVG for every slot.
   const auto clip = g.getClipBounds().toFloat();
+  const auto line = [&](float x0, float x1) {
+    const juce::Rectangle<float> r(x0, cy - gallery::kLineWidth / 2, x1 - x0, gallery::kLineWidth);
+    if (r.intersects(clip)) g.fillRect(r);
+  };
   g.setColour(theme::kWhite);
   for (int i = 0; i < count; ++i) {
     const float cx = gallery::tileX(i, tile_) + tile_ / 2.0f;
-    if (i > 0) {
-      const float x0 = cx - (tile_ + gallery::kTileGap) + icon / 2.0f - inset;
-      const float x1 = cx - icon / 2.0f + inset;
-      const juce::Rectangle<float> line(x0, cy - gallery::kLineWidth / 2, x1 - x0, gallery::kLineWidth);
-      if (line.intersects(clip)) g.fillRect(line);
-    }
+    const auto rail = railAt(i);
+    if (rail == AddTile::Routing::left || rail == AddTile::Routing::both)
+      line(i > 0 ? cx - pitch + reach : 0.0f, cx - reach);
+    if (i == count - 1 && (rail == AddTile::Routing::right || rail == AddTile::Routing::both))
+      line(cx + reach, static_cast<float>(getWidth()));
     const auto circle = juce::Rectangle<float>(icon, icon).withCentre({cx, cy});
     if (circle.intersects(clip))
       Icons::draw(g, Icon::PlusCircle, circle, theme::kWhite, /*strokeWidth=*/1.0f);

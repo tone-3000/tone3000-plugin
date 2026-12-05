@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "ChainSnapshotMigration.h"
 
 #include "LegacyParamIds.h"
 
@@ -212,11 +213,22 @@ bool TONE3000Processor::loadPreset(const juce::String& presetId) {
 }
 
 std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planStagedEngines(
-    const juce::ValueTree& snapshot) const {
+    const juce::ValueTree& stored) const {
   std::map<std::string, StagedEngine> engines;
+  const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
 
-  auto planLane = [&engines](const juce::ValueTree& chainState, const Lane& live) {
-    for (const auto& blockState : chainState) {
+  // The live block the restore keeps for an id, from whichever lane holds
+  // it (restoreChainSnapshot pools them the same way).
+  const auto liveBlock = [this](const std::string& blockId) -> const ChainBlock* {
+    for (const auto& l : lanes)
+      for (const auto& b : l)
+        if (b && b->id == blockId)
+          return b.get();
+    return nullptr;
+  };
+
+  for (const ChainSide side : kChainSides) {
+    for (const auto& blockState : snapshot.getChildWithName(chainSideTreeName(side))) {
       if (!blockState.hasType("ChainBlock"))
         continue;
       StagedEngine engine;
@@ -231,10 +243,9 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       // The live block the restore will keep for this entry, if any. Its
       // engine carries over when it already runs the right model.
       const std::string blockId = blockState.getProperty("id").toString().toStdString();
-      const ChainBlock* kept = nullptr;
-      for (const auto& b : live)
-        if (b && b->id == blockId && b->holdsTone(engine.type, engine.toneId))
-          kept = b.get();
+      const ChainBlock* kept = liveBlock(blockId);
+      if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
+        kept = nullptr;
       if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
         continue;
 
@@ -252,10 +263,8 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       if (!engine.bytes.empty())
         engines[blockId] = std::move(engine);
     }
-  };
+  }
 
-  planLane(snapshot.getChildWithName("ChainBlocks"), lane(ChainSide::Left));
-  planLane(snapshot.getChildWithName("RightChainBlocks"), lane(ChainSide::Right));
   return engines;
 }
 
@@ -463,7 +472,7 @@ bool TONE3000Processor::resetToDefault() {
     pushChainHistory();
     // A bare snapshot *is* the default state: the restore retires every
     // block (lanes pad back to fresh insert slots), turns stereo off and
-    // clears the branch, in one undoable step.
+    // clears the routing, in one undoable step.
     retired = restoreChainSnapshot(juce::ValueTree("ChainSnapshot"));
     activePresetId.clear();
     activePresetName.clear();

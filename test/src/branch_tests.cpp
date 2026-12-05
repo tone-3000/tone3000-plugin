@@ -1,22 +1,24 @@
 // Chain branch tests
 //
-// Stereo chain branching (see setChainBranch in ProcessorChain.cpp): the
-// branch lane taps its input from the trunk lane's signal after one of the
-// trunk's tone blocks. These pin the feature's contracts:
+// The branch of a stereo rig (see setChainBranch in ProcessorChain.cpp and
+// plugin/docs/chain-merge-spec.md): the Head lane is shared ahead of the two
+// chains, runs once and feeds both. These pin the feature's contracts:
 //
-//   - branching requires stereo mode and a real tone block in the trunk,
-//   - the branch lane audibly receives the trunk's processed signal (both
-//     channels identical when the branch lane is empty), and reverting
-//     restores independent chains,
-//   - the branch clears itself when the tapped block is removed or moved to
-//     the other lane, follows swapChains, dies with stereo mode, and undo
-//     brings it back,
-//   - it survives a full plugin state save/restore round trip,
-//   - setting a branch forces the input mode off "stereo" (a branched chain
-//     has a single mono source),
-//   - the branch lane's surplus trailing insert placeholders trim so its
-//     indented rail ends level with the trunk where possible (trim-only,
-//     see alignBranchLaneLengths), and clearing restores the baseline.
+//   - branching requires stereo mode and a slot of the Left or Right chain,
+//   - "branch here" moves that chain's blocks up to the slot into the head,
+//     and removing the branch puts them back at the front of that chain,
+//   - both chains audibly receive the head's processed signal (both channels
+//     identical when the chains are empty), and removing the branch restores
+//     independent chains,
+//   - a rig has one branch, and it does not move: a second is rejected,
+//   - the branch is tied to no block: blocks move across it freely and no
+//     edit removes it,
+//   - swapChains leaves the head alone, mono mode plays the head into the
+//     Left chain, and the branch survives a state round trip,
+//   - a branched stereo rig has a mono source: the input mode is forced off
+//     the stereo feeds,
+//   - the head holds exactly what is put in it, and the chains' baseline of
+//     free slots counts the head's columns.
 //
 // Chains are seeded through setStateInformation with the IR bytes embedded
 // (ModelCache), so loads are cache-first and never touch the network.
@@ -34,36 +36,71 @@ namespace {
 
 constexpr int kBlock = 512;
 
-// Slot count (tones + inserts) of a lane in the UI-facing chain state.
-int laneSize(const juce::var& state, const char* key) {
-  const auto* arr = state[key].getArray();
-  return arr == nullptr ? -1 : arr->size();
-}
+using Ids = LaneIds;
 
-TEST(ChainBranchTest, RequiresStereoAndValidToneBlock) {
+TEST(ChainBranchTest, RequiresStereoAndASlotOfAChain) {
   ChainTestProcessor proc;
 
   // Mono mode: no second chain to branch.
   EXPECT_FALSE(proc.setChainBranch("left", "whatever"));
 
   proc.setStereoMode(true);
-  // Unknown block id.
   EXPECT_FALSE(proc.setChainBranch("left", "not-a-block"));
-
-  // Insert slots are pass-through placeholders, not tap points.
-  const juce::var state = proc.getChainState(-1);
-  const auto* chain = state["chain"].getArray();
-  ASSERT_NE(chain, nullptr);
-  ASSERT_GT(chain->size(), 0);
-  const juce::String insertId = (*chain)[0]["blockId"].toString();
-  EXPECT_FALSE(proc.setChainBranch("left", insertId.toStdString()));
-
   EXPECT_FALSE(proc.getChainState(-1)["branch"].isObject());
+  EXPECT_FALSE(proc.getChainState(-1)["chainHead"].isArray());
   // Nothing to clear either.
   EXPECT_FALSE(proc.clearChainBranch());
+
+  // Any slot of a chain will do, an empty one included, but only on the
+  // chain named, and the head is not a chain.
+  const juce::var state = proc.getChainState(-1);
+  const std::string insertId = (*state["chain"].getArray())[0]["blockId"].toString().toStdString();
+  EXPECT_FALSE(proc.setChainBranch("right", insertId));
+  EXPECT_FALSE(proc.setChainBranch("head", insertId));
+  EXPECT_TRUE(proc.setChainBranch("left", insertId));
+  EXPECT_TRUE(proc.getChainState(-1)["branch"].isObject());
+  EXPECT_TRUE(proc.clearChainBranch());
 }
 
-TEST(ChainBranchTest, RoutesTrunkSignalIntoBranchLane) {
+// "Branch here" from either chain: that chain's blocks up to the slot become
+// the head, the other chain is left alone, and removing the branch puts the
+// shared blocks back at the front of the chain they came from.
+TEST(ChainBranchTest, BranchHereMovesTheStartOfThatChainIntoTheHead) {
+  for (const bool fromRight : {false, true}) {
+    SCOPED_TRACE(fromRight ? "from the right chain" : "from the left chain");
+    ChainTestProcessor proc;
+    if (fromRight)
+      seedStereoChains(proc, {"blk-r"}, {"blk-a", "blk-b", "blk-c"});
+    else
+      seedStereoChains(proc, {"blk-a", "blk-b", "blk-c"}, {"blk-r"});
+    const char* side = fromRight ? "right" : "left";
+    const char* chain = fromRight ? "chainRight" : "chain";
+    const char* other = fromRight ? "chain" : "chainRight";
+
+    ASSERT_TRUE(proc.setChainBranch(side, "blk-b"));
+    {
+      const juce::var state = proc.getChainState(-1);
+      ASSERT_TRUE(state["branch"].isObject());
+      EXPECT_EQ(laneOf(state, "chainHead"), (Ids{"blk-a", "blk-b"}));
+      // Each row still shows kMinLaneSlots columns, the head's included.
+      EXPECT_EQ(laneOf(state, chain), (Ids{"blk-c", "+", "+"}));
+      EXPECT_EQ(laneOf(state, other), (Ids{"blk-r", "+", "+"}));
+    }
+
+    ASSERT_TRUE(proc.clearChainBranch());
+    {
+      const juce::var state = proc.getChainState(-1);
+      EXPECT_FALSE(state["branch"].isObject());
+      EXPECT_FALSE(state["chainHead"].isArray());
+      EXPECT_EQ(laneOf(state, chain), (Ids{"blk-a", "blk-b", "blk-c", "+", "+"}));
+      EXPECT_EQ(laneOf(state, other), (Ids{"blk-r", "+", "+", "+", "+"}));
+    }
+    ASSERT_TRUE(proc.undoChain());
+    EXPECT_EQ(laneOf(proc.getChainState(-1), "chainHead"), (Ids{"blk-a", "blk-b"}));
+  }
+}
+
+TEST(ChainBranchTest, FeedsBothChainsFromTheHead) {
   ChainTestProcessor proc;
   proc.setPlayConfigDetails(2, 2, kFs, kBlock);
   proc.prepareToPlay(kFs, kBlock);
@@ -80,23 +117,21 @@ TEST(ChainBranchTest, RoutesTrunkSignalIntoBranchLane) {
     EXPECT_GT(settledMaxChannelDiff(l, r), 0.01f) << "independent chains should differ";
   }
 
-  // Branch: the right lane now taps the left lane's signal after the IR.
+  // Branch: the IR is shared ahead of both chains.
   letAudioGoIdle();
   ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
   {
     const juce::var state = proc.getChainState(-1);
     ASSERT_TRUE(state["branch"].isObject());
-    EXPECT_EQ(state["branch"]["side"].toString(), "left");
-    EXPECT_EQ(state["branch"]["afterBlockId"].toString(), "blk-a");
+    EXPECT_EQ(laneOf(state, "chainHead"), (Ids{"blk-a"}));
     // A branched chain has one mono source; the stereo fold is forced off.
     EXPECT_EQ(state["inputMode"].toString(), "left");
   }
 
-  // The branch lane is empty, so both channels carry the identical trunk
-  // output once the per-channel filter states have converged.
+  // Both chains are empty, so both channels carry the head's output.
   {
     const auto [l, r] = processStereo(proc, makeNoise(240 * kBlock, 5678, 0.25f));
-    EXPECT_LT(settledMaxChannelDiff(l, r), 1e-4f) << "branched lanes should carry one signal";
+    EXPECT_LT(settledMaxChannelDiff(l, r), 1e-4f) << "branched chains should carry one signal";
   }
 
   // Revert: independent chains again.
@@ -117,12 +152,11 @@ TEST(ChainBranchTest, RoutesTrunkSignalIntoBranchLane) {
   EXPECT_EQ(proc.getInputMode(), TONE3000Processor::InputMode::Right);
 }
 
-// The user-reported dual-cab scenario: trunk = amp head + cab IR, branch
-// lane = the *same* cab IR, tapped between amp and cab. Both channels run
-// identical post-tap processing, so the output must be dual mono, across
-// host rates and oversampling factors (each lane owns its own IR island
-// and boundary path; any per-lane state divergence shows up here as an
-// inter-channel level or time offset).
+// The dual-cab rig: one amp shared in the head, the *same* cab IR on each
+// chain. Both channels run identical processing after the branch, so the
+// output must be dual mono, across host rates and oversampling factors (each
+// lane owns its own IR island and boundary path; any per-lane state
+// divergence shows up here as an inter-channel level or time offset).
 TEST(ChainBranchTest, BranchedIdenticalCabsStayDualMono) {
   struct Config {
     double hostRate;
@@ -206,7 +240,7 @@ std::pair<std::vector<float>, std::vector<float>> runAmpIrSetup(bool branched,
   return processStereo(proc, in);
 }
 
-// The user's actual A/B with a *mono* cab IR: mono chain mode and the
+// The A/B with a *mono* cab IR: mono chain mode and the
 // branched dual-cab rig are the same processing graph, so their outputs
 // must match channel-for-channel.
 TEST(ChainBranchTest, BranchedDualCabMatchesMonoChainMode) {
@@ -244,85 +278,145 @@ TEST(ChainBranchTest, StereoIrDiffersBetweenMonoAndBranchedByDesign) {
   EXPECT_GT(settledMaxChannelDiff(mr, br, skip), 1e-3f);
 }
 
-// Moving the tap is one setChainBranch call, no clearing first. Each move
-// is its own undo step; re-pointing to the current spot is a no-op.
-TEST(ChainBranchTest, RepointsBranchInOneMove) {
+// A rig has one branch and it does not move: a second "branch here" is
+// rejected and changes nothing. To branch somewhere else, remove it first.
+TEST(ChainBranchTest, ASecondBranchIsRejectedUntilTheFirstIsRemoved) {
   ChainTestProcessor proc;
   seedStereoChains(proc, {"blk-a", "blk-b"}, {"blk-c"});
 
   ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
+  EXPECT_FALSE(proc.setChainBranch("left", "blk-b"));
+  EXPECT_FALSE(proc.setChainBranch("right", "blk-c"));
+  EXPECT_EQ(laneOf(proc.getChainState(-1), "chainHead"), (Ids{"blk-a"}));
 
-  // Same trunk, different spot.
-  ASSERT_TRUE(proc.setChainBranch("left", "blk-b"));
-  EXPECT_EQ(proc.getChainState(-1)["branch"]["afterBlockId"].toString(), "blk-b");
-
-  // The other lane can take over as trunk in one move too.
+  ASSERT_TRUE(proc.clearChainBranch());
   ASSERT_TRUE(proc.setChainBranch("right", "blk-c"));
   {
     const juce::var state = proc.getChainState(-1);
-    EXPECT_EQ(state["branch"]["side"].toString(), "right");
-    EXPECT_EQ(state["branch"]["afterBlockId"].toString(), "blk-c");
+    EXPECT_EQ(laneOf(state, "chainHead"), (Ids{"blk-c"}));
+    EXPECT_EQ(laneOf(state, "chain"), (Ids{"blk-a", "blk-b", "+", "+"}));
   }
 
-  // Re-pointing to the spot already tapped is a no-op (no history entry)…
-  ASSERT_TRUE(proc.setChainBranch("right", "blk-c"));
-
-  // …so undo steps back through the real moves, one at a time.
+  // The rejected calls left no undo step: set, clear, set.
   ASSERT_TRUE(proc.undoChain());
-  EXPECT_EQ(proc.getChainState(-1)["branch"]["afterBlockId"].toString(), "blk-b");
   ASSERT_TRUE(proc.undoChain());
-  EXPECT_EQ(proc.getChainState(-1)["branch"]["afterBlockId"].toString(), "blk-a");
-}
-
-TEST(ChainBranchTest, ClearsWhenTappedBlockRemovedAndRestoresOnUndo) {
-  ChainTestProcessor proc;
-  seedStereoChains(proc, {"blk-a"}, {"blk-b"});
-
-  ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
-  ASSERT_TRUE(proc.getChainState(-1)["branch"].isObject());
-
-  // Removing the tapped block reverts to independent chains…
-  ASSERT_TRUE(proc.removeChainBlock("blk-a"));
+  EXPECT_EQ(laneOf(proc.getChainState(-1), "chainHead"), (Ids{"blk-a"}));
+  ASSERT_TRUE(proc.undoChain());
   EXPECT_FALSE(proc.getChainState(-1)["branch"].isObject());
-
-  // …and undo restores both the block and the branch that tapped it.
-  ASSERT_TRUE(proc.undoChain());
-  const juce::var state = proc.getChainState(-1);
-  ASSERT_TRUE(state["branch"].isObject());
-  EXPECT_EQ(state["branch"]["afterBlockId"].toString(), "blk-a");
 }
 
-TEST(ChainBranchTest, ClearsWhenTappedBlockMovesToOtherLane) {
+// The branch is the boundary between the head and the chains, tied to no
+// block: blocks move across it both ways, removing a block never removes
+// the branch, and an emptied head keeps one slot.
+TEST(ChainBranchTest, BlocksMoveAcrossTheBranchAndNoEditRemovesIt) {
   ChainTestProcessor proc;
-  seedStereoChains(proc, {"blk-a"}, {});
-
+  seedStereoChains(proc, {"blk-a", "blk-b"}, {"blk-r"});
   ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
-  // The tapped block leaving the trunk lane invalidates the tap point.
+
+  // Out of the head into a chain, a chain block into the head, and back.
+  ASSERT_TRUE(proc.moveBlockToChain("blk-b", "head", 1));
+  EXPECT_EQ(laneOf(proc.getChainState(-1), "chainHead"), (Ids{"blk-a", "blk-b"}));
   ASSERT_TRUE(proc.moveBlockToChain("blk-a", "right", 0));
-  EXPECT_FALSE(proc.getChainState(-1)["branch"].isObject());
+  {
+    const juce::var state = proc.getChainState(-1);
+    ASSERT_TRUE(state["branch"].isObject());
+    EXPECT_EQ(laneOf(state, "chainHead"), (Ids{"blk-b"}));
+    EXPECT_EQ(laneOf(state, "chainRight"), (Ids{"blk-a", "blk-r", "+", "+"}));
+  }
+
+  // The head's last block removed: the branch stays, on one empty slot, and
+  // undo brings the block back.
+  ASSERT_TRUE(proc.removeChainBlock("blk-b"));
+  {
+    const juce::var state = proc.getChainState(-1);
+    ASSERT_TRUE(state["branch"].isObject());
+    EXPECT_EQ(laneOf(state, "chainHead"), (Ids{"+"}));
+  }
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_EQ(laneOf(proc.getChainState(-1), "chainHead"), (Ids{"blk-b"}));
+
+  // Unbranched, the head is not a lane.
+  ASSERT_TRUE(proc.clearChainBranch());
+  EXPECT_FALSE(proc.moveBlockToChain("blk-a", "head", 0));
 }
 
-TEST(ChainBranchTest, FollowsSwapChainsAndSurvivesMonoRoundTrip) {
+// Removing the branch from a head the user emptied returns nothing: the
+// home chain does not gain an empty slot at its front.
+TEST(ChainBranchTest, AnEmptiedHeadReturnsNothing) {
   ChainTestProcessor proc;
-  seedStereoChains(proc, {"blk-a"}, {"blk-b"});
+  seedStereoChains(proc, {"blk-a", "blk-b"}, {"blk-r"});
+  ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
+  ASSERT_TRUE(proc.moveBlockToChain("blk-a", "left", 0));
+  EXPECT_EQ(laneOf(proc.getChainState(-1), "chainHead"), (Ids{"+"}));
+
+  ASSERT_TRUE(proc.clearChainBranch());
+  EXPECT_EQ(laneOf(proc.getChainState(-1), "chain"), (Ids{"blk-a", "blk-b", "+", "+", "+"}));
+}
+
+// Undo and redo move blocks back between lanes with their engines: nothing
+// reloads, so nothing can fail to reload offline and the edit is instant.
+TEST(ChainBranchTest, UndoAndRedoKeepBlocksLoadedAcrossLanes) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  seedStereoChains(proc, {"blk-a", "blk-b"}, {"blk-r"});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+
+  const auto allLoaded = [&] {
+    const juce::var state = proc.getChainState(-1);
+    int tones = 0;
+    for (const char* key : {"chainHead", "chain", "chainRight", "chainTail"})
+      if (const auto* items = state[key].getArray())
+        for (const auto& item : *items) {
+          if (item["kind"].toString() == "insert")
+            continue;
+          ++tones;
+          if (!static_cast<bool>(item["loaded"]) || static_cast<bool>(item["modelLoading"]))
+            return false;
+        }
+    return tones == 3;
+  };
 
   ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
+  ASSERT_TRUE(proc.setChainMerge("left", "blk-b"));
+  EXPECT_TRUE(allLoaded());
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(proc.undoChain());
+    EXPECT_TRUE(allLoaded()) << "undo " << i << " rebuilt a block that only changed lane";
+  }
+  for (int i = 0; i < 2; ++i) {
+    ASSERT_TRUE(proc.redoChain());
+    EXPECT_TRUE(allLoaded()) << "redo " << i << " rebuilt a block that only changed lane";
+  }
+}
 
-  // Swapping the chains moves the trunk to the other side; the tap follows.
+TEST(ChainBranchTest, StaysThroughSwapChainsAndMonoMode) {
+  ChainTestProcessor proc;
+  seedStereoChains(proc, {"blk-a", "blk-b"}, {"blk-r"});
+  ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
+
+  // The head is shared, so swapping the chains leaves it alone.
   ASSERT_TRUE(proc.swapChains());
   {
     const juce::var state = proc.getChainState(-1);
     ASSERT_TRUE(state["branch"].isObject());
-    EXPECT_EQ(state["branch"]["side"].toString(), "right");
-    EXPECT_EQ(state["branch"]["afterBlockId"].toString(), "blk-a");
+    EXPECT_EQ(laneOf(state, "chainHead"), (Ids{"blk-a"}));
+    EXPECT_EQ(laneOf(state, "chain"), (Ids{"blk-r", "+", "+", "+"}));
+    EXPECT_EQ(laneOf(state, "chainRight"), (Ids{"blk-b", "+", "+", "+"}));
   }
 
-  // Stereo off makes the branch dormant: hidden from the state (mono mode
-  // has no branch UI) but retained, so it re-engages when stereo comes back.
+  // Mono mode plays the head into the Left chain: the rig keeps its shape
+  // and the routing cannot be changed from here.
   proc.setStereoMode(false);
-  EXPECT_FALSE(proc.getChainState(-1)["branch"].isObject());
+  {
+    const juce::var state = proc.getChainState(-1);
+    ASSERT_TRUE(state["branch"].isObject());
+    EXPECT_EQ(laneOf(state, "chainHead"), (Ids{"blk-a"}));
+    EXPECT_EQ(laneOf(state, "chain"), (Ids{"blk-r", "+", "+", "+"}));
+    EXPECT_FALSE(proc.clearChainBranch());
+  }
 
-  // A dormant branch doesn't constrain the input fold…
+  // One chain has no second source to lose, so mono mode takes any feed…
   proc.setInputMode(TONE3000Processor::InputMode::Stereo);
   EXPECT_EQ(proc.getInputMode(), TONE3000Processor::InputMode::Stereo);
 
@@ -330,105 +424,50 @@ TEST(ChainBranchTest, FollowsSwapChainsAndSurvivesMonoRoundTrip) {
   {
     const juce::var state = proc.getChainState(-1);
     ASSERT_TRUE(state["branch"].isObject());
-    EXPECT_EQ(state["branch"]["side"].toString(), "right");
-    EXPECT_EQ(state["branch"]["afterBlockId"].toString(), "blk-a");
-    // …but re-engaging it re-enforces the mono-source invariant.
+    EXPECT_EQ(laneOf(state, "chainRight"), (Ids{"blk-b", "+", "+", "+"}));
+    // …and stereo mode puts the branched rig back on its mono source.
     EXPECT_EQ(state["inputMode"].toString(), "left");
   }
-}
 
-TEST(ChainBranchTest, ClearsWhenTappedBlockRemovedWhileDormant) {
-  ChainTestProcessor proc;
-  seedStereoChains(proc, {"blk-a"}, {"blk-b"});
-  ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
-
-  // Removing the tapped block while the branch lies dormant in mono mode
-  // must not leave a stale id behind for the next stereo session.
-  proc.setStereoMode(false);
-  ASSERT_TRUE(proc.removeChainBlock("blk-a"));
-  proc.setStereoMode(true);
-  EXPECT_FALSE(proc.getChainState(-1)["branch"].isObject());
-}
-
-// The branch lane renders indented one slot past the tapped trunk block, so
-// with both lanes at the per-lane baseline its rail overshoots the trunk's
-// end. Branch moves trim (or grow) the branch lane's trailing inserts so
-// both lanes end on the same slot column; clearing restores the baseline.
-TEST(ChainBranchTest, AlignsBranchLaneEndWithTrunk) {
-  ChainTestProcessor proc;
-  seedStereoChains(proc, {"blk-a", "blk-b"}, {});
-
-  // Baseline: trunk = 2 tones + 3 inserts, branch lane = 5 inserts.
-  {
-    const juce::var state = proc.getChainState(-1);
-    EXPECT_EQ(laneSize(state, "chain"), 5);
-    EXPECT_EQ(laneSize(state, "chainRight"), 5);
-  }
-
-  // Tap after blk-a: the branch lane starts 1 column in, so it trims to 4.
-  ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
-  {
-    const juce::var state = proc.getChainState(-1);
-    EXPECT_EQ(laneSize(state, "chain"), 5);
-    EXPECT_EQ(laneSize(state, "chainRight"), 4);
-  }
-
-  // Re-pointing deeper re-aligns from the baseline: 2 columns in, 3 slots.
-  ASSERT_TRUE(proc.setChainBranch("left", "blk-b"));
-  EXPECT_EQ(laneSize(proc.getChainState(-1), "chainRight"), 3);
-
-  // Structural trunk edits keep the ends even: removing the un-tapped tone
-  // shortens the trunk's prefix (blk-b slides to index 0), so the branch
-  // lane grows back to 4.
-  ASSERT_TRUE(proc.removeChainBlock("blk-a"));
-  {
-    const juce::var state = proc.getChainState(-1);
-    ASSERT_TRUE(state["branch"].isObject());
-    EXPECT_EQ(laneSize(state, "chain"), 5);
-    EXPECT_EQ(laneSize(state, "chainRight"), 4);
-  }
-
-  // Clearing the branch restores the plain per-lane minimum.
+  // The shared blocks go home with the chain they came from, wherever the
+  // swap put it.
   ASSERT_TRUE(proc.clearChainBranch());
-  EXPECT_EQ(laneSize(proc.getChainState(-1), "chainRight"), 5);
+  const auto right = laneOf(proc.getChainState(-1), "chainRight");
+  ASSERT_GE(right.size(), 2u);
+  EXPECT_EQ((Ids(right.begin(), right.begin() + 2)), (Ids{"blk-a", "blk-b"}));
 }
 
-// Alignment is trim-only: it removes surplus trailing placeholders, never
-// manufactures extras. A trunk running past the branch lane's baseline end
-// just stays longer…
-TEST(ChainBranchTest, NeverGrowsBranchLanePastItsBaseline) {
+// The head holds exactly what is put in it; the chains after it carry the
+// baseline of free slots, counted against the head's columns, and never
+// less than one each.
+TEST(ChainBranchTest, ChainsKeepTheBaselineBehindTheHead) {
   ChainTestProcessor proc;
   seedStereoChains(proc, {"blk-a", "blk-b", "blk-c", "blk-d", "blk-e", "blk-f"}, {});
 
-  // Trunk: 6 tones + 1 insert = 7 slots. Tapping 1 column in leaves the
-  // branch lane at its 5-slot baseline (ending on column 6, one short of
-  // the trunk) instead of padding it with an extra empty slot.
-  ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
-  const juce::var state = proc.getChainState(-1);
-  EXPECT_EQ(laneSize(state, "chain"), 7);
-  EXPECT_EQ(laneSize(state, "chainRight"), 5);
-}
+  ASSERT_TRUE(proc.setChainBranch("left", "blk-b"));
+  {
+    const juce::var state = proc.getChainState(-1);
+    EXPECT_EQ(laneOf(state, "chainHead"), (Ids{"blk-a", "blk-b"}));
+    EXPECT_EQ(laneOf(state, "chain"), (Ids{"blk-c", "blk-d", "blk-e", "blk-f", "+"}));
+    EXPECT_EQ(laneOf(state, "chainRight"), (Ids{"+", "+", "+"}));
+  }
 
-// …and tone blocks never move and every lane keeps one insert, so a branch
-// lane whose content runs past the trunk's end stays uneven too.
-TEST(ChainBranchTest, KeepsLanesUnevenWhenTonesRequireIt) {
-  ChainTestProcessor proc;
-  seedStereoChains(proc, {"blk-a"}, {"blk-b", "blk-c", "blk-d", "blk-e"});
-
-  // Branch lane = 4 tones + 1 insert; the alignment target (trunk 5 slots,
-  // 1 column of indent = 4) would need a trim, but only the untrimmable
-  // last insert remains: the lane keeps all 5 slots.
-  ASSERT_TRUE(proc.setChainBranch("left", "blk-a"));
-  const juce::var state = proc.getChainState(-1);
-  EXPECT_EQ(laneSize(state, "chain"), 5);
-  EXPECT_EQ(laneSize(state, "chainRight"), 5);
+  // Branch here after a chain's last block: that chain is a dry path.
+  ASSERT_TRUE(proc.clearChainBranch());
+  ASSERT_TRUE(proc.setChainBranch("left", "blk-f"));
+  {
+    const juce::var state = proc.getChainState(-1);
+    EXPECT_EQ(static_cast<int>(laneOf(state, "chainHead").size()), 6);
+    EXPECT_EQ(laneOf(state, "chain"), (Ids{"+"}));
+    EXPECT_EQ(laneOf(state, "chainRight"), (Ids{"+"}));
+  }
 }
 
 TEST(ChainBranchTest, SurvivesStateSaveRestore) {
   juce::MemoryBlock state;
   {
     ChainTestProcessor a;
-    seedStereoChains(a, {"blk-a"}, {"blk-b"});
+    seedStereoChains(a, {"blk-a", "blk-b"}, {"blk-r"});
     ASSERT_TRUE(a.setChainBranch("left", "blk-a"));
     a.getStateInformation(state);
   }
@@ -438,14 +477,11 @@ TEST(ChainBranchTest, SurvivesStateSaveRestore) {
   const juce::var restored = b.getChainState(-1);
   EXPECT_TRUE(static_cast<bool>(restored["stereoEnabled"]));
   ASSERT_TRUE(restored["branch"].isObject());
-  EXPECT_EQ(restored["branch"]["side"].toString(), "left");
-  EXPECT_EQ(restored["branch"]["afterBlockId"].toString(), "blk-a");
   // The forced mono-source input mode rides the session state too.
   EXPECT_EQ(restored["inputMode"].toString(), "left");
-  // Restores re-align the branch lane's end (reconciliation re-pads lanes
-  // to the baseline; the restore path trims them back).
-  EXPECT_EQ(laneSize(restored, "chain"), 5);
-  EXPECT_EQ(laneSize(restored, "chainRight"), 4);
+  EXPECT_EQ(laneOf(restored, "chainHead"), (Ids{"blk-a"}));
+  EXPECT_EQ(laneOf(restored, "chain"), (Ids{"blk-b", "+", "+", "+"}));
+  EXPECT_EQ(laneOf(restored, "chainRight"), (Ids{"blk-r", "+", "+", "+"}));
 }
 
 }  // namespace

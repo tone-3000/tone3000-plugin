@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "MenuRow.h"
@@ -20,13 +21,18 @@ class ContextMenu : public Popover {
 public:
   struct Item {
     juce::String label;
-    Icon icon;
+    std::optional<Icon> icon;  // none: a text-only row
     help::Key help;
     std::function<void()> onSelect;
     bool disabled = false;
+    // A CustomIcons.h glyph shown alone: the row has no visible words (its
+    // hint carries them) and `label` is only its accessible name. A menu
+    // whose rows all have one is as narrow as the glyphs.
+    const char* glyph = nullptr;
   };
 
   static constexpr int kWidth = 148;
+  static constexpr int kGlyphRowWidth = 44;
   static constexpr int kPad = 6;
   // Visual-px nudge past the cursor tip.
   static constexpr int kCursorOffset = 6;
