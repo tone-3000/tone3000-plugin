@@ -275,11 +275,18 @@ public:
       tests (which pump audio far faster than the wall clock the release
       waiter runs on) block until the rig is actually audible again. */
   bool isChainEditFadeHeld() const { return chainEditFadePending.load(); }
-  /** How long the last whole-chain restore (preset switch, undo/redo,
-      project restore) kept the output muted, request to release, in ms; -1
-      before the first one. Each restore logs it as "[ChainEdit] Output muted
+  /** The mute of the last whole-chain restore (preset switch, undo/redo,
+      project restore): how long the output was held silent, request to
+      release (-1 before the first one), and whether it was held for models
+      loading under it. Each restore logs it as "[ChainEdit] Output muted
       for N ms". */
-  int getLastChainEditMuteMs() const { return lastChainEditMuteMs.load(); }
+  struct ChainEditMute {
+    int ms = -1;
+    bool waitedOnLoads = false;
+  };
+  ChainEditMute getLastChainEditMute() const {
+    return {lastChainEditMuteMs.load(), lastChainEditMuteWaitedOnLoads.load()};
+  }
 
   // Multi-core processing (machine-wide user setting).
   // When on, the chain stage spreads its independent work across the
@@ -1064,9 +1071,10 @@ private:
   // thread reads it whenever the fade changes direction.
   std::atomic<float> chainEditFadeSeconds{static_cast<float>(kWetFadeSeconds)};
   // When the current fade session asked for the mute, and how long the last
-  // whole-chain restore kept the output muted (see getLastChainEditMuteMs).
+  // whole-chain restore kept the output muted (see getLastChainEditMute).
   std::atomic<juce::uint32> chainEditFadeStartMs{0};
   std::atomic<int> lastChainEditMuteMs{-1};
+  std::atomic<bool> lastChainEditMuteWaitedOnLoads{false};
 
   // ##########
   // Gapless preset switching (see loadPreset in ProcessorPresets.cpp).
