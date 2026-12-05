@@ -36,7 +36,8 @@ enum class Key {
   // Chain gallery
   addTile, closeToneBrowser, copyBlock, pasteBlock, loadFileTile, loadFolderTile, blockPower,
   retryLoad, swapTone, removeBlock, panLeft, panRight, panLink, monoSum, panMonoSum, soloLeft,
-  soloRight, invertLeft, invertRight, swapChains, branchGap, branchJunction,
+  soloRight, invertLeft, invertRight, swapChains, routingGap, branchJunction, mergeJunction,
+  branchHere, mergeHere, mergedSum, panMerged, alignDeckMerged,
   // Block card
   blockIn, blockOut, blockOutIr, blockMix, blockNormalize, blockNormalizeOverridden, blockSize,
   irStereo, irMonoUser, irMonoFile, irMonoNamAfter, irMonoStereoChains, irMonoDualMono, irMonoOutput,

@@ -4,15 +4,26 @@
 
 #include <juce_core/juce_core.h>
 
+#include <iterator>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace t3k::ui {
 
-enum class ChainSide { left, right };
+// The lanes of the chain, in signal order: `head` (shared, ahead of a
+// branch), the `left` and `right` chains (left alone in mono mode), `tail`
+// (shared, after a merge).
+enum class ChainSide { head, left, right, tail };
+inline constexpr ChainSide kChainSides[] = {ChainSide::head, ChainSide::left, ChainSide::right, ChainSide::tail};
+inline constexpr size_t kNumLanes = std::size(kChainSides);
+// The two parallel chains.
+inline bool isChain(ChainSide side) { return side == ChainSide::left || side == ChainSide::right; }
 juce::String toString(ChainSide side);
 ChainSide chainSideFromString(const juce::String& s);
+// A lane's accessible name. The Left chain is "Chain" while it is the only
+// one (mono mode).
+juce::String laneName(ChainSide side, bool stereo);
 
 // How a stereo source feeds the chain (see Processor.h, InputMode). `stereo`
 // is the natural routing for the chain mode (a mono chain sums L+R; stereo
@@ -143,9 +154,14 @@ struct ActivePreset {
   juce::String name;
 };
 
-struct ChainBranch {
-  ChainSide side = ChainSide::left;
-  std::string afterBlockId;
+// The rig's routing. A branched rig runs the blocks of `chainHead` once and
+// feeds both chains from them; a merged rig joins the chains and runs the
+// blocks of `chainTail` on the result. `mono`: the chains are summed to one
+// signal at the merge (an amp in the tail, or a mono rig) instead of being
+// placed on a stereo bus by the pans.
+struct ChainBranch {};
+struct ChainMerge {
+  bool mono = false;
 };
 
 struct ChainState {
@@ -173,15 +189,30 @@ struct ChainState {
   double sampleRate = 48000;
   std::vector<ChainItem> chain;
   std::optional<std::vector<ChainItem>> chainRight;
+  // The shared lanes; each is empty unless its routing is set.
+  std::vector<ChainItem> chainHead, chainTail;
   std::optional<ChainBranch> branch;
+  std::optional<ChainMerge> merge;
 
   // The `{ revision, unchanged: true }` short reply.
   static bool isUnchanged(const juce::var& response);
   static ChainState parse(const juce::var& v);
 
   const ChainItem* findBlock(const std::string& blockId) const;
-  // Every tone block across both lanes, left lane first.
+  // The lane holding a block or an empty slot.
+  std::optional<ChainSide> sideOf(const std::string& blockId) const;
+  // Whether a lane is part of the rig: left always, right in stereo mode, a
+  // shared lane while its routing is set.
+  bool live(ChainSide side) const;
+  // More than one lane is live, so a position needs its lane named.
+  bool severalLanes() const;
+  // The lane's items (empty for a lane that is not live).
+  const std::vector<ChainItem>& lane(ChainSide side) const;
+  // Every tone block across the lanes, in signal order.
   std::vector<const ChainItem*> toneBlocks() const;
+  // The tone blocks one chain's signal runs through: the head, that chain,
+  // the tail. MIDI block-power mappings count positions along it.
+  std::vector<const ChainItem*> pathBlocks(ChainSide chain) const;
 };
 
 // Payload of `getMeterLevels` (dB, -60 floor).

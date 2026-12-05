@@ -103,6 +103,7 @@ private:
   bool normalizeOverridden() const;
   bool showsIrImage() const;
   bool irRunsStereo() const;
+  bool spreadActive() const;
   bool favorited() const;
   int favoritesCount() const;
   juce::String tonePageUrl() const;

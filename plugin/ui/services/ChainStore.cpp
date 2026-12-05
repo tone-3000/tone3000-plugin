@@ -29,7 +29,7 @@ juce::String ChainStore::loadingFeedback(const ChainState& before, const ChainSt
   const auto status = [](const ChainItem& item) {
     return item.loadFailed ? 2 : (item.modelLoading || !item.loaded ? 0 : 1);
   };
-  const auto inspect = [&](const std::vector<ChainItem>& items, const juce::String& side) {
+  const auto inspect = [&](const std::vector<ChainItem>& items, const juce::String& where) {
     for (size_t i = 0; i < items.size(); ++i) {
       const auto& item = items[i];
       if (!item.isTone()) continue;
@@ -37,14 +37,17 @@ juce::String ChainStore::loadingFeedback(const ChainState& before, const ChainSt
       const bool changedModel = old != nullptr &&
           (old->activeModelId != item.activeModelId || old->tone.id != item.tone.id || old->tone.title != item.tone.title);
       if (old != nullptr && old->isTone() && status(*old) == status(item) && !changedModel) continue;
-      const auto label = item.tone.title + ", " + side + "position " + juce::String(static_cast<int>(i) + 1);
+      const auto label = item.tone.title + ", " + where + "position " + juce::String(static_cast<int>(i) + 1);
       if (status(item) == 2) failures.add("Could not load " + label + ". Use Retry load to try again.");
       else if (status(item) == 0) loading.add(label);
       else loaded.add(label);
     }
   };
-  inspect(after.chain, after.stereoEnabled ? "left chain, " : "");
-  if (after.stereoEnabled && after.chainRight) inspect(*after.chainRight, "right chain, ");
+  // A lane is only worth naming while there is more than one.
+  for (const auto side : kChainSides)
+    if (after.live(side))
+      inspect(after.lane(side),
+              after.severalLanes() ? laneName(side, after.live(ChainSide::right)).toLowerCase() + ", " : juce::String());
   const auto summary = [](const juce::String& verb, const juce::StringArray& labels) -> juce::String {
     if (labels.isEmpty()) return {};
     if (labels.size() == 1) return verb + " " + labels[0];
@@ -164,17 +167,32 @@ bool ChainStore::swapChains() {
   return run([&] { return backend_.swapChains(); });
 }
 
-bool ChainStore::setBranch(ChainSide side, const std::string& afterBlockId) {
-  const bool changed = run([&] { return backend_.setChainBranch(toString(side), afterBlockId); });
-  help::announce(changed ? "Branch set. The other chain receives audio after this effect."
-                         : "Could not set branch. Branching requires Stereo mode and a loaded effect.");
+bool ChainStore::route(const std::function<bool()>& call, const char* done, const char* refused) {
+  const bool changed = run(call);
+  help::announce(changed ? done : refused);
   return changed;
 }
 
+bool ChainStore::setBranch(ChainSide side, const std::string& afterBlockId) {
+  return route([&] { return backend_.setChainBranch(toString(side), afterBlockId); },
+               "Chains branched. The effects up to this one now feed both chains.",
+               "Could not branch here. Branching requires Stereo mode and unbranched chains.");
+}
+
 bool ChainStore::clearBranch() {
-  const bool changed = run([&] { return backend_.clearChainBranch(); });
-  help::announce(changed ? "Branch removed. Chains are independent." : "Could not remove branch.");
-  return changed;
+  return route([&] { return backend_.clearChainBranch(); },
+               "Branch removed. The shared effects went back to their chain.", "Could not remove branch.");
+}
+
+bool ChainStore::setMerge(ChainSide side, const std::string& afterBlockId) {
+  return route([&] { return backend_.setChainMerge(toString(side), afterBlockId); },
+               "Chains merged. The effects after this one are now shared by both chains.",
+               "Could not merge here. Merging requires Stereo mode and unmerged chains.");
+}
+
+bool ChainStore::clearMerge() {
+  return route([&] { return backend_.clearChainMerge(); },
+               "Merge removed. The shared effects went back to their chain.", "Could not remove merge.");
 }
 
 void ChainStore::setBlockParam(const std::string& blockId, const juce::String& param, double value) {

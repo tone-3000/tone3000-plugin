@@ -80,9 +80,14 @@ TEST(FactoryPresetTest, ShippedPresetsAreSlimAndLoadOffline) {
     const juce::ValueTree snapshot = preset.getChildWithName("ChainSnapshot");
     ASSERT_TRUE(snapshot.isValid());
 
-    // File-level invariants, per tone block in both lanes.
+    // The chain snapshot is in the current shape too (ChainSnapshotMigration.h).
+    EXPECT_FALSE(snapshot.hasProperty("branchAfterBlockId"))
+        << "shipped preset stores its branch in the legacy shape; run PresetTool migrate";
+
+    // File-level invariants, per tone block in every lane.
     int toneBlocks = 0;
-    for (const auto* laneName : {"ChainBlocks", "RightChainBlocks"}) {
+    for (const auto* laneName :
+         {"HeadChainBlocks", "ChainBlocks", "RightChainBlocks", "TailChainBlocks"}) {
       const juce::ValueTree lane = snapshot.getChildWithName(laneName);
       for (int i = 0; i < lane.getNumChildren(); ++i) {
         const juce::ValueTree block = lane.getChild(i);

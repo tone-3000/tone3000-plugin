@@ -37,10 +37,7 @@ void ChainScreen::openDetail(const std::string& blockId) {
   };
   detail_->onSwap = [this](const std::string& id) {
     // The swap keeps the block id; the detail id stays saved for the return.
-    const auto& state = services_.chain.state();
-    const bool right = state.chainRight && std::any_of(state.chainRight->begin(), state.chainRight->end(),
-                                                       [&](const ChainItem& b) { return b.blockId == id; });
-    if (onSelectTone) onSelectTone(right ? ChainSide::right : ChainSide::left, id);
+    if (onSelectTone) onSelectTone(services_.chain.state().sideOf(id).value_or(ChainSide::left), id);
   };
   addAndMakeVisible(*detail_);
   gallery_.setVisible(false);

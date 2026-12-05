@@ -41,6 +41,10 @@ public:
   StereoImageGroup(Services& services, ImageFeature feature);
   ~StereoImageGroup() override;
 
+  // Align with the chains merged mid-chain: the deck's sections are held off
+  // (native applies the delay alone before the sum).
+  void setMerged(bool merged) { deck_.setSectionsOff(merged); }
+
   void resized() override;
   // Right-click anywhere on the group toggles the deck.
   void mouseDown(const juce::MouseEvent& e) override;

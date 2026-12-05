@@ -354,10 +354,11 @@ void Faceplate::syncFlags() {
     inputMode_->setVisible(chain.stereoInput);
     resized();
   }
-  inputMode_->setState(chain.inputMode, chain.branch.has_value(), stereoChains);
+  inputMode_->setState(chain.inputMode, stereoChains && chain.branch.has_value(), stereoChains);
 
   spread_.setVisible(!stereoChains);
   align_.setVisible(stereoChains);
+  align_.setMerged(stereoChains && chain.merge.has_value());
   // The dimmed group's hint names the reason (mono rig, or dual mono).
   imageDim_.setHelpText(help::text(dualMono ? help::Key::spreadDualMono : help::Key::spreadMonoOutput));
   imageDim_.setOff(!stereoChains && (!stereoOutput || dualMono));

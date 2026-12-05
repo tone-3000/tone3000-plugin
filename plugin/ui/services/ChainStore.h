@@ -63,6 +63,8 @@ public:
   bool swapChains();
   bool setBranch(ChainSide side, const std::string& afterBlockId);
   bool clearBranch();
+  bool setMerge(ChainSide side, const std::string& afterBlockId);
+  bool clearMerge();
   // Fire-and-forget (safe at drag rates); no resync.
   void setBlockParam(const std::string& blockId, const juce::String& param, double value);
   void setBlockParam(const std::string& blockId, const juce::String& param, bool value) {
@@ -80,6 +82,8 @@ private:
   void tick() override;
   template <typename Fn>
   auto run(Fn&& fn) -> decltype(fn());
+  // A routing edit: run it, then say what happened.
+  bool route(const std::function<bool()>& call, const char* done, const char* refused);
   juce::String localLoadResult(const juce::var& res);
 
   Backend& backend_;

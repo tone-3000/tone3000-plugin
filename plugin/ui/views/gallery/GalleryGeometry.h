@@ -12,11 +12,13 @@ inline constexpr int kTileSize = 224;
 inline constexpr int kStereoTileSize = 160;
 // Gap between tiles: the visible run of each connector line.
 inline constexpr int kTileGap = 24;
+// The gap at a branch or merge point, where the rails of three lanes meet.
+inline constexpr int kJunctionGap = 2 * kTileGap;
 // Vertical gap between the two stereo lanes.
 inline constexpr int kLaneGap = 24;
 // Gutter inside the scroll area; tiles fade out under it while scrolling.
 inline constexpr int kEdgeFadeWidth = 32;
-// Connector lines and the branch elbow.
+// Connector lines, in the lanes and at the branch and merge points.
 inline constexpr float kLineWidth = 2.0f;
 inline constexpr float kTileCorner = 16.0f;
 // Add tile's dashed border, and the green one an OS file drag arms.

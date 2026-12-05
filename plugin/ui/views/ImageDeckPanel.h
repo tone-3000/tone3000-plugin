@@ -40,6 +40,10 @@ public:
   // feature's Offset knob resets the feature, not just the knob).
   static void resetDeck(Backend& backend, ImageFeature feature);
 
+  // Align on a merged rig: only the corrective delay acts before the chains
+  // are summed, so the sections dim and go inert (the LED stays live).
+  void setSectionsOff(bool off);
+
   void paint(juce::Graphics& g) override;
   void resized() override;
 
@@ -57,6 +61,8 @@ private:
   };
   class Led;
 
+  // Holds every section control, at the panel's own origin.
+  DimGroup sections_;
   Section wobble_, crossover_;
   ParamPowerButton diffusePower_;
   std::unique_ptr<Led> led_;

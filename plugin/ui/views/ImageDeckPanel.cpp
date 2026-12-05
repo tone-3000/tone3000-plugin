@@ -163,11 +163,12 @@ ImageDeckPanel::ImageDeckPanel(Services& services, ImageFeature feature)
       diffusePower_(services.backend, imageFeaturePrefix(feature) + "DiffuseEnabled",
                     deckHelp(feature).diffuse),
       led_(std::make_unique<Led>(services.meters)) {
+  addAndMakeVisible(sections_);
   for (auto* s : {&wobble_, &crossover_}) {
-    addAndMakeVisible(s->dim);
-    addAndMakeVisible(s->power);
+    sections_.addAndMakeVisible(s->dim);
+    sections_.addAndMakeVisible(s->power);
   }
-  addAndMakeVisible(diffusePower_);
+  sections_.addAndMakeVisible(diffusePower_);
   addAndMakeVisible(*led_);
   primaryOnly = true;          // right-click toggles the panel; don't dismiss on it
   dismissOnAnchorPress = true; // the anchor is the Offset knob, a control
@@ -175,6 +176,11 @@ ImageDeckPanel::ImageDeckPanel(Services& services, ImageFeature feature)
 }
 
 ImageDeckPanel::~ImageDeckPanel() = default;
+
+void ImageDeckPanel::setSectionsOff(bool off) {
+  sections_.setOff(off);
+  sections_.setHelpText(off ? help::text(help::Key::alignDeckMerged) : juce::String());
+}
 
 void ImageDeckPanel::resetDeck(Backend& backend, ImageFeature feature) {
   const auto prefix = imageFeaturePrefix(feature);
@@ -206,6 +212,7 @@ void ImageDeckPanel::paint(juce::Graphics& g) {
 }
 
 void ImageDeckPanel::resized() {
+  sections_.setBounds(getLocalBounds());
   auto content = contentBounds();
   content.removeFromTop(kPadTop);
   content.removeFromBottom(kPadBottom);

@@ -6,8 +6,11 @@
 namespace t3k::ui {
 
 ContextMenu::ContextMenu(std::vector<Item> items) {
+  bool glyphsOnly = !items.empty();
   for (auto& item : items) {
     auto row = std::make_unique<MenuRow>(item.label, item.icon, MenuRow::kContext);
+    if (item.glyph != nullptr) row->setGlyph(item.glyph);
+    else glyphsOnly = false;
     row->setHelpText(help::text(item.help));
     if (item.disabled) {
       row->setLabelColour(theme::kMuted);
@@ -23,7 +26,7 @@ ContextMenu::ContextMenu(std::vector<Item> items) {
     rows_.push_back(std::move(row));
   }
   const int inner = MenuRow::kContext.height * static_cast<int>(rows_.size());
-  setSize(kWidth, kBorder * 2 + kPad * 2 + inner);
+  setSize(glyphsOnly ? kBorder * 2 + kPad * 2 + kGlyphRowWidth : kWidth, kBorder * 2 + kPad * 2 + inner);
 }
 
 ContextMenu::~ContextMenu() = default;

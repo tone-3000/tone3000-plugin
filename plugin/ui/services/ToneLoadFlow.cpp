@@ -18,14 +18,14 @@ void ToneLoadFlow::select(ChainSide side, const std::string& targetId) {
   else addModel(side, targetId);
 }
 
-// Add: remember the clicked insert slot, then open the browser. The active
-// side goes to native state as the fallback for when the slot id goes stale,
+// Add: remember the clicked insert slot, then open the browser. The slot's
+// lane goes to native state as the fallback for when the slot id goes stale,
 // e.g. undone away mid-flow.
 void ToneLoadFlow::addModel(ChainSide side, const std::string& insertBlockId) {
   connection_.requireConnection([this, side, insertBlockId] {
     pendingSwapId_.clear();
     pendingInsertId_ = insertBlockId;
-    if (chain_.state().stereoEnabled) chain_.setActiveSide(side);
+    if (chain_.state().severalLanes()) chain_.setActiveSide(side);
     if (onShowBrowser) onShowBrowser(true);
   });
 }
