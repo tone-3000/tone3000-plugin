@@ -697,6 +697,7 @@ TEST(ChainMergeTest, StereoIrInTheTailImagesLikeMonoMode) {
 TEST(ChainMergeTest, BalanceSoloAndPolarityActAtTheMerge) {
   // Identical lanes fed one signal, nothing after the merge: at the default
   // settings each side of the bus carries one lane's output, the reference.
+  // The lanes are two convolver instances, equal to within float rounding.
   const auto in = makeNoise(240 * kBlock, 1006, 0.25f);
   const auto rig = withMerge(
       makeRig(true, {makeIrBlockTree("blk-l", 1, 100)}, {makeIrBlockTree("blk-r", 2, 200)}),
@@ -714,7 +715,7 @@ TEST(ChainMergeTest, BalanceSoloAndPolarityActAtTheMerge) {
   const auto plain = run(nullptr, 0.0f);
   const double reference = settledRms(plain.first);
   ASSERT_GT(reference, 1e-4);
-  EXPECT_EQ(settledMaxChannelDiff(plain.first, plain.second), 0.0f);
+  EXPECT_LT(settledMaxChannelDiff(plain.first, plain.second), 1e-6f);
 
   // One lane flipped: its side of the bus is the other's negative.
   const auto flipped = run("chainInvertRight", 1.0f);
