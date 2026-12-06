@@ -100,8 +100,15 @@ public:
     for (int i = 0; i < numSamples; ++i) {
       const float chainL = left[i];
       const float chainR = right[i];
-      left[i] = chainL * gainLtoL.getNextValue() + chainR * gainRtoL.getNextValue();
-      right[i] = chainL * gainLtoR.getNextValue() + chainR * gainRtoR.getNextValue();
+      const float lToL = gainLtoL.getNextValue(), rToL = gainRtoL.getNextValue();
+      const float lToR = gainLtoR.getNextValue(), rToR = gainRtoR.getNextValue();
+      const float busL = chainL * lToL + chainR * rToL;
+      // Equal rows are one signal: the right side takes the left's value
+      // rather than a second sum, which a compiler may round differently
+      // (it is free to fuse either product into the add).
+      const bool oneSignal = lToR == lToL && rToR == rToL;
+      left[i] = busL;
+      right[i] = oneSignal ? busL : chainL * lToR + chainR * rToR;
     }
   }
 
