@@ -349,7 +349,8 @@ fit at the default width (`browser-zoom-wide`, `browser-zoom-three-up`,
   divider, then verified, the profile chip (the user's avatar alone until a
   profile is picked) and the gear chips. A chip holding a value shows it
   with an × that clears it (Sort: back to the default); the filters button
-  carries a dot while any of the unfolded ones are set. A profile filter
+  is lit (white) while the row is unfolded, and folded it stays lit with a
+  dot while any of the unfolded ones are set. A profile filter
   parks the catalog-only controls (dimmed, hint says why) without losing
   their values; the search box stays live, matching titles within the
   stream; IR gear (cabinet, space) or the IR
