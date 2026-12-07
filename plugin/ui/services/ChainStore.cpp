@@ -94,6 +94,18 @@ bool ChainStore::swapTone(const std::string& blockId, const juce::String& toneJs
   return run([&] { return backend_.swapTone(blockId, toneJson); });
 }
 
+bool ChainStore::beginAudition(const juce::String& toneJson, const std::string& targetId) {
+  return run([&] { return backend_.beginAudition(toneJson, targetId); });
+}
+
+bool ChainStore::commitAudition() {
+  return run([&] { return backend_.commitAudition(); });
+}
+
+bool ChainStore::cancelAudition() {
+  return run([&] { return backend_.cancelAudition(); });
+}
+
 bool ChainStore::refreshToneMetadata(const juce::String& toneJson) {
   return run([&] { return backend_.refreshToneMetadata(toneJson); });
 }

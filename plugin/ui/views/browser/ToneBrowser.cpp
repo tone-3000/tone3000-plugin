@@ -119,6 +119,7 @@ ToneBrowser::ToneBrowser(Services& services)
   body_->addChildComponent(paginator_);
 
   services_.session.addListener(this);
+  services_.audition.addListener(this);
   services_.zoom.addListener(this);
   // Back to the page this screen was left on, so long as it is the same
   // kind of page (a signed-in search page, or the signed-out trending feed);
@@ -134,6 +135,7 @@ ToneBrowser::ToneBrowser(Services& services)
 
 ToneBrowser::~ToneBrowser() {
   services_.zoom.removeListener(this);
+  services_.audition.removeListener(this);
   services_.session.removeListener(this);
 }
 
@@ -232,8 +234,33 @@ void ToneBrowser::pageFailed() {
   help::announce(kFetchError);
 }
 
+void ToneBrowser::syncAudition(ToneCard& card) {
+  const int id = card.tone().id;
+  card.setAudition(services_.audition.status(id), services_.audition.blockId(id));
+}
+
+// The play buttons, the glow and the error line follow the audition.
+void ToneBrowser::auditionChanged() {
+  for (auto& card : cards_) syncAudition(*card);
+  if (content_->pickError == errorLine()) return;
+  content_->pickError = errorLine();
+  layoutContent();
+}
+
 void ToneBrowser::pick(const Tone& tone) {
   if (pickingId_) return;
+  // The tone auditioning lands as it plays, nothing to resolve. Deferred:
+  // landing closes the browser, and this is still inside the card's click.
+  if (services_.audition.status(tone.id) != ToneAudition::Status::off) {
+    juce::MessageManager::callAsync(scope_.wrap([this, tone] {
+      if (!services_.loadFlow.pickAuditioned(tone)) select(tone);
+    }));
+    return;
+  }
+  select(tone);
+}
+
+void ToneBrowser::select(const Tone& tone) {
   pickError_.clear();
   pickingId_ = tone.id;
   rebuildBody();
@@ -272,7 +299,7 @@ void ToneBrowser::rebuildCards() {
   cards_.clear();
   if (!state_.result) return;
   for (const auto& tone : state_.result->data) {
-    auto card = std::make_unique<ToneCard>(services_.images, tone);
+    auto card = std::make_unique<ToneCard>(services_.images, services_.meters, tone);
     card->onClick = [this, id = tone.id] {
       // Loading a tone needs the session: signed out, a card is the way to
       // the sign-in page.
@@ -283,6 +310,12 @@ void ToneBrowser::rebuildCards() {
       const auto it = std::find_if(cards_.begin(), cards_.end(), [id](const auto& c) { return c->tone().id == id; });
       if (it != cards_.end() && (*it)->canSelect()) pick((*it)->tone());
     };
+    card->onPlay = [this, tone] {
+      // Like a pick, an audition needs the session.
+      if (preview()) setSignInPageShown(true);
+      else services_.loadFlow.toggleAudition(tone);
+    };
+    syncAudition(*card);
     content_->addAndMakeVisible(*card);
     cards_.push_back(std::move(card));
   }
@@ -363,7 +396,7 @@ void ToneBrowser::rebuildBody() {
     paginator_.setInterceptsMouseClicks(!loading_, false);
   }
 
-  content_->pickError = pickError_;
+  content_->pickError = errorLine();
   resized();
 }
 
@@ -432,7 +465,7 @@ void ToneBrowser::layoutContent() {
   const int colX = (w - colW) / 2;
   int y = 0;
 
-  if (pickError_.isNotEmpty()) {
+  if (errorLine().isNotEmpty()) {
     y += kPickErrorGap;
     const int line = Fonts::normalLineHeight(kPickErrorPx);
     content_->pickErrorBox = {colX, y, colW, line};

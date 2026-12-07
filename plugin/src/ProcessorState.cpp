@@ -235,8 +235,13 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
 
 void TONE3000Processor::serializeChainToTree(
     const std::vector<std::unique_ptr<ChainBlock>>& blocks, juce::ValueTree& chainState,
-    bool includeModelData) {
-  for (const auto& block : blocks) {
+    bool includeModelData) const {
+  for (const auto& live : blocks) {
+    // An auditioned tone is not part of the chain: its position stores what
+    // it stands in for.
+    const ChainBlock* block = committedBlock(*live);
+    if (block == nullptr)
+      continue;
     juce::ValueTree blockState = serializeBlockSettings(*block);
 
     if (includeModelData && block->type != ChainBlockType::INSERT) {

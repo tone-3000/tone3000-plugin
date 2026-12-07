@@ -20,7 +20,10 @@
 // the prompt centred); either CTA starts the browse-intent login, which
 // comes straight back here signed in. Signed in, every query goes to the
 // TONE3000 API through the session; native is only involved for the final
-// load (selectTone), which the parent completes by closing the browser.
+// load (selectTone), which the parent completes by closing the browser,
+// and for auditioning: a card's play button plays its tone in the chain
+// (ToneLoadFlow::toggleAudition) until it is stopped, another starts, a
+// card is picked or the browser closes.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -47,7 +50,10 @@
 
 namespace t3k::ui {
 
-class ToneBrowser : public juce::Component, private ToneSession::Listener, private Zoom::Listener {
+class ToneBrowser : public juce::Component,
+                    private ToneSession::Listener,
+                    private ToneAudition::Listener,
+                    private Zoom::Listener {
 public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::groupHandler(*this); }
   // Plugin.tsx's shared 24px pad under the header (design px); half that
@@ -94,6 +100,7 @@ private:
 
   void sessionChanged() override;
   void authFlowChanged() override;
+  void auditionChanged() override;
   void zoomChanged() override { resized(); }
 
   bool signedOut() const { return !services_.session.authenticated(); }
@@ -113,6 +120,12 @@ private:
   void pageLoaded(TonePage page);
   void pageFailed();
   void pick(const Tone& tone);
+  // A card's play button and glow, from the audition.
+  void syncAudition(ToneCard& card);
+  // Resolve a pick through the session; the load flow lands it.
+  void select(const Tone& tone);
+  // The line over the cards: a failed pick, else a failed audition.
+  const juce::String& errorLine() const { return pickError_.isNotEmpty() ? pickError_ : services_.audition.error(); }
   // The preview's card click: the sign-in page, and ← back to the cards.
   void setSignInPageShown(bool shown);
   void rebuildCards();

@@ -187,6 +187,7 @@ ChainState ChainState::parse(const juce::var& v) {
   s.canRedo = boolean(v, "canRedo");
   s.canPasteBlock = boolean(v, "canPasteBlock");
   s.atDefault = boolean(v, "atDefault");
+  s.auditionBlockId = str(v, "auditionBlockId").toStdString();
   if (v["preset"].isObject())
     s.preset = ActivePreset{str(v["preset"], "id"), str(v["preset"], "name")};
   s.stereoEnabled = boolean(v, "stereoEnabled");

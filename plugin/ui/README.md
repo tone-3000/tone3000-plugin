@@ -328,6 +328,23 @@ their 1x height and widen to fill two columns, and go three-up once three
 fit at the default width (`browser-zoom-wide`, `browser-zoom-three-up`,
 `browser-zoom-menu`; a scenario's `zoom` sizes the testbed window).
 
+- Auditioning: a card's play button (`PlayButton`) plays the tone's first
+  model in the chain, at the slot or block the browser was opened for, so
+  it is heard through the rest of the rig before it is chosen. The button
+  sits in the corner of the artwork, spins while the tone loads and turns
+  to stop while it plays, and the artwork carries the gallery tiles' live
+  energy glow off the auditioning block's output meter. Stopping it, starting another, picking a
+  different card or leaving the browser puts the chain back; picking the
+  card that is playing keeps the tone as it plays. `ToneAudition`
+  (`services/`) is the flow and the one place the views ask what is
+  auditioning; `ToneLoadFlow` holds the target and ties it to the pick
+  (`toggleAudition`, `pickAuditioned`). The processor does the work
+  (`beginAudition` / `commitAudition` / `cancelAudition`): the auditioning
+  tone is an ordinary block in its lane, named by the chain state's
+  `auditionBlockId`, but every chain snapshot (DAW state, presets, undo)
+  keeps storing what it stands in for, so an audition is never saved and
+  becomes one undo step only when it is kept. DSP-tested in
+  `test/src/audition_tests.cpp`.
 - `BrowserState` (`services/`, one per editor) is what the screen keeps
   between visits: the `ToneQuery`, whether the filter row is unfolded, the
   page and the page's results (flagged when they are the signed-out

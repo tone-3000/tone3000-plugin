@@ -65,6 +65,11 @@ juce::var ProcessorBackend::loadLocalToneUrls(const juce::Array<juce::URL>& sour
 bool ProcessorBackend::swapTone(const std::string& blockId, const juce::String& toneJson) {
   return processor_.swapTone(blockId, toneJson);
 }
+bool ProcessorBackend::beginAudition(const juce::String& toneJson, const std::string& targetId) {
+  return processor_.beginAudition(toneJson, targetId);
+}
+bool ProcessorBackend::commitAudition() { return processor_.commitAudition(); }
+bool ProcessorBackend::cancelAudition() { return processor_.cancelAudition(); }
 bool ProcessorBackend::refreshToneMetadata(const juce::String& toneJson) {
   return processor_.refreshToneMetadata(toneJson);
 }

@@ -50,6 +50,12 @@ public:
   virtual juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,
                                       const std::string& targetInsertId) = 0;
   virtual bool swapTone(const std::string& blockId, const juce::String& toneJson) = 0;
+  // Audition (see ToneAudition): play a tone at `targetId` (an insert slot
+  // or a tone block) without making it part of the chain, then keep it or
+  // put the chain back. Each says whether it applied.
+  virtual bool beginAudition(const juce::String& toneJson, const std::string& targetId) = 0;
+  virtual bool commitAudition() = 0;
+  virtual bool cancelAudition() = 0;
   virtual bool refreshToneMetadata(const juce::String& toneJson) = 0;
   virtual bool switchModel(const std::string& blockId, int modelId, const juce::var& model) = 0;
   virtual bool retryModelLoad(const std::string& blockId) = 0;

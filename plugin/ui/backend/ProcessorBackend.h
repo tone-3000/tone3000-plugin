@@ -32,6 +32,9 @@ public:
   juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,
                               const std::string& targetInsertId) override;
   bool swapTone(const std::string& blockId, const juce::String& toneJson) override;
+  bool beginAudition(const juce::String& toneJson, const std::string& targetId) override;
+  bool commitAudition() override;
+  bool cancelAudition() override;
   bool refreshToneMetadata(const juce::String& toneJson) override;
   bool switchModel(const std::string& blockId, int modelId, const juce::var& model) override;
   bool retryModelLoad(const std::string& blockId) override;

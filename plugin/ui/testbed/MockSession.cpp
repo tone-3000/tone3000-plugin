@@ -213,15 +213,6 @@ void MockSession::listTaxonomy(Taxonomy kind, const juce::String& text, Reply<st
   });
 }
 
-void MockSession::selectTone(int toneId, Done done) {
-  getTone(toneId, [self = juce::WeakReference<MockSession>(this), fin = std::move(done)](Result<Tone> tone) {
-    if (self == nullptr) return;
-    if (!tone) return fin(tone.error);
-    if (self->onToneSelected) self->onToneSelected(*tone);
-    fin({});
-  });
-}
-
 void MockSession::setToneFavorite(int, bool, Done done) {
   juce::MessageManager::callAsync([cb = std::move(done)] { cb({}); });
 }

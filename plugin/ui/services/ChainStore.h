@@ -44,6 +44,11 @@ public:
   juce::String loadLocalTonePath(const juce::File& source, const std::string& targetId);
   juce::String loadLocalToneUrls(const juce::Array<juce::URL>& sources, const std::string& targetId);
   bool swapTone(const std::string& blockId, const juce::String& toneJson);
+  // Audition a tone at an insert slot or tone block, keep it, or put the
+  // chain back (ToneAudition drives these).
+  bool beginAudition(const juce::String& toneJson, const std::string& targetId);
+  bool commitAudition();
+  bool cancelAudition();
   bool refreshToneMetadata(const juce::String& toneJson);
   bool switchModel(const std::string& blockId, int modelId, const juce::var& model);
   bool retryModelLoad(const std::string& blockId);

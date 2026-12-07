@@ -224,6 +224,9 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   if (!stored.isValid())
     return retired;
   const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
+  // The restored chain is the whole truth: an audition ends here, its block
+  // reconciled like any other the snapshot does not hold.
+  audition.reset();
 
   const auto homeOf = [&](const char* property) {
     return snapshot.getProperty(property).toString() == "right" ? ChainSide::Right
