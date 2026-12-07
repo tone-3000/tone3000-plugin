@@ -1290,6 +1290,19 @@ struct ReadoutTests : juce::UnitTest {
     expectEquals(labels::toFixed(5.0, 1), juce::String("5.0"));
     expectEquals(labels::toFixed(48.0, 0), juce::String("48"));
 
+    beginTest("counts are exact under 10,000, then one decimal at most");
+    expectEquals(labels::count(0), juce::String("0"));
+    expectEquals(labels::count(1234), juce::String("1,234"));
+    expectEquals(labels::count(9999), juce::String("9,999"));
+    expectEquals(labels::count(10000), juce::String("10K"));
+    expectEquals(labels::count(12345), juce::String("12.3K"));
+    expectEquals(labels::count(12350), juce::String("12.4K"));
+    expectEquals(labels::count(123456), juce::String("123.5K"));
+    expectEquals(labels::count(999949), juce::String("999.9K"));
+    expectEquals(labels::count(999950), juce::String("1M"));
+    expectEquals(labels::count(2150000), juce::String("2.2M"));
+    expectEquals(labels::count(1234567890), juce::String("1.2B"));
+
     beginTest("knob readouts match the web's scales");
     expectEquals(scales::percent().format(0.384), juce::String("38 %"));
     expectEquals(scales::percent().editText(0.384), juce::String("38"));
