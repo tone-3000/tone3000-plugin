@@ -396,7 +396,14 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   // explicit CLAP_PARAM_RESCAN_VALUES after a state load (clap-juce-extensions
   // maps programChanged to exactly that); VST3/AU hosts drive their own state
   // restores and treat this as a harmless values refresh.
-  updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+  //
+  // Not in the AU wrapper. Its only caller is the host's own restore
+  // (RestoreState), during which JUCE holds back every AU event; this one
+  // would go out anyway, as ClassInfo and PresentPreset property changes
+  // from inside the host's ClassInfo set. Logic can crash handling those
+  // while a project is still loading (issue #278).
+  if (wrapperType != wrapperType_AudioUnit)
+    updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
 
   DBG("Plugin state restored successfully");
 }
