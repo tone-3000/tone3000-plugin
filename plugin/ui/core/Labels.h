@@ -27,7 +27,8 @@ juce::String gear(const juce::String& gear);
 juce::String format(const juce::String& format);
 
 // Compact social-style counts: exact with grouping under 10,000 ("1,234"),
-// then K / M / B with at most 4 significant digits ("12.3K", "1.234M").
+// then K / M / B with at most one decimal, rounded half up ("12.3K",
+// "2.2M").
 juce::String count(double value);
 
 // Compact relative time ("now", "45s", "13h", "3d", "2w", "5mo", "1y") for

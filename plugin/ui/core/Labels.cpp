@@ -1,5 +1,6 @@
 #include "Labels.h"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 
@@ -18,13 +19,13 @@ const std::map<juce::String, juce::String> kFormat = {
     {"nam", "NAM"}, {"ir", "IR"}, {"aida-x", "AIDA-X"}, {"aa-snapshot", "Snapshot"}, {"proteus", "Proteus"},
 };
 
-// Up to `significant` significant digits, trailing zeros dropped ("12.3",
-// "1.234", "10").
-juce::String significantDigits(double v, int significant) {
-  const int intDigits = v >= 1 ? static_cast<int>(std::floor(std::log10(v))) + 1 : 1;
-  const int decimals = std::max(0, significant - intDigits);
-  auto s = juce::String(v, decimals);
-  if (s.containsChar('.')) s = s.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+// `n / divisor` rounded half up to one decimal, a ".0" dropped ("12.3",
+// "2.2", "10"). Integer arithmetic, so a decimal tie rounds up exactly.
+juce::int64 tenthsOf(juce::int64 n, juce::int64 divisor) { return (n * 10 + divisor / 2) / divisor; }
+
+juce::String oneDecimal(juce::int64 tenths) {
+  auto s = juce::String(tenths / 10);
+  if (tenths % 10 != 0) s << '.' << juce::String(tenths % 10);
   return s;
 }
 
@@ -57,7 +58,7 @@ juce::String format(const juce::String& f) {
 
 juce::String count(double value) {
   if (!std::isfinite(value) || value < 0) value = 0;
-  const auto n = static_cast<juce::int64>(std::llround(value));
+  const auto n = static_cast<juce::int64>(std::llround(std::min(value, 9.0e17)));
   if (n < 10000) {
     // en-US grouping.
     auto digits = juce::String(n);
@@ -69,19 +70,20 @@ juce::String count(double value) {
     return out;
   }
   const char* units[] = {"K", "M", "B", "T"};
-  double scaled = static_cast<double>(n) / 1000.0;
+  juce::int64 divisor = 1000;
   int unit = 0;
-  while (scaled >= 1000.0 && unit < 3) {
-    scaled /= 1000.0;
+  while (n / divisor >= 1000 && unit < 3) {
+    divisor *= 1000;
     ++unit;
   }
-  auto text = significantDigits(scaled, 4);
-  // Rounding to 4 significant digits can carry into the next unit.
-  if (text.getDoubleValue() >= 1000.0 && unit < 3) {
+  auto tenths = tenthsOf(n, divisor);
+  // Rounding to one decimal can carry into the next unit.
+  if (tenths >= 10000 && unit < 3) {
+    divisor *= 1000;
     ++unit;
-    text = significantDigits(scaled / 1000.0, 4);
+    tenths = tenthsOf(n, divisor);
   }
-  return text + units[unit];
+  return oneDecimal(tenths) + units[unit];
 }
 
 juce::String toFixed(double value, int decimals) {
