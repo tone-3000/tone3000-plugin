@@ -170,6 +170,9 @@ struct ChainState {
   bool canRedo = false;
   bool canPasteBlock = false;
   bool atDefault = false;
+  // The tone block playing an auditioned tone, while one is up: in a lane
+  // like any other, but not part of the chain until it is kept.
+  std::string auditionBlockId;
   std::optional<ActivePreset> preset;
   bool stereoEnabled = false;
   ChainSide activeSide = ChainSide::left;
@@ -199,6 +202,8 @@ struct ChainState {
   static ChainState parse(const juce::var& v);
 
   const ChainItem* findBlock(const std::string& blockId) const;
+  // The auditioning block, if any.
+  const ChainItem* auditionBlock() const { return auditionBlockId.empty() ? nullptr : findBlock(auditionBlockId); }
   // The lane holding a block or an empty slot.
   std::optional<ChainSide> sideOf(const std::string& blockId) const;
   // Whether a lane is part of the rig: left always, right in stereo mode, a

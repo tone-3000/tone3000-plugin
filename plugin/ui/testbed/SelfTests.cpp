@@ -229,7 +229,7 @@ struct ScriptedSession : ToneSession {
   void listTaxonomy(Taxonomy, const juce::String&, Reply<std::vector<TaxonomyEntry>> reply) override {
     reply(Result<std::vector<TaxonomyEntry>>::fail("n/a"));
   }
-  void selectTone(int, Done done) override { done("n/a"); }
+  void resolveTone(int, Reply<Tone> reply) override { reply(Result<Tone>::fail("n/a")); }
   void ensureNativeAuth(Done done) override { done("n/a"); }
   void login(LoginIntent) override {}
   void logout() override {}

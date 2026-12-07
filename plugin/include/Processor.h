@@ -172,6 +172,25 @@ public:
   // position and user params (enabled/gains/mix); the new tone's first model
   // is queued for background loading.
   bool swapTone(const std::string& blockId, const juce::String& toneJsonString);
+  // Audition: play a tone in the chain without making it part of the chain
+  // (the tone browser's play button). `targetId` is where the tone would
+  // land if chosen: an insert slot (the tone plays from a block in that
+  // slot) or a tone block (the tone plays in place of that block's own,
+  // with the block's params and EQ). Beginning again while one is up
+  // re-tones the same block, whatever `targetId` says, so stepping through
+  // tones hands over engine to engine like a model switch.
+  //
+  // The auditioned tone is heard and nothing else: chain snapshots (DAW
+  // state, presets, undo history) keep describing the chain as it was, see
+  // `committedBlock`. commitAudition makes it the chain's tone, as the one
+  // undo step loadTone / swapTone would have recorded; cancelAudition puts
+  // the slot or the block's own tone back (its model reloads from the bytes
+  // held meanwhile, no network). A whole-chain restore (preset, undo, DAW
+  // state) drops an audition in passing. Each returns whether it applied;
+  // the audition's block rides getChainState as `auditionBlockId`.
+  bool beginAudition(const juce::String& toneJsonString, const std::string& targetId);
+  bool commitAudition();
+  bool cancelAudition();
   // Best-effort tone metadata re-sync: merge a fresh /tones/{id} API payload
   // into every non-local block holding that tone (every lane). The stored
   // models array is preserved per block (native persists only the active
@@ -850,8 +869,39 @@ private:
   // the full API payload (model URLs, tags, counts…) per block per sync is
   // waste.
   static juce::var makeToneSummary(const juce::var& toneVar);
-  static void serializeChainToTree(const std::vector<std::unique_ptr<ChainBlock>>& blocks,
-                                   juce::ValueTree& chainState, bool includeModelData);
+  void serializeChainToTree(const std::vector<std::unique_ptr<ChainBlock>>& blocks,
+                            juce::ValueTree& chainState, bool includeModelData) const;
+
+  // The audition in progress, if any (see beginAudition). `committed` is
+  // what the chain holds at the auditioning block's position as far as
+  // everything but the audio goes: the insert slot the audition took, or
+  // the tone block as it was (settings, tone and model bytes on a block of
+  // its own, no engines). Null when the lane had no free slot to take.
+  // Guarded by chainMutex.
+  struct Audition {
+    std::string blockId;
+    std::unique_ptr<ChainBlock> committed;
+  };
+  std::optional<Audition> audition;
+  // The block a snapshot stores for `live`: itself, or what an audition
+  // stands in for at its position (null: nothing). Caller holds chainMutex.
+  const ChainBlock* committedBlock(const ChainBlock& live) const;
+  // `block`'s settings, tone and model bytes moved onto a block of its own:
+  // what an audition in place of its tone keeps of it.
+  std::unique_ptr<ChainBlock> detachCommittedTone(ChainBlock& block);
+  // Everything loadTone / swapTone / beginAudition need from a raw tone JSON
+  // string, and the two things they do with it (ProcessorChain.cpp).
+  struct ParsedTone;
+  static ParsedTone parseToneForLoading(const juce::String& toneJsonString);
+  // A tone block for `parsed`, not yet in a lane and not yet loading.
+  std::unique_ptr<ChainBlock> makeToneBlock(const ParsedTone& parsed);
+  // Point `block` at another tone in place; the caller queues the load.
+  static void retoneBlock(ChainBlock& block, const ParsedTone& parsed);
+  // Land a fresh tone block on the insert slot `targetInsertId` (stale or
+  // absent: the active lane's first), handing the slot it took to
+  // `displaced` when given. Caller holds chainMutex.
+  ChainBlock& placeToneBlock(std::unique_ptr<ChainBlock> block, const std::string& targetInsertId,
+                             std::unique_ptr<ChainBlock>* displaced = nullptr);
 
   // Undo/redo internals (ProcessorHistory.cpp).
   // Snapshot every lane, the routing and the stereo mode as a ValueTree. History snapshots stay

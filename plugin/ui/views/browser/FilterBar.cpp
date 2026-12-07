@@ -198,9 +198,11 @@ void FilterBar::refreshChips() {
   const bool expanded = state_.filtersExpanded;
   const bool locked = profileLocked();
 
-  toggle_->setLeadingIcon(expanded ? Icon::ChevronLeft : Icon::ListFilter);
+  // Lit while the row is open, or folded over filters that are set (then
+  // with the dot).
+  toggle_->setLeadingIcon(Icon::ListFilter);
   toggle_->setDot(!expanded && query_.hasAdvancedFilters());
-  toggle_->setActive(!expanded && query_.hasAdvancedFilters());
+  toggle_->setActive(expanded || query_.hasAdvancedFilters());
   // Parked filters can still be folded away, just not opened or changed.
   lockFor(*toggle_, locked && !expanded, expanded ? help::Key::browserFewerFilters : help::Key::browserMoreFilters);
 

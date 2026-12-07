@@ -81,10 +81,8 @@ void TONE3000Processor::normalizeLaneInserts(Lane& l, int slotsBefore) {
   }
 }
 
-namespace {
-
 // Everything loadTone/swapTone need from a raw tone JSON string.
-struct ParsedTone {
+struct TONE3000Processor::ParsedTone {
   bool valid = false;
   int toneId = 0;
   int firstModelId = 0;
@@ -97,6 +95,8 @@ struct ParsedTone {
   juce::var toneVar;
   juce::String toneJson;  // `toneVar` re-serialized (what the block persists)
 };
+
+namespace {
 
 // The engine type a tone requires, from its parsed JSON (`format`, with the
 // legacy `platform` fallback). While a tone swap is in flight the block's own
@@ -114,7 +114,10 @@ ChainBlockType toneEngineType(const juce::var& toneVar, ChainBlockType fallback)
   return format == "nam" ? ChainBlockType::NAM : ChainBlockType::IR;
 }
 
-ParsedTone parseToneForLoading(const juce::String& toneJsonString) {
+}  // namespace
+
+TONE3000Processor::ParsedTone TONE3000Processor::parseToneForLoading(
+    const juce::String& toneJsonString) {
   ParsedTone out;
 
   juce::var toneVar = juce::JSON::parse(toneJsonString);
@@ -163,8 +166,6 @@ ParsedTone parseToneForLoading(const juce::String& toneJsonString) {
   out.valid = true;
   return out;
 }
-
-}  // namespace
 
 juce::var TONE3000Processor::makeToneSummary(const juce::var& toneVar) {
   auto* tone = toneVar.getDynamicObject();
@@ -286,21 +287,26 @@ void TONE3000Processor::queueToneLoad(const std::string& blockId, int modelId,
                            true);
 }
 
-std::string TONE3000Processor::loadTone(const juce::String& toneJsonString,
-                                        const std::string& targetInsertId) {
-  juce::ScopedLock lock(chainMutex);
+// Point `block` at another tone in place: same block id (chain position
+// preserved), same user params (enabled/gains/mix). The old engines (and the
+// block type they belong to) stay live and keep processing until the new
+// model is spliced in by applyPreparedModelToChainBlock (which also stamps
+// the new type); `modelLoading` drives the UI's loading state meanwhile.
+// The caller queues the load.
+void TONE3000Processor::retoneBlock(ChainBlock& block, const ParsedTone& parsed) {
+  setToneOnBlock(block, parsed.toneId, parsed.toneJson, parsed.toneVar);
+  block.activeModelId = parsed.firstModelId;
+  block.modelLoading = true;
+  block.loadFailed = false;
+  block.modelCache.clear();
+}
 
-  const ParsedTone parsed = parseToneForLoading(toneJsonString);
-  if (!parsed.valid)
-    return "";
-
-  pushChainHistory();
-
+// A tone block for `parsed`, not yet in a lane and not yet loading its
+// model: what loadTone and an audition of an insert slot both land.
+std::unique_ptr<ChainBlock> TONE3000Processor::makeToneBlock(const ParsedTone& parsed) {
   // Collision-proof block id (the old 4-digit random ids could collide with
   // long-lived sessions and undo snapshots).
-  std::string blockId = juce::Uuid().toString().toStdString();
-
-  auto block = std::make_unique<ChainBlock>(blockId, parsed.type);
+  auto block = std::make_unique<ChainBlock>(juce::Uuid().toString().toStdString(), parsed.type);
   setToneOnBlock(*block, parsed.toneId, parsed.toneJson, parsed.toneVar);
   block->activeModelId = parsed.firstModelId;
   // Fresh blocks load at the machine-wide default A2 size; from here on the
@@ -317,9 +323,13 @@ std::string TONE3000Processor::loadTone(const juce::String& toneJsonString,
   // which is only known after download; the first successful apply sets it
   // (see applyPreparedModelToChainBlock).
   block->applyDefaultMixOnLoad = true;
+  return block;
+}
 
-  DBG("Created tone block: " << parsed.toneId << " (block: " << blockId << ")");
-  DBG("Queueing first model for background loading: " << parsed.modelName);
+ChainBlock& TONE3000Processor::placeToneBlock(std::unique_ptr<ChainBlock> block,
+                                              const std::string& targetInsertId,
+                                              std::unique_ptr<ChainBlock>* displaced) {
+  ChainBlock& placed = *block;
 
   // Resolve the slot the tone lands in: the insert the user clicked (looked
   // up across all lanes; ids are globally unique), or the active lane's
@@ -344,16 +354,35 @@ std::string TONE3000Processor::loadTone(const juce::String& toneJsonString,
     slot = std::find_if(targetLane->begin(), targetLane->end(), isInsertBlock);
   }
 
-  // The tone takes the slot's position; the consumed insert dies here (it has
-  // no engines, so destroying it under the lock is fine). Alignment then
-  // re-pads the lane, which appends a fresh trailing insert once every
-  // minimum slot holds a tone.
+  // The tone takes the slot's position; the consumed insert dies here unless
+  // the caller keeps it (it has no engines, so destroying it under the lock
+  // is fine). Alignment then re-pads the lane, which appends a fresh
+  // trailing insert once every minimum slot holds a tone.
   if (slot != targetLane->end()) {
-    *slot = std::move(block);
+    std::swap(*slot, block);
+    if (displaced != nullptr)
+      *displaced = std::move(block);
   } else {
     targetLane->push_back(std::move(block));
   }
   alignLaneLengths();
+  return placed;
+}
+
+std::string TONE3000Processor::loadTone(const juce::String& toneJsonString,
+                                        const std::string& targetInsertId) {
+  juce::ScopedLock lock(chainMutex);
+
+  const ParsedTone parsed = parseToneForLoading(toneJsonString);
+  if (!parsed.valid)
+    return "";
+
+  pushChainHistory();
+
+  const std::string blockId =
+      placeToneBlock(makeToneBlock(parsed), targetInsertId).id;
+  DBG("Created tone block: " << parsed.toneId << " (block: " << blockId << ")");
+  DBG("Queueing first model for background loading: " << parsed.modelName);
 
   bumpChainRevision();
   queueToneLoad(blockId, parsed.firstModelId, parsed.modelUrl, parsed.modelName, parsed.type);
@@ -495,23 +524,143 @@ bool TONE3000Processor::swapTone(const std::string& blockId, const juce::String&
 
   pushChainHistory();
 
-  // Replace the tone in place: same block id (chain position preserved), same
-  // user params (enabled/gains/mix). The old engines (and the block type
-  // they belong to) stay live and keep processing until the new model is
-  // spliced in by applyPreparedModelToChainBlock (which also stamps the new
-  // type); `modelLoading` drives the UI's loading state meanwhile.
-  setToneOnBlock(*block, parsed.toneId, parsed.toneJson, parsed.toneVar);
-  block->activeModelId = parsed.firstModelId;
-  block->modelLoading = true;
-  block->loadFailed = false;
-  block->modelCache.clear();
-
+  retoneBlock(*block, parsed);
   DBG("Swapped tone on block " << blockId << " -> tone " << parsed.toneId);
 
   bumpChainRevision();
   queueToneLoad(blockId, parsed.firstModelId, parsed.modelUrl, parsed.modelName, parsed.type);
 
   return true;
+}
+
+// #############################
+// AUDITION
+// #############################
+//
+// An audition is an ordinary tone block in a lane, so the audio path, the
+// background loader, latency and the tail length treat it like any other;
+// what sets it apart is that `audition` remembers what the chain holds at
+// its position, and every snapshot stores that instead (committedBlock).
+// See beginAudition in Processor.h for the contract.
+
+const ChainBlock* TONE3000Processor::committedBlock(const ChainBlock& live) const {
+  return audition && audition->blockId == live.id ? audition->committed.get() : &live;
+}
+
+std::unique_ptr<ChainBlock> TONE3000Processor::detachCommittedTone(ChainBlock& block) {
+  auto committed = std::make_unique<ChainBlock>(block.id, block.type);
+  applyBlockSettings(*committed, serializeBlockSettings(block));  // params and EQ
+  setToneOnBlock(*committed, block.toneId, block.toneJson, block.toneVar);
+  committed->activeModelId = block.activeModelId;
+  // The bytes go along: they are what a save embeds meanwhile, and what the
+  // tone reloads from if the audition is cancelled.
+  committed->modelCache = std::move(block.modelCache);
+  block.modelCache.clear();
+  return committed;
+}
+
+bool TONE3000Processor::beginAudition(const juce::String& toneJsonString,
+                                      const std::string& targetId) {
+  juce::ScopedLock lock(chainMutex);
+
+  const ParsedTone parsed = parseToneForLoading(toneJsonString);
+  if (!parsed.valid)
+    return false;
+
+  ChainBlock* block = audition ? findBlockById(audition->blockId) : nullptr;
+  if (block != nullptr) {
+    // Already auditioning: the next tone takes over the same block.
+    retoneBlock(*block, parsed);
+  } else if (ChainBlock* target = findBlockById(targetId);
+             target != nullptr && target->type != ChainBlockType::INSERT) {
+    audition = Audition{target->id, detachCommittedTone(*target)};
+    retoneBlock(*target, parsed);
+    block = target;
+  } else {
+    std::unique_ptr<ChainBlock> slot;
+    block = &placeToneBlock(makeToneBlock(parsed), targetId, &slot);
+    audition = Audition{block->id, std::move(slot)};
+  }
+
+  bumpChainRevision();
+  queueToneLoad(block->id, parsed.firstModelId, parsed.modelUrl, parsed.modelName, parsed.type);
+  return true;
+}
+
+bool TONE3000Processor::commitAudition() {
+  juce::ScopedLock lock(chainMutex);
+  if (!audition)
+    return false;
+  if (findBlockById(audition->blockId) == nullptr) {
+    audition.reset();
+    return false;
+  }
+  // Snapshots still describe the chain from before the audition, which is
+  // exactly the undo step choosing this tone should leave behind.
+  pushChainHistory();
+  audition.reset();
+  bumpChainRevision();
+  return true;
+}
+
+bool TONE3000Processor::cancelAudition() {
+  std::string blockId;
+  bool inPlace = false;
+  {
+    juce::ScopedLock lock(chainMutex);
+    if (!audition)
+      return false;
+    blockId = audition->blockId;
+    inPlace = audition->committed != nullptr &&
+              audition->committed->type != ChainBlockType::INSERT;
+  }
+
+  // Leaving a slot is a removal: glide the block to bypass before it goes
+  // (see removeChainBlock). In place, the returning model hands over engine
+  // to engine in the loader instead.
+  if (!inPlace)
+    requestSwapFadeAndWait(blockId);
+
+  std::unique_ptr<ChainBlock> retired;  // destroyed after the lock (engine teardown)
+  {
+    juce::ScopedLock lock(chainMutex);
+    if (!audition || audition->blockId != blockId)
+      return false;  // a restore ended it meanwhile
+    Audition ended = std::move(*audition);
+    audition.reset();
+    bumpChainRevision();
+
+    if (inPlace) {
+      ChainBlock* block = findBlockById(blockId);
+      if (block == nullptr)
+        return false;
+      ChainBlock& own = *ended.committed;
+      setToneOnBlock(*block, own.toneId, own.toneJson, own.toneVar);
+      block->activeModelId = own.activeModelId;
+      block->modelCache = std::move(own.modelCache);
+      block->loadFailed = false;
+      block->modelLoading = true;
+      queueActiveModelLoad(*block);  // cache-first: the bytes came back with it
+      return true;
+    }
+
+    for (auto& l : lanes) {
+      auto it = std::find_if(l.begin(), l.end(), [&blockId](const std::unique_ptr<ChainBlock>& b) {
+        return b->id == blockId;
+      });
+      if (it == l.end())
+        continue;
+      retired = std::move(*it);
+      if (ended.committed != nullptr)
+        *it = std::move(ended.committed);  // the slot is back, under its own id
+      else
+        l.erase(it);
+      alignLaneLengths();
+      refreshIrTailLength();
+      break;
+    }
+  }
+  return retired != nullptr;
 }
 
 bool TONE3000Processor::refreshToneMetadata(const juce::String& toneJsonString) {
@@ -1030,6 +1179,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   bool stereo = false, canUndo = false, canRedo = false, branched = false, merged = false,
        mergeMono = false;
   bool canPaste = false, atDefault = false, stereoIr = false;
+  std::string auditionBlockId;
   juce::String presetId, presetName, activeSide;
 
   {
@@ -1138,6 +1288,8 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
 
     canUndo = chainHistory.canUndo();
     canRedo = chainHistory.canRedo();
+    if (audition)
+      auditionBlockId = audition->blockId;
     canPaste = blockClipboardSettings.isValid();
     atDefault = isChainAtDefault();
     presetId = activePresetId;
@@ -1242,6 +1394,11 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     state->setProperty("preset", juce::var(preset.get()));
   }
   state->setProperty("stereoEnabled", stereo);
+  // The block playing an auditioned tone, while one is up (see
+  // beginAudition): a tone block of the lanes below that is not part of the
+  // chain until it is committed.
+  if (!auditionBlockId.empty())
+    state->setProperty("auditionBlockId", juce::String(auditionBlockId));
   // Routing. `branch`: `chainHead` holds the blocks ahead of the branch
   // point, which feed both chains. `merge`: `chainTail` holds the blocks
   // after the merge point; `mono` says the chains are summed to one signal

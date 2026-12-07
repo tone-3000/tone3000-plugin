@@ -42,6 +42,10 @@ public:
   juce::var loadLocalTonePath(const juce::File&, const std::string&) override;
   juce::var loadLocalToneUrls(const juce::Array<juce::URL>&, const std::string&) override;
   bool swapTone(const std::string&, const juce::String&) override { return true; }
+  // The fixture chain never changes, so an audition never comes up.
+  bool beginAudition(const juce::String&, const std::string&) override { return false; }
+  bool commitAudition() override { return false; }
+  bool cancelAudition() override { return false; }
   bool refreshToneMetadata(const juce::String&) override { return true; }
   bool switchModel(const std::string&, int, const juce::var&) override { return true; }
   bool retryModelLoad(const std::string&) override { return true; }

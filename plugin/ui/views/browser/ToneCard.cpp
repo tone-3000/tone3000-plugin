@@ -6,6 +6,7 @@
 #include "core/Brand.h"
 #include "core/Design.h"
 #include "core/Fonts.h"
+#include "core/Help.h"
 #include "core/Icons.h"
 #include "core/Labels.h"
 #include "core/Paint.h"
@@ -21,8 +22,8 @@ constexpr float kBadgeWidth = kBadgeHeight * 17.5f / 20.0f;
 constexpr float kBadgeGap = 6;
 }  // namespace
 
-ToneCard::ToneCard(ImageLoader& images, const Tone& tone)
-    : Clickable(tone.title), tone_(tone), image_(images) {
+ToneCard::ToneCard(ImageLoader& images, MeterStore& meters, const Tone& tone)
+    : Clickable(tone.title), tone_(tone), meters_(meters), image_(images) {
   onOpenUrl = [](const juce::String& target) { juce::URL(target).launchInDefaultBrowser(); };
 
   image_.setCornerRadius(kImageCorner);
@@ -39,6 +40,13 @@ ToneCard::ToneCard(ImageLoader& images, const Tone& tone)
     avatar_.setVisible(true);
     avatar_.setImage(images, tone_.user->avatarUrl);
   }
+
+  // A tone the plugin cannot load has nothing to audition.
+  play_.onClick = [this] {
+    if (onPlay) onPlay();
+  };
+  addChildComponent(play_);
+  play_.setVisible(!unavailable(tone_));
   syncState();
 }
 
@@ -92,8 +100,30 @@ void ToneCard::setDisabled(bool disabled) {
   syncState();
 }
 
+void ToneCard::setAudition(ToneAudition::Status status, const std::string& blockId) {
+  if (blockId != auditionBlockId_) {
+    auditionBlockId_ = blockId;
+    glow_.reset();
+    if (!blockId.empty()) {
+      glow_ = std::make_unique<EnergyGlow>(meters_, MeterStore::blockOutId(blockId));
+      glow_->onChange = [this] { image_.setGlow(glow_->glow()); };
+    }
+    image_.setGlow(glow_ ? glow_->glow() : Glow{});
+  }
+  if (status == audition_) return;
+  audition_ = status;
+  syncState();
+}
+
 void ToneCard::syncState() {
   setEnabled(!disabled_);
+  const bool auditioning = audition_ != ToneAudition::Status::off;
+  play_.setEnabled(!disabled_);
+  play_.setMode(audition_ == ToneAudition::Status::loading   ? PlayButton::Mode::loading
+                : audition_ == ToneAudition::Status::playing ? PlayButton::Mode::stop
+                                                             : PlayButton::Mode::play);
+  play_.setTitle((auditioning ? "Stop auditioning " : "Audition ") + tone_.title);
+  play_.setHelpText(help::text(auditioning ? help::Key::browserAuditionStop : help::Key::browserAudition));
   // Screen readers only: the creator's description, and why a dimmed card
   // does nothing (a disabled card is still in the screen reader's tree).
   setDescription((disabled_ ? juce::String("Unavailable in the plugin. ") : juce::String()) + tone_.description.trim());
@@ -117,12 +147,12 @@ void ToneCard::setContentHeight(float height) {
 void ToneCard::measure(int width) {
   if (width == builtWidth_) return;
   builtWidth_ = width;
-  const float colW = static_cast<float>(width - 2 * kPad - kImage - kGapX);
+  const float colW = columnWidthFor(width);
   title_ = std::make_unique<TextFlow>(Fonts::sans(kTitlePx, /*bold=*/true), kTitleLine, tone_.title, colW);
   const float titleH = title_->clampedHeight(kTitleLines);
   const float gearH = static_cast<float>(std::max(Fonts::normalLineHeight(kBodyPx), badge_.isVisible() ? badge_.getHeight() : 0));
   const float statsH = static_cast<float>(std::max(Fonts::normalLineHeight(kBodyPx), kStatIcon));
-  columnHeight_ = titleH + kRowGap + gearH + kRowGap + statsH + (tone_.user ? kRowGap + kAvatar : 0);
+  columnHeight_ = gearH + kRowGap + titleH + (tone_.user ? kRowGap + kAvatar : 0) + kRowGap + statsH;
 }
 
 // The grid stretches every card in a row to the tallest; the image and the
@@ -130,21 +160,22 @@ void ToneCard::measure(int width) {
 void ToneCard::resized() {
   measure(getWidth());
   const float x = kPad + kImage + kGapX;
-  const float colW = static_cast<float>(getWidth() - 2 * kPad - kImage - kGapX);
+  const float colW = columnWidthFor(getWidth());
   const float rowH = (contentHeight_ > 0 ? contentHeight_ : static_cast<float>(getHeight())) - 2 * kPad;
   image_.setBounds(kPad, kPad + design::snap((rowH - kImage) / 2), kImage, kImage);
+  play_.setTopLeftPosition(image_.getX() + kPlayInset, image_.getBottom() - kPlayInset - PlayButton::kSize);
 
   float y = kPad + (rowH - columnHeight_) / 2;
   const float titleH = title_->clampedHeight(kTitleLines);
   const float gearH = static_cast<float>(std::max(Fonts::normalLineHeight(kBodyPx), badge_.isVisible() ? badge_.getHeight() : 0));
   const float statsH = static_cast<float>(std::max(Fonts::normalLineHeight(kBodyPx), kStatIcon));
-  titleBox_ = {x, y, colW, titleH};
-  y += titleH + kRowGap;
   gearRow_ = {x, y, colW, gearH};
   y += gearH + kRowGap;
+  titleBox_ = {x, y, colW, titleH};
+  y += titleH + kRowGap;
+  creatorRow_ = tone_.user ? juce::Rectangle<float>(x, y, colW, static_cast<float>(kAvatar)) : juce::Rectangle<float>();
+  if (tone_.user) y += kAvatar + kRowGap;
   statsRow_ = {x, y, colW, statsH};
-  y += statsH;
-  creatorRow_ = tone_.user ? juce::Rectangle<float>(x, y + kRowGap, colW, static_cast<float>(kAvatar)) : juce::Rectangle<float>();
 
   // Gear label shrinks first; the badge keeps its width (flex-shrink 0).
   const auto gearLabel = labels::gear(tone_.gear);

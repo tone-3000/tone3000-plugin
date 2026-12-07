@@ -20,6 +20,7 @@
 #include "PresetStore.h"
 #include "Toast.h"
 #include "T3kConfig.h"
+#include "ToneAudition.h"
 #include "ToneLoadFlow.h"
 #include "ToneSession.h"
 #include "UiClock.h"
@@ -62,7 +63,8 @@ public:
         localFiles(chain, toast),
         modelLoads(chain, t),
         connection(t),
-        loadFlow(chain, connection, t),
+        audition(chain, t),
+        loadFlow(chain, connection, t, audition),
         updates(t, prefs, b.pluginVersion(), updateNotice) {}
 
   Backend& backend;
@@ -85,6 +87,7 @@ public:
   LocalFiles localFiles;
   ModelLoads modelLoads;
   ConnectionGate connection;
+  ToneAudition audition;
   ToneLoadFlow loadFlow;
   UpdateCheck updates;
   Zoom zoom;

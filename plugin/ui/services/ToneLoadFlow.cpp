@@ -5,8 +5,9 @@
 
 namespace t3k::ui {
 
-ToneLoadFlow::ToneLoadFlow(ChainStore& chain, ConnectionGate& connection, ToneSession& session)
-    : chain_(chain), connection_(connection), session_(session) {
+ToneLoadFlow::ToneLoadFlow(ChainStore& chain, ConnectionGate& connection, ToneSession& session,
+                           ToneAudition& audition)
+    : chain_(chain), connection_(connection), session_(session), audition_(audition) {
   session_.onToneSelected = [this](const Tone& tone) { toneSelected(tone); };
 }
 
@@ -48,6 +49,9 @@ void ToneLoadFlow::toneSelected(const Tone& tone) {
     DBG("Tone has no models");
     return;
   }
+  // Another tone was auditioning: the chain goes back first, so the pick
+  // lands on the target as it was.
+  audition_.stop();
   // Consume the pending targets up front so they can never leak into a
   // later selection. (Each flow clears the other's before starting.)
   const auto swapId = std::exchange(pendingSwapId_, {});
@@ -64,8 +68,22 @@ void ToneLoadFlow::toneSelected(const Tone& tone) {
 }
 
 void ToneLoadFlow::clearPendingTargets() {
+  audition_.stop();
   pendingSwapId_.clear();
   pendingInsertId_.clear();
+}
+
+void ToneLoadFlow::toggleAudition(const Tone& tone) {
+  if (audition_.status(tone.id) != ToneAudition::Status::off) audition_.stop();
+  else audition_.start(tone, pendingSwapId_.empty() ? pendingInsertId_ : pendingSwapId_);
+}
+
+bool ToneLoadFlow::pickAuditioned(const Tone& tone) {
+  if (!audition_.keep(tone.id)) return false;
+  pendingSwapId_.clear();
+  pendingInsertId_.clear();
+  if (onShowBrowser) onShowBrowser(false);
+  return true;
 }
 
 }  // namespace t3k::ui
