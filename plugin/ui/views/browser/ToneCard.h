@@ -7,8 +7,8 @@
 // the busy overlay instead.
 //
 // The play button auditions the tone (ToneAudition): it spins while the
-// tone loads and turns to stop while it plays, and the artwork carries the
-// gallery tiles' live energy glow, off the auditioning block's output
+// tone loads and turns to stop while it plays, and the card's edge carries
+// the gallery tiles' live energy glow, off the auditioning block's output
 // meter. Clicking the card itself chooses the tone, as ever.
 #pragma once
 
@@ -50,7 +50,7 @@ public:
   // The play button: audition this tone, or stop it.
   std::function<void()> onPlay;
   // `blockId`: the block playing it ("" while none does), whose output
-  // level the artwork glows with.
+  // level the card's edge glows with.
   void setAudition(ToneAudition::Status status, const std::string& blockId);
   // NAM tones without an A2 model: the plugin can't load them.
   static bool unavailable(const Tone& tone) { return tone.isNam() && tone.a2ModelsCount == 0; }
@@ -97,11 +97,14 @@ private:
   // Wrap the title and total the text column for `width`.
   void measure(int width);
   void syncState();
+  void paintSurface(juce::Graphics& g);
 
   Tone tone_;
   MeterStore& meters_;
   std::string auditionBlockId_;
   std::unique_ptr<EnergyGlow> glow_;  // while a block plays the tone
+  juce::Image surface_;               // the surface with the glow blended in
+  Glow surfaceGlow_;
   bool loading_ = false;
   bool disabled_ = false;
   ToneAudition::Status audition_ = ToneAudition::Status::off;

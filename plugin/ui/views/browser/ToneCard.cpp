@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/Bitmap.h"
 #include "core/Brand.h"
 #include "core/Design.h"
 #include "core/Fonts.h"
@@ -106,9 +107,9 @@ void ToneCard::setAudition(ToneAudition::Status status, const std::string& block
     glow_.reset();
     if (!blockId.empty()) {
       glow_ = std::make_unique<EnergyGlow>(meters_, MeterStore::blockOutId(blockId));
-      glow_->onChange = [this] { image_.setGlow(glow_->glow()); };
+      glow_->onChange = [this] { repaint(); };
     }
-    image_.setGlow(glow_ ? glow_->glow() : Glow{});
+    repaint();
   }
   if (status == audition_) return;
   audition_ = status;
@@ -190,8 +191,36 @@ void ToneCard::resized() {
   if (busy_) busy_->setBounds(getLocalBounds());
 }
 
+// The surface, with the live energy glow screen-blended into its edge while
+// a block plays the tone. The glow sits under the card's content, like the
+// web's inset box-shadow.
+void ToneCard::paintSurface(juce::Graphics& g) {
+  const auto box = getLocalBounds();
+  const Glow glow = glow_ ? glow_->glow() : Glow{};
+  if (glow.alpha <= 0.0f) {
+    surface_ = {};
+    paint::fill(g, box.toFloat(), kCorner, theme::kSurface);
+    return;
+  }
+  const float scale = bitmap::pixelScale(g);
+  const int w = static_cast<int>(std::ceil(box.getWidth() * scale)), h = static_cast<int>(std::ceil(box.getHeight() * scale));
+  // Re-blend only when the glow moved; any other repaint reuses the last.
+  if (!surface_.isValid() || surface_.getWidth() != w || surface_.getHeight() != h || surfaceGlow_ != glow) {
+    if (surface_.getWidth() != w || surface_.getHeight() != h) surface_ = juce::Image(juce::Image::ARGB, w, h, false);
+    surface_.clear(surface_.getBounds());
+    {
+      juce::Graphics sg(surface_);
+      sg.addTransform(juce::AffineTransform::scale(scale));
+      paint::fill(sg, box.toFloat(), kCorner, theme::kSurface);
+    }
+    glow.compositeInto(surface_, scale, kCorner);
+    surfaceGlow_ = glow;
+  }
+  bitmap::draw(g, surface_, box);
+}
+
 void ToneCard::paintButton(juce::Graphics& g, bool, bool) {
-  paint::fill(g, getLocalBounds().toFloat(), kCorner, theme::kSurface);
+  paintSurface(g);
   // The image box's raised backdrop shows through until artwork paints.
   paint::fill(g, image_.getBounds().toFloat(), kImageCorner, theme::kSurfaceRaised);
 

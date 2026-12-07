@@ -332,7 +332,7 @@ fit at the default width (`browser-zoom-wide`, `browser-zoom-three-up`,
   model in the chain, at the slot or block the browser was opened for, so
   it is heard through the rest of the rig before it is chosen. The button
   sits in the corner of the artwork, spins while the tone loads and turns
-  to stop while it plays, and the artwork carries the gallery tiles' live
+  to stop while it plays, and the card's edge carries the gallery tiles' live
   energy glow off the auditioning block's output meter. Stopping it, starting another, picking a
   different card or leaving the browser puts the chain back; picking the
   card that is playing keeps the tone as it plays. `ToneAudition`
