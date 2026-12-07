@@ -1290,16 +1290,21 @@ struct ReadoutTests : juce::UnitTest {
     expectEquals(labels::toFixed(5.0, 1), juce::String("5.0"));
     expectEquals(labels::toFixed(48.0, 0), juce::String("48"));
 
-    beginTest("counts are exact under 10,000, then one decimal at most");
+    beginTest("counts are exact under 10,000, then one decimal under 100 of a unit, none above");
     expectEquals(labels::count(0), juce::String("0"));
     expectEquals(labels::count(1234), juce::String("1,234"));
     expectEquals(labels::count(9999), juce::String("9,999"));
     expectEquals(labels::count(10000), juce::String("10K"));
     expectEquals(labels::count(12345), juce::String("12.3K"));
     expectEquals(labels::count(12350), juce::String("12.4K"));
-    expectEquals(labels::count(123456), juce::String("123.5K"));
-    expectEquals(labels::count(999949), juce::String("999.9K"));
-    expectEquals(labels::count(999950), juce::String("1M"));
+    expectEquals(labels::count(20500), juce::String("20.5K"));
+    expectEquals(labels::count(99949), juce::String("99.9K"));
+    expectEquals(labels::count(99950), juce::String("100K"));
+    expectEquals(labels::count(100200), juce::String("100K"));
+    expectEquals(labels::count(123456), juce::String("123K"));
+    expectEquals(labels::count(999499), juce::String("999K"));
+    expectEquals(labels::count(999500), juce::String("1M"));
+    expectEquals(labels::count(150200000), juce::String("150M"));
     expectEquals(labels::count(2150000), juce::String("2.2M"));
     expectEquals(labels::count(1234567890), juce::String("1.2B"));
 

@@ -77,8 +77,11 @@ juce::String count(double value) {
     ++unit;
   }
   auto tenths = tenthsOf(n, divisor);
-  // Rounding to one decimal can carry into the next unit.
-  if (tenths >= 10000 && unit < 3) {
+  if (tenths >= 1000) {
+    // Three digits before the point: no decimal.
+    const auto whole = (n + divisor / 2) / divisor;
+    if (whole < 1000 || unit == 3) return juce::String(whole) + units[unit];
+    // Rounding carried into the next unit.
     divisor *= 1000;
     ++unit;
     tenths = tenthsOf(n, divisor);
