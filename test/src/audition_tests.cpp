@@ -64,7 +64,9 @@ bool waitForLoadsToLand(TONE3000Processor& proc, int timeoutMs = 20000) {
   const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(timeoutMs);
   while (juce::Time::getMillisecondCounter() < deadline) {
     bool loading = false;
-    if (const auto* lane = proc.getChainState(-1)["chain"].getArray())
+    // Named so the state outlives the loop over its lane.
+    const juce::var state = proc.getChainState(-1);
+    if (const auto* lane = state["chain"].getArray())
       for (const auto& item : *lane)
         loading = loading || static_cast<bool>(item["modelLoading"]);
     if (!loading)
