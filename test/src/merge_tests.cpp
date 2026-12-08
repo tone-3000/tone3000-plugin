@@ -960,14 +960,14 @@ TEST(ChainMergeTest, AutoBalanceListensAtTheMergePoint) {
 }
 
 // The shipped merged preset, read from its real file: a pedal feeding two
-// amps (the branch), merged into a shared reverb. (factory_preset_tests.cpp
+// amps (the branch), merged into a shared cab and reverb. (factory_preset_tests.cpp
 // pins the file-level invariants and the offline load for every shipped
 // preset.)
 TEST(ChainMergeTest, ShippedMergedPresetRestoresBranchedAndMerged) {
   const juce::File file = juce::File(T3K_TEST_FILES_DIR)
                               .getParentDirectory()
                               .getParentDirectory()
-                              .getChildFile("resources/factory-presets/Dual Vox Verb.t3kpreset");
+                              .getChildFile("resources/factory-presets/Dual Orange Merge.t3kpreset");
   if (!file.existsAsFile())
     GTEST_SKIP() << "no resources/factory-presets directory in this checkout";
   const juce::ValueTree snapshot = t3k::presetfile::read(file).getChildWithName("ChainSnapshot");
@@ -989,8 +989,8 @@ TEST(ChainMergeTest, ShippedMergedPresetRestoresBranchedAndMerged) {
   ASSERT_NE(left, nullptr);
   ASSERT_NE(right, nullptr);
   ASSERT_NE(tail, nullptr);
-  // The pedal shared ahead of the chains, one amp on each, the reverb IR
-  // shared after the merge. No empty slot before the merge.
+  // The pedal shared ahead of the chains, one amp on each, the cab and
+  // reverb IRs shared after the merge. No empty slot before the merge.
   ASSERT_EQ(head->size(), 1);
   EXPECT_EQ((*head)[0]["tone"]["format"].toString(), "nam");
   ASSERT_EQ(left->size(), 1);
@@ -999,4 +999,5 @@ TEST(ChainMergeTest, ShippedMergedPresetRestoresBranchedAndMerged) {
   EXPECT_EQ((*right)[0]["kind"].toString(), "tone");
   ASSERT_GE(tail->size(), 2);
   EXPECT_EQ((*tail)[0]["tone"]["format"].toString(), "ir");
+  EXPECT_EQ((*tail)[1]["tone"]["format"].toString(), "ir");
 }
