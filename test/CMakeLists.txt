@@ -149,4 +149,8 @@ add_dependencies(DspTests NAM)
 set_property(TARGET DspTests APPEND PROPERTY LINK_DEPENDS $<TARGET_FILE:NAM>)
 
 include(GoogleTest)
-gtest_discover_tests(DspTests)
+# Discovery runs the binary once at build time to list its tests. The x86_64
+# slice of a macOS build runs under Rosetta, whose first launch translates
+# the whole binary while the rest of the build competes for the cores; that
+# takes about as long as CMake's default 5 s allowance.
+gtest_discover_tests(DspTests DISCOVERY_TIMEOUT 60)
