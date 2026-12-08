@@ -94,15 +94,20 @@ jobs:
       - name: Read version
         run: echo "T3K_VERSION=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_ENV"
 
-      # The release train and the source should agree. The build number is a
+      # The release train and the source should agree. VERSION is numeric only
+      # (CMake, the plugin formats and App Store Connect reject anything else),
+      # so a pre-release carries its stage in the tag alone: v0.0.13-beta and
+      # v0.0.13-beta.2 both build VERSION 0.0.13. The build number is a
       # separate integer and is not checked here.
       - name: Check the release tag against VERSION
         if: github.event_name == 'release'
         run: |
           set -euo pipefail
           TAG="${{ github.event.release.tag_name }}"
-          if [ "${TAG#v}" != "$T3K_VERSION" ]; then
-            echo "::error::Release tag ${TAG#v} does not match VERSION ($T3K_VERSION)."
+          TAG_VERSION="${TAG#v}"
+          TAG_VERSION="${TAG_VERSION%%-*}"
+          if [ "$TAG_VERSION" != "$T3K_VERSION" ]; then
+            echo "::error::Release tag $TAG is for $TAG_VERSION, which does not match VERSION ($T3K_VERSION)."
             exit 1
           fi
 
