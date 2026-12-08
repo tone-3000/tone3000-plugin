@@ -438,7 +438,7 @@ void TONE3000Processor::presetsImported() {
 }
 
 bool TONE3000Processor::isChainAtDefault() const {
-  if (activePresetId.isNotEmpty() || stereoEnabled.load())
+  if (activePresetId.isNotEmpty() || stereoEnabled.load() || isSpreadPre())
     return false;
   for (const auto& l : lanes)
     for (const auto& b : l)

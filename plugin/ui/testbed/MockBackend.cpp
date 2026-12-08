@@ -186,6 +186,11 @@ juce::var MockBackend::loadLocalToneUrls(const juce::Array<juce::URL>&, const st
   return obj({{"blockId", "blk-local"}});
 }
 
+void MockBackend::setSpreadPre(bool pre) {
+  chain_.getDynamicObject()->setProperty("spreadPre", pre);
+  bumpChain();
+}
+
 void MockBackend::setInputMode(const juce::String& mode) {
   auto* chain = chain_.getDynamicObject();
   chain->setProperty("inputMode", mode);

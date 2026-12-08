@@ -29,8 +29,9 @@ namespace t3k::ui {
 class PitchDeckPanel : public Popover {
 public:
   // Four control columns (STEP, Tonality, Buffer, Mix): kWidth is the
-  // padding plus the columns and gaps, inside the panel's 1px border.
-  static constexpr int kWidth = 344;
+  // padding plus the columns and gaps, inside the panel's 1px border, less
+  // the trim after STEP (a button needs less room than a knob and its label).
+  static constexpr int kWidth = 334;
   static constexpr int kHeight = 85;
   // Gap between the panel's bottom edge and its anchor's top.
   static constexpr int kGap = 6;

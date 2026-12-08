@@ -102,6 +102,8 @@ std::map<Key, String> buildTable() {
   t[Key::spreadCrossoverPower] =
       U("Crossover Power: off doubles the full band (lows lose mono safety).");
   t[Key::spreadDiffuse] = U("Diffuse Power: phase-decorrelates the lagged side. Off: a pure delay.");
+  t[Key::spreadPre] =
+      U("PRE: Spread before the chain, each side plays the amp on its own (2x amp CPU). Off: after the chain.");
   t[Key::spreadAdvert] = U("Spread: mono-to-stereo double via a wobbling short lag. Click: enable.");
   // On touch the advanced deck answers a hold on the Offset knob only, so the
   // power rows drop the tail touchify would turn into a false promise.

@@ -18,6 +18,8 @@ constexpr float kMixDefault = 1.0f;
 constexpr int kPadTop = 14, kPadSide = 16, kPadBottom = 8;
 constexpr int kSectionWidth = 64;
 constexpr int kSectionGap = 18;
+// The knob columns sit this much closer to STEP than a full column gap.
+constexpr int kStepTrim = 10;
 
 Knob::Options deckKnob(const char* label, const KnobScale& scale, float def, help::Key help,
                        std::optional<int> steps = {}) {
@@ -83,7 +85,7 @@ void PitchDeckPanel::resized() {
   const int height = Knob::heightFor(theme::kKnobSizeSecondary);
   int i = 1;
   for (auto* k : {&tonality_, &window_, &mix_}) {
-    const auto c = column(content, i++);
+    const auto c = column(content, i++).translated(-kStepTrim, 0);
     k->setBounds(c.getX(), content.getBottom() - height + Knob::kEditorOverflow, kSectionWidth, height);
   }
 }

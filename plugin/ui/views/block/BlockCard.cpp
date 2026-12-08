@@ -486,7 +486,8 @@ bool BlockCard::normalizeOverridden() const {
 
 bool BlockCard::showsIrImage() const { return body() == Body::tone && block_.irImage != IrImage::none; }
 
-// Spread builds its image from the left channel, so the IR's stereo is not heard under it.
+// Spread after the chain builds its image from the left channel, so the IR's
+// stereo is not heard under it. Before the chain it leaves the IR alone.
 // Spread is a mono-chain feature: with stereo chains it never runs, whatever
 // its parameter holds, so it takes no IR's stereo away there (an IR after a
 // chain merge images like one in a mono chain). Where it stays idle on a

@@ -52,6 +52,7 @@ public:
   bool clearChainMerge() override;
   void setStereoMode(bool enabled) override;
   void setInputMode(const juce::String& mode) override;
+  void setSpreadPre(bool pre) override;
   void setActiveEditChain(const juce::String& side) override;
   void setNamSlimSizeDefault(double slimSize) override;
   void setMultiCore(bool enabled) override;

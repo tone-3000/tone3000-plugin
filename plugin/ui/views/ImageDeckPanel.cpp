@@ -29,6 +29,10 @@ constexpr int kPadTop = 14, kPadSide = 16, kPadBottom = 8;
 constexpr int kSectionWidth = 82;
 constexpr int kSectionGap = 18;
 constexpr int kLedSize = 6, kLedInset = 8;
+constexpr int kPreMargin = 12;
+// From PRE's right edge to the first section's column. With that section's
+// knob centred in its column, PRE sits as far from it as STEP from its own.
+constexpr int kPreGap = 11;
 
 struct DeckHelp {
   help::Key wobble, wobblePower, crossover, crossoverPower, diffuse;
@@ -153,7 +157,8 @@ void ImageDeckPanel::Section::layout(juce::Rectangle<int> column) {
 
 // Panel
 ImageDeckPanel::ImageDeckPanel(Services& services, ImageFeature feature)
-    : wobble_(services, imageFeaturePrefix(feature) + "Wobble",
+    : services_(services),
+      wobble_(services, imageFeaturePrefix(feature) + "Wobble",
               sectionKnob("Wobble", scales::percent(), kWobbleDefault, deckHelp(feature).wobble),
               deckHelp(feature).wobblePower),
       crossover_(services, imageFeaturePrefix(feature) + "Crossover",
@@ -169,13 +174,34 @@ ImageDeckPanel::ImageDeckPanel(Services& services, ImageFeature feature)
     sections_.addAndMakeVisible(s->power);
   }
   sections_.addAndMakeVisible(diffusePower_);
+  if (feature == ImageFeature::spread) {
+    pre_ = std::make_unique<ChromeTextButton>("PRE", help::Key::spreadPre);
+    pre_->setToggleable(true);
+    pre_->setArmed(services_.chain.state().spreadPre);
+    pre_->onClick = [this] { services_.chain.setSpreadPre(!pre_->isArmed()); };
+    services_.chain.addListener(this);
+    sections_.addAndMakeVisible(*pre_);
+  }
   addAndMakeVisible(*led_);
   primaryOnly = true;          // right-click toggles the panel; don't dismiss on it
   dismissOnAnchorPress = true; // the anchor is the Offset knob, a control
-  setSize(kWidth, kHeight);
+  setSize(kWidth + leadWidth(), kHeight);
 }
 
-ImageDeckPanel::~ImageDeckPanel() = default;
+ImageDeckPanel::~ImageDeckPanel() {
+  if (pre_ != nullptr) services_.chain.removeListener(this);
+}
+
+// PRE leads the panel as the pitch panel's STEP does: a column of its own
+// before the sections, with STEP's left margin and STEP's distance to the
+// first knob (the text is its own label).
+int ImageDeckPanel::leadWidth() const {
+  return pre_ != nullptr ? kPreMargin + pre_->getWidth() + kPreGap : 0;
+}
+
+void ImageDeckPanel::chainChanged(const ChainState& chain) {
+  if (pre_ != nullptr) pre_->setArmed(chain.spreadPre);
+}
 
 void ImageDeckPanel::setSectionsOff(bool off) {
   sections_.setOff(off);
@@ -206,7 +232,7 @@ void ImageDeckPanel::paint(juce::Graphics& g) {
   content.reduce(kPadSide, 0);
   const int labelTop = content.getY() + theme::kKnobSizeSecondary + theme::kKnobLabelGap;
   const auto diffuseColumn =
-      juce::Rectangle<int>(content.getX() + 2 * (kSectionWidth + kSectionGap), labelTop,
+      juce::Rectangle<int>(content.getX() + leadWidth() + 2 * (kSectionWidth + kSectionGap), labelTop,
                            kSectionWidth, 17);
   paint::text(g, "Diffuse", diffuseColumn, Fonts::sans(14), theme::kGray, juce::Justification::centred);
 }
@@ -219,7 +245,7 @@ void ImageDeckPanel::resized() {
   content.reduce(kPadSide, 0);
 
   auto column = [&](int i) {
-    return juce::Rectangle<int>(content.getX() + i * (kSectionWidth + kSectionGap), content.getY(),
+    return juce::Rectangle<int>(content.getX() + leadWidth() + i * (kSectionWidth + kSectionGap), content.getY(),
                                 kSectionWidth, content.getHeight());
   };
   wobble_.layout(column(0));
@@ -227,6 +253,9 @@ void ImageDeckPanel::resized() {
   const auto diffuse = column(2);
   diffusePower_.setTopLeftPosition(diffuse.getCentreX() - theme::kIconBoxSize / 2,
                                    diffuse.getY() + (theme::kKnobSizeSecondary - theme::kIconBoxSize) / 2);
+  // PRE: first, centred in the panel's height.
+  if (pre_ != nullptr)
+    pre_->setTopLeftPosition(content.getX() + kPreMargin, getLocalBounds().getCentreY() - pre_->getHeight() / 2);
   led_->setBounds(contentBounds().getRight() - kLedInset - kLedSize, contentBounds().getY() + kLedInset,
                   kLedSize, kLedSize);
 }

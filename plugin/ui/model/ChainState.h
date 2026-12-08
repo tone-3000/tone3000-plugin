@@ -184,6 +184,9 @@ struct ChainState {
   // source and a stereo rig). The faceplate shows Balance and the stereo
   // output meter, and dims Spread, while this is set.
   bool dualMonoActive = false;
+  // Spread's placement on a mono chain: before the chain (each side of the
+  // double runs the chain on its own voice) or after it.
+  bool spreadPre = false;
   // An enabled IR block is running in true stereo, so the output is stereo
   // even on a mono chain. The output meter splits while this is set.
   bool stereoIrActive = false;
@@ -228,13 +231,15 @@ struct ChainState {
 enum class OutputImage {
   mono,       // one signal on both channels
   spread,     // a mono chain doubled by Spread, on a rig that can play it
+  spreadPre,  // the same with Spread before the chain: one voice per side
   twoVoices,  // a mono chain run once per channel (dual mono)
   twoChains,  // stereo chains
 };
 inline OutputImage outputImage(const ChainState& chain, bool spreadEnabled) {
   if (chain.stereoEnabled) return OutputImage::twoChains;
   if (chain.dualMonoActive) return OutputImage::twoVoices;
-  return spreadEnabled && chain.stereoOutput ? OutputImage::spread : OutputImage::mono;
+  if (!spreadEnabled || !chain.stereoOutput) return OutputImage::mono;
+  return chain.spreadPre ? OutputImage::spreadPre : OutputImage::spread;
 }
 
 // Payload of `getMeterLevels` (dB, -60 floor).

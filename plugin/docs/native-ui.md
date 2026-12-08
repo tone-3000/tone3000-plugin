@@ -589,7 +589,11 @@ The glyph is a button only for `stereo` and `mono-user`
 (`setBlockIrStereo`). While it shows stereo the card's Out meter splits too
 (`outLR` in the meter payload). Spread on/off does not bump the chain
 revision, so the card reads the `spreadEnabled` parameter itself and shows
-mono with Spread as the reason.
+mono with Spread as the reason. That holds for Spread after the chain
+only: placed Pre (`spreadPre` in the chain state, set through
+`setSpreadPre` from the Spread panel's PRE button) it is upstream of
+the IR and takes nothing from it. Views derive what is on the output bus
+from one function, `outputImage` (`model/ChainState.h`).
 
 ### 5.13 Parameters
 Faceplate knobs and toggles bind via `juce::ParameterAttachment` to

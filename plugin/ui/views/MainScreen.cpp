@@ -40,8 +40,8 @@ void MainScreen::syncMeters() {
   const auto image = outputImage(chain, spreadEnabled_.boolValue());
   const bool stereoChains =
       image == OutputImage::twoChains && chain.stereoOutput && !(chain.merge && chain.merge->mono);
-  outputMeter_.setStereo(stereoChains || image == OutputImage::spread || image == OutputImage::twoVoices ||
-                         chain.stereoIrActive);
+  outputMeter_.setStereo(stereoChains || image == OutputImage::spread || image == OutputImage::spreadPre ||
+                         image == OutputImage::twoVoices || chain.stereoIrActive);
 }
 
 void MainScreen::resized() {

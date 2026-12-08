@@ -769,6 +769,70 @@ void TONE3000Processor::setInputMode(InputMode mode) {
   DBG("Input mode: " << inputModeToString(mode));
 }
 
+void TONE3000Processor::setSpreadPre(bool pre) {
+  if (isSpreadPre() == pre)
+    return;
+  changeVoiceRequirement([&] {
+    if (isSpreadPre() == pre)
+      return false;
+    pushChainHistory();
+    spreadPre.store(pre);
+    return true;
+  });
+  DBG("Spread placement: " << (pre ? "pre" : "post"));
+}
+
+int TONE3000Processor::preVoiceWarmupSamples() const {
+  int chainFrames = 0;
+  for (const auto& l : lanes)
+    for (const auto& block : l)
+      if (block->type == ChainBlockType::NAM && block->loaded && block->namEngine != nullptr &&
+          block->namEngine->getVoiceCount() > 1)
+        chainFrames = juce::jmax(chainFrames, block->namEngine->getWarmupFrames());
+  if (chainFrames == 0)
+    return 0;
+  const double hostSamples = chainFrames * hostSampleRate / chainSampleRate();
+  return static_cast<int>(std::ceil(hostSamples)) + 2 * juce::jmax(1, maxBlockSize) + 64;
+}
+
+// Once per callback, before the chain stage: where Spread Pre's second
+// voice stands, and from it how the engines run and what the bus carries.
+void TONE3000Processor::resolvePreVoices() {
+  const bool want = rtSpreadPre && cacheSpreadEnabled;
+  if (!rtSpreadPre) {
+    // Placement, chain mode and rig changes all land on a muted or freshly
+    // prepared chain, so the voice can simply be dropped.
+    preVoices = PreVoices::Asleep;
+  } else if (preVoices == PreVoices::Asleep) {
+    if (want) {
+      preVoices = PreVoices::Warming;
+      preVoiceCountdown = preVoiceWarmupSamples();
+    }
+  } else if (preVoices == PreVoices::Warming) {
+    if (!want)
+      preVoices = PreVoices::Asleep;
+  } else if (want || spread.isRunning()) {
+    // Awake and in use: the wait to sleep starts when the double is gone.
+    preVoiceCountdown = preVoiceWarmupSamples();
+  } else if (preVoiceCountdown <= 0) {
+    preVoices = PreVoices::Asleep;
+  }
+  if (preVoices == PreVoices::Warming && preVoiceCountdown <= 0)
+    preVoices = PreVoices::Awake;
+
+  rtNamVoices = rtDualMono || preVoices == PreVoices::Awake ? NamEngine::Voices::Two
+                : preVoices == PreVoices::Warming           ? NamEngine::Voices::Warming
+                                                            : NamEngine::Voices::One;
+  rtTwoVoices = rtDualMono || (want && preVoices == PreVoices::Awake);
+}
+
+// After the chain stage: the engines just ran `numSamples` in the resolved
+// mode, which is what the warm-up and the wait to sleep count.
+void TONE3000Processor::advancePreVoices(int numSamples) {
+  if (preVoices != PreVoices::Asleep && preVoiceCountdown > 0)
+    preVoiceCountdown -= numSamples;
+}
+
 // Physical group delay of a ChainBoundaryResampler at this host rate, in
 // host samples. GetLatency() only counts the warm-up prefill and misses the
 // residual group delay of the two Lanczos kernels (2-5 samples, growing with
@@ -915,6 +979,10 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   trebleFilter.prepare(spec);
   dcBlocker.prepare(spec);
   spread.prepare(sampleRate, samplesPerBlock);
+  spreadCorrelation.prepare(sampleRate);
+  spreadCorrelationLive = false;
+  preVoices = PreVoices::Asleep;
+  preVoiceCountdown = 0;
   stereoOffset.prepare(sampleRate, samplesPerBlock);
   autoOffset.prepare(sampleRate);
   inputGate.prepare(sampleRate);
@@ -1276,14 +1344,14 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         }
 
         // Process with the NAM engine: channel 0 through the model, fanned
-        // out to channel 1, or in dual mono (rtTwoVoices, a two-voice engine)
-        // each channel through its own voice. With multi-core on, the
+        // out to channel 1, or with two voices (rtNamVoices, a two-voice
+        // engine) each channel through its own voice. With multi-core on, the
         // engine forks its voice × phase instances across the worker pool
         // (rtPhasePool, resolved per callback); nested inside a lane fork
-        // this is the pool's supported one-deep nesting (dual mono never
-        // nests: it only runs in mono chain mode, which has no lane fork).
+        // this is the pool's supported one-deep nesting (two voices never
+        // nest: they only run in mono chain mode, which has no lane fork).
         // Null = instances run serially on this thread.
-        block->namEngine->process(buffer, rtPhasePool, rtTwoVoices);
+        block->namEngine->process(buffer, rtPhasePool, rtNamVoices);
 
         // Post-model gain: calibrated hand-off OR loudness normalization,
         // never both; they have contradictory goals (reproduce the capture
@@ -1366,7 +1434,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         // getChainState reports the same rule per block (irImage).
         const bool noNamAfter = (idx > lastNamIndex);
         const bool useStereoIr = block->irNumChannels > 1 && numChannels > 1 && noNamAfter &&
-                                 !rtTwoVoices && block->irStereoEnabled &&
+                                 !rtDualMono && block->irStereoEnabled &&
                                  block->convolverStereo != nullptr;
         auto& convolver = useStereoIr ? *block->convolverStereo : *block->convolverMono;
         IrTail* const tail = (useStereoIr ? block->irTailStereo : block->irTailMono).get();
@@ -1478,8 +1546,8 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     block->outputMeterDbR.store(peakDb(numChannels > 1 ? blockOutputPeakR : blockOutputPeakL));
 
     // Feed the EQ editor's analyzer with the block's final output, only while
-    // that block's EQ view is actually open in the UI. In dual mono the two
-    // channels are different takes, so the analyzer keeps them apart and
+    // that block's EQ view is actually open in the UI. With two voices the
+    // channels are different signals, so the analyzer keeps them apart and
     // shows the louder one per bin (see BlockSpectrum::pushSamples).
     if (block->spectrum.isEnabled())
       block->spectrum.pushSamples(buffer.getReadPointer(0),
@@ -1685,7 +1753,9 @@ ImageGains TONE3000Processor::imageStageGains(BusImage image, bool stereoRig) co
 // Order matters: the mode's image engine runs first so it always shapes
 // full chain output, then the balance/pan matrix mixes the result.
 //  - Mono chain mode: the Spread builds the stereo image from the channel-0
-//    chain output (an ADT-style double, see Spread.h). Engage/bypass is its
+//    chain output (an ADT-style double, see Spread.h), unless it is placed
+//    before the chain (setSpreadPre): then it ran ahead of the chain stage
+//    and this stage only meters and balances its two voices. Engage/bypass is its
 //    internal ~25 ms crossfade against the untouched buffer; fully skipped
 //    once idle. It needs a rig that can reproduce the double (`stereoRig`);
 //    otherwise it stays idle no matter what its parameter says, so a preset
@@ -1722,8 +1792,10 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
   // and polarity acted at the merge (MergeMixer), so none of the two-chain
   // work below applies to it, and Spread, a mono chain feature, stays idle
   // for it like for any stereo-mode rig.
+  // Placed before the chain, Spread already ran (processBlock) and what
+  // arrives here is its two voices.
   const BusImage busImage = resolveBusImage(rtStereoChains, chainMerge.active, rtTwoVoices,
-                                            cacheSpreadEnabled && stereoRig);
+                                            cacheSpreadEnabled && stereoRig && !rtSpreadPre);
   const bool merged = busImage == BusImage::Merged;
   const bool twoChains = busImage == BusImage::TwoChains;
   const bool spreadActive = busImage == BusImage::Spread;
@@ -1754,13 +1826,28 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
     autoOffset.captureChainOutputs(chL, chR, numFrames);
   } else {
     stereoOffset.forceIdle();
-    spread.setTarget(
-        SpreadParams::fromNormalized(cacheSpreadOffset, cacheSpreadWobble, cacheSpreadCrossover,
-                                     cacheSpreadWobbleEnabled, cacheSpreadCrossoverEnabled,
-                                     cacheSpreadDiffuseEnabled),
-        spreadActive);
-    if (spread.isRunning())
-      spread.process(image);
+    if (!rtSpreadPre) {
+      spread.setTarget(spreadParams(), spreadActive);
+      if (spread.isRunning())
+        spread.process(image);
+    }
+  }
+
+  // Spread's mono-safety meter, on what the chain stage and Spread leave on
+  // the bus. Still running after process() = audible this block; once the
+  // bypass fade lands (or the mode's hard stop) the meter rests at 1.
+  if (spread.isRunning()) {
+    float sumLR = 0.0f, sumLL = 0.0f, sumRR = 0.0f;
+    for (int i = 0; i < numFrames; ++i) {
+      sumLR += chL[i] * chR[i];
+      sumLL += chL[i] * chL[i];
+      sumRR += chR[i] * chR[i];
+    }
+    spreadCorrelation.update(sumLR, sumLL, sumRR, numFrames);
+    spreadCorrelationLive = true;
+  } else if (spreadCorrelationLive) {
+    spreadCorrelation.reset();
+    spreadCorrelationLive = false;
   }
 
   // Auto balance listening tap: the raw chain outputs, before the balance
@@ -1852,7 +1939,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // Dual mono is resolved once per callback, here, so the fold and the chain
   // stage below always agree on it (a mode change landing between the two
   // reads could otherwise fold the input and then run two voices on it).
-  rtTwoVoices = numChannels > 1 && dualMonoEngaged();
+  rtDualMono = numChannels > 1 && dualMonoEngaged();
   if (numChannels > 1) {
     if (standaloneMonoInput.load()) {
       buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
@@ -1860,7 +1947,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       const auto mode = static_cast<InputMode>(inputMode.load());
       const bool sumToMono =
           !stereoEnabled.load() &&
-          (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtTwoVoices));
+          (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtDualMono));
       switch (mode) {
         case InputMode::Left: buffer.copyFrom(1, 0, buffer, 0, 0, numSamples); break;
         case InputMode::Right: buffer.copyFrom(0, 0, buffer, 1, 0, numSamples); break;
@@ -1991,7 +2078,23 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     rtStereoChains = stereoEnabled.load();
     rtChainChannels = juce::jmin(numChannels, 2);
     rtStereoRig = stereoRig;
-    // rtTwoVoices was resolved up front, with the input fold.
+    // rtDualMono was resolved up front, with the input fold.
+
+    // Spread before the chain (see setSpreadPre). The input stage left the
+    // same signal on both channels; Spread turns it into the dry and the
+    // lagged take, and the chain below runs one voice on each. It engages
+    // only once the second voice is awake (resolvePreVoices). A placement
+    // flip hands the engine from one stage to the other, on a muted chain.
+    const bool spreadPreNow = stereoRig && !rtDualMono && !rtStereoChains && isSpreadPre();
+    if (spreadPreNow != rtSpreadPre)
+      spread.forceIdle();
+    rtSpreadPre = spreadPreNow;
+    resolvePreVoices();
+    if (rtSpreadPre) {
+      spread.setTarget(spreadParams(), cacheSpreadEnabled && preVoices == PreVoices::Awake);
+      if (spread.isRunning())
+        spread.process(buffer);
+    }
 
     // One multi-core resolution per callback (under chainMutex): the phase
     // fork only needs the setting and live workers, while the lane fork
@@ -2035,6 +2138,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       // folded before the next slice reuses it.
       processImageStage(channels[0], channels[1], sliceLen, stereoRig);
     }
+    advancePreVoices(numSamples);
   };
 
   {
