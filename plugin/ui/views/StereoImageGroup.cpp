@@ -199,9 +199,12 @@ void StereoImageGroup::toggleDeck() {
     return;
   }
   // Anchored to the Offset knob its left edge tracks the knob; in the advert
-  // state it flush-rights to the group.
+  // state it flush-rights to the group. Spread's panel is wider by its PRE
+  // button and grows to the left, so both features' panels end at the same
+  // edge.
   if (enabled_.boolValue())
-    deck_.open(offset_, Popover::Align::left, ImageDeckPanel::kGap, 0, Popover::Placement::above);
+    deck_.open(offset_, Popover::Align::left, ImageDeckPanel::kGap,
+               ImageDeckPanel::kWidth - deck_.getWidth(), Popover::Placement::above);
   else
     deck_.open(*advert_, Popover::Align::right, ImageDeckPanel::kGap, 0, Popover::Placement::above);
 }

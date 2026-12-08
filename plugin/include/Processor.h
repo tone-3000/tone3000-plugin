@@ -5,6 +5,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -25,6 +26,7 @@
 #include "MidiMapper.h"
 #include "NoiseGate.h"
 #include "PitchShift.h"
+#include "ImageGains.h"
 #include "Spread.h"
 #include "MergeMixer.h"
 #include "StereoOffset.h"
@@ -446,6 +448,17 @@ public:
     return mode == InputMode::Stereo || mode == InputMode::DualMono;
   }
 
+  // Where Spread sits on a mono chain (see plugin/docs/stereo-image.md):
+  //  - Post (default): after the chain. One amp, doubled.
+  //  - Pre: before it. The dry and the lagged copy of the instrument each
+  //    run the whole chain on their own voice, so the amp reacts to two
+  //    takes. Needs only a stereo output, not a stereo source.
+  // Chain routing, like the chain mode: it travels with the chain snapshot
+  // (presets, undo, session state) and moves the NAM voice requirement, so a
+  // change rebuilds the engines under the chain-edit mute.
+  void setSpreadPre(bool pre);
+  bool isSpreadPre() const noexcept { return spreadPre.load(std::memory_order_relaxed); }
+
   // True while dual mono is actually in effect: the mode is selected, the
   // chain is mono, and the rig both supplies and reproduces two channels.
   // Atomics only, so the audio thread and getChainState can both ask.
@@ -791,6 +804,29 @@ private:
   // transparent. Caller holds `chainMutex` (it runs inside the chain-stage
   // slice loop).
   void processImageStage(float* chL, float* chR, int numFrames, bool stereoRig);
+
+  // What the chain stage leaves on the two chain channels: the one answer
+  // the image stage, and prepareToPlay's priming of it, work from.
+  enum class BusImage {
+    Mono,       // one signal on both channels (a stereo IR may still image it)
+    Spread,     // a mono chain that Spread doubles after the chain
+    TwoVoices,  // a mono chain run once per channel (see rtTwoVoices)
+    TwoChains,  // stereo chains, unmixed
+    Merged,     // stereo chains already mixed at a chain merge (MergeMixer)
+  };
+  // `spreadOn`: Spread is powered on a rig that can reproduce its double.
+  // Two voices already are two real channels, so they outrank it.
+  static BusImage resolveBusImage(bool stereoChains, bool merged, bool twoVoices,
+                                  bool spreadOn) noexcept {
+    if (stereoChains)
+      return merged ? BusImage::Merged : BusImage::TwoChains;
+    if (twoVoices)
+      return BusImage::TwoVoices;
+    return spreadOn ? BusImage::Spread : BusImage::Mono;
+  }
+  // The image matrix's target gains for a bus image on this rig, from the
+  // cached balance / pan / solo / polarity parameters (see imageMatrixGains).
+  ImageGains imageStageGains(BusImage image, bool stereoRig) const noexcept;
 
   // Prepare every engine in a chain for the current chain rate (see
   // chainSampleRate) and chain-domain block size. Holds no lock.
@@ -1280,15 +1316,43 @@ private:
   // chain's bus is stereo only then.
   bool rtStereoRig = true;
   bool rtStereoChains = false;
-  // Dual mono in effect for this callback: dualMonoEngaged() on a stereo
-  // buffer, resolved once at the top of processBlock (before the input
-  // fold, which keys on it). The lane runs its 2-channel buffer as two
-  // independent mono signals: NAM engines use their second voice instead
-  // of fanning out, stereo IRs convolve their left channel on both sides
-  // (as inside a stereo-mode lane), Spread stays idle (the output already
-  // is two real channels) and Balance trims the two voices against each
-  // other.
+  // Dual Mono input mode in effect for this callback: dualMonoEngaged() on
+  // a stereo buffer, resolved once at the top of processBlock (before the
+  // input fold, which keys on it). The lane's 2-channel buffer is two takes:
+  // stereo IRs convolve their left channel on both sides (as inside a
+  // stereo-mode lane) and Spread stays idle, the output already being two
+  // real channels.
   bool rtDualMono = false;
+  // Spread sits before the chain this callback: the placement is Pre on a
+  // mono chain, on a rig that can reproduce the double, and Dual Mono is not
+  // already supplying two takes.
+  bool rtSpreadPre = false;
+  // How the NAM engines run their voices this callback (see NamEngine.h):
+  // Two under Dual Mono; under Spread Pre, whatever its second voice is
+  // doing (preVoices); One otherwise.
+  NamEngine::Voices rtNamVoices = NamEngine::Voices::One;
+  // The chain's two channels carry two different signals this callback, one
+  // per voice: Dual Mono, or Spread Pre powered with its second voice awake.
+  // Balance trims the two voices against each other and the block analyzers
+  // keep the channels apart.
+  bool rtTwoVoices = false;
+
+  // Spread Pre's second voice. It only earns its CPU while Spread is on, so
+  // it sleeps otherwise, and a voice that sat out has to be warmed before it
+  // is heard (NamEngine::Voices::Warming). Powering Spread on warms it and
+  // only then fades the double in; powering off fades the double out, lets
+  // the two voices converge on the now identical input, then sleeps it. No
+  // mute, no rebuild. `preVoiceCountdown` (host samples) times both waits.
+  // Audio thread, under chainMutex (resolvePreVoices).
+  enum class PreVoices { Asleep, Warming, Awake };
+  PreVoices preVoices = PreVoices::Asleep;
+  int preVoiceCountdown = 0;
+  void resolvePreVoices();
+  void advancePreVoices(int numSamples);
+  // Host samples a sleeping second voice needs before it matches the first:
+  // the longest receptive field among the chain's two-voice engines, plus
+  // slack for the chain boundary's buffering.
+  int preVoiceWarmupSamples() const;
   // True when this callback's chain stage should fork the two chains across
   // cores (see RtWorkerPool.h): multi-core enabled, workers healthy, stereo
   // chains active, and both sides of the parallel section actually carry
@@ -1418,13 +1482,15 @@ private:
   void applyOversamplingSettings();
 
   // NAM engine voice count the current mode requires (see NamEngine.h):
-  // two for a dual-mono mono chain, one otherwise. Deliberately keyed on
+  // two for a mono chain in Dual Mono or with Spread placed Pre, one
+  // otherwise. Deliberately keyed on
   // the mode alone, not the rig: a rig change always comes through
   // prepareToPlay, which re-prepares (prewarms) every engine, so a voice
   // that idled on a mono rig never resumes with stale history. The loader
   // builds this many voices; the apply path and the helper below enforce it.
   int wantedNamVoices() const noexcept {
-    return getInputMode() == InputMode::DualMono && !stereoEnabled.load(std::memory_order_relaxed)
+    return !stereoEnabled.load(std::memory_order_relaxed) &&
+                   (getInputMode() == InputMode::DualMono || isSpreadPre())
                ? 2
                : 1;
   }
@@ -1437,6 +1503,13 @@ private:
   // callers hold a ChainEditFade and release it when the loads settle.
   // Returns whether anything was queued. Caller holds chainMutex.
   bool requeueNamEnginesForVoiceCount();
+  // A change that moves wantedNamVoices(): arms the chain-edit fade, runs
+  // `change` under chainMutex (returning false abandons it, with nothing
+  // rebuilt), rebuilds the engines for the new requirement and holds the
+  // mute until they land, like a preset load. A chain with no NAM blocks
+  // has nothing to wait for and the fade releases straight away. Message
+  // thread. Returns what `change` returned.
+  bool changeVoiceRequirement(const std::function<bool()>& change);
   // Shared tail of the two above: queue a cache-first rebuild of `block`'s
   // engine, marking it loading. Caller holds chainMutex.
   void requeueLoadedNamEngine(ChainBlock& block);
@@ -1582,6 +1655,22 @@ private:
   //    StereoOffset.h). Runs on any rig; on a mono rig it shapes the chains
   //    right before they are summed (see processImageStage).
   Spread spread;
+  std::atomic<bool> spreadPre{false};  // placement; see setSpreadPre
+  // The cached Spread parameters, decoded (audio thread). Placed before
+  // the chain, Spread drops its precedence trim (see SpreadParams).
+  SpreadParams spreadParams() const noexcept {
+    auto params =
+        SpreadParams::fromNormalized(cacheSpreadOffset, cacheSpreadWobble, cacheSpreadCrossover,
+                                     cacheSpreadWobbleEnabled, cacheSpreadCrossoverEnabled,
+                                     cacheSpreadDiffuseEnabled);
+    params.precedenceTrim = !rtSpreadPre;
+    return params;
+  }
+  // Spread's mono-safety meter: L/R correlation of the chain output while
+  // Spread runs, read after the chain so it reports what is heard. 1 while
+  // Spread is idle. Audio thread writes, getMeterLevels reads.
+  DeckCorrelation spreadCorrelation;
+  bool spreadCorrelationLive = false;  // audio thread: followers hold a reading
   StereoOffset stereoOffset;
 
   // Auto-align probe engine (sweep schedule + capture + estimation all live

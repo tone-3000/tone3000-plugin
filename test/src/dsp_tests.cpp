@@ -430,7 +430,7 @@ TEST_P(NamEngineTest, DualMonoVoicesProcessChannelsIndependently) {
   juce::AudioBuffer<float> stereo(2, total);
   stereo.copyFrom(0, 0, inL.data(), total);
   stereo.copyFrom(1, 0, inR.data(), total);
-  dual->process(stereo, nullptr, /*dualMono=*/true);
+  dual->process(stereo, nullptr, NamEngine::Voices::Two);
 
   auto reference = [&](const std::vector<float>& in) {
     auto engine = makeNamEngine(testFile(GetParam().file), 1, 1);
@@ -475,7 +475,7 @@ TEST_P(NamEngineTest, DualMonoEngineFallsBackToFanOut) {
     juce::AudioBuffer<float> stereo(2, total);
     stereo.copyFrom(0, 0, inL.data(), total);
     stereo.copyFrom(1, 0, inR.data(), total);
-    dual->process(stereo, nullptr, false);
+    dual->process(stereo, nullptr, NamEngine::Voices::One);
     for (int i = 0; i < total; ++i) {
       ASSERT_EQ(stereo.getSample(0, i), ref.getSample(0, i)) << "at " << i;
       ASSERT_EQ(stereo.getSample(1, i), ref.getSample(0, i)) << "fan-out at " << i;
@@ -487,7 +487,7 @@ TEST_P(NamEngineTest, DualMonoEngineFallsBackToFanOut) {
     dual->prepare(512);
     juce::AudioBuffer<float> mono(1, total);
     mono.copyFrom(0, 0, inL.data(), total);
-    dual->process(mono, nullptr, true);
+    dual->process(mono, nullptr, NamEngine::Voices::Two);
     for (int i = 0; i < total; ++i)
       ASSERT_EQ(mono.getSample(0, i), ref.getSample(0, i)) << "at " << i;
   }
@@ -498,7 +498,7 @@ TEST_P(NamEngineTest, DualMonoEngineFallsBackToFanOut) {
     juce::AudioBuffer<float> stereo(2, total);
     stereo.copyFrom(0, 0, inL.data(), total);
     stereo.copyFrom(1, 0, inR.data(), total);
-    one->process(stereo, nullptr, true);
+    one->process(stereo, nullptr, NamEngine::Voices::Two);
     for (int i = 0; i < total; ++i) {
       ASSERT_EQ(stereo.getSample(0, i), ref.getSample(0, i)) << "at " << i;
       ASSERT_EQ(stereo.getSample(1, i), ref.getSample(0, i)) << "fan-out at " << i;
@@ -528,7 +528,7 @@ TEST_P(NamEngineTest, DualMonoForkMatchesSerialBitExact) {
       for (int off = 0; off < total; off += chunk) {
         float* ptrs[] = {l.data() + off, r.data() + off};
         juce::AudioBuffer<float> view(ptrs, 2, chunk);
-        engine->process(view, forkPool, true);
+        engine->process(view, forkPool, NamEngine::Voices::Two);
       }
       return std::make_pair(std::move(l), std::move(r));
     };

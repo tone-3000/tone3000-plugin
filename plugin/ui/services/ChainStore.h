@@ -60,6 +60,7 @@ public:
   std::string pasteBlock(ChainSide side, int index);
   void setStereoMode(bool enabled);
   void setInputMode(InputMode mode);
+  void setSpreadPre(bool pre);
   bool setBlockSlimSize(const std::string& blockId, double slimSize);
   bool setBlockIrStereo(const std::string& blockId, bool stereo);
   void setNamSlimSizeDefault(double slimSize);

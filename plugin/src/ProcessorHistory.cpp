@@ -21,6 +21,8 @@ juce::ValueTree TONE3000Processor::captureChainSnapshot(bool includeModelData) c
   // this shape; ChainSnapshotMigration.h documents it and converts older
   // ones). A routing writes its flag, its home chain and its shared lane,
   // and nothing when unset.
+  if (isSpreadPre())
+    snapshot.setProperty("spreadPre", true, nullptr);
   if (chainBranch.active) {
     snapshot.setProperty("branched", true, nullptr);
     snapshot.setProperty("branchSide", chainSideName(chainBranch.home), nullptr);
@@ -234,6 +236,8 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   };
   chainBranch = {static_cast<bool>(snapshot.getProperty("branched", false)), homeOf("branchSide")};
   chainMerge = {static_cast<bool>(snapshot.getProperty("merged", false)), homeOf("mergeSide")};
+  // Before any block loads: the placement sets the voice count they build.
+  spreadPre.store(static_cast<bool>(snapshot.getProperty("spreadPre", false)));
 
   // Park the live blocks of every lane by id, so the ones the snapshot still
   // holds move back in, whichever lane it has them in, with their engines
@@ -270,8 +274,9 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
 
   // Engines kept by the reconciliation were built for the voice count in
   // force when they loaded. A restore can move the requirement (a stereo
-  // snapshot landing while dual mono is selected, a DAW state carrying a
-  // different input mode than the instance had), so re-check it here; every
+  // snapshot landing while dual mono is selected, a different Spread
+  // placement, a DAW state carrying a different input mode than the
+  // instance had), so re-check it here; every
   // restore path holds its fade until the queued loads settle.
   requeueNamEnginesForVoiceCount();
 

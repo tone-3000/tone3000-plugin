@@ -147,6 +147,11 @@ void ChainStore::setStereoMode(bool enabled) {
   refresh();
 }
 
+void ChainStore::setSpreadPre(bool pre) {
+  backend_.setSpreadPre(pre);
+  refresh();
+}
+
 void ChainStore::setInputMode(InputMode mode) {
   backend_.setInputMode(toString(mode));
   refresh();

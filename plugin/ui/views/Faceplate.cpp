@@ -347,7 +347,7 @@ void Faceplate::syncFlags() {
   // The balance trim is audible (stereo chains on any rig, spread on a
   // stereo rig, or dual mono; on a mono rig it trims the chains inside the
   // mono sum).
-  const bool balanceActive = stereoChains || (spreadEnabled_.boolValue() && stereoOutput) || dualMono;
+  const bool balanceActive = outputImage(chain, spreadEnabled_.boolValue()) != OutputImage::mono;
 
   if (inputMode_->isVisible() != chain.stereoInput) {
     // The input group grows by the button, so the plate spreads again.

@@ -184,6 +184,9 @@ struct ChainState {
   // source and a stereo rig). The faceplate shows Balance and the stereo
   // output meter, and dims Spread, while this is set.
   bool dualMonoActive = false;
+  // Spread's placement on a mono chain: before the chain (each side of the
+  // double runs the chain on its own voice) or after it.
+  bool spreadPre = false;
   // An enabled IR block is running in true stereo, so the output is stereo
   // even on a mono chain. The output meter splits while this is set.
   bool stereoIrActive = false;
@@ -219,6 +222,25 @@ struct ChainState {
   // the tail. MIDI block-power mappings count positions along it.
   std::vector<const ChainItem*> pathBlocks(ChainSide chain) const;
 };
+
+// What the rig puts on the output bus: the one derivation every view uses
+// (the processor's BusImage, Processor.h). `spreadEnabled` is the Spread
+// power parameter, read live by the view so the plate follows the button
+// without waiting for a chain-state pull. A chain merge keeps `twoChains`;
+// views that care read `ChainState::merge`.
+enum class OutputImage {
+  mono,       // one signal on both channels
+  spread,     // a mono chain doubled by Spread, on a rig that can play it
+  spreadPre,  // the same with Spread before the chain: one voice per side
+  twoVoices,  // a mono chain run once per channel (dual mono)
+  twoChains,  // stereo chains
+};
+inline OutputImage outputImage(const ChainState& chain, bool spreadEnabled) {
+  if (chain.stereoEnabled) return OutputImage::twoChains;
+  if (chain.dualMonoActive) return OutputImage::twoVoices;
+  if (!spreadEnabled || !chain.stereoOutput) return OutputImage::mono;
+  return chain.spreadPre ? OutputImage::spreadPre : OutputImage::spread;
+}
 
 // Payload of `getMeterLevels` (dB, -60 floor).
 struct MeterLevels {

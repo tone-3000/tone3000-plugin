@@ -36,18 +36,24 @@
  * catalog and the local-file gate only admit A2 WaveNets), so this is a
  * defensive path.
  *
- * Voices (dual mono):
+ * Voices:
  * A NAM model is mono, so by default channel 0 goes through the model and
  * the result is fanned out to channel 1. With two voices the engine holds a
  * second, independent set of phase instances for channel 1, so a stereo
  * buffer is processed as two separate mono signals through the same model
- * (the mono chain's "Dual Mono" input mode; see InputMode in Processor.h).
+ * (the mono chain's two-voice modes; see rtTwoVoices in Processor.h).
  * The voice count is fixed at construction like the phase count: the
- * processor rebuilds the engine when the mode's requirement changes (a
- * dormant voice would resume with stale model history, and nam::DSP has no
- * RT-safe reset). process() only *uses* voice 1 when asked (`dualMono`)
- * and the buffer is stereo; otherwise voice 0 fans out exactly as a
- * single-voice engine does, so the two schedules never mix channels.
+ * processor rebuilds the engine when the requirement changes. process()
+ * only *uses* voice 1 when asked (Voices::Two) and the buffer is stereo;
+ * otherwise voice 0 fans out exactly as a single-voice engine does, so the
+ * two schedules never mix channels.
+ *
+ * A voice that sat out resumes with stale model history, and nam::DSP has
+ * no RT-safe reset. Voices::Warming is the way back in: voice 1 runs on
+ * channel 0's input while the output is still voice 0 fanned out, so
+ * nothing downstream hears it. The model's memory is finite (its receptive
+ * field), so after getWarmupFrames() of this voice 1 holds exactly voice
+ * 0's history and Voices::Two starts from two matched voices.
  *
  * Multi-core:
  * Every (voice, phase) instance is fully independent (separate model,
@@ -82,7 +88,7 @@ public:
       chain rate (kChainBaseSampleRate × `oversampleFactor`); N > 1 phases
       run phase-interleaved, each at 1/Nth of it. The loader picks both
       counts: `oversampleFactor` phases for phase-safe architectures, one
-      otherwise; two voices for the dual-mono input mode, one otherwise.
+      otherwise; two voices for a two-voice mono chain, one otherwise.
       Throws std::invalid_argument on empty/null instances, an invalid
       factor or voice count, or a size that isn't voices × {1, factor}. */
   NamEngine(std::vector<std::unique_ptr<nam::DSP>> instances, int oversampleFactor,
@@ -98,18 +104,30 @@ public:
       largest per-call frame count (the chain-domain block size). */
   void prepare(int maxBlockSize);
 
+  /** Which voices a process() call runs (see the header comment). */
+  enum class Voices {
+    One,      // voice 0, fanned out to every channel
+    Warming,  // as One, with voice 1 also fed channel 0 and its output dropped
+    Two,      // channel 0 through voice 0, channel 1 through voice 1
+  };
+
   /** Process a chain-domain buffer in place. Default: channel 0 through
-      voice 0, fanned out to channel 1 if present. With `dualMono` set on a
-      two-voice engine and a stereo buffer, channel 1 goes through voice 1
-      instead (two independent mono signals through the same model); any
-      other combination falls back to the fan-out, so a single-voice engine
-      or a mono buffer behaves identically whatever `dualMono` says. Must be
-      prepared first. With a pool and more than one (voice, phase) job, the
-      jobs fork across the pool's workers (bit-identical to the serial loop;
-      see the header comment); a job failure rethrows as std::runtime_error
-      on this thread once every job has completed. `pool` may be null. */
+      voice 0, fanned out to channel 1 if present. Voices::Two on a
+      two-voice engine and a stereo buffer sends channel 1 through voice 1
+      instead (two independent mono signals through the same model); on a
+      single-voice engine or a mono buffer it falls back to the fan-out.
+      Voices::Warming costs what Two costs and sounds like One; a
+      single-voice engine ignores it. Must be prepared first. With a pool
+      and more than one (voice, phase) job, the jobs fork across the pool's
+      workers (bit-identical to the serial loop; see the header comment); a
+      job failure rethrows as std::runtime_error on this thread once every
+      job has completed. `pool` may be null. */
   void process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool = nullptr,
-               bool dualMono = false);
+               Voices voiceMode = Voices::One);
+
+  /** Chain-domain frames of Voices::Warming after which a voice that sat
+      out matches voice 0: the model's receptive field, across its phases. */
+  int getWarmupFrames() const { return primary().GetPrewarmSamples() * phases; }
 
   /** The rate the model reports it was trained at. Purely informational;
       the chain always feeds it the chain rate (A2 models are all 48 kHz). */
@@ -121,7 +139,7 @@ public:
       block must be rebuilt. */
   int getOversampleFactor() const { return oversampleFactor; }
 
-  /** The voice count this engine was built for (1, or 2 for dual mono).
+  /** The voice count this engine was built for (1 or 2).
       Compared by the apply path against the live requirement exactly like
       the factor above; a mismatch rebuilds the block. */
   int getVoiceCount() const { return voices; }
