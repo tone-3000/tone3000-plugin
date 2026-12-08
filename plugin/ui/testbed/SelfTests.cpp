@@ -2471,6 +2471,39 @@ struct PointerLeavesFocusAloneTests : juce::UnitTest {
 };
 PointerLeavesFocusAloneTests pointerLeavesFocusAloneTests;
 
+// The Spread advanced panel's PRE button: the placement is chain routing, so
+// a click goes to the chain store and the button follows the chain state.
+struct SpreadPreButtonTests : juce::UnitTest {
+  SpreadPreButtonTests() : juce::UnitTest("Spread PRE button", "ui") {}
+  void runTest() override {
+    beginTest("the Spread advanced panel opens with PRE off");
+    LiveScenario live(*this, "chrome-spread-deck");
+    expect(live.ok);
+    if (!live.ok) return;
+    live.drive();
+    auto pre = [&] { return dynamic_cast<ChromeTextButton*>(drive::byHelpPrefix(live.root(), "PRE:")); };
+    auto placedPre = [&] {
+      return static_cast<bool>(live.root().services().backend.getChainState(-1)["spreadPre"]);
+    };
+    expect(pre() != nullptr && pre()->isShowing());
+    if (pre() == nullptr) return;
+    expectEquals(pre()->getHelpText(), help::text(help::Key::spreadPre));
+    expect(!pre()->isArmed());
+    expect(!placedPre());
+
+    beginTest("a click places the Spread before the chain and arms the button");
+    drive::clickByHelp(live.root(), "PRE:");
+    expect(LiveScenario::until([&] { return pre() != nullptr && pre()->isArmed(); }));
+    expect(placedPre());
+
+    beginTest("a second click places it after the chain again");
+    drive::clickByHelp(live.root(), "PRE:");
+    expect(LiveScenario::until([&] { return pre() != nullptr && !pre()->isArmed(); }));
+    expect(!placedPre());
+  }
+};
+SpreadPreButtonTests spreadPreButtonTests;
+
 struct ToggleContextAccessibilityTests : juce::UnitTest {
   ToggleContextAccessibilityTests() : juce::UnitTest("Toggle and context accessibility", "ui") {}
   void runTest() override {
