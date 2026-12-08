@@ -53,6 +53,7 @@ target_sources(DspTests PRIVATE
     src/preset_tests.cpp
     src/preset_backup_tests.cpp
     src/processor_tests.cpp
+    src/spread_pre_tests.cpp
     src/spread_tests.cpp
     src/state_cache_tests.cpp
     src/swap_fade_tests.cpp
