@@ -148,8 +148,8 @@ endif()
 # Download JUCE using CPM
 CPMAddPackage(
     NAME JUCE
-    GIT_TAG 9.0.6
-    VERSION 9.0.6
+    GIT_TAG 9.0.7
+    VERSION 9.0.7
     GITHUB_REPOSITORY juce-framework/JUCE
     SOURCE_DIR ${LIB_DIR}/juce
 )
