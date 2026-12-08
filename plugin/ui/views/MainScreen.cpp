@@ -37,9 +37,10 @@ void MainScreen::syncMeters() {
   // Merged chains stay two-sided unless the merge sums them (an amp after
   // it): then one bar, unless a stereo IR in the tail images the sum again
   // (stereoIrActive).
-  const bool stereoChains = chain.stereoEnabled && !(chain.merge && chain.merge->mono);
-  const bool spread = !chain.stereoEnabled && spreadEnabled_.boolValue();
-  outputMeter_.setStereo(((stereoChains || spread) && chain.stereoOutput) || chain.dualMonoActive ||
+  const auto image = outputImage(chain, spreadEnabled_.boolValue());
+  const bool stereoChains =
+      image == OutputImage::twoChains && chain.stereoOutput && !(chain.merge && chain.merge->mono);
+  outputMeter_.setStereo(stereoChains || image == OutputImage::spread || image == OutputImage::twoVoices ||
                          chain.stereoIrActive);
 }
 

@@ -5,6 +5,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -25,6 +26,7 @@
 #include "MidiMapper.h"
 #include "NoiseGate.h"
 #include "PitchShift.h"
+#include "ImageGains.h"
 #include "Spread.h"
 #include "MergeMixer.h"
 #include "StereoOffset.h"
@@ -792,6 +794,29 @@ private:
   // slice loop).
   void processImageStage(float* chL, float* chR, int numFrames, bool stereoRig);
 
+  // What the chain stage leaves on the two chain channels: the one answer
+  // the image stage, and prepareToPlay's priming of it, work from.
+  enum class BusImage {
+    Mono,       // one signal on both channels (a stereo IR may still image it)
+    Spread,     // a mono chain that Spread doubles after the chain
+    TwoVoices,  // a mono chain run once per channel (see rtTwoVoices)
+    TwoChains,  // stereo chains, unmixed
+    Merged,     // stereo chains already mixed at a chain merge (MergeMixer)
+  };
+  // `spreadOn`: Spread is powered on a rig that can reproduce its double.
+  // Two voices already are two real channels, so they outrank it.
+  static BusImage resolveBusImage(bool stereoChains, bool merged, bool twoVoices,
+                                  bool spreadOn) noexcept {
+    if (stereoChains)
+      return merged ? BusImage::Merged : BusImage::TwoChains;
+    if (twoVoices)
+      return BusImage::TwoVoices;
+    return spreadOn ? BusImage::Spread : BusImage::Mono;
+  }
+  // The image matrix's target gains for a bus image on this rig, from the
+  // cached balance / pan / solo / polarity parameters (see imageMatrixGains).
+  ImageGains imageStageGains(BusImage image, bool stereoRig) const noexcept;
+
   // Prepare every engine in a chain for the current chain rate (see
   // chainSampleRate) and chain-domain block size. Holds no lock.
   void prepareChain(std::vector<std::unique_ptr<ChainBlock>>& blocks);
@@ -1280,15 +1305,15 @@ private:
   // chain's bus is stereo only then.
   bool rtStereoRig = true;
   bool rtStereoChains = false;
-  // Dual mono in effect for this callback: dualMonoEngaged() on a stereo
-  // buffer, resolved once at the top of processBlock (before the input
-  // fold, which keys on it). The lane runs its 2-channel buffer as two
-  // independent mono signals: NAM engines use their second voice instead
-  // of fanning out, stereo IRs convolve their left channel on both sides
-  // (as inside a stereo-mode lane), Spread stays idle (the output already
-  // is two real channels) and Balance trims the two voices against each
-  // other.
-  bool rtDualMono = false;
+  // The mono chain runs once per channel this callback: its 2-channel
+  // buffer is two independent mono signals. NAM engines use their second
+  // voice instead of fanning out, stereo IRs convolve their left channel on
+  // both sides (as inside a stereo-mode lane), and Balance trims the two
+  // voices against each other. Resolved once at the top of processBlock
+  // (before the input fold, which keys on it). Source: Dual Mono input mode
+  // (dualMonoEngaged() on a stereo buffer), where Spread stays idle because
+  // the output already is two real channels.
+  bool rtTwoVoices = false;
   // True when this callback's chain stage should fork the two chains across
   // cores (see RtWorkerPool.h): multi-core enabled, workers healthy, stereo
   // chains active, and both sides of the parallel section actually carry
@@ -1437,6 +1462,13 @@ private:
   // callers hold a ChainEditFade and release it when the loads settle.
   // Returns whether anything was queued. Caller holds chainMutex.
   bool requeueNamEnginesForVoiceCount();
+  // A change that moves wantedNamVoices(): arms the chain-edit fade, runs
+  // `change` under chainMutex (returning false abandons it, with nothing
+  // rebuilt), rebuilds the engines for the new requirement and holds the
+  // mute until they land, like a preset load. A chain with no NAM blocks
+  // has nothing to wait for and the fade releases straight away. Message
+  // thread. Returns what `change` returned.
+  bool changeVoiceRequirement(const std::function<bool()>& change);
   // Shared tail of the two above: queue a cache-first rebuild of `block`'s
   // engine, marking it loading. Caller holds chainMutex.
   void requeueLoadedNamEngine(ChainBlock& block);

@@ -220,6 +220,23 @@ struct ChainState {
   std::vector<const ChainItem*> pathBlocks(ChainSide chain) const;
 };
 
+// What the rig puts on the output bus: the one derivation every view uses
+// (the processor's BusImage, Processor.h). `spreadEnabled` is the Spread
+// power parameter, read live by the view so the plate follows the button
+// without waiting for a chain-state pull. A chain merge keeps `twoChains`;
+// views that care read `ChainState::merge`.
+enum class OutputImage {
+  mono,       // one signal on both channels
+  spread,     // a mono chain doubled by Spread, on a rig that can play it
+  twoVoices,  // a mono chain run once per channel (dual mono)
+  twoChains,  // stereo chains
+};
+inline OutputImage outputImage(const ChainState& chain, bool spreadEnabled) {
+  if (chain.stereoEnabled) return OutputImage::twoChains;
+  if (chain.dualMonoActive) return OutputImage::twoVoices;
+  return spreadEnabled && chain.stereoOutput ? OutputImage::spread : OutputImage::mono;
+}
+
 // Payload of `getMeterLevels` (dB, -60 floor).
 struct MeterLevels {
   float input[2] = {-60, -60};

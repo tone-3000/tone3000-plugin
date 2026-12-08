@@ -522,6 +522,23 @@ bool TONE3000Processor::requeueNamEnginesForVoiceCount() {
   return queued;
 }
 
+bool TONE3000Processor::changeVoiceRequirement(const std::function<bool()>& change) {
+  // Armed before the lock: the audio thread needs chainMutex to run the
+  // fade down.
+  ChainEditFade fade(*this);
+  bool rebuilding = false;
+  {
+    juce::ScopedLock lock(chainMutex);
+    if (!change())
+      return false;
+    rebuilding = requeueNamEnginesForVoiceCount();
+    bumpChainRevision();
+  }
+  if (rebuilding)
+    fade.releaseWhenChainLoadsSettle();
+  return true;
+}
+
 int TONE3000Processor::namEngineVoiceCount(const std::string& blockId) const {
   juce::ScopedLock lock(chainMutex);
   for (const auto& l : lanes)
@@ -723,37 +740,32 @@ void TONE3000Processor::setInputMode(InputMode mode) {
     return;
 
   // A change into or out of dual mono moves the NAM voice requirement, so
-  // the engines rebuild (see requeueNamEnginesForVoiceCount). Mute-splice
-  // the whole transition like an oversampling change: the fold, the
-  // stereo-IR routing and the Spread gate all flip under the held mute, and
+  // the engines rebuild under a held mute (changeVoiceRequirement): the
+  // fold, the stereo-IR routing and the Spread gate all flip under it, and
   // the chain glides back in once the rebuilt engines have landed. Other
-  // mode changes are a plain fold switch, as before. The fade is armed
-  // before the lock (the audio thread needs chainMutex to run it down) and
-  // only when needed: no fade, no dip for a Left ↔ Right pick.
+  // mode changes are a plain fold switch: no fade, no dip for a Left ↔ Right
+  // pick.
   const bool revoice = (mode == InputMode::DualMono) != (getInputMode() == InputMode::DualMono);
-  std::optional<ChainEditFade> fade;
-  if (revoice)
-    fade.emplace(*this);
-
-  bool rebuilding = false;
-  {
-    juce::ScopedLock lock(chainMutex);
+  const auto apply = [&] {
     if (isStereoFeed(mode) && branchNeedsMonoInput()) {
       // The UI hides the options; this guards MIDI/stale callers. Mono mode
       // takes any feed; entering stereo mode re-enforces the pick
       // (enforceBranchInputMode).
       DBG("setInputMode: stereo feed unavailable while the chain is branched");
-      return;
+      return false;
     }
     inputMode.store(static_cast<int>(mode));
-    rebuilding = revoice && requeueNamEnginesForVoiceCount();
+    return true;
+  };
+  if (revoice) {
+    if (!changeVoiceRequirement(apply))
+      return;
+  } else {
+    juce::ScopedLock lock(chainMutex);
+    if (!apply())
+      return;
     bumpChainRevision();
   }
-  // Hold the mute until the rebuilt engines land (bounded), like a preset
-  // load; a chain with no NAM blocks has nothing to wait for and the fade
-  // releases at scope exit.
-  if (rebuilding)
-    fade->releaseWhenChainLoadsSettle();
   DBG("Input mode: " << inputModeToString(mode));
 }
 
@@ -929,27 +941,19 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 
   // Post-chain image matrix (balance × pan, or the mono fold): 20 ms ramps,
   // primed from the current parameters and rig so a restored session doesn't
-  // fade in from the wrong image, chain balance or fold. Mirrors the gain
-  // resolution in processImageStage (stereoOutputDetected was just updated
+  // fade in from the wrong image, chain balance or fold. The same gain
+  // resolution as processImageStage (stereoOutputDetected was just updated
   // above).
   {
-    // "Stereo" here means two chains reaching the image stage: a merged rig
-    // arrives already mixed and takes the mono path (see processImageStage).
-    bool isStereo = stereoEnabled.load();
+    bool merged = false;
     {
       juce::ScopedLock lock(chainMutex);
-      isStereo = isStereo && !chainMerge.active;
+      merged = chainMerge.active;
     }
     const bool stereoRig = stereoOutputDetected.load();
-    const bool monoFold = isStereo && !stereoRig;
-    const bool applyBalance = isStereo || (cacheSpreadEnabled && stereoRig) || dualMonoEngaged();
-    const auto g = imageMatrixGains(isStereo && !monoFold, monoFold,
-                                    applyBalance ? cacheOutputBalance : 0.5f,
-                                    cacheChainPanLeft, cacheChainPanRight,
-                                    isStereo && cacheChainSoloLeft,
-                                    isStereo && cacheChainSoloRight,
-                                    isStereo && cacheChainInvertLeft,
-                                    isStereo && cacheChainInvertRight);
+    const auto g = imageStageGains(resolveBusImage(stereoEnabled.load(), merged, dualMonoEngaged(),
+                                                   cacheSpreadEnabled && stereoRig),
+                                   stereoRig);
     for (auto* smoother : {&imageGainLtoL, &imageGainLtoR, &imageGainRtoL, &imageGainRtoR})
       smoother->reset(sampleRate, 0.02);
     imageGainLtoL.setCurrentAndTargetValue(g.lToL);
@@ -1197,7 +1201,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       if (block->spectrum.isEnabled())
         block->spectrum.pushSamples(buffer.getReadPointer(0),
                                     numChannels > 1 ? buffer.getReadPointer(1) : nullptr,
-                                    numSamples, rtDualMono);
+                                    numSamples, rtTwoVoices);
       continue;
     }
 
@@ -1272,14 +1276,14 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         }
 
         // Process with the NAM engine: channel 0 through the model, fanned
-        // out to channel 1, or in dual mono (rtDualMono, a two-voice engine)
+        // out to channel 1, or in dual mono (rtTwoVoices, a two-voice engine)
         // each channel through its own voice. With multi-core on, the
         // engine forks its voice × phase instances across the worker pool
         // (rtPhasePool, resolved per callback); nested inside a lane fork
         // this is the pool's supported one-deep nesting (dual mono never
         // nests: it only runs in mono chain mode, which has no lane fork).
         // Null = instances run serially on this thread.
-        block->namEngine->process(buffer, rtPhasePool, rtDualMono);
+        block->namEngine->process(buffer, rtPhasePool, rtTwoVoices);
 
         // Post-model gain: calibrated hand-off OR loudness normalization,
         // never both; they have contradictory goals (reproduce the capture
@@ -1362,7 +1366,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         // getChainState reports the same rule per block (irImage).
         const bool noNamAfter = (idx > lastNamIndex);
         const bool useStereoIr = block->irNumChannels > 1 && numChannels > 1 && noNamAfter &&
-                                 !rtDualMono && block->irStereoEnabled &&
+                                 !rtTwoVoices && block->irStereoEnabled &&
                                  block->convolverStereo != nullptr;
         auto& convolver = useStereoIr ? *block->convolverStereo : *block->convolverMono;
         IrTail* const tail = (useStereoIr ? block->irTailStereo : block->irTailMono).get();
@@ -1480,7 +1484,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     if (block->spectrum.isEnabled())
       block->spectrum.pushSamples(buffer.getReadPointer(0),
                                   numChannels > 1 ? buffer.getReadPointer(1) : nullptr,
-                                  numSamples, rtDualMono);
+                                  numSamples, rtTwoVoices);
   }
 }
 
@@ -1656,6 +1660,23 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
   processLane(ChainSide::Tail, tailBuf);
 }
 
+// The image matrix's targets for a bus image. Balance trims the two things
+// on the bus against each other: the two chains, Spread's two sides, or the
+// two voices (a diagonal L/R tilt for the last two: pan inactive). It is
+// forced center where there is nothing to trim (a plain mono bus, or a
+// merged rig, balanced at the merge). Pan, solo and polarity belong to two
+// unmixed chains; on a rig that can't reproduce stereo those fold to mono.
+ImageGains TONE3000Processor::imageStageGains(BusImage image, bool stereoRig) const noexcept {
+  const bool twoChains = image == BusImage::TwoChains;
+  const bool monoFold = twoChains && !stereoRig;
+  const bool applyBalance = image != BusImage::Mono && image != BusImage::Merged;
+  return imageMatrixGains(twoChains && !monoFold, monoFold,
+                          applyBalance ? cacheOutputBalance : 0.5f,
+                          cacheChainPanLeft, cacheChainPanRight,
+                          twoChains && cacheChainSoloLeft, twoChains && cacheChainSoloRight,
+                          twoChains && cacheChainInvertLeft, twoChains && cacheChainInvertRight);
+}
+
 // ##############################
 // POST-CHAIN STEREO IMAGE (host rate)
 // ##############################
@@ -1701,9 +1722,11 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
   // and polarity acted at the merge (MergeMixer), so none of the two-chain
   // work below applies to it, and Spread, a mono chain feature, stays idle
   // for it like for any stereo-mode rig.
-  const bool merged = rtStereoChains && chainMerge.active;
-  const bool twoChains = rtStereoChains && !merged;
-  const bool spreadActive = cacheSpreadEnabled && stereoRig && !rtDualMono && !rtStereoChains;
+  const BusImage busImage = resolveBusImage(rtStereoChains, chainMerge.active, rtTwoVoices,
+                                            cacheSpreadEnabled && stereoRig);
+  const bool merged = busImage == BusImage::Merged;
+  const bool twoChains = busImage == BusImage::TwoChains;
+  const bool spreadActive = busImage == BusImage::Spread;
   const bool monoFold = twoChains && !stereoRig;
 
   if (twoChains) {
@@ -1757,17 +1780,7 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
   // re-polarizing inside the sum too. All four gains are smoothed so knob
   // moves AND the solo/invert/fold gating glide instead of stepping (pop).
   if (stereoRig || monoFold) {
-    // Balance trims the two things on the bus against each other: the two
-    // chains, Spread's two sides, or dual mono's two voices (the matrix is
-    // a diagonal L/R tilt there, like the Spread case: pan inactive).
-    const bool applyBalance = twoChains || spreadActive || rtDualMono;
-    const auto g = imageMatrixGains(twoChains && !monoFold, monoFold,
-                                    applyBalance ? cacheOutputBalance : 0.5f,
-                                    cacheChainPanLeft, cacheChainPanRight,
-                                    twoChains && cacheChainSoloLeft,
-                                    twoChains && cacheChainSoloRight,
-                                    twoChains && cacheChainInvertLeft,
-                                    twoChains && cacheChainInvertRight);
+    const auto g = imageStageGains(busImage, stereoRig);
     imageGainLtoL.setTargetValue(g.lToL);
     imageGainLtoR.setTargetValue(g.lToR);
     imageGainRtoL.setTargetValue(g.rToL);
@@ -1839,7 +1852,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // Dual mono is resolved once per callback, here, so the fold and the chain
   // stage below always agree on it (a mode change landing between the two
   // reads could otherwise fold the input and then run two voices on it).
-  rtDualMono = numChannels > 1 && dualMonoEngaged();
+  rtTwoVoices = numChannels > 1 && dualMonoEngaged();
   if (numChannels > 1) {
     if (standaloneMonoInput.load()) {
       buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
@@ -1847,7 +1860,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       const auto mode = static_cast<InputMode>(inputMode.load());
       const bool sumToMono =
           !stereoEnabled.load() &&
-          (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtDualMono));
+          (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtTwoVoices));
       switch (mode) {
         case InputMode::Left: buffer.copyFrom(1, 0, buffer, 0, 0, numSamples); break;
         case InputMode::Right: buffer.copyFrom(0, 0, buffer, 1, 0, numSamples); break;
@@ -1978,7 +1991,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     rtStereoChains = stereoEnabled.load();
     rtChainChannels = juce::jmin(numChannels, 2);
     rtStereoRig = stereoRig;
-    // rtDualMono was resolved up front, with the input fold.
+    // rtTwoVoices was resolved up front, with the input fold.
 
     // One multi-core resolution per callback (under chainMutex): the phase
     // fork only needs the setting and live workers, while the lane fork
