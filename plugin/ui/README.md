@@ -354,6 +354,15 @@ fit at the default width (`browser-zoom-wide`, `browser-zoom-three-up`,
   browser is mounted only while open, so coming back renders the last page
   at once with no fetch; it refreshes on the next search, filter change or
   page turn. Closing the editor forgets it.
+- Where the browser opens is `ToneLoadFlow`'s call. An add (+) opens it
+  where it was left. A swap opens it on the view (`BrowserView`: query and
+  page) the block's tone was picked from, which `BrowserState::origins`
+  records by block id whenever a pick lands (chosen or kept from an
+  audition) and honours while the block still carries that tone. A block
+  with no record (from a preset, an earlier editor) opens it on its gear
+  type with every other filter clear; one whose gear the filter row does
+  not offer (a local file) opens it where it was left. Nothing of this is
+  saved. Unit-tested in `SelfTests.cpp` ("Swap browser view").
 - `ToneQuery` (model) is the one place the filters live: text, sort, gear,
   format, tags / makes / creators, calibrated, verified, profile. It builds
   the API path itself (`requestPath`): `/tones/search` with the query string,
