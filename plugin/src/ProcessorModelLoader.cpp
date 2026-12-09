@@ -1,7 +1,7 @@
 #include "Processor.h"
 #include "AppData.h"
 #include "json.hpp"
-#include "NAM/wavenet/a2_fast.h"
+#include "NAM/standard/a2/model.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -138,7 +138,7 @@ bool namConfigIsA2(const nlohmann::json& modelJson) {
   if (architecture == "WaveNet") {
     int channels = 0;
     return modelJson.contains("config") &&
-           nam::wavenet::a2_fast::is_a2_shape(modelJson["config"], &channels);
+           nam::a2::is_a2_shape(modelJson["config"], &channels);
   }
   if (architecture == "SlimmableContainer") {
     if (!modelJson.contains("config") || !modelJson["config"].contains("submodels"))
