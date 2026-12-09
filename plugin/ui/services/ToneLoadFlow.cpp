@@ -1,13 +1,38 @@
 #include "ToneLoadFlow.h"
 
+#include <algorithm>
 #include <utility>
 #include "core/Help.h"
+#include "core/Labels.h"
 
 namespace t3k::ui {
 
+namespace {
+
+// The gear chip a tone's gear falls under; "" when the filter row offers
+// none for it (a local file, an IR's "ir").
+juce::String gearFilterFor(const juce::String& gear) {
+  const auto id = gear == "full-rig" ? juce::String("amp-cab") : gear;  // the deprecated name
+  const auto& filters = labels::gearFilters();
+  const bool offered = std::any_of(filters.begin(), filters.end(), [&](const auto& f) { return id == f.id; });
+  return offered ? id : juce::String();
+}
+
+// Where a swap of `block` opens the browser; nullopt leaves it as it is.
+std::optional<BrowserView> swapView(const BrowserState& browser, const ChainItem& block) {
+  if (const auto* origin = browser.originOf(block.blockId, block.tone.id)) return *origin;
+  const auto gear = gearFilterFor(block.tone.gear);
+  if (gear.isEmpty()) return std::nullopt;
+  BrowserView view;
+  view.query.gear = gear;
+  return view;
+}
+
+}  // namespace
+
 ToneLoadFlow::ToneLoadFlow(ChainStore& chain, ConnectionGate& connection, ToneSession& session,
-                           ToneAudition& audition)
-    : chain_(chain), connection_(connection), session_(session), audition_(audition) {
+                           ToneAudition& audition, BrowserState& browser)
+    : chain_(chain), connection_(connection), session_(session), audition_(audition), browser_(browser) {
   session_.onToneSelected = [this](const Tone& tone) { toneSelected(tone); };
 }
 
@@ -31,12 +56,15 @@ void ToneLoadFlow::addModel(ChainSide side, const std::string& insertBlockId) {
   });
 }
 
-// Swap: remember the target block, then run the same browse flow as add. The
-// pending swap id is consumed when the picked tone lands.
+// Swap: remember the target block, stand the browser where its tone came
+// from, then run the same browse flow as add. The pending swap id is
+// consumed when the picked tone lands.
 void ToneLoadFlow::swapBlock(const std::string& blockId) {
   connection_.requireConnection([this, blockId] {
     pendingInsertId_.clear();
     pendingSwapId_ = blockId;
+    if (const auto* block = chain_.state().findBlock(blockId))
+      if (const auto view = swapView(browser_, *block)) browser_.show(*view);
     if (onShowBrowser) onShowBrowser(true);
   });
 }
@@ -60,11 +88,15 @@ void ToneLoadFlow::toneSelected(const Tone& tone) {
   if (onShowBrowser) onShowBrowser(false);
 
   if (!swapId.empty()) {
-    if (chain_.swapTone(swapId, toneJson)) return;
+    if (chain_.swapTone(swapId, toneJson)) {
+      browser_.rememberOrigin(swapId, tone.id);
+      return;
+    }
     DBG("Swap target no longer exists; adding tone as a new block");
   }
-  if (chain_.loadTone(toneJson, insertId).empty())
-    help::announce("Could not add " + tone.title + " to the signal chain.");
+  const auto blockId = chain_.loadTone(toneJson, insertId);
+  if (blockId.empty()) help::announce("Could not add " + tone.title + " to the signal chain.");
+  else browser_.rememberOrigin(blockId, tone.id);
 }
 
 void ToneLoadFlow::clearPendingTargets() {
@@ -79,7 +111,9 @@ void ToneLoadFlow::toggleAudition(const Tone& tone) {
 }
 
 bool ToneLoadFlow::pickAuditioned(const Tone& tone) {
+  const auto blockId = audition_.blockId(tone.id);  // kept under the same id
   if (!audition_.keep(tone.id)) return false;
+  browser_.rememberOrigin(blockId, tone.id);
   pendingSwapId_.clear();
   pendingInsertId_.clear();
   if (onShowBrowser) onShowBrowser(false);

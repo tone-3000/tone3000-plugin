@@ -64,7 +64,7 @@ public:
         modelLoads(chain, t),
         connection(t),
         audition(chain, t),
-        loadFlow(chain, connection, t, audition),
+        loadFlow(chain, connection, t, audition, browser),
         updates(t, prefs, b.pluginVersion(), updateNotice) {}
 
   Backend& backend;

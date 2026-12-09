@@ -29,12 +29,17 @@
 #include "model/ChainState.h"
 #include "model/Tone.h"
 #include "model/ToneQuery.h"
+#include "services/BrowserState.h"
+#include "services/ChainStore.h"
 #include "services/ConnectionGate.h"
 #include "services/LoopbackServer.h"
 #include "services/OAuth.h"
 #include "services/Pointer.h"
 #include "services/Tone3000Client.h"
 #include "services/Tone3000Session.h"
+#include "services/ToneAudition.h"
+#include "services/ToneLoadFlow.h"
+#include "services/UiClock.h"
 #include "services/UiPrefs.h"
 #include "services/UpdateCheck.h"
 #include "views/Faceplate.h"
@@ -2611,6 +2616,87 @@ struct BrowserAccessibilityTests : juce::UnitTest {
   }
 };
 
+// Where the tone browser opens: an add leaves it where it was, a swap
+// stands it on the search the block's tone was picked from, or on the
+// block's gear type when nothing was recorded for it.
+struct SwapBrowserViewTests : juce::UnitTest {
+  SwapBrowserViewTests() : juce::UnitTest("Swap browser view", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("main-mono");  // blk-1 pedal (104), blk-2 amp (101), ins-1
+    if (scenario == nullptr) {
+      expect(false, "main-mono scenario missing");
+      return;
+    }
+    MockBackend backend(scenario->data);
+    MockSession session(scenario->data, fixtures.root);
+    UiClock clock;
+    ChainStore chain(backend, clock);
+    chain.refresh(true);
+    ConnectionGate connection(session);
+    ToneAudition audition(chain, session);
+    BrowserState browser;
+    ToneLoadFlow flow(chain, connection, session, audition, browser);
+
+    BrowserView fender;
+    fender.query.text = "Fender";
+    fender.query.gear = "amp";
+    fender.query.verified = true;
+    fender.page = 3;
+    const auto leaveOnFender = [&] {
+      browser.show(fender);
+      browser.result = TonePage{};
+    };
+
+    beginTest("an add opens the browser where it was left");
+    leaveOnFender();
+    flow.select(ChainSide::left, "ins-1");
+    expect(browser.view() == fender);
+    expect(browser.result.has_value());
+
+    beginTest("a swap with nothing recorded opens on the block's gear alone");
+    flow.select(ChainSide::left, "blk-1");
+    BrowserView pedals;
+    pedals.query.gear = "pedal";
+    expect(browser.view() == pedals);
+    expect(!browser.result.has_value(), "another view's page is not shown");
+
+    beginTest("a pick records the view it was made from against the block");
+    BrowserView muffs = pedals;
+    muffs.query.text = "muff";
+    muffs.page = 2;
+    browser.show(muffs);
+    bool landed = false;
+    session.selectTone(104, [&](const juce::String&) { landed = true; });
+    for (int waited = 0; !landed && waited < 3000; waited += 10) pump(10);
+    expect(landed);
+    const auto* origin = browser.originOf("blk-1", 104);
+    expect(origin != nullptr && *origin == muffs);
+    expect(browser.originOf("blk-1", 101) == nullptr, "only while the block carries that tone");
+
+    beginTest("a swap of that block reopens on the recorded view");
+    leaveOnFender();
+    flow.select(ChainSide::left, "blk-1");
+    expect(browser.view() == muffs);
+    expect(!browser.result.has_value());
+
+    beginTest("swapping it again straight away keeps the page already shown");
+    browser.result = TonePage{};
+    flow.select(ChainSide::left, "blk-1");
+    expect(browser.view() == muffs);
+    expect(browser.result.has_value());
+
+    beginTest("another block still falls back to its own gear");
+    flow.select(ChainSide::left, "blk-2");
+    BrowserView amps;
+    amps.query.gear = "amp";
+    expect(browser.view() == amps);
+  }
+};
+
 struct ToneInfoKeyboardTests : juce::UnitTest {
   ToneInfoKeyboardTests() : juce::UnitTest("Tone Info keyboard", "ui") {}
   void runTest() override {
@@ -2689,6 +2775,7 @@ struct ToneInfoKeyboardTests : juce::UnitTest {
     }
   }
 };
+static SwapBrowserViewTests swapBrowserViewTests;
 static ToneInfoKeyboardTests toneInfoKeyboardTests;
 
 struct BrowseInfoTests : juce::UnitTest {
