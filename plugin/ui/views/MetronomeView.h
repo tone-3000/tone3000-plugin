@@ -3,8 +3,9 @@
 // and right, with the current BPM, the tempo and volume knobs and
 // power in the column between them. Replaces the whole meters + chain band.
 // Keys: the knobs are ordinary detented knobs (a focused one takes the
-// arrows, one BPM / one % a press); Space starts / stops in standalone
-// only; Escape closes it like any screen (PluginRoot::closeFrontScreen).
+// arrows, one BPM / one % a press); with nothing focused Up / Down still
+// step the tempo; Space starts / stops in standalone only; Escape closes it
+// like any screen (PluginRoot::closeFrontScreen).
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>

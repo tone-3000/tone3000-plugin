@@ -71,11 +71,19 @@ MetronomeView::MetronomeView(Services& services)
 
 MetronomeView::~MetronomeView() { clock_.removeListener(this); }
 
-// Space starts / stops the click in the standalone app only: in a DAW it
-// is the host's (native-ui.md 5.8a). Every other key is the knobs' own or
+// With nothing focused (PluginRoot's FocusPolicy), Up / Down step the tempo
+// exactly as the focused tempo knob would: the one view-wide value key,
+// since no control draws a focus ring and Tab is a screen-reader path
+// (native-ui.md 5.8a). Space starts / stops the click in the standalone app
+// only: in a DAW it is the host's. Every other key is the knobs' own or
 // PluginRoot's (Escape closes the view as it does any screen).
 bool MetronomeView::keyPressed(const juce::KeyPress& key) {
-  if (!standalone_ || key != juce::KeyPress::spaceKey) return false;
+  using KP = juce::KeyPress;
+  if (key.getModifiers().isCommandDown() || key.getModifiers().isAltDown() || key.getModifiers().isCtrlDown())
+    return false;
+  if (key.isKeyCode(KP::upKey) || key.isKeyCode(KP::downKey))
+    return !hasKeyboardFocus(true) && tempo_.keyPressed(key);
+  if (!standalone_ || key != KP::spaceKey) return false;
   power_.onClick();
   return true;
 }

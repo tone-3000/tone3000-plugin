@@ -136,7 +136,7 @@ std::map<Key, String> buildTable() {
   t[Key::metronomeToggle] = U("Metronome power: turn the click on or off.");
   // Standalone only: in a DAW, Space is the host's transport (native-ui.md 5.8a).
   t[Key::metronomeToggleStandalone] = t[Key::metronomeToggle] + (kTouch ? String() : U(" Space: toggle."));
-  t[Key::metronomeTempo] = U("Tempo: 20-400 BPM. ") + knobKeys();
+  t[Key::metronomeTempo] = U("Tempo: 20-400 BPM. ") + (kTouch ? String() : U("\u2191/\u2193: \u00b11 \u00b7 ")) + knobKeys();
   t[Key::metronomeVolume] = U("Volume: click level. ") + knobKeys();
   t[Key::redo] = U("Redo: re-apply undone edit.");
   t[Key::settings] = U("Settings: plugin and audio options.");

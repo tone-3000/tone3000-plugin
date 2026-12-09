@@ -430,11 +430,16 @@ to the host, following the original `keyPassthrough.ts` behavior.
   takes Enter to open, Shift+F10 for its menu, and Space + arrows for keyboard sorting (5.9).
   Space/Enter drops the moving tile; Escape cancels. A text field takes
   everything, as it always did.
-- **The metronome takeover** has no hotkeys of its own beyond Space, which
-  starts / stops the click in the standalone app only
-  (`ChainState::standalone`) and stays the host's in a DAW. Its tempo and
-  volume are ordinary detented knobs (one BPM / one % a step), so a focused
-  one takes the arrows like any knob. Like the tuner, opening it from the focused header button focuses
+- **The metronome takeover**: its tempo and volume are ordinary detented
+  knobs (one BPM / one % a step), so a focused one takes the arrows like any
+  knob. With nothing focused, Up / Down still step the tempo: the one
+  exception to "every key the UI does not claim reaches the host", because
+  no control draws a focus ring and reaching the knob by Tab takes a dozen
+  presses through the header. Left / Right stay the host's. Space starts /
+  stops the click in the standalone app only (`ChainState::standalone`) and
+  stays the host's in a DAW. In a DAW the window only gets keys once a
+  control has keyboard focus, so with the mouse these keys reach the host
+  there. Like the tuner, opening it from the focused header button focuses
   the tempo knob, Escape closes it as a front screen, and closing hands the
   focus back to the button. Under Settings or a modal its keys go to what is
   in front and its controls drop focus (`PluginRoot::blurMetronome`).

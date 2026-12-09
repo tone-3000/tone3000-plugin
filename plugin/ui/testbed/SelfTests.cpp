@@ -5350,8 +5350,7 @@ struct MetronomeViewTests : juce::UnitTest {
     expect(!press(hostKeysView, juce::KeyPress::spaceKey));
     expect(!running.boolValue());
     expect(!press(hostKeysView, juce::KeyPress::returnKey));
-    for (const int arrow : {juce::KeyPress::upKey, juce::KeyPress::downKey, juce::KeyPress::leftKey,
-                            juce::KeyPress::rightKey})
+    for (const int arrow : {juce::KeyPress::leftKey, juce::KeyPress::rightKey})
       expect(!press(hostKeysView, arrow));
     expect(!press(hostKeysView, juce::KeyPress::upKey, juce::ModifierKeys::commandModifier));
     expectEquals(bpm(), kStartBpm);
@@ -5363,9 +5362,10 @@ struct MetronomeViewTests : juce::UnitTest {
     expect(!help::text(help::Key::metronome).contains("M:"));
     expect(!help::text(help::Key::metronomeToggle).contains("Space"));
     expectHintHas(help::Key::metronomeToggleStandalone, "Space: toggle");
-    // The knobs' hints are any knob's: no arrow legend of their own.
-    for (const auto k : {help::Key::metronomeTempo, help::Key::metronomeVolume})
-      expect(!help::text(k).contains(upDown) && !help::text(k).contains(leftRight));
+    // Up / Down are the tempo's view-wide keys; volume is any knob's.
+    expectHintHas(help::Key::metronomeTempo, upDown + ": " + juce::String::fromUTF8("\xc2\xb1") + "1");
+    expect(!help::text(help::Key::metronomeVolume).contains(upDown)
+           && !help::text(help::Key::metronomeVolume).contains(leftRight));
 
     beginTest("clicking the header icon again closes the view");
     openMetronome();
@@ -5378,11 +5378,13 @@ struct MetronomeViewTests : juce::UnitTest {
       return;
     }
 
-    beginTest("with nothing focused, the arrows change nothing and Space stays the host's");
+    beginTest("with nothing focused, Up / Down step the tempo; Left / Right and Space stay the host's");
     openViewAtStartValues();
-    peer->handleKeyPress(juce::KeyPress(juce::KeyPress::upKey, {}, 0));
-    peer->handleKeyPress(juce::KeyPress(juce::KeyPress::rightKey, {}, 0));
+    expect(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::upKey, {}, 0)));
+    expectEquals(bpm(), kStartBpm + 1);
+    expect(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::downKey, juce::ModifierKeys::shiftModifier, 0)));
     expectEquals(bpm(), kStartBpm);
+    peer->handleKeyPress(juce::KeyPress(juce::KeyPress::rightKey, {}, 0));
     expectEquals(percent(), kStartPercent);
     peer->handleKeyPress(juce::KeyPress(juce::KeyPress::spaceKey, {}, ' '));
     expect(!running.boolValue());  // hosted: Space is the DAW's

@@ -412,8 +412,8 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
     return false;
   }
   if (focused != nullptr) return false;
-  // The metronome's Space (standalone) only while Settings is not over it
-  // (a modal returned above).
+  // The metronome's Up / Down (tempo) and Space (standalone) only while
+  // Settings is not over it (a modal returned above).
   if (root_.metronome_ != nullptr && root_.settings_ == nullptr && root_.metronome_->keyPressed(key)) return true;
   // A screen opened with the mouse leaves nothing focused, so its Escape
   // arrives here rather than through PluginRoot::keyPressed.
