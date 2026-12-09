@@ -97,6 +97,13 @@ void ImageLoader::load(const juce::String& url, int side, Request& request,
 
 // Worker thread.
 juce::Image ImageLoader::produce(const juce::String& url, int side, Job& job) {
+  // Folder thumbnails are cropped on import and can be decoded offline.
+  if (url.startsWith(kEmbeddedPngPrefix)) {
+    juce::MemoryOutputStream bytes;
+    if (!juce::Base64::convertFromBase64(bytes, url.fromFirstOccurrenceOf(",", false, false)))
+      return {};
+    return juce::ImageFileFormat::loadFrom(bytes.getData(), bytes.getDataSize());
+  }
   if (offline) return {};
   juce::Image source;
   std::optional<juce::Image> local;

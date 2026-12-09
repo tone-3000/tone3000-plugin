@@ -350,6 +350,26 @@ juce::var stashLocalFileFromUrl(const juce::URL& url, juce::String& error) {
   return stashLocalBytes(filename, bytes, error);
 }
 
+// Embed the thumbnail so the preset can reopen without the source folder.
+juce::String readFolderThumbnail(const juce::File& folder) {
+  juce::FileInputStream in(folder.getChildFile("folder.png"));
+  juce::PNGImageFormat png;
+  if (!in.openedOk() || !png.canUnderstand(in))
+    return {};
+  in.setPosition(0);  // canUnderstand reads the PNG signature.
+  const auto image = png.decodeImage(in);
+  if (!image.isValid())
+    return {};
+
+  const int crop = std::min(image.getWidth(), image.getHeight());
+  const int side = std::min(crop, 256);
+  const auto square = image.getClippedImage(image.getBounds().withSizeKeepingCentre(crop, crop));
+  juce::MemoryOutputStream bytes;
+  if (!png.writeImageToStream(square.rescaled(side, side), bytes))
+    return {};
+  return "data:image/png;base64," + juce::Base64::toBase64(bytes.getData(), bytes.getDataSize());
+}
+
 // Shared user-facing error result for the local-load entry points.
 juce::var localToneError(const juce::String& title, const juce::String& message) {
   juce::Logger::writeToLog("[LocalLoad] " + title + ": " + message);
@@ -491,7 +511,7 @@ juce::var TONE3000Processor::loadLocalTonePath(const juce::File& source,
       models.add(model);
     }
 
-    return finishLocalToneLoad(title, models, firstError, picked.size(), targetInsertId);
+    return finishLocalToneLoad(title, models, firstError, picked.size(), targetInsertId, source);
   }
 
   const juce::String title = source.getFileNameWithoutExtension();
@@ -560,7 +580,8 @@ juce::var TONE3000Processor::loadLocalToneUrls(const juce::Array<juce::URL>& sou
 juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
                                                  const juce::Array<juce::var>& stashedModels,
                                                  const juce::String& firstError, int fileCount,
-                                                 const std::string& targetInsertId) {
+                                                 const std::string& targetInsertId,
+                                                 const juce::File& folder) {
   // Identical bytes under two names would collide on the content-derived
   // id (cache key, picker selection); the first name wins.
   juce::Array<juce::var> models;
@@ -587,9 +608,13 @@ juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
   tone->setProperty("format", isNam ? "nam" : "ir");
   tone->setProperty("models", models);
 
-  // Same catalog `gear` field a TONE3000 tone carries, inferred from the
-  // first file (see stashLocalBytes); the tile draws that gear's glyph
-  // instead of the generic file icon. Absent when nothing could be inferred.
+  if (folder != juce::File()) {
+    const auto thumbnail = readFolderThumbnail(folder);
+    if (thumbnail.isNotEmpty())
+      tone->setProperty("images", juce::Array<juce::var>{thumbnail});
+  }
+
+  // The first model's gear supplies the fallback icon if the tile has no artwork.
   const juce::String gear = models.getReference(0)["gear"].toString();
   if (gear.isNotEmpty())
     tone->setProperty("gear", gear);

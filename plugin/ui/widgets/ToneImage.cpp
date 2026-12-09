@@ -19,6 +19,7 @@ ToneImage::ToneImage(ImageLoader& loader) : loader_(loader) {
 namespace {
 // The stored file a URL names: its last path segment, without the query.
 juce::String fileName(const juce::String& url) {
+  if (url.startsWith(ImageLoader::kEmbeddedPngPrefix)) return {};
   return url.upToFirstOccurrenceOf("?", false, false).fromLastOccurrenceOf("/", false, false);
 }
 }  // namespace

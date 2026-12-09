@@ -1,4 +1,5 @@
 #include "ToneIdentity.h"
+#include "ImageLoader.h"
 
 namespace t3k::ui {
 
@@ -39,7 +40,9 @@ ChainItem ToneIdentity::shown(const ChainItem& block) const {
   shown.id = tone->id;
   shown.title = tone->title;
   if (tone->gear.isNotEmpty()) shown.gear = tone->gear;  // else the gear native read off the file
-  shown.image = tone->images.empty() ? juce::String() : tone->images.front();
+  // Keep the user's folder.png when the local model matches a catalog tone.
+  if (!shown.image.startsWith(ImageLoader::kEmbeddedPngPrefix))
+    shown.image = tone->images.empty() ? juce::String() : tone->images.front();
   shown.user = tone->user ? std::optional<ToneUserRef>(ToneUserRef{tone->user->username, tone->user->avatarUrl})
                           : std::nullopt;
   shown.publishedAt = tone->publishedAt;

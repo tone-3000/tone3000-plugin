@@ -1,10 +1,5 @@
-// Tone artwork with recovery (port of GearIcon.tsx ToneImage): the image
-// URL when it loads, otherwise the gear glyph centred on SURFACE (missing
-// artwork, or the fetch failed: offline / tone3000.com down). A local file
-// has artwork only when it is shown as the TONE3000 tone it matches
-// (ToneIdentity); without it, it shows the gear glyph when a gear is known
-// (the matched tone's, or the one native inferred from the .nam metadata or
-// a cab-length IR), else a file glyph.
+// Displays the tone's artwork, including embedded thumbnails from local folders.
+// Falls back to the gear icon, or the file icon for local tones with no known gear.
 // Fills its bounds like a cover-fit <img>; the gallery tiles round its
 // corners and screen-blend the live energy glow into it.
 #pragma once
