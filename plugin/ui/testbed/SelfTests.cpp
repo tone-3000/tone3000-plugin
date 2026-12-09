@@ -381,6 +381,11 @@ struct ToneIdentityTests : juce::UnitTest {
     expectEquals(shown.tone.models.front().modelUrl, juce::String("file:///known.nam"));
     expectEquals(shown.activeModelId, 7);
 
+    beginTest("folder artwork takes precedence over a matched tone's image");
+    auto folder = local();
+    folder.tone.image = "data:image/png;base64,...";
+    expectEquals(identity.shown(folder).tone.image, folder.tone.image);
+
     beginTest("a catalog block is never asked about and is shown as itself");
     const auto catalog = *chain.state().findBlock("blk-1");
     expect(identity.find(catalog) == nullptr);
@@ -497,8 +502,11 @@ struct ToneImageTests : juce::UnitTest {
         juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
       juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
     };
+    const auto centrePixel = [&] {
+      return image.createComponentSnapshot(image.getLocalBounds(), true, 1.0f).getPixelAt(32, 32);
+    };
     const auto showsArt = [&] {
-      const auto pixel = image.createComponentSnapshot(image.getLocalBounds(), true, 1.0f).getPixelAt(32, 32);
+      const auto pixel = centrePixel();
       return pixel.getRed() > 200 && pixel.getGreen() < 60 && pixel.getBlue() < 60;
     };
 
@@ -520,6 +528,22 @@ struct ToneImageTests : juce::UnitTest {
     expect(!showsArt());
     settle(other);
     expect(!showsArt());
+
+    beginTest("a local tile shows its folder image offline, then the catalog photo or the gear icon");
+    image.setTone({}, "amp", true);
+    const auto gearIcon = centrePixel();
+    juce::Image cover(juce::Image::RGB, 8, 8, true);
+    cover.clear(cover.getBounds(), juce::Colours::blue);
+    juce::MemoryOutputStream bytes;
+    expect(juce::PNGImageFormat().writeImageToStream(cover, bytes));
+    const auto folder = ImageLoader::kEmbeddedPngPrefix + juce::Base64::toBase64(bytes.getData(), bytes.getDataSize());
+    image.setTone(folder, "amp", true);
+    settle(folder);
+    expect(centrePixel() == juce::Colours::blue);
+    image.setTone(stored, "amp", true);  // cached catalog photo
+    expect(showsArt());
+    image.setTone(other, "amp", true);  // unavailable catalog photo
+    expect(centrePixel() == gearIcon);
   }
 };
 static ToneImageTests toneImageTests;

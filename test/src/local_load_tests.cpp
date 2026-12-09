@@ -226,6 +226,76 @@ TEST(LocalLoadTest, PathLoadsSingleFileAndSwapsInPlace) {
   EXPECT_EQ(block["tone"]["title"].toString(), juce::String("cab-ir-test"));
 }
 
+TEST(LocalLoadTest, FolderArtworkReopensFromPresetWithoutSourceFolder) {
+  juce::TemporaryFile temp;
+  const auto folder = temp.getFile().getChildFile("My Pack");
+  const auto presets = temp.getFile().getChildFile("Presets");
+  for (const auto* model : {"a2-amp-test.nam", "cab-ir-test.wav"}) {
+    SCOPED_TRACE(model);
+    ASSERT_TRUE(folder.createDirectory());
+    ASSERT_TRUE(testFile(model).copyFileTo(folder.getChildFile(model)));
+    juce::Image cover(juce::Image::RGB, 400, 300, true);
+    cover.clear(cover.getBounds(), juce::Colours::orange);
+    {
+      juce::FileOutputStream out(folder.getChildFile("folder.png"));
+      ASSERT_TRUE(juce::PNGImageFormat().writeImageToStream(cover, out));
+    }
+    juce::String presetId;
+    {
+      TONE3000Processor proc;
+      proc.setPresetStoreForTesting(presets);
+      ASSERT_TRUE(proc.loadLocalTonePath(folder)["error"].isVoid());
+      ASSERT_TRUE(waitForChainLoaded(proc));
+      presetId = proc.savePreset("Folder cover")["id"].toString();
+      ASSERT_TRUE(presetId.isNotEmpty());
+    }
+    ASSERT_TRUE(folder.deleteRecursively());
+    TONE3000Processor reopened;
+    reopened.setPresetStoreForTesting(presets);
+    ASSERT_TRUE(reopened.loadPreset(presetId));
+    ASSERT_TRUE(waitForChainLoaded(reopened));
+    const auto art = firstToneBlock(reopened)["tone"]["images"][0].toString();
+    ASSERT_TRUE(art.startsWith("data:image/png;base64,"));
+    juce::MemoryOutputStream bytes;
+    ASSERT_TRUE(juce::Base64::convertFromBase64(bytes, art.fromFirstOccurrenceOf(",", false, false)));
+    const auto image = juce::ImageFileFormat::loadFrom(bytes.getData(), bytes.getDataSize());
+    ASSERT_EQ(image.getBounds(), juce::Rectangle<int>(256, 256));
+    EXPECT_EQ(image.getPixelAt(128, 128), juce::Colours::orange);
+  }
+}
+
+TEST(LocalLoadTest, MissingNestedOrBrokenFolderArtworkLeavesTheModelAvailableForMatching) {
+  juce::TemporaryFile temp;
+  const auto folder = temp.getFile();
+  const auto nested = folder.getChildFile("cab");
+  ASSERT_TRUE(nested.createDirectory());
+  const auto ir = nested.getChildFile("cab.wav");
+  ASSERT_TRUE(testFile("cab-ir-test.wav").copyFileTo(ir));
+  {
+    juce::FileOutputStream out(nested.getChildFile("folder.png"));
+    ASSERT_TRUE(juce::PNGImageFormat().writeImageToStream(juce::Image(juce::Image::RGB, 2, 2, true), out));
+  }
+  TONE3000Processor proc;
+  std::string blockId;
+  const auto expectFallback = [&](const juce::File& source) {
+    const auto loaded = proc.loadLocalTonePath(source, blockId);
+    ASSERT_TRUE(loaded["error"].isVoid());
+    blockId = loaded["blockId"].toString().toStdString();
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    const auto tone = firstToneBlock(proc)["tone"];
+    EXPECT_EQ(tone["gear"].toString(), juce::String("cab"));
+    EXPECT_EQ(tone["images"].size(), 0);
+    EXPECT_TRUE(tone["models"][0]["content_hash"].toString().startsWith("ir-content-v1:"));
+  };
+  expectFallback(folder);
+  juce::MemoryBlock png;
+  ASSERT_TRUE(nested.getChildFile("folder.png").loadFileAsData(png));
+  ASSERT_GT(png.getSize(), 24u);
+  ASSERT_TRUE(folder.getChildFile("folder.png").replaceWithData(png.getData(), 24));
+  expectFallback(folder);
+  expectFallback(ir);  // Load File ignores the PNG beside the IR.
+}
+
 TEST(LocalLoadTest, PathLoadsFolderMajorityExtensionInNaturalOrder) {
   // Scratch folder: three distinct .nam files whose natural order differs
   // from lexicographic ("amp 10" sorts before "amp 2" there), one of them in

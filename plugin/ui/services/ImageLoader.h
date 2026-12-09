@@ -34,6 +34,7 @@ public:
   // mildly). Avatars: the 32 px block avatar on a 2x display.
   static constexpr int kArtSide = 512;
   static constexpr int kAvatarSide = 64;
+  static constexpr auto kEmbeddedPngPrefix = "data:image/png;base64,";
 
   // Result for a URL, if already known (null Image = load failed).
   std::optional<juce::Image> cached(const juce::String& url) const;
