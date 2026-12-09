@@ -7,11 +7,19 @@
 // While the browser is open a tone can be auditioned at the same target
 // (ToneAudition): heard in the chain, then kept by picking it, or dropped
 // by stopping it, picking another, or leaving the browser.
+//
+// The flow also decides where the browser opens. An add opens it where it
+// was left. A swap opens it on the search the block's tone was picked from
+// (BrowserState's origins, recorded when a pick lands); a block with no
+// such record (from a preset, an earlier session) opens it on its gear type
+// with every other filter clear, and a block whose gear the filter row does
+// not offer (a local file) opens it where it was left.
 #pragma once
 
 #include <functional>
 #include <string>
 
+#include "BrowserState.h"
 #include "ChainStore.h"
 #include "ConnectionGate.h"
 #include "ToneAudition.h"
@@ -21,7 +29,8 @@ namespace t3k::ui {
 
 class ToneLoadFlow {
 public:
-  ToneLoadFlow(ChainStore& chain, ConnectionGate& connection, ToneSession& session, ToneAudition& audition);
+  ToneLoadFlow(ChainStore& chain, ConnectionGate& connection, ToneSession& session, ToneAudition& audition,
+               BrowserState& browser);
   ~ToneLoadFlow();
 
   // Open (true) or close (false) the in-plugin tone browser.
@@ -54,6 +63,7 @@ private:
   ConnectionGate& connection_;
   ToneSession& session_;
   ToneAudition& audition_;
+  BrowserState& browser_;
   std::string pendingSwapId_;
   std::string pendingInsertId_;
 };
