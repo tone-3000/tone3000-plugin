@@ -7,10 +7,10 @@ Kemper's Profiler (its looper plus the rig browser) is the workflow this
 borrows; the TC Electronic Ditto's one switch and the Boss RC series'
 arm-on-signal ("Auto Rec") and LED position ring are the control model.
 
-Three parts: the loop (`plugin/include/LoopRecorder.h`), its button in the
-top bar (`plugin/ui/views/LoopButton` over `services/LoopFeed`), and the
-audition (`services/ToneLoadFlow` over a chain preview session in the
-processor). Without a loop the browser behaves exactly as before.
+Two parts: the loop (`plugin/include/LoopRecorder.h`) and its button in the
+top bar (`plugin/ui/views/LoopButton` over `services/LoopFeed`). The
+audition itself is the browser's own (`services/ToneAudition`, the play
+button on a tone card); the loop is what plays through it.
 
 ## The loop
 
@@ -69,35 +69,11 @@ footswitch for the tap.
 
 ## Audition
 
-A mode the loop unlocks, with no new control: the browser is open with a
-pending target (the `+` or ⇄ that opened it) and the loop is playing.
-
-- **Preview.** A card click loads the tone into the pending slot through
-  the ordinary load / swap path, inside a *chain preview session*
-  (`beginChainPreview`): the first preview snapshots the chain as an undo
-  entry would, and while the session is open `pushChainHistory` records
-  nothing. The target stays pending, so the next click replaces the same
-  block, and the browser stays open. The previewed card wears a blue
-  border and a play pill; the hint bar pins the rules.
-- **Keep.** The previewed card clicked again. `commitChainPreview` pushes
-  the session's snapshot as one undo step (none when nothing changed) and
-  the browser closes.
-- **Put back.** ← or Escape, or anything else that closes the browser.
-  `cancelChainPreview` restores the snapshot through the reconcile undo
-  uses, under the chain-edit fade.
-- Undo and Redo are refused while a session is open and the header greys
-  them. A host state load ends an open session along with the history it
-  clears; the browser drops its audition when it sees `previewing` go.
-- The loop stopped mid-audition: the next click lands as a plain pick and
-  closes the session with it. The loop started under an open browser: the
-  cards switch to previewing.
-
-Hover does not preview; a mouse crossing the grid would thrash model
-loads. Level-fair by construction: a previewed model plays at the level a
-committed one would.
-
-Pinned by `test/src/chain_preview_tests.cpp` and the `audition` self-test;
-the `browser-auditioning` scenario captures the marked card.
+No code of its own. A card's play button (`ToneAudition`) puts the tone in
+the chain without touching history; with the loop playing, that is the
+riff heard through each candidate, hands free. Keep and put-back are the
+audition's: picking the playing card keeps it as one undo step, stopping
+it or closing the browser puts the chain back.
 
 Known limits: a real stereo source into stereo chains feeds the loop to
 Left only, and in a DAW a playing loop replaces the track's recorded input
