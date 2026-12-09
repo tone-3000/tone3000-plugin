@@ -22,12 +22,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const LUCIDE_VERSION = '1.33.0';
 
 const ICONS = [
-  'ArrowLeft', 'ArrowLeftRight', 'ArrowRight', 'ArrowUpDown', 'Bluetooth', 'Bookmark',
+  'ArrowLeft', 'ArrowLeftRight', 'ArrowRight', 'ArrowUpDown', 'AudioLines', 'Bluetooth', 'Bookmark',
   'Check', 'ChevronDown', 'ChevronLeft', 'ChevronRight', 'ChevronUp', 'Circle',
   'ClipboardPaste', 'Copy', 'Download', 'Equal', 'ExternalLink', 'File', 'FolderClosed',
   'Gauge', 'GripVertical', 'Info', 'Laptop', 'Link', 'ListFilter', 'LogIn', 'LogOut',
   'MidiPort', 'Pencil', 'Plus', 'PlusCircle', 'Power', 'Redo2', 'RotateCcw', 'Save',
-  'Search', 'Settings', 'Share', 'ShieldAlert', 'Smartphone', 'Trash2', 'Undo2', 'Upload',
+  'Search', 'Settings', 'Share', 'ShieldAlert', 'Smartphone', 'Trash2', 'TriangleAlert', 'Undo2',
+  'Upload',
   'Volume2', 'VolumeX', 'WifiOff', 'X',
 ];
 

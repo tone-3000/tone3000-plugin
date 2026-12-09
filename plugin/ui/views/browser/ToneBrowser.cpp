@@ -17,6 +17,8 @@ constexpr const char* kTrendingFooterCopy = "Discover a zillion more tones.";
 constexpr const char* kSignInHeading = "Sign in to see your tones and discover a zillion new ones.";
 constexpr const char* kSignInLabel = "Sign in or create free account";
 constexpr const char* kFetchError = "Failed to load tones from TONE3000.";
+constexpr const char* kAudioEmptyCopy = "No close matches. Try a different clip or fewer filters.";
+constexpr const char* kAudioFailed = "Search failed.";
 constexpr const char* kPickError = "Failed to load that tone. Please try again.";
 constexpr float kPickErrorPx = 12;
 constexpr float kEmptyPx = 13;
@@ -96,10 +98,14 @@ ToneBrowser::ToneBrowser(Services& services)
   search_.setPlaceholder(juce::String::fromUTF8("Search\xe2\x80\xa6"));
   search_.setFontSize(kSearchPx);
   search_.setCornerRadius(kSearchHeight / 2.0f);
-  search_.setPadding(0, kSearchPadX + kSearchIcon + kSearchIconGap, kSearchPadX + kSearchIcon + kSearchIconGap);
+  // The right end holds the × while there is text, the Audio button otherwise.
+  search_.setPadding(0, kSearchPadX + kSearchIcon + kSearchIconGap,
+                     std::max(kSearchPadX + kSearchIcon + kSearchIconGap,
+                              AudioButton::kInset + audioButton_.getWidth() + kSearchIconGap));
   search_.setLeadingIcon(Icon::Search, kSearchIcon, kSearchPadX, theme::kGray);
   search_.setClearButton(kSearchIcon, kSearchPadX);
   search_.setText(state_.query.text);
+  search_.onChange = [this](const juce::String&) { syncAudioButton(); };
   search_.onEnter = [this] { submit(); };
   search_.onClear = [this] { submit(); };
   search_.onEscape = [this] {
@@ -107,6 +113,15 @@ ToneBrowser::ToneBrowser(Services& services)
     submit();
   };
   body_->addChildComponent(search_);
+
+  audioField_.setTrailingInset(AudioButton::kInset + audioButton_.getWidth());
+  audioField_.onRemove = [this] { removeAudioSearch(); };
+  audioField_.onRetry = [this] { fetch(); };
+  body_->addChildComponent(audioField_);
+  audioButton_.onClick = [this] {
+    if (onSearchByAudio) onSearchByAudio();
+  };
+  body_->addChildComponent(audioButton_);
 
   filters_.onChange = [this] { queryChanged(); };
   body_->addChildComponent(filters_);
@@ -121,6 +136,7 @@ ToneBrowser::ToneBrowser(Services& services)
   services_.session.addListener(this);
   services_.audition.addListener(this);
   services_.zoom.addListener(this);
+  if (signedOut() && !authPending()) state_.audio.reset();  // it went with the session
   // Back to the page this screen was left on, so long as it is the same
   // kind of page (a signed-in search page, or the signed-out trending feed);
   // a fresh visit, or one across a sign-in / out, fetches.
@@ -142,8 +158,9 @@ ToneBrowser::~ToneBrowser() {
 // State
 void ToneBrowser::sessionChanged() {
   // Signed in from the sign-in page: it is done with; signed out: the
-  // preview starts on its cards.
+  // preview starts on its cards, and a search by audio goes with the session.
   signInPage_ = false;
+  if (signedOut()) state_.audio.reset();
   fetch();
 }
 
@@ -181,6 +198,10 @@ void ToneBrowser::fetch() {
     fetchTrending();
     return;
   }
+  if (byAudio()) {
+    fetchSimilar();
+    return;
+  }
 
   fetchScope_.reset();  // a newer request supersedes anything in flight
   loading_ = true;
@@ -210,6 +231,54 @@ void ToneBrowser::fetchTrending() {
     state_.resultIsTrending = true;
     pageLoaded(std::move(page));
   }));
+}
+
+// The nearest tones are one screen: they land as a single page. A failure
+// keeps the cards that were showing; the chip in the search box reports it.
+void ToneBrowser::fetchSimilar() {
+  fetchScope_.reset();
+  loading_ = true;
+  error_ = false;
+  state_.audio->failed = false;
+  rebuildBody();
+  services_.session.similarTones(state_.audio->embedding, state_.query,
+                                 fetchScope_.wrap([this](ui::Result<std::vector<Tone>> r) {
+    if (!state_.audio) return;
+    if (!r) {
+      state_.audio->failed = true;
+      loading_ = false;
+      rebuildBody();
+      help::announce(kAudioFailed);
+      return;
+    }
+    TonePage page;
+    page.data = std::move(*r.value);
+    state_.resultIsTrending = false;
+    pageLoaded(std::move(page));
+  }));
+}
+
+void ToneBrowser::startAudioSearch(AudioSearch search) {
+  if (signedOut()) return;
+  // A search by audio starts clean: the text, the sort and every filter go.
+  state_.query = ToneQuery{};
+  state_.audio = std::move(search);
+  search_.setText({});
+  filters_.refresh();
+  queryChanged();
+}
+
+void ToneBrowser::removeAudioSearch() {
+  if (!state_.audio) return;
+  state_.audio.reset();
+  queryChanged();
+}
+
+// The box holds text or a clip, never both: typed text swaps the button for
+// the field's ×.
+void ToneBrowser::syncAudioButton() {
+  const bool show = !preview() && !signInPage_ && (byAudio() || search_.text().isEmpty());
+  if (show != audioButton_.isVisible()) audioButton_.setVisible(show);
 }
 
 void ToneBrowser::pageLoaded(TonePage page) {
@@ -284,6 +353,7 @@ void ToneBrowser::setSignInPageShown(bool shown) {
 
 const char* ToneBrowser::emptyCopy() const {
   if (state_.resultIsTrending) return "No trending tones of this type right now. Try another.";
+  if (byAudio()) return kAudioEmptyCopy;
   if (state_.query.text.isNotEmpty()) return "No tones match. Try a different search or fewer filters.";
   switch (state_.query.profile) {
     case Profile::none: return "No tones match. Try fewer filters.";
@@ -336,8 +406,15 @@ void ToneBrowser::rebuildBody() {
   // The search box exists only for a session; signed out the filter row is
   // the gear chips alone (the trending feed's one filter). A profile
   // filter's stream searches titles alone.
-  search_.setVisible(!previewing);
+  const bool audio = byAudio();
+  search_.setVisible(!previewing && !audio);
+  audioField_.setVisible(!previewing && audio);
+  if (audio)
+    audioField_.setClip(state_.audio->clipName,
+                        state_.audio->failed ? AudioSearchField::State::failed : AudioSearchField::State::ready);
+  syncAudioButton();
   filters_.setGearOnly(previewing);
+  filters_.setAudioMode(audio);
   filters_.setVisible(!signInPage);
   search_.setHelpText(help::text(filters_.profileLocked() ? help::Key::browserSearchProfile : help::Key::browserSearch));
 
@@ -368,7 +445,11 @@ void ToneBrowser::rebuildBody() {
 
   // First load (nothing to dim yet): dots alone. Nothing found: the copy.
   dots_.setVisible(!signInPage && !showError && !hasCards && loading_);
-  content_->emptyCopy = !signInPage && !showError && !hasCards && !loading_ ? emptyCopy() : juce::String();
+  // A failed search by audio with nothing on screen is not "no matches": the
+  // chip already says what happened.
+  const bool audioFailed = audio && state_.audio->failed;
+  content_->emptyCopy =
+      !signInPage && !showError && !hasCards && !loading_ && !audioFailed ? emptyCopy() : juce::String();
 
   // Cards stay mounted while a new page loads, dimmed and inert under the
   // busy overlay. Other cards dim while one pick resolves.
@@ -427,9 +508,12 @@ void ToneBrowser::layoutBody() {
   const int colW = std::min(juce::roundToInt(kColumnWidth * zoom()), w);
   const int colX = (w - colW) / 2;
   int y = 0;
-  if (search_.isVisible()) {
+  if (search_.isVisible() || audioField_.isVisible()) {
     y += kHeaderGap;
     search_.setBounds(colX, y, colW, kSearchHeight);
+    audioField_.setBounds(colX, y, colW, kSearchHeight);
+    audioButton_.setTopLeftPosition(colX + colW - AudioButton::kInset - audioButton_.getWidth(),
+                                    y + (kSearchHeight - AudioButton::kHeight) / 2);
     y += kSearchHeight;
   }
   if (filters_.isVisible()) {

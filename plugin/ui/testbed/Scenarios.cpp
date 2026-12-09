@@ -1,11 +1,15 @@
 #include "Scenarios.h"
 
 
+#include <cmath>
 #include <map>
+#include <vector>
 
 #include "Drive.h"
+#include "services/AudioClip.h"
 #include "views/PluginRoot.h"
 #include "views/browser/FilterChip.h"
+#include "views/modals/AudioSearchModal.h"
 #include "widgets/DbMeter.h"
 #include "widgets/DragScroller.h"
 
@@ -34,6 +38,51 @@ const Scenario* Fixtures::find(const juce::String& id) const {
 }
 
 namespace {
+
+// A two-bar riff's worth of decaying tone as a WAV file, for the Search by
+// Audio dialog.
+juce::File recordedClip() {
+  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("t3k-testbed-plexi-riff.wav");
+  constexpr int kRate = 44100;
+  std::vector<float> samples(static_cast<size_t>(kRate) * 12);
+  for (size_t i = 0; i < samples.size(); ++i) {
+    const auto t = static_cast<float>(i) / kRate;
+    const auto beat = std::fmod(t, 0.75f);
+    samples[i] = 0.8f * std::exp(-3.0f * beat) * std::sin(juce::MathConstants<float>::twoPi * 110.0f * t) *
+                 (0.6f + 0.4f * std::sin(t * 1.3f));
+  }
+  const auto wav = AudioClip::encodeWav24(samples, kRate);
+  file.replaceWithData(wav.getData(), wav.getSize());
+  return file;
+}
+
+juce::File unusableClip() {
+  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("t3k-testbed-notes.wav");
+  file.replaceWithText("not a recording");
+  return file;
+}
+
+// Open the Search by Audio dialog and drop `file` on it.
+void dropOnDialog(PluginRoot& root, const juce::File& file) {
+  drive::clickByHelp(root, "Audio:");
+  drive::wait(300);
+  drive::unhover(root);
+  auto* hit = drive::find(root, [](juce::Component& c) { return dynamic_cast<AudioSearchModal*>(&c) != nullptr; });
+  if (auto* dialog = dynamic_cast<AudioSearchModal*>(hit)) dialog->filesDropped({file.getFullPathName()}, 0, 0);
+}
+
+// Open the dialog on the recording and wait for it to be staged.
+void stageClip(PluginRoot& root) {
+  dropOnDialog(root, recordedClip());
+  drive::wait(900);
+}
+
+void searchByClip(PluginRoot& root) {
+  stageClip(root);
+  if (auto* search = drive::buttonNamed(root, "Search")) drive::click(root, *search);
+  drive::wait(700);
+  drive::unhover(root);
+}
 
 // Drive steps keyed by scenario id: what a user does from the scenario's
 // initial state to reach the screen being captured.
@@ -255,6 +304,31 @@ const std::map<juce::String, Drive>& drives() {
          wait(400);
          unhover(root);
        }},
+      {"browser-audio-modal",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Audio:");
+         wait(400);
+         unhover(root);
+       }},
+      {"browser-audio-ready", [](PluginRoot& root, MockBackend&) { stageClip(root); }},
+      {"browser-audio-file-error",
+       [](PluginRoot& root, MockBackend&) {
+         dropOnDialog(root, unusableClip());
+         wait(600);
+       }},
+      {"browser-audio-searching", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-search-error", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-results", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-filters",
+       [](PluginRoot& root, MockBackend&) {
+         searchByClip(root);
+         clickByHelp(root, "Filters:");
+         wait(400);
+         unhover(root);
+       }},
+      {"browser-audio-loading", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-failed", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-empty", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
       {"browser-gear",
        [](PluginRoot& root, MockBackend&) {
          if (auto* chip = buttonNamed(root, "Pedal")) click(root, *chip);

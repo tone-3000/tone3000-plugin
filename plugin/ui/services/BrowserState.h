@@ -29,6 +29,9 @@ struct BrowserView {
 
 struct BrowserState {
   ToneQuery query;
+  // The search by audio in force, if any: it stands where `query.text`
+  // does, and `result` is then its one screen of nearest tones.
+  std::optional<AudioSearch> audio;
   bool filtersExpanded = false;
   int page = 1;
   // The page last shown, rendered again at once on return; it only
@@ -45,12 +48,14 @@ struct BrowserState {
 
   BrowserView view() const { return {query, page}; }
   // Stand the screen at `target`. The page last shown is kept only when it
-  // is that view's; otherwise the next visit fetches.
+  // is that view's; otherwise the next visit fetches, and a search by audio
+  // (which belongs to the view it was made in) goes.
   void show(const BrowserView& target) {
     if (target == view()) return;
     query = target.query;
     page = target.page;
     result.reset();
+    audio.reset();
   }
 
   // The view a tone block's tone was picked from, by block id. It holds for

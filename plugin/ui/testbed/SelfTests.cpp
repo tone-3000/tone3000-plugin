@@ -26,9 +26,11 @@
 #include "core/RichText.h"
 #include "core/TextFlow.h"
 #include "core/WindowFit.h"
+#include "model/AudioSearch.h"
 #include "model/ChainState.h"
 #include "model/Tone.h"
 #include "model/ToneQuery.h"
+#include "services/AudioClip.h"
 #include "services/BrowserState.h"
 #include "services/ChainStore.h"
 #include "services/ConnectionGate.h"
@@ -233,6 +235,14 @@ struct ScriptedSession : ToneSession {
   }
   void listTaxonomy(Taxonomy, const juce::String&, Reply<std::vector<TaxonomyEntry>> reply) override {
     reply(Result<std::vector<TaxonomyEntry>>::fail("n/a"));
+  }
+  void stageAudio(const juce::String&, const juce::MemoryBlock&, std::function<void(float)>,
+                  Reply<juce::String> reply) override {
+    reply(Result<juce::String>::fail("n/a"));
+  }
+  void embedAudio(const juce::String&, Reply<juce::var> reply) override { reply(Result<juce::var>::fail("n/a")); }
+  void similarTones(const juce::var&, const ToneQuery&, Reply<std::vector<Tone>> reply) override {
+    reply(Result<std::vector<Tone>>::fail("n/a"));
   }
   void resolveTone(int, Reply<Tone> reply) override { reply(Result<Tone>::fail("n/a")); }
   void ensureNativeAuth(Done done) override { done("n/a"); }
@@ -1365,6 +1375,117 @@ struct ReadoutTests : juce::UnitTest {
     expectEquals(scales::pan(true).format(0.5), juce::String("C"));
     expectEquals(scales::pan(true).format(0.0), juce::String("100L"));
     expectEquals(scales::pan(false).format(0.75), juce::String("50R"));
+  }
+};
+
+struct AudioClipTests : juce::UnitTest {
+  AudioClipTests() : juce::UnitTest("AudioClip", "ui") {}
+
+  // A sine as a WAV file in memory.
+  static juce::MemoryBlock wavFile(double seconds, double rate, int channels, int bits) {
+    juce::MemoryBlock file;
+    {
+      juce::WavAudioFormat format;
+      std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream>(file, false);
+      const auto options = juce::AudioFormatWriterOptions()
+                               .withSampleRate(rate)
+                               .withNumChannels(channels)
+                               .withBitsPerSample(bits);
+      auto writer = format.createWriterFor(out, options);
+      const auto count = static_cast<int>(seconds * rate);
+      juce::AudioBuffer<float> buffer(channels, count);
+      for (int c = 0; c < channels; ++c)
+        for (int i = 0; i < count; ++i)
+          buffer.setSample(c, i, 0.5f * std::sin(juce::MathConstants<float>::twoPi * 440.0f * static_cast<float>(i) /
+                                                 static_cast<float>(rate)));
+      writer->writeFromAudioSampleBuffer(buffer, 0, count);
+    }
+    return file;
+  }
+  static Result<AudioClip> read(const juce::MemoryBlock& file, const juce::String& name) {
+    return AudioClip::read(std::make_unique<juce::MemoryInputStream>(file, false), name);
+  }
+  static int le(const juce::MemoryBlock& wav, size_t at, int bytes) {
+    int value = 0;
+    for (int i = 0; i < bytes; ++i) value |= static_cast<int>(static_cast<juce::uint8>(wav[at + static_cast<size_t>(i)])) << (8 * i);
+    return value;
+  }
+
+  void runTest() override {
+    beginTest("a 44.1 kHz stereo 16-bit file becomes mono 48 kHz 24-bit PCM");
+    const auto clip = read(wavFile(3.0, 44100, 2, 16), "riff.wav");
+    expect(static_cast<bool>(clip), clip.error);
+    if (clip) {
+      const auto& wav = clip->wav;
+      expect(juce::String::fromUTF8(static_cast<const char*>(wav.getData()), 4) == "RIFF");
+      expectEquals(le(wav, 20, 2), 1);       // PCM
+      expectEquals(le(wav, 22, 2), 1);       // mono
+      expectEquals(le(wav, 24, 4), 48000);   // sample rate
+      expectEquals(le(wav, 34, 2), 24);      // bits
+      expectEquals(le(wav, 40, 4), static_cast<int>(wav.getSize()) - 44);
+      expectWithinAbsoluteError(clip->seconds, 3.0, 0.01);
+      expectWithinAbsoluteError(static_cast<double>(wav.getSize() - 44) / 3.0 / 48000.0, 3.0, 0.01);
+      expectEquals(static_cast<int>(clip->peaks.size()), AudioClip::kWaveformBars);
+      expectEquals(clip->wavName(), juce::String("riff.wav"));
+      // The tone survives the rate change at its level and pitch.
+      juce::WavAudioFormat format;
+      std::unique_ptr<juce::AudioFormatReader> reader(
+          format.createReaderFor(new juce::MemoryInputStream(wav, false), true));
+      expect(reader != nullptr);
+      if (reader != nullptr) {
+        juce::AudioBuffer<float> out(1, static_cast<int>(reader->lengthInSamples));
+        reader->read(&out, 0, out.getNumSamples(), 0, true, false);
+        expectWithinAbsoluteError(out.getMagnitude(24000, 48000), 0.5f, 0.02f);
+        int crossings = 0;
+        for (int i = 24001; i < 72000; ++i)
+          if (out.getSample(0, i - 1) < 0 && out.getSample(0, i) >= 0) ++crossings;
+        expectWithinAbsoluteError(crossings, 440, 2);
+      }
+    }
+
+    beginTest("a 96 kHz file comes down to 48 kHz; a 48 kHz one keeps its length");
+    const auto high = read(wavFile(2.5, 96000, 1, 24), "high.wav");
+    expect(static_cast<bool>(high), high.error);
+    if (high) expectWithinAbsoluteError(high->seconds, 2.5, 0.01);
+    const auto same = read(wavFile(2.5, 48000, 1, 24), "same.aiff");
+    expect(static_cast<bool>(same), same.error);
+    if (same) {
+      expectEquals(static_cast<int>(same->wav.getSize()), 44 + 120000 * 3);
+      expectEquals(same->wavName(), juce::String("same.wav"));
+    }
+
+    beginTest("clips outside 2 to 30 seconds and files that are not audio are refused");
+    expect(!read(wavFile(1.5, 44100, 1, 16), "short.wav"));
+    expect(!read(wavFile(31.0, 22050, 1, 16), "long.wav"));
+    expect(static_cast<bool>(read(wavFile(30.3, 22050, 1, 16), "edge.wav")));
+    juce::MemoryBlock junk("not audio at all", 16);
+    expect(!read(junk, "junk.wav"));
+    expect(!AudioClip::read(nullptr, "none.wav"));
+
+    beginTest("labels");
+    expectEquals(AudioClip::timeLabel(12.4), juce::String("0:12"));
+    expectEquals(AudioClip::timeLabel(75), juce::String("1:15"));
+
+    beginTest("the similar request carries the kept filters and never a cabinet");
+    juce::Array<juce::var> vector;
+    vector.add(1.0);
+    ToneQuery query;
+    query.gear = "pedal";
+    query.format = "ir";
+    query.text = "ignored";
+    auto body = juce::JSON::parse(AudioSearch::requestBody(juce::var(vector), query));
+    expectEquals(static_cast<int>(body["limit"]), 24);
+    expectEquals(static_cast<int>(body["min_trending_score"]), 1);
+    expectEquals(body["gear"][0].toString(), juce::String("pedal"));
+    expect(!body.hasProperty("query") && !body.hasProperty("format") && !body.hasProperty("sort"));
+    expect(!body.hasProperty("verified"));
+    query.verified = true;
+    expect(static_cast<bool>(juce::JSON::parse(AudioSearch::requestBody(juce::var(vector), query))["verified"]));
+    expectEquals(body["embedding"].size(), 1);
+    query.gear = "cab";
+    body = juce::JSON::parse(AudioSearch::requestBody(juce::var(vector), query));
+    expect(!body.hasProperty("gear"));
+    expect(!AudioSearch::offersGear("cab") && AudioSearch::offersGear("amp"));
   }
 };
 
@@ -5219,6 +5340,7 @@ Tone3000SessionTests tone3000SessionTests;
 DeviceOnlySignInTests deviceOnlySignInTests;
 ToneModelTests toneModelTests;
 ToneQueryTests toneQueryTests;
+AudioClipTests audioClipTests;
 ReadoutTests readoutTests;
 
 // ---------------------------------------------------------------------------
