@@ -37,13 +37,6 @@ String knobDesktop(const char* name, const char* desc) {
   return U(name) + ": " + U(desc) + " " + knobKeys();
 }
 
-// A metronome knob's arrow keys, one step and Shift's ten, ready to lead the
-// knob legend; touch has no keyboard.
-String arrowSteps(const char* arrows, const char* unit) {
-  if (kTouch) return {};
-  return U(arrows) + U(": \u00b11") + unit + U(" \u00b7 ") + shift(arrows) + U(": \u00b110") + unit + U(" \u00b7 ");
-}
-
 // Desktop pointer vocabulary rewritten for touch. `Right-click` first, since
 // it contains `click`; everything a right-click reaches answers a touch and
 // hold on a touch screen.
@@ -143,8 +136,8 @@ std::map<Key, String> buildTable() {
   t[Key::metronomeToggle] = U("Metronome power: turn the click on or off.");
   // Standalone only: in a DAW, Space is the host's transport (native-ui.md 5.8a).
   t[Key::metronomeToggleStandalone] = t[Key::metronomeToggle] + (kTouch ? String() : U(" Space: toggle."));
-  t[Key::metronomeTempo] = U("Tempo: 20-400 BPM. ") + arrowSteps("\u2191/\u2193", "") + knobKeys();
-  t[Key::metronomeVolume] = U("Volume: click level. ") + arrowSteps("\u2190/\u2192", "%") + knobKeys();
+  t[Key::metronomeTempo] = U("Tempo: 20-400 BPM. ") + knobKeys();
+  t[Key::metronomeVolume] = U("Volume: click level. ") + knobKeys();
   t[Key::redo] = U("Redo: re-apply undone edit.");
   t[Key::settings] = U("Settings: plugin and audio options.");
   t[Key::account] = U("Account: settings and TONE3000 sign-out.");

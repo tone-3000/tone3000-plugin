@@ -2,9 +2,9 @@
 // bars a side that flash blue → yellow → red on each beat, alternating left
 // and right, with the current BPM, the tempo and volume knobs and
 // power in the column between them. Replaces the whole meters + chain band.
-// Keys (taught by the hover hints): Up / Down step the tempo by 1 BPM,
-// Right / Left the volume by 1 %, Shift makes the step 10, Escape closes
-// (or drops a control's focus), Space starts / stops in standalone only.
+// Keys: the knobs are ordinary detented knobs (a focused one takes the
+// arrows, one BPM / one % a press); Space starts / stops in standalone
+// only; Escape closes it like any screen (PluginRoot::closeFrontScreen).
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -18,7 +18,7 @@
 
 namespace t3k::ui {
 
-class MetronomeView : public juce::Component, private juce::KeyListener, private UiClock::Listener {
+class MetronomeView : public juce::Component, private UiClock::Listener {
 public:
   explicit MetronomeView(Services& services);
   ~MetronomeView() override;
@@ -29,11 +29,11 @@ public:
   void paint(juce::Graphics& g) override;
   void resized() override;
   bool keyPressed(const juce::KeyPress& key) override;
+  // Where the keyboard lands when the view opens from a focused control.
+  void focusTempo() { tempo_.grabKeyboardFocus(); }
 
 private:
   void tick() override;
-  bool keyPressed(const juce::KeyPress& key, juce::Component*) override { return keyPressed(key); }
-  static void step(ParamKnob& knob, const KnobScale& scale, double units);
   void setAnimating(bool on);
   static void placeScaled(juce::Component& button, int x, int y);
   void paintBars(juce::Graphics& g, bool left, juce::Rectangle<int> row) const;

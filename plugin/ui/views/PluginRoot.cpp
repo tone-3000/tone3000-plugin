@@ -412,8 +412,8 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
     return false;
   }
   if (focused != nullptr) return false;
-  // The metronome's keys only while Settings is not over it (a modal
-  // returned above).
+  // The metronome's Space (standalone) only while Settings is not over it
+  // (a modal returned above).
   if (root_.metronome_ != nullptr && root_.settings_ == nullptr && root_.metronome_->keyPressed(key)) return true;
   // A screen opened with the mouse leaves nothing focused, so its Escape
   // arrives here rather than through PluginRoot::keyPressed.
@@ -523,6 +523,10 @@ bool PluginRoot::closeFrontScreen() {
     setTunerShown(false);  // returns focus to the tuner button
     return true;
   }
+  if (metronomeShown()) {
+    setMetronomeShown(false);  // returns focus to the metronome button
+    return true;
+  }
   if (signInShown()) {
     signIn_->back();  // the page's back arrow; authFlowChanged returns focus to signInOpener_
     return true;
@@ -594,6 +598,10 @@ void PluginRoot::tunerToggleRequested() {
 
 void PluginRoot::setMetronomeShown(bool shown) {
   if (shown == metronomeShown()) return;
+  // As the tuner: focus moves only within an active editor, and on close
+  // only if the metronome held it.
+  const bool moveFocus = frontModal() == nullptr && getPeer() != nullptr && getPeer()->isFocused()
+      && (shown ? hasKeyboardFocus(true) : metronome_->hasKeyboardFocus(true));
   if (shown) {
     setTunerShown(false);
     metronome_ = std::make_unique<MetronomeView>(services_);
@@ -606,6 +614,9 @@ void PluginRoot::setMetronomeShown(bool shown) {
   syncTakeovers();
   header_.setMetronomeShown(shown);
   resized();
+  if (!moveFocus) return;
+  if (shown) metronome_->focusTempo();
+  else header_.focusMetronomeButton();
 }
 
 void PluginRoot::setBrowserShown(bool shown) {

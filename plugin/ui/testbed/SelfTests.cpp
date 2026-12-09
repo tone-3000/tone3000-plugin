@@ -5318,21 +5318,31 @@ struct MetronomeViewTests : juce::UnitTest {
     drive::click(root, *powerButton);
     expect(!running.boolValue());
 
-    beginTest("the arrows step tempo and volume by one, Shift by ten");
-    auto& arrowsView = openViewAtStartValues();
-    expect(press(arrowsView, juce::KeyPress::upKey));
+    // As every knob: Up / Right raise the focused knob, Down / Left lower
+    // it; detented, so Shift steps the same one unit.
+    beginTest("a focused knob's arrows step its own value by one BPM / one %");
+    openViewAtStartValues();
+    auto* tempoDial = drive::byHelpPrefix(root, "Tempo:");
+    auto* volumeDial = drive::byHelpPrefix(root, "Volume:");
+    expect(tempoDial != nullptr && volumeDial != nullptr);
+    if (tempoDial == nullptr || volumeDial == nullptr) return;
+    const auto key = [](juce::Component& c, int code, juce::ModifierKeys mods = {}) {
+      return c.keyPressed(juce::KeyPress(code, mods, 0));
+    };
+    expect(key(*tempoDial, juce::KeyPress::upKey));
     expectEquals(bpm(), kStartBpm + 1);
-    expect(press(arrowsView, juce::KeyPress::downKey));
+    expect(key(*tempoDial, juce::KeyPress::rightKey));
+    expectEquals(bpm(), kStartBpm + 2);
+    expect(key(*tempoDial, juce::KeyPress::downKey, juce::ModifierKeys::shiftModifier));
+    expectEquals(bpm(), kStartBpm + 1);
+    expect(key(*tempoDial, juce::KeyPress::leftKey));
     expectEquals(bpm(), kStartBpm);
-    expect(press(arrowsView, juce::KeyPress::rightKey));
-    expectEquals(percent(), kStartPercent + 1);
-    expect(press(arrowsView, juce::KeyPress::leftKey));
     expectEquals(percent(), kStartPercent);
-    const auto shift = juce::ModifierKeys::shiftModifier;
-    expect(press(arrowsView, juce::KeyPress::upKey, shift));
-    expectEquals(bpm(), kStartBpm + 10);
-    expect(press(arrowsView, juce::KeyPress::rightKey, shift));
-    expectEquals(percent(), kStartPercent + 10);
+    expect(key(*volumeDial, juce::KeyPress::upKey));
+    expectEquals(percent(), kStartPercent + 1);
+    expect(key(*volumeDial, juce::KeyPress::leftKey));
+    expectEquals(percent(), kStartPercent);
+    expectEquals(bpm(), kStartBpm);
 
     // main-mono is a hosted (DAW) chain state: Space is the host's too.
     beginTest("keys the view does not use are left to the host");
@@ -5340,32 +5350,26 @@ struct MetronomeViewTests : juce::UnitTest {
     expect(!press(hostKeysView, juce::KeyPress::spaceKey));
     expect(!running.boolValue());
     expect(!press(hostKeysView, juce::KeyPress::returnKey));
+    for (const int arrow : {juce::KeyPress::upKey, juce::KeyPress::downKey, juce::KeyPress::leftKey,
+                            juce::KeyPress::rightKey})
+      expect(!press(hostKeysView, arrow));
     expect(!press(hostKeysView, juce::KeyPress::upKey, juce::ModifierKeys::commandModifier));
     expectEquals(bpm(), kStartBpm);
 
     beginTest("the hints name each hotkey on the control it drives");
-    const auto shiftChord = juce::String::fromUTF8(design::kAppleModifierGlyphs ? "\xe2\x87\xa7-" : "Shift+");
     const auto upDown = juce::String::fromUTF8("\xe2\x86\x91/\xe2\x86\x93");
     const auto leftRight = juce::String::fromUTF8("\xe2\x86\x90/\xe2\x86\x92");
-    const auto dot = juce::String::fromUTF8(" \xc2\xb7 ");
-    const auto plusMinus = juce::String::fromUTF8("\xc2\xb1");
     expectHintHas(help::Key::metronome, "Esc");
     expect(!help::text(help::Key::metronome).contains("M:"));
     expect(!help::text(help::Key::metronomeToggle).contains("Space"));
     expectHintHas(help::Key::metronomeToggleStandalone, "Space: toggle");
-    expectHintHas(help::Key::metronomeTempo,
-                  upDown + ": " + plusMinus + "1" + dot + shiftChord + upDown + ": " + plusMinus + "10" + dot + shiftChord + "drag");
-    expectHintHas(help::Key::metronomeVolume, leftRight + ": " + plusMinus + "1%" + dot + shiftChord + leftRight + ": " +
-                                                  plusMinus + "10%" + dot + shiftChord + "drag");
+    // The knobs' hints are any knob's: no arrow legend of their own.
+    for (const auto k : {help::Key::metronomeTempo, help::Key::metronomeVolume})
+      expect(!help::text(k).contains(upDown) && !help::text(k).contains(leftRight));
 
     beginTest("clicking the header icon again closes the view");
     openMetronome();
     drive::clickByHelp(root, "Metronome:");
-    expect(pumpUntil([&] { return !root.metronomeShown(); }));
-
-    beginTest("Escape closes the view like the close button");
-    auto& escapeView = openViewAtStartValues();
-    expect(press(escapeView, juce::KeyPress::escapeKey));
     expect(pumpUntil([&] { return !root.metronomeShown(); }));
 
     auto* peer = hosted.focusedPeer();
@@ -5374,12 +5378,20 @@ struct MetronomeViewTests : juce::UnitTest {
       return;
     }
 
-    beginTest("with nothing focused, the window's keys reach the view");
+    beginTest("with nothing focused, the arrows change nothing and Space stays the host's");
     openViewAtStartValues();
-    expect(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::upKey, {}, 0)));
-    expectEquals(bpm(), kStartBpm + 1);
+    peer->handleKeyPress(juce::KeyPress(juce::KeyPress::upKey, {}, 0));
+    peer->handleKeyPress(juce::KeyPress(juce::KeyPress::rightKey, {}, 0));
+    expectEquals(bpm(), kStartBpm);
+    expectEquals(percent(), kStartPercent);
     peer->handleKeyPress(juce::KeyPress(juce::KeyPress::spaceKey, {}, ' '));
     expect(!running.boolValue());  // hosted: Space is the DAW's
+
+    beginTest("Escape with nothing focused closes the view, leaving nothing focused");
+    expect(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey, {}, 0)));
+    expect(pumpUntil([&] { return !root.metronomeShown(); }));
+    expect(juce::Component::getCurrentlyFocusedComponent() == nullptr
+           || !root.isParentOf(juce::Component::getCurrentlyFocusedComponent()));
 
     beginTest("with Settings over the view, its keys stay with Settings, even from a focused knob");
     openViewAtStartValues();
@@ -5400,19 +5412,27 @@ struct MetronomeViewTests : juce::UnitTest {
       pump(50);
     }
 
-    beginTest("Escape on a Tab-focused metronome knob drops the focus, then closes");
-    openViewAtStartValues();
-    if (auto* knob = drive::byHelpPrefix(root, "Tempo:")) {
-      knob->grabKeyboardFocus();
+    // As the tuner: opened from a focused button, the view takes the focus
+    // and Escape closes it, handing the focus back.
+    beginTest("opened from the focused header button, the tempo knob has focus; Escape hands it back");
+    if (root.metronomeShown()) drive::clickByHelp(root, "Metronome:");
+    pumpUntil([&] { return !root.metronomeShown(); });
+    if (auto* button = drive::byHelpPrefix(root, "Metronome:")) {
+      button->grabKeyboardFocus();
       pump(50);
-      peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey, {}, 0));
-      pump(50);
-      expect(!knob->hasKeyboardFocus(true));
-      expect(root.metronomeShown());
-      peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey, {}, 0));
+      expect(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey, {}, 0)));
+      expect(pumpUntil([&] { return root.metronomeShown(); }));
+      auto* knob = drive::byHelpPrefix(root, "Tempo:");
+      expect(knob != nullptr && knob->hasKeyboardFocus(true), "the tempo knob has focus");
+      tempo.set(static_cast<float>(scales::bpm().fromDisplay(kStartBpm)));
+      expect(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::upKey, {}, 0)));
+      expectEquals(bpm(), kStartBpm + 1);
+      expect(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey, {}, 0)));
       expect(pumpUntil([&] { return !root.metronomeShown(); }));
+      expect(button->hasKeyboardFocus(false), "focus is back on the metronome button");
+      button->giveAwayKeyboardFocus();
     } else {
-      expect(false, "no Tempo knob");
+      expect(false, "no Metronome button");
     }
 
     beginTest("M from the main view does not open the metronome");

@@ -28,6 +28,7 @@ public:
   void setTunerShown(bool shown);
   void setMetronomeShown(bool shown);
   void focusTunerButton() { if (tuner_.isShowing()) tuner_.grabKeyboardFocus(); }
+  void focusMetronomeButton() { if (metronome_.isShowing()) metronome_.grabKeyboardFocus(); }
   void focusAccount() { if (account_.isShowing()) account_.grabKeyboardFocus(); }
 
   std::function<void(bool show)> onToggleTuner, onToggleMetronome;

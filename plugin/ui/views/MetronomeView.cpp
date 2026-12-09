@@ -24,12 +24,16 @@ const juce::Colour kBarColours[kBars] = {theme::kBrandBlue, theme::kBrandBlue, t
 constexpr float kVolumeDefault = 0.5f;
 const float kTempoDefault = static_cast<float>(scales::bpm().fromDisplay(100));
 
-Knob::Options dialKnob(const char* label, const KnobScale& scale, float def, help::Key help) {
+// Detented at one display unit (1 BPM, 1 %), so the arrows and the wheel
+// step by one, as on any detented knob: the plain 1 % of range would be
+// 3.8 BPM, and Shift has nothing finer to give.
+Knob::Options dialKnob(const char* label, const KnobScale& scale, int units, float def, help::Key help) {
   Knob::Options o;
   o.label = label;
   o.size = kKnobSize;
   o.scale = &scale;
   o.defaultValue = def;
+  o.steps = units + 1;
   o.help = help;
   return o;
 }
@@ -41,9 +45,9 @@ MetronomeView::MetronomeView(Services& services)
       power_(services.backend, "metronomeEnabled",
              services.chain.state().standalone ? help::Key::metronomeToggleStandalone : help::Key::metronomeToggle),
       tempo_(services.backend, "metronomeBpm",
-             dialKnob("Tempo", scales::bpm(), kTempoDefault, help::Key::metronomeTempo)),
+             dialKnob("Tempo", scales::bpm(), 380, kTempoDefault, help::Key::metronomeTempo)),
       volume_(services.backend, "metronomeVolume",
-              dialKnob("Volume", scales::percent(), kVolumeDefault, help::Key::metronomeVolume)),
+              dialKnob("Volume", scales::percent(), 100, kVolumeDefault, help::Key::metronomeVolume)),
       backend_(services.backend),
       clock_(services.clock),
       standalone_(services.chain.state().standalone) {
@@ -63,40 +67,16 @@ MetronomeView::MetronomeView(Services& services)
   };
   for (auto* child : std::initializer_list<juce::Component*>{&close_, &power_, &tempo_, &volume_})
     addAndMakeVisible(*child);
-  // A focused knob would take the arrows at its own, coarser step.
-  tempo_.addKeyListener(this);
-  volume_.addKeyListener(this);
 }
 
 MetronomeView::~MetronomeView() { clock_.removeListener(this); }
 
-void MetronomeView::step(ParamKnob& knob, const KnobScale& scale, double units) {
-  auto& binding = knob.binding();
-  const double display = scale.toDisplay(binding.normalised()) + units;
-  binding.set(juce::jlimit(0.0f, 1.0f, static_cast<float>(scale.fromDisplay(display))));
-}
-
-// Never Enter or letters, Space only standalone (native-ui.md 5.8a).
-// Escape on a focused control only drops the focus (PluginRoot).
+// Space starts / stops the click in the standalone app only: in a DAW it
+// is the host's (native-ui.md 5.8a). Every other key is the knobs' own or
+// PluginRoot's (Escape closes the view as it does any screen).
 bool MetronomeView::keyPressed(const juce::KeyPress& key) {
-  using KP = juce::KeyPress;
-  const auto mods = key.getModifiers();
-  if (mods.isCommandDown() || mods.isAltDown() || mods.isCtrlDown()) return false;
-  const int units = mods.isShiftDown() ? 10 : 1;
-  if (key.isKeyCode(KP::escapeKey)) {
-    if (hasKeyboardFocus(true)) return false;
-    // Deferred: closing destroys this view, and a child's key listener may still be running.
-    juce::MessageManager::callAsync([self = juce::Component::SafePointer<MetronomeView>(this)] {
-      if (self != nullptr && self->onClose) self->onClose();
-    });
-  } else if (key.isKeyCode(KP::spaceKey) && standalone_)
-    power_.onClick();
-  else if (key.isKeyCode(KP::upKey) || key.isKeyCode(KP::downKey))
-    step(tempo_, scales::bpm(), key.isKeyCode(KP::upKey) ? units : -units);
-  else if (key.isKeyCode(KP::rightKey) || key.isKeyCode(KP::leftKey))
-    step(volume_, scales::percent(), key.isKeyCode(KP::rightKey) ? units : -units);
-  else
-    return false;
+  if (!standalone_ || key != juce::KeyPress::spaceKey) return false;
+  power_.onClick();
   return true;
 }
 
