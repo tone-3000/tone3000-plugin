@@ -1,6 +1,7 @@
 #include "GalleryTile.h"
 
 #include "GalleryGeometry.h"
+#include "widgets/Accessible.h"
 
 namespace t3k::ui {
 
@@ -60,6 +61,7 @@ void GalleryTile::openMenu(juce::Point<int> at) {
     juce::MessageManager::callAsync([old] { delete old; });
   }
   menu_ = std::make_unique<ContextMenu>(menuItems());
+  // Opened from the keyboard, the menu hands focus back itself (Popover).
   menu_->onDismiss = [this] { menuDismissedMs_ = juce::Time::currentTimeMillis(); };
   menu_->openAtPoint(*this, at);
 }
@@ -157,16 +159,30 @@ void GalleryTile::mouseUp(const juce::MouseEvent& e) {
 }
 
 bool GalleryTile::keyPressed(const juce::KeyPress& key) {
+  // Enter opens the same editor/browser as a screen-reader press. Space
+  // retains keyboard sorting; Enter can still drop a travelling tile.
+  if (!travelling_ && key == juce::KeyPress::returnKey) {
+    open();
+    return true;
+  }
   if (auto* h = host()) return h->tileKey(*this, key);
   return false;
 }
 
+void GalleryTile::keyboardContextMenu() {
+  if (!travelling_) openMenu(getLocalBounds().getCentre());
+}
+
 std::unique_ptr<juce::AccessibilityHandler> GalleryTile::createAccessibilityHandler() {
-  return std::make_unique<juce::AccessibilityHandler>(
-      *this, juce::AccessibilityRole::button,
-      juce::AccessibilityActions()
-          .addAction(juce::AccessibilityActionType::press, [this] { open(); })
-          .addAction(juce::AccessibilityActionType::showMenu, [this] { openMenu(getLocalBounds().getCentre()); }));
+  // The hint (title, then mouse gestures) stays in the hint bar; a screen
+  // reader has the title as the name, and the lane, position, state and
+  // keys in the description (ChainView::applyLanes).
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::button;
+  spec.actions.addAction(juce::AccessibilityActionType::press, [this] { open(); })
+      .addAction(juce::AccessibilityActionType::showMenu, [this] { keyboardContextMenu(); });
+  spec.help = a11y::fixed({});
+  return a11y::handler(*this, std::move(spec));
 }
 
 }  // namespace t3k::ui

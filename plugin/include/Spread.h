@@ -17,13 +17,15 @@
  * delay (4-point Lagrange, mandatory: linear interpolation under a
  * time-varying fractional offset low-passes in rhythm with the wobble) plus
  * a phase-diffusion cascade (bypassable) and a +1.5 dB precedence trim, to
- * the other. The wobble (random-walk modulation of the delay time) is what
+ * the other. The trim is a level for the listener, so it only applies
+ * where Spread's output is what is heard (SpreadParams::precedenceTrim):
+ * ahead of an amp it would change that side's drive instead. The wobble (random-walk modulation of the delay time) is what
  * makes the lag read as a second human performance, and it keeps the
  * mono-sum comb moving so fold-down reads as gentle chorus, never a
  * stationary notch.
  *
- * The deck sections (wobble source, diffuser, crossover map, correlation
- * meter) are the shared stereo-image primitives in ImageDeck.h; Align
+ * The deck sections (wobble source, diffuser, crossover map) are the shared
+ * stereo-image primitives in ImageDeck.h; Align
  * (StereoOffset.h) mounts the same circuit in stereo chain mode. The two
  * features stay independent (separate parameters and lifecycles); they
  * just sound and read alike on purpose.
@@ -59,8 +61,11 @@
  * switch is on the deck always runs at full strength: there is no wet/dry;
  * Offset is the only musical dimension.
  *
- * Audio thread only (the correlation atomic is read by the UI thread); zero
- * allocation after prepare().
+ * The mono-safety meter is not in here: the processor reads the output
+ * correlation after the chain (see processImageStage), so it reports what
+ * is heard.
+ *
+ * Audio thread only; zero allocation after prepare().
  */
 
 /** Decoded spread parameters. Normalized knob values map here in exactly
@@ -75,6 +80,10 @@ struct SpreadParams {
   float crossoverHz = 130.0f;
   bool crossoverOn = true;    // off: full-band doubling, low band bypassed
   bool diffuseOn = true;      // off: lag side is a pure delay
+  // The +1.5 dB lift on the lagged side. On when Spread's output goes
+  // straight to the listener; off when a chain follows it (Spread Pre),
+  // where Balance is the control for leaning the image.
+  bool precedenceTrim = true;
 
   /** offsetNorm: bipolar 0..1, 0.5 = center = 0 ms (values within a hair of
       center decode to exactly zero so the knob detent genuinely means zero).
@@ -120,10 +129,6 @@ public:
       Writes the stereo image in place. */
   void process(juce::AudioBuffer<float>& buffer);
 
-  /** Latest output correlation (-1..1) for the UI meter; 1 when idle or on
-      silence. Readable from any thread. */
-  float correlation() const { return corrMeter.value(); }
-
 private:
   void resetDeck();
 
@@ -136,7 +141,6 @@ private:
   juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd> delayLine;
   DeckDiffuser diffuser;
   DeckWobble wobble;
-  DeckCorrelation corrMeter;
 
   // Crossover / diffuse bypasses as ~25 ms blends (see the class comment);
   // 1 = section engaged. The cutoff is only pushed into the filter when the
@@ -159,5 +163,6 @@ private:
 
   double sampleRate{48000.0};
   float msToSamples{48.0f};
-  float lagGain{1.0f};
+  float lagTrimGain{1.0f};  // kLagGainDb, linear
+  float lagGain{1.0f};      // what the lag path gets: the trim, or unity
 };

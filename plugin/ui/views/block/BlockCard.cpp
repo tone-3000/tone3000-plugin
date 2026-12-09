@@ -1,5 +1,7 @@
 #include "BlockCard.h"
 
+#include "widgets/Accessible.h"
+
 #include <algorithm>
 
 #include "core/CustomIcons.h"
@@ -156,6 +158,7 @@ BlockCard::~BlockCard() {
 
 // Construction
 void BlockCard::buildHeader() {
+  pre_.setToggleable(true);
   power_.onClick = [this] {
     enabled_ = !enabled_;
     services_.chain.setBlockParam(block_.blockId, "enabled", enabled_);
@@ -331,7 +334,7 @@ void BlockCard::syncFromBlock() {
   normalizeWrap_.setMouseCursor(juce::MouseCursor::NormalCursor);
   normalizeWrap_.setVisible(showsNormalize());
 
-  irImage_->set(block_.irImage, spreadEnabled_.boolValue());
+  irImage_->set(block_.irImage, spreadActive());
   irImage_->setVisible(showsIrImage());
   // The Out meter follows the glyph: two columns while the IR runs stereo.
   const bool stereoOut = irRunsStereo();
@@ -483,8 +486,17 @@ bool BlockCard::normalizeOverridden() const {
 
 bool BlockCard::showsIrImage() const { return body() == Body::tone && block_.irImage != IrImage::none; }
 
-// Spread builds its image from the left channel, so the IR's stereo is not heard under it.
-bool BlockCard::irRunsStereo() const { return block_.irImage == IrImage::stereo && !spreadEnabled_.boolValue(); }
+// Spread after the chain builds its image from the left channel, so the IR's
+// stereo is not heard under it. Before the chain it leaves the IR alone.
+// Spread is a mono-chain feature: with stereo chains it never runs, whatever
+// its parameter holds, so it takes no IR's stereo away there (an IR after a
+// chain merge images like one in a mono chain). Where it stays idle on a
+// mono chain (mono rig, dual mono) the IR already reports its own mono reason.
+bool BlockCard::spreadActive() const {
+  return outputImage(services_.chain.state(), spreadEnabled_.boolValue()) == OutputImage::spread;
+}
+
+bool BlockCard::irRunsStereo() const { return block_.irImage == IrImage::stereo && !spreadActive(); }
 
 bool BlockCard::favorited() const {
   if (favoriteOverride_) return favoriteOverride_->on;
@@ -517,6 +529,9 @@ void BlockCard::setShowEq(bool show) {
     body_.addAndMakeVisible(*eqEditor_);
   }
   setBodyView();
+  if (showEq_ && eq_.hasKeyboardFocus(false)) {
+    if (a11y::focusFirst(*eqEditor_) == nullptr) eqPower_.grabKeyboardFocus();
+  }
 }
 
 void BlockCard::setShowInfo(bool show) {
@@ -530,6 +545,7 @@ void BlockCard::setShowInfo(bool show) {
   }
   setBodyView();
   if (onInfoVisible) onInfoVisible(showInfo_);
+  if (showInfo_ && !infoLoading_ && info_.hasKeyboardFocus(false)) meta_.info().focusContent();
 }
 
 void BlockCard::setBodyView() {
@@ -736,6 +752,7 @@ void BlockCard::fetchInfo(bool background) {
         syncMeta();
         setSize(kWidth, preferredHeight());
         resized();
+        if (showInfo_ && !infoLoading_ && info_.hasKeyboardFocus(false)) meta_.info().focusContent();
       }));
 }
 

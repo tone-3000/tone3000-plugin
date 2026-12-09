@@ -273,7 +273,7 @@ run through `core/Tween` (`AlphaTween` for opacity), which is
 `juce_animation`'s `ValueAnimatorBuilder` + `VBlankAnimatorUpdater`: one
 frame per display refresh, CSS `ease`, snapped when the owner isn't showing.
 Decoration snaps: the banner strip, the toast, the tile chrome and the
-gallery's branch dots appear and disappear in one frame.
+gallery's routing dots appear and disappear in one frame.
 
 ### 5.7 Overlays and dismissal
 `PluginRoot::overlays()` returns the top layer. `Popover` positions itself
@@ -364,7 +364,7 @@ scrollbars anywhere; the ways in are:
 Edge fades are painted over the viewport by the owner.
 
 What a mouse reveals on hover (the tile's power / swap / trash strip, the
-branch dots in the stereo gaps) has to stay up for a finger, which can't
+routing dots in the stereo gaps) has to stay up for a finger, which can't
 hover. The web read that off `pointer: coarse`; here it is
 `Services::pointer`, decided at run time rather than per build, because a
 Windows or Linux tablet runs the desktop build and a convertible is both
@@ -377,21 +377,33 @@ turns them off again. Moves are deliberately not consulted: JUCE synthesises
 mouse-source moves (`Component::sendFakeMouseMove` on any relayout under the
 pointer, the peers' pointer-leave handling), and on a tablet those arrive
 mid-gesture and would read as a mouse. Views that carry such an affordance listen (`ToneTile`,
-`GalleryLane::BranchGap`). The hint copy stays compile-time
+`GalleryLane::RoutingGap`). The hint copy stays compile-time
 (`design::kCoarsePointer`): its touch wording is more than a word swap in
 places, so a desktop build with a finger on it reads the desktop copy.
 
 ### 5.8a Keyboard focus and accessibility
-Nothing is focused by default, as in a browser, and the host's transport
-keys must keep working while the plugin window is in front: Space and Enter
-that no control takes go back to the host (`NativeEditor::keyPressed`, the
-`keyPassthrough.ts` port). The rules that make both true:
+Nothing is focused by default, as in a browser. When the plugin window is
+in front, `NativeEditor::keyPressed` forwards unhandled Space and Enter
+to the host, following the original `keyPassthrough.ts` behavior.
 
-- **Clicks never focus a control** except text fields. Every button derives
-  from `widgets/Clickable` (`juce::Button` + `setMouseClickGrabsKeyboardFocus
-  (false)`); `Knob`, `Paginator`, `GalleryTile` and `Popover` do the same. So
-  after any mouse work nothing is focused and Space / Enter reach the DAW.
-- **Tab / Shift+Tab** is the only way to a non-text control. JUCE ignores Tab
+- **The rule**: keyboard focus belongs to the keyboard user. Nothing a
+  mouse or a finger does leaves a control focused, so the host keeps its
+  keys; whatever opens from an already-focused control (a screen, a menu,
+  a dialog, a type-in field) takes the focus and hands it back on close.
+  The shared pieces are in `widgets/Accessible.h` (`a11y::FocusReturn`,
+  `a11y::focusFirst`, one `a11y::handler` built from a `Spec`).
+- **Pointer presses** leave buttons, knobs and gallery tiles unfocused
+  unless they already have focus. Text fields can take focus on click; a
+  field a click opened (a knob's type-in, a preset rename) leaves nothing
+  focused when it closes.
+  `FocusPolicy::mouseDown` releases an existing plugin focus when the
+  pressed component is outside the focused control's line of ancestry.
+  For example, clicking a knob after tabbing to a gallery tile releases
+  the tile so that Space reaches the host.
+- **Screen-reader actions** can explicitly focus a control. Accessible
+  button presses and toggles focus the button, and accessible knob value
+  changes focus the knob.
+- **Tab / Shift+Tab** walks the controls. JUCE ignores Tab
   with nothing focused, so `PluginRoot::FocusPolicy` listens on the window's
   component and enters the order at either end (focus resting on a
   standalone `DocumentWindow` counts as nothing). Tab order is JUCE's
@@ -400,18 +412,23 @@ that no control takes go back to the host (`NativeEditor::keyPressed`, the
   a keyboard focus container, since the chrome it covers is still showing
   to JUCE and must stay out of reach. Every scroller scrolls each stop into
   view (5.8).
-- **Focus is dropped** by Escape (`PluginRoot::keyPressed`) and by a press
-  anywhere outside the focused control's line of ancestry (`FocusPolicy::
-  mouseDown`, a recursive mouse listener on the root). `PluginRoot`,
-  `SettingsScreen` and `Popover` are keyboard focus containers whose traverser
-  (`core/NoDefaultFocus`) names no default, so removing the focused
-  component or activating the window focuses nothing instead of JUCE's
-  "first focusable".
+- **Escape** closes the front screen when the plugin window receives the
+  key, including after a mouse open leaves no control focused. This covers
+  Settings, the tuner, the sign-in screen, the tone browser and an open
+  block detail. Dialogs, popovers and text fields handle Escape first.
+  On the main screen, Escape clears ordinary plugin focus or falls
+  through if there is no focused control.
+- **Screen focus** can follow existing plugin focus into the tone browser
+  and return to the opener on close. Opening the tuner focuses its reading
+  if the active editor already holds focus. Closing it returns focus to
+  the tuner button if focus was inside the tuner. A MIDI toggle leaves
+  focus with the DAW when the DAW owns it.
 - **With a control Tab-focused**: Enter presses a button (`juce::Button`);
   Space is not taken by buttons and still reaches the host. Knobs take the
   arrows (Shift: fine), Home/End and Enter (type-in editor); a chip takes
   Backspace/Delete as its ×; the paginator takes Left/Right; a gallery tile
-  takes Space/Enter + arrows for keyboard sorting (5.9). A text field takes
+  takes Enter to open, Shift+F10 for its menu, and Space + arrows for keyboard sorting (5.9).
+  Space/Enter drops the moving tile; Escape cancels. A text field takes
   everything, as it always did.
 - **The metronome takeover**, with nothing focused, takes Up/Down (tempo),
   Left/Right (volume) and Escape (close); Space starts / stops the click in
@@ -419,13 +436,30 @@ that no control takes go back to the host (`NativeEditor::keyPressed`, the
   a DAW. With one of its controls focused the same keys apply, except
   Escape, which drops the focus. No letter is a hotkey. Under Settings or a modal its keys go to what is in front and its
   controls drop focus (`PluginRoot::blurMetronome`).
-- **Popovers** take focus on open and are their own focus container: Tab /
-  arrows walk the rows (scrolling them into view), Enter picks. A panel the
-  keyboard opened (its anchor had focus) or walked returns focus to its
-  anchor on close; a mouse-opened one leaves nothing focused.
-- **No focus ring**: the design has none for now (`Clickable` and the tiles
-  draw no focus state), so the keyboard path is for screen-reader users
-  first.
+- **Period / comma** move between the named groups of controls
+  (`widgets/AccessibleGroup.h`) once a control has focus. With nothing
+  focused they are the host's, like every printable key; so are they in a
+  text field, a menu or under a dialog.
+- **Popovers** take focus on open and are their own focus container.
+  Tab and arrows walk the rows and scroll them into view. Enter picks.
+  Closing restores the focused opener when available. If the keyboard
+  moved into a row after opening, focus can return to the anchor.
+  A mouse-only visit from an unfocused anchor leaves it unfocused.
+- **Focus rings**: buttons and tiles draw none (the design has none for
+  now), so the keyboard path is for screen-reader users first. The EQ
+  graph, chips and faders and the clip LEDs draw one, on keyboard focus
+  only: a click never focuses them, so a pointer user never sees it.
+
+- **Advanced panels**: Shift+F10 and the Windows Applications key open
+  Gate, Pitch and Spread/Align panels from their focused controls. Escape
+  restores the exact opener even when the panel is anchored to another
+  control. Windows delivers Applications through key-state callbacks.
+- **Toggle state**: text toggles and segmented controls expose checked
+  state through JUCE toggle-button accessibility handlers. Spread/Align
+  transfer focus to the replacement switch when their layout collapses or
+  expands, and announce the new on/off state. An effect group stays visible
+  while its power control has keyboard focus, then follows its view setting
+  once focus leaves.
 
 Screen readers get JUCE's accessibility tree with these names and roles:
 `Clickable` reports a button (checkable when toggleable) named by
@@ -445,6 +479,53 @@ On Windows, stock JUCE speaks these itself through SAPI in-process whenever
 screen reader heard a voice from the plugin. The `T3K_UIA_ANNOUNCE` patch in
 the root `CMakeLists.txt` raises a UIA notification event instead, so only an
 actual screen reader reads them.
+
+Custom knobs notify `valueChanged` after their stored value changes, including
+host updates. Power/link/armed icon buttons and parameter text toggles expose
+their actual checked state; the shared handler offers a toggle action only
+for toggleable buttons. Preset search announces its result count after typing
+settles, selection announces the preset name (model preparation can still be
+pending), and the preset bar exposes the current name. Gallery tiles support
+Enter to open and Shift+F10 to reach local-file loading; keyboard sorting
+announces pickup, position, completion and cancellation. These changes do not
+alter painting or layout. Verify spoken feedback with NVDA in both Standalone
+and a VST3 host: unit tests verify semantics and keyboard routes, not speech.
+
+Audio-settings dropdowns expose their labels and current values as combo boxes.
+Enter, Space, arrow keys or F4 open the options; arrows move through them,
+Enter selects, and Escape cancels and restores focus. Unchanged device polling
+preserves option focus, and audio-device errors are announced to screen readers.
+
+Chain state transitions announce model loading, completion and failure for
+online tones, local files and preset blocks. Repeated polling and parameter
+changes stay quiet. Gallery descriptions include lane, position (including
+add-tone slots), enabled/bypassed state and loading state. Space picks up a
+focused tile; Left/Right move it, Up/Down change stereo lanes, Space/Enter
+drop it, and Escape cancels. Focus follows the block through lane changes,
+commit and cancellation. These routes are covered by live-window tests.
+
+Update and connection dialogs expose their complete messages, contain
+Tab/Shift+Tab, and dismiss with Escape. While the editor has the keyboard,
+focus rests on the dialog itself, never on one of its buttons: a screen
+reader reads the dialog, Tab enters its controls, and Space and Enter keep
+reaching the host until the user has Tabbed to a button (an update notice
+appearing mid-session must not turn the transport key into "Download").
+The update's Close/Escape action retains its existing one-day reminder policy.
+Closing restores the opening control if it still exists. Rich message text is
+readable, and inline links have keyboard targets without changing painting.
+Preset text fields dismiss their popup on Escape; context menus and native
+file pickers restore their surviving opening control. Sign-in status remains
+available as the screen's description after its announcement has finished.
+
+For manual checks in the actual Standalone/VST3, launch the app or host with
+`T3K_DIALOG_PREVIEW=1` in that process's environment. With focus inside the
+editor, Ctrl+Alt+Shift+U opens a sample update notice, O an offline dialog,
+and S a secure-connection dialog. Preview buttons never download updates,
+retry network calls or persist snoozes. Escape closes the sample. Normal
+launches leave these shortcuts disabled. On Windows/REAPER, enter the plugin
+window with F6 before using the shortcuts; verify NVDA speech and focus return
+manually. Tests exercise the same components and simulated host entry, not
+REAPER's native F6 handoff or NVDA's spoken output.
 
 Tests: `--selftest` runs the naming rules and each control's keys
 (`AccessibilityTests`) and the whole focus policy in a real window
@@ -514,7 +595,11 @@ The glyph is a button only for `stereo` and `mono-user`
 (`setBlockIrStereo`). While it shows stereo the card's Out meter splits too
 (`outLR` in the meter payload). Spread on/off does not bump the chain
 revision, so the card reads the `spreadEnabled` parameter itself and shows
-mono with Spread as the reason.
+mono with Spread as the reason. That holds for Spread after the chain
+only: placed Pre (`spreadPre` in the chain state, set through
+`setSpreadPre` from the Spread panel's PRE button) it is upstream of
+the IR and takes nothing from it. Views derive what is on the output bus
+from one function, `outputImage` (`model/ChainState.h`).
 
 ### 5.13 Parameters
 Faceplate knobs and toggles bind via `juce::ParameterAttachment` to

@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "ChainSnapshotMigration.h"
 #include <map>
 
 // #############################
@@ -16,19 +17,28 @@
 juce::ValueTree TONE3000Processor::captureChainSnapshot(bool includeModelData) const {
   juce::ValueTree snapshot("ChainSnapshot");
   snapshot.setProperty("stereoEnabled", stereoEnabled.load(), nullptr);
-  // Branch routing travels with the chains (undo, presets, DAW state all
-  // share this shape). Empty branchAfterBlockId = independent chains.
-  snapshot.setProperty("branchSide",
-                       branchSourceSide == ChainSide::Right ? "right" : "left", nullptr);
-  snapshot.setProperty("branchAfterBlockId", juce::String(branchAfterBlockId), nullptr);
-
-  juce::ValueTree left("ChainBlocks");
-  serializeChainToTree(lane(ChainSide::Left), left, includeModelData);
-  snapshot.appendChild(left, nullptr);
-
-  juce::ValueTree right("RightChainBlocks");
-  serializeChainToTree(lane(ChainSide::Right), right, includeModelData);
-  snapshot.appendChild(right, nullptr);
+  // The routing travels with the chains (undo, presets, DAW state all share
+  // this shape; ChainSnapshotMigration.h documents it and converts older
+  // ones). A routing writes its flag, its home chain and its shared lane,
+  // and nothing when unset.
+  if (isSpreadPre())
+    snapshot.setProperty("spreadPre", true, nullptr);
+  if (chainBranch.active) {
+    snapshot.setProperty("branched", true, nullptr);
+    snapshot.setProperty("branchSide", chainSideName(chainBranch.home), nullptr);
+  }
+  if (chainMerge.active) {
+    snapshot.setProperty("merged", true, nullptr);
+    snapshot.setProperty("mergeSide", chainSideName(chainMerge.home), nullptr);
+  }
+  for (const ChainSide side : kChainSides) {
+    if ((side == ChainSide::Head && !chainBranch.active) ||
+        (side == ChainSide::Tail && !chainMerge.active))
+      continue;
+    juce::ValueTree tree(chainSideTreeName(side));
+    serializeChainToTree(lane(side), tree, includeModelData);
+    snapshot.appendChild(tree, nullptr);
+  }
 
   return snapshot;
 }
@@ -109,16 +119,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
 }
 
 void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target,
-                                               Lane& retired) {
-  // Park the live blocks by id so matching ones can be moved back with their
-  // engines/model caches intact. Anything left over at the end is a removal
-  // and goes into `retired`; the caller destroys those after releasing
-  // chainMutex (engine teardown is heavy).
-  std::map<std::string, std::unique_ptr<ChainBlock>> existing;
-  for (auto& b : target)
-    if (b)
-      existing[b->id] = std::move(b);
-  target.clear();
+                                               BlockPool& existing) {
 
   for (int i = 0; i < chainState.getNumChildren(); ++i) {
     juce::ValueTree blockState = chainState.getChild(i);
@@ -134,8 +135,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     // swapped tone (same id, different tone) rebuilds like a fresh block.
     std::unique_ptr<ChainBlock> block;
     auto it = existing.find(blockId);
-    if (it != existing.end() && it->second->type == type &&
-        (type == ChainBlockType::INSERT || it->second->toneId == toneId)) {
+    if (it != existing.end() && it->second->holdsTone(type, toneId)) {
       block = std::move(it->second);
       existing.erase(it);
     } else {
@@ -196,76 +196,87 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
                                    juce::String(block->id) + "); will refetch");
         }
       }
+      // A staged preset switch has this engine ready (see loadPreset) and
+      // it goes in right here; everything else loads in the background,
+      // and the restore's fade waits for it.
+      const bool staged = installStagedEngine(*block);
       // One release-level line per reloading block: enough to diagnose
       // "stuck loading after relaunch" reports from a user's log file.
       juce::Logger::writeToLog(
           "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
           " model " + juce::String(activeModelId) +
-          (block->modelCache.count(activeModelId) != 0 ? " (cached)" : " (needs fetch)") +
-          " queued for load");
-      queueActiveModelLoad(*block);
+          (staged ? " installed from staged build"
+                  : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
+                                                                             : " (needs fetch)") +
+                        " queued for load"));
+      if (!staged)
+        queueActiveModelLoad(*block);
     }
 
     target.push_back(std::move(block));
   }
 
-  // Reconciled chains always come back up to the minimum slot layout.
-  // Snapshots from this build already satisfy the invariant (no-op); legacy
-  // states/presets that carried a single insert get padded here.
-  normalizeLaneInserts(target);
-
-  // Whatever is still parked was removed by this restore.
-  for (auto& [id, b] : existing)
-    retired.push_back(std::move(b));
+  // The caller re-shapes the lanes (alignLaneLengths): snapshots from this
+  // build already hold their shape, legacy states/presets that carried a
+  // single insert get padded there.
 }
 
-TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& snapshot) {
+TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored) {
   Lane retired;
-  if (!snapshot.isValid())
+  if (!stored.isValid())
     return retired;
+  const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
+  // The restored chain is the whole truth: an audition ends here, its block
+  // reconciled like any other the snapshot does not hold.
+  audition.reset();
 
-  reconcileChainFromTree(snapshot.getChildWithName("ChainBlocks"), lane(ChainSide::Left), retired);
-  reconcileChainFromTree(snapshot.getChildWithName("RightChainBlocks"), lane(ChainSide::Right),
-                         retired);
+  const auto homeOf = [&](const char* property) {
+    return snapshot.getProperty(property).toString() == "right" ? ChainSide::Right
+                                                                : ChainSide::Left;
+  };
+  chainBranch = {static_cast<bool>(snapshot.getProperty("branched", false)), homeOf("branchSide")};
+  chainMerge = {static_cast<bool>(snapshot.getProperty("merged", false)), homeOf("mergeSide")};
+  // Before any block loads: the placement sets the voice count they build.
+  spreadPre.store(static_cast<bool>(snapshot.getProperty("spreadPre", false)));
+
+  // Park the live blocks of every lane by id, so the ones the snapshot still
+  // holds move back in, whichever lane it has them in, with their engines
+  // and model caches intact. A lane whose routing is not set has no tree and
+  // comes back empty.
+  BlockPool live;
+  for (auto& l : lanes) {
+    for (auto& b : l)
+      if (b)
+        live[b->id] = std::move(b);
+    l.clear();
+  }
+  for (const ChainSide side : kChainSides)
+    reconcileChainFromTree(snapshot.getChildWithName(chainSideTreeName(side)), lane(side), live);
+  // Whatever is still parked was removed by this restore; the caller
+  // destroys those after releasing chainMutex (engine teardown is heavy).
+  for (auto& [id, b] : live)
+    retired.push_back(std::move(b));
 
   const bool wasStereo = stereoEnabled.load();
   const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
-
-  auto& right = lane(ChainSide::Right);
   stereoEnabled.store(snapStereo);
-  if (!snapStereo)
-    pendingAddSide = ChainSide::Left;
 
-  // Branch routing rides the snapshot. Alignment validates it against the
-  // freshly reconciled trunk lane; a stale id (snapshot from a chain that no
-  // longer holds the block) degrades to independent chains. Older snapshots
-  // without the properties restore as unbranched for free. Reconciliation
-  // pads every lane back to the per-lane baseline, so a restored *active*
-  // branch re-trims its lane's trailing inserts here to keep the lane ends
-  // even, exactly as they looked when the snapshot was taken.
-  branchSourceSide = snapshot.getProperty("branchSide").toString() == "right"
-                         ? ChainSide::Right
-                         : ChainSide::Left;
-  branchAfterBlockId =
-      snapshot.getProperty("branchAfterBlockId").toString().toStdString();
-  alignBranchLaneLengths();
-
-  // A restored *active* branch + a stereo feed would silently drop a
-  // channel, so enforce the same invariant setChainBranch does (presets don't
-  // carry inputMode; DAW states restore it just before this runs). A dormant
-  // branch (mono snapshot) doesn't constrain the fold.
-  if (rtBranchTapIndex >= 0 && isStereoFeed(getInputMode()))
-    inputMode.store(static_cast<int>(InputMode::Left));
+  // Every lane gets its shape for the restored routing, so the rig comes
+  // back exactly as it looked when the snapshot was taken.
+  alignLaneLengths();
+  enforceBranchInputMode();
 
   // Mirrors setStereoMode: the right chain's engines must be ready before the
-  // audio thread starts running them.
+  // audio thread starts running them. (The other lanes are always live, so
+  // their blocks are prepared as they load, like the Left chain's.)
   if (snapStereo && !wasStereo)
-    prepareChain(right);
+    prepareChain(lane(ChainSide::Right));
 
   // Engines kept by the reconciliation were built for the voice count in
   // force when they loaded. A restore can move the requirement (a stereo
-  // snapshot landing while dual mono is selected, a DAW state carrying a
-  // different input mode than the instance had), so re-check it here; every
+  // snapshot landing while dual mono is selected, a different Spread
+  // placement, a DAW state carrying a different input mode than the
+  // instance had), so re-check it here; every
   // restore path holds its fade until the queued loads settle.
   requeueNamEnginesForVoiceCount();
 
@@ -285,6 +296,8 @@ bool TONE3000Processor::undoChain() {
     if (!chainHistory.canUndo())
       return false;
   }
+
+  supersedeStagedPreset();
 
   // A restore can restructure the chain arbitrarily; mute-splice it like
   // any structural edit. Constructed before the lock: the audio thread
@@ -314,6 +327,8 @@ bool TONE3000Processor::redoChain() {
     if (!chainHistory.canRedo())
       return false;
   }
+
+  supersedeStagedPreset();
 
   // See undoChain: mute-splice the restore.
   ChainEditFade editFade(*this);

@@ -1,4 +1,5 @@
 #include "ChainStore.h"
+#include "core/Help.h"
 
 namespace t3k::ui {
 
@@ -13,8 +14,50 @@ ChainStore::~ChainStore() { clock_.removeListener(this); }
 void ChainStore::refresh(bool force) {
   const auto res = backend_.getChainState(force ? -1 : state_.revision);
   if (!res.isObject() || ChainState::isUnchanged(res)) return;
-  state_ = ChainState::parse(res);
+  auto next = ChainState::parse(res);
+  const auto feedback = state_.revision < 0 ? juce::String() : loadingFeedback(state_, next);
+  state_ = std::move(next);
   listeners.call([this](Listener& l) { l.chainChanged(state_); });
+  help::announce(feedback);
+}
+
+juce::String ChainStore::loadingFeedback(const ChainState& before, const ChainState& after) {
+  // Failures each get their own message (each needs its own Retry); loads
+  // and finished loads name the tone when there is one, and count them when
+  // several land at once (a preset), so the reader is not tied up for long.
+  juce::StringArray failures, loading, loaded;
+  const auto status = [](const ChainItem& item) {
+    return item.loadFailed ? 2 : (item.modelLoading || !item.loaded ? 0 : 1);
+  };
+  const auto inspect = [&](const std::vector<ChainItem>& items, const juce::String& where) {
+    for (size_t i = 0; i < items.size(); ++i) {
+      const auto& item = items[i];
+      if (!item.isTone()) continue;
+      const auto* old = before.findBlock(item.blockId);
+      const bool changedModel = old != nullptr &&
+          (old->activeModelId != item.activeModelId || old->tone.id != item.tone.id || old->tone.title != item.tone.title);
+      if (old != nullptr && old->isTone() && status(*old) == status(item) && !changedModel) continue;
+      const auto label = item.tone.title + ", " + where + "position " + juce::String(static_cast<int>(i) + 1);
+      if (status(item) == 2) failures.add("Could not load " + label + ". Use Retry load to try again.");
+      else if (status(item) == 0) loading.add(label);
+      else loaded.add(label);
+    }
+  };
+  // A lane is only worth naming while there is more than one.
+  for (const auto side : kChainSides)
+    if (after.live(side))
+      inspect(after.lane(side),
+              after.severalLanes() ? laneName(side, after.live(ChainSide::right)).toLowerCase() + ", " : juce::String());
+  const auto summary = [](const juce::String& verb, const juce::StringArray& labels) -> juce::String {
+    if (labels.isEmpty()) return {};
+    if (labels.size() == 1) return verb + " " + labels[0];
+    return verb + " " + juce::String(labels.size()) + " tones";
+  };
+  juce::StringArray messages;
+  messages.addArray(failures);
+  for (const auto& m : {summary("Loading", loading), summary("Loaded", loaded)})
+    if (m.isNotEmpty()) messages.add(m);
+  return messages.joinIntoString(". ");
 }
 
 void ChainStore::tick() {
@@ -49,6 +92,18 @@ juce::String ChainStore::loadLocalToneUrls(const juce::Array<juce::URL>& sources
 
 bool ChainStore::swapTone(const std::string& blockId, const juce::String& toneJson) {
   return run([&] { return backend_.swapTone(blockId, toneJson); });
+}
+
+bool ChainStore::beginAudition(const juce::String& toneJson, const std::string& targetId) {
+  return run([&] { return backend_.beginAudition(toneJson, targetId); });
+}
+
+bool ChainStore::commitAudition() {
+  return run([&] { return backend_.commitAudition(); });
+}
+
+bool ChainStore::cancelAudition() {
+  return run([&] { return backend_.cancelAudition(); });
 }
 
 bool ChainStore::refreshToneMetadata(const juce::String& toneJson) {
@@ -92,6 +147,11 @@ void ChainStore::setStereoMode(bool enabled) {
   refresh();
 }
 
+void ChainStore::setSpreadPre(bool pre) {
+  backend_.setSpreadPre(pre);
+  refresh();
+}
+
 void ChainStore::setInputMode(InputMode mode) {
   backend_.setInputMode(toString(mode));
   refresh();
@@ -124,12 +184,32 @@ bool ChainStore::swapChains() {
   return run([&] { return backend_.swapChains(); });
 }
 
+bool ChainStore::route(const std::function<bool()>& call, const char* done, const char* refused) {
+  const bool changed = run(call);
+  help::announce(changed ? done : refused);
+  return changed;
+}
+
 bool ChainStore::setBranch(ChainSide side, const std::string& afterBlockId) {
-  return run([&] { return backend_.setChainBranch(toString(side), afterBlockId); });
+  return route([&] { return backend_.setChainBranch(toString(side), afterBlockId); },
+               "Chains branched. The effects up to this one now feed both chains.",
+               "Could not branch here. Branching requires Stereo mode and unbranched chains.");
 }
 
 bool ChainStore::clearBranch() {
-  return run([&] { return backend_.clearChainBranch(); });
+  return route([&] { return backend_.clearChainBranch(); },
+               "Branch removed. The shared effects went back to their chain.", "Could not remove branch.");
+}
+
+bool ChainStore::setMerge(ChainSide side, const std::string& afterBlockId) {
+  return route([&] { return backend_.setChainMerge(toString(side), afterBlockId); },
+               "Chains merged. The effects after this one are now shared by both chains.",
+               "Could not merge here. Merging requires Stereo mode and unmerged chains.");
+}
+
+bool ChainStore::clearMerge() {
+  return route([&] { return backend_.clearChainMerge(); },
+               "Merge removed. The shared effects went back to their chain.", "Could not remove merge.");
 }
 
 void ChainStore::setBlockParam(const std::string& blockId, const juce::String& param, double value) {

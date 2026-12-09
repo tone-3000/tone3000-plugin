@@ -4,7 +4,7 @@
 void Spread::prepare(double newSampleRate, int maxBlockSize) {
   sampleRate = newSampleRate > 0.0 ? newSampleRate : 48000.0;
   msToSamples = static_cast<float>(sampleRate * 0.001);
-  lagGain = juce::Decibels::decibelsToGain(kLagGainDb);
+  lagTrimGain = juce::Decibels::decibelsToGain(kLagGainDb);
 
   const juce::dsp::ProcessSpec spec{sampleRate,
                                     static_cast<juce::uint32>(juce::jmax(1, maxBlockSize)), 1};
@@ -20,7 +20,6 @@ void Spread::prepare(double newSampleRate, int maxBlockSize) {
 
   diffuser.prepare(sampleRate);
   wobble.prepare(sampleRate);
-  corrMeter.prepare(sampleRate);
 
   offsetCoeff = 1.0f - std::exp(static_cast<float>(-1.0 / (kOffsetSmoothSeconds * sampleRate)));
 
@@ -39,7 +38,6 @@ void Spread::resetDeck() {
   delayLine.reset();
   diffuser.reset();
   wobble.reset();
-  corrMeter.reset();
 }
 
 void Spread::setTarget(const SpreadParams& params, bool nowEngaged) {
@@ -58,6 +56,9 @@ void Spread::setTarget(const SpreadParams& params, bool nowEngaged) {
   }
 
   engaged = nowEngaged;
+  // Stepped, not smoothed: the trim only changes with the placement, which
+  // changes on a muted chain.
+  lagGain = params.precedenceTrim ? lagTrimGain : 1.0f;
   targetOffsetMs = params.offsetMs;
   wobbleDepth.setTargetValue(params.wobbleDepth);
   crossoverMix.setTargetValue(params.crossoverOn ? 1.0f : 0.0f);
@@ -72,7 +73,6 @@ void Spread::setTarget(const SpreadParams& params, bool nowEngaged) {
 void Spread::forceIdle() {
   running = false;
   engaged = false;
-  corrMeter.reset();
 }
 
 void Spread::process(juce::AudioBuffer<float>& buffer) {
@@ -82,9 +82,6 @@ void Spread::process(juce::AudioBuffer<float>& buffer) {
   const int numSamples = buffer.getNumSamples();
   auto* l = buffer.getWritePointer(0);
   auto* r = buffer.getWritePointer(1);
-
-  // Correlation block sums (means folded into the meter after the loop).
-  float sumLR = 0.0f, sumLL = 0.0f, sumRR = 0.0f;
 
   for (int i = 0; i < numSamples; ++i) {
     // The deck is seeded from channel 0 (the mono chain output). With a true
@@ -130,17 +127,9 @@ void Spread::process(juce::AudioBuffer<float>& buffer) {
     const float lagOut = low + lag;
 
     const float wet = wetGain.getNextValue();
-    const float outL = xl + ((lagOnR ? refOut : lagOut) - xl) * wet;
-    const float outR = xr + ((lagOnR ? lagOut : refOut) - xr) * wet;
-    l[i] = outL;
-    r[i] = outR;
-
-    sumLR += outL * outR;
-    sumLL += outL * outL;
-    sumRR += outR * outR;
+    l[i] = xl + ((lagOnR ? refOut : lagOut) - xl) * wet;
+    r[i] = xr + ((lagOnR ? lagOut : refOut) - xr) * wet;
   }
-
-  corrMeter.update(sumLR, sumLL, sumRR, numSamples);
 
   // Disengage completes once the fade-out lands: output equals input again.
   if (!engaged && !wetGain.isSmoothing() && wetGain.getCurrentValue() <= 0.0f)

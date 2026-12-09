@@ -21,6 +21,8 @@ add_test(NAME EqPinchTests COMMAND EqPinchTests)
 juce_add_console_app(DspTests PRODUCT_NAME "DspTests")
 
 target_sources(DspTests PRIVATE
+    src/chain_snapshot_migration_tests.cpp
+    src/audition_tests.cpp
     src/auto_offset_tests.cpp
     src/branch_tests.cpp
     src/clipboard_tests.cpp
@@ -30,6 +32,7 @@ target_sources(DspTests PRIVATE
     src/eq_chain_rate_tests.cpp
     src/eq_post_routing_tests.cpp
     src/factory_preset_tests.cpp
+    src/gapless_preset_tests.cpp
     src/gate_tests.cpp
     src/host_program_tests.cpp
     src/ir_block_size_tests.cpp
@@ -37,16 +40,21 @@ target_sources(DspTests PRIVATE
     src/ir_stereo_tests.cpp
     src/ir_temp_file_tests.cpp
     src/local_load_tests.cpp
+    src/merge_mixer_tests.cpp
+    src/merge_tests.cpp
     src/metronome_tests.cpp
     src/midi_map_tests.cpp
     src/multicore_tests.cpp
+    src/nam_block_size_tests.cpp
     src/nam_normalize_tests.cpp
+    src/nam_planar_tests.cpp
     src/outgain_tests.cpp
     src/padless_wav_tests.cpp
     src/pitch_shift_tests.cpp
     src/preset_tests.cpp
     src/preset_backup_tests.cpp
     src/processor_tests.cpp
+    src/spread_pre_tests.cpp
     src/spread_tests.cpp
     src/state_cache_tests.cpp
     src/swap_fade_tests.cpp
@@ -139,6 +147,12 @@ target_link_libraries(DspTests
 )
 
 add_dependencies(DspTests NAM)
+# Relink when NAM changes (see plugin/CMakeLists.txt).
+set_property(TARGET DspTests APPEND PROPERTY LINK_DEPENDS $<TARGET_FILE:NAM>)
 
 include(GoogleTest)
-gtest_discover_tests(DspTests)
+# Discovery runs the binary once at build time to list its tests. The x86_64
+# slice of a macOS build runs under Rosetta, whose first launch translates
+# the whole binary while the rest of the build competes for the cores; that
+# takes about as long as CMake's default 5 s allowance.
+gtest_discover_tests(DspTests DISCOVERY_TIMEOUT 60)

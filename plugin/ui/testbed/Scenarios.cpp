@@ -112,6 +112,8 @@ const std::map<juce::String, Drive>& drives() {
       // The detail card opens from the seeded t3k.detailBlockId; the suite's
       // tile click (the web dropped the seed before the chain arrived) only
       // re-opens it, leaving no hover behind once the gallery is gone.
+      {"main-stereo-routing-menu",
+       [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-stretched", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"load-detail-loading", [](PluginRoot&, MockBackend&) { wait(300); }},
@@ -527,11 +529,6 @@ const std::map<juce::String, Drive>& drives() {
          openSystemSettings(root);
          if (auto* settings = root.settings()) settings->scrollToHeading("MIDI Inputs", /*centre=*/true);
          wait(300);
-       }},
-      {"settings-system-account",
-       [](PluginRoot& root, MockBackend&) {
-         openSystemSettings(root);
-         scrollSettingsTo(root, "Account");
        }},
   };
   return table;

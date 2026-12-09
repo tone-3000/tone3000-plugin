@@ -24,7 +24,8 @@
 //   - program names follow the list (and its renames); slots past the end
 //     read "(empty)",
 //   - preset changes raise audioProcessorChanged with programChanged, the
-//     hook host wrappers use to sync their program parameter/menus.
+//     hook host wrappers use to sync their program parameter/menus,
+//   - a state restore raises it too, except under the AU wrapper.
 //
 // The processor's preset store is re-rooted into a temp dir per test
 // (setPresetStoreForTesting), so nothing touches the user's preset folder.
@@ -274,6 +275,42 @@ TEST(HostProgramTest, PresetChangesRaiseProgramChangedForHosts) {
   EXPECT_EQ(recorder.programChanges, 4);
 
   proc.removeListener(&recorder);
+}
+
+TEST(HostProgramTest, StateRestoreTellsEveryHostButAnAudioUnitOne) {
+  // A restored state raises programChanged so hosts re-read every value
+  // (CLAP has no other way to learn of it). The AU wrapper is the exception:
+  // its host is the one restoring, and the notification would reach it as
+  // property changes from inside its own ClassInfo set, which Logic can
+  // crash on while a project loads (issue #278).
+  struct Recorder final : juce::AudioProcessorListener {
+    int programChanges = 0;
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged(juce::AudioProcessor*,
+                               const juce::AudioProcessorListener::ChangeDetails& details) override {
+      if (details.programChanged)
+        ++programChanges;
+    }
+  };
+
+  const auto changesOnRestore = [](juce::AudioProcessor::WrapperType wrapper) {
+    juce::AudioProcessor::setTypeOfNextNewPlugin(wrapper);
+    TONE3000Processor proc;
+    juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Undefined);
+
+    juce::MemoryBlock state;
+    proc.getStateInformation(state);
+
+    Recorder recorder;
+    proc.addListener(&recorder);
+    proc.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    proc.removeListener(&recorder);
+    return recorder.programChanges;
+  };
+
+  EXPECT_EQ(changesOnRestore(juce::AudioProcessor::wrapperType_AudioUnit), 0);
+  EXPECT_EQ(changesOnRestore(juce::AudioProcessor::wrapperType_VST3), 1);
+  EXPECT_EQ(changesOnRestore(juce::AudioProcessor::wrapperType_Undefined), 1);  // CLAP
 }
 
 }  // namespace

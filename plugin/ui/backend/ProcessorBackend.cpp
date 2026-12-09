@@ -69,6 +69,11 @@ juce::var ProcessorBackend::loadLocalToneUrls(const juce::Array<juce::URL>& sour
 bool ProcessorBackend::swapTone(const std::string& blockId, const juce::String& toneJson) {
   return processor_.swapTone(blockId, toneJson);
 }
+bool ProcessorBackend::beginAudition(const juce::String& toneJson, const std::string& targetId) {
+  return processor_.beginAudition(toneJson, targetId);
+}
+bool ProcessorBackend::commitAudition() { return processor_.commitAudition(); }
+bool ProcessorBackend::cancelAudition() { return processor_.cancelAudition(); }
 bool ProcessorBackend::refreshToneMetadata(const juce::String& toneJson) {
   return processor_.refreshToneMetadata(toneJson);
 }
@@ -103,7 +108,12 @@ bool ProcessorBackend::setChainBranch(const juce::String& side, const std::strin
   return processor_.setChainBranch(side, afterBlockId);
 }
 bool ProcessorBackend::clearChainBranch() { return processor_.clearChainBranch(); }
+bool ProcessorBackend::setChainMerge(const juce::String& side, const std::string& afterBlockId) {
+  return processor_.setChainMerge(side, afterBlockId);
+}
+bool ProcessorBackend::clearChainMerge() { return processor_.clearChainMerge(); }
 void ProcessorBackend::setStereoMode(bool enabled) { processor_.setStereoMode(enabled); }
+void ProcessorBackend::setSpreadPre(bool pre) { processor_.setSpreadPre(pre); }
 void ProcessorBackend::setInputMode(const juce::String& mode) {
   processor_.setInputMode(TONE3000Processor::inputModeFromString(mode));
 }
@@ -175,29 +185,31 @@ void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransfer
   });
 }
 
-void ProcessorBackend::importPresetBackup(const juce::URL& url, bool replaceAll, PresetTransferDone done) {
-  const auto mode = replaceAll ? PresetImportMode::replaceAll : PresetImportMode::addCopies;
+void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) {
   juce::WeakReference<ProcessorBackend> self(this);
-  juce::Thread::launch([store = processor_.presetStoreForTransfer(), url, mode, self, done = std::move(done)] {
-    // Keep the bookmarked URL alive and open it through URL, not File: on
+  juce::Thread::launch([store = processor_.presetStoreForTransfer(), urls, self, done = std::move(done)] {
+    // Keep the bookmarked URLs alive and open them through URL, not File: on
     // iOS an iCloud/Files document may be outside the app's sandbox.
     const auto result = [&]() -> juce::Result {
-      auto input = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
-      if (!input) return juce::Result::fail("Could not open the backup from Files.");
       constexpr juce::int64 maxBytes = 2LL * 1024 * 1024 * 1024;
-      juce::TemporaryFile local(".zip");
-      {
-        juce::FileOutputStream output(local.getFile());
+      juce::OwnedArray<juce::TemporaryFile> copies;
+      juce::Array<juce::File> files;
+      for (const auto& url : urls) {
+        auto input = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
+        if (!input) return juce::Result::fail("Could not open " + url.getFileName());
+        const auto local = copies.add(new juce::TemporaryFile())->getFile();
+        juce::FileOutputStream output(local);
         if (!output.openedOk()) return juce::Result::fail("Could not create the import file.");
         const auto size = output.writeFromInputStream(*input, maxBytes + 1);
         output.flush();
         if (size > maxBytes || output.getStatus().failed())
-          return juce::Result::fail("The backup is too large or could not be read.");
+          return juce::Result::fail(url.getFileName() + " is too large or could not be read.");
+        files.add(local);
       }
-      return store.importBackup(local.getFile(), mode);
+      return store.importPresets(files);
     }();
     juce::MessageManager::callAsync([self, done, result] {
-      if (self != nullptr && result.wasOk()) self->processor_.presetBackupImported();
+      if (self != nullptr && result.wasOk()) self->processor_.presetsImported();
       done(result);
     });
   });

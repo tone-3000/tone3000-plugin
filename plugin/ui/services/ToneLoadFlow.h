@@ -3,20 +3,34 @@
 // that routes a resolved tone into the remembered slot or block. The web
 // parked the pending targets in sessionStorage to survive the OAuth
 // redirect; the process no longer reloads, so they are fields here.
+//
+// While the browser is open a tone can be auditioned at the same target
+// (ToneAudition): heard in the chain, then kept by picking it, or dropped
+// by stopping it, picking another, or leaving the browser.
+//
+// The flow also decides where the browser opens. An add opens it where it
+// was left. A swap opens it on the search the block's tone was picked from
+// (BrowserState's origins, recorded when a pick lands); a block with no
+// such record (from a preset, an earlier session) opens it on its gear type
+// with every other filter clear, and a block whose gear the filter row does
+// not offer (a local file) opens it where it was left.
 #pragma once
 
 #include <functional>
 #include <string>
 
+#include "BrowserState.h"
 #include "ChainStore.h"
 #include "ConnectionGate.h"
+#include "ToneAudition.h"
 #include "ToneSession.h"
 
 namespace t3k::ui {
 
 class ToneLoadFlow {
 public:
-  ToneLoadFlow(ChainStore& chain, ConnectionGate& connection, ToneSession& session);
+  ToneLoadFlow(ChainStore& chain, ConnectionGate& connection, ToneSession& session, ToneAudition& audition,
+               BrowserState& browser);
   ~ToneLoadFlow();
 
   // Open (true) or close (false) the in-plugin tone browser.
@@ -28,8 +42,16 @@ public:
   // fallback for when the slot id goes stale mid-flow.
   void select(ChainSide side, const std::string& targetId);
   // Abandon the pending target (browser closed without picking, logout,
-  // preset load).
+  // preset load), and with it whatever was auditioning there.
   void clearPendingTargets();
+
+  // A card's play button: hear `tone` at the pending target, or stop it if
+  // it is the one auditioning.
+  void toggleAudition(const Tone& tone);
+  // A card was picked: when its tone is the one auditioning it lands as it
+  // plays (true, and the browser closes). Otherwise the caller resolves the
+  // pick through the session as usual.
+  bool pickAuditioned(const Tone& tone);
 
 private:
   void addModel(ChainSide side, const std::string& insertBlockId);
@@ -40,6 +62,8 @@ private:
   ChainStore& chain_;
   ConnectionGate& connection_;
   ToneSession& session_;
+  ToneAudition& audition_;
+  BrowserState& browser_;
   std::string pendingSwapId_;
   std::string pendingInsertId_;
 };

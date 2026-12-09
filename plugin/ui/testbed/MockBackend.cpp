@@ -152,6 +152,11 @@ void MockBackend::bumpChain() {
   o->setProperty("revision", static_cast<int>(o->getProperty("revision")) + 1);
 }
 
+namespace {
+// The lanes of a chain payload.
+constexpr const char* kLaneKeys[] = {"chainHead", "chain", "chainRight", "chainTail"};
+}  // namespace
+
 void MockBackend::notifyMidiMapChanged() {
   listeners.call([](Listener& l) { l.midiMapChanged(); });
 }
@@ -184,6 +189,11 @@ juce::var MockBackend::loadLocalToneUrls(const juce::Array<juce::URL>&, const st
   return obj({{"blockId", "blk-local"}});
 }
 
+void MockBackend::setSpreadPre(bool pre) {
+  chain_.getDynamicObject()->setProperty("spreadPre", pre);
+  bumpChain();
+}
+
 void MockBackend::setInputMode(const juce::String& mode) {
   auto* chain = chain_.getDynamicObject();
   chain->setProperty("inputMode", mode);
@@ -204,7 +214,7 @@ void MockBackend::setNamSlimSizeDefault(double slimSize) {
 // Written through like the processor does it, so the store's synchronous
 // refresh after the call replays into the open block card.
 bool MockBackend::setBlockSlimSize(const std::string& blockId, double slimSize) {
-  for (const auto* lane : {"chain", "chainRight"}) {
+  for (const auto* lane : kLaneKeys) {
     if (auto* blocks = chain_[lane].getArray()) {
       for (auto& block : *blocks) {
         auto* params = block["params"].getDynamicObject();
@@ -221,15 +231,17 @@ bool MockBackend::setBlockSlimSize(const std::string& blockId, double slimSize) 
 // The processor's rule for a block that has the choice: the image follows
 // the setting, and the chain puts out stereo while any block runs stereo.
 bool MockBackend::setBlockIrStereo(const std::string& blockId, bool stereo) {
-  auto* blocks = chain_["chain"].getArray();
-  if (blocks == nullptr) return false;
   bool found = false, anyStereo = false;
-  for (auto& block : *blocks) {
-    if (block["blockId"].toString().toStdString() == blockId) {
-      block.getDynamicObject()->setProperty("irImage", stereo ? "stereo" : "mono-user");
-      found = true;
+  for (const char* lane : kLaneKeys) {
+    auto* blocks = chain_[lane].getArray();
+    if (blocks == nullptr) continue;
+    for (auto& block : *blocks) {
+      if (block["blockId"].toString().toStdString() == blockId) {
+        block.getDynamicObject()->setProperty("irImage", stereo ? "stereo" : "mono-user");
+        found = true;
+      }
+      anyStereo = anyStereo || block["irImage"].toString() == "stereo";
     }
-    anyStereo = anyStereo || block["irImage"].toString() == "stereo";
   }
   if (!found) return false;
   chain_.getDynamicObject()->setProperty("stereoIrActive", anyStereo);
@@ -237,18 +249,109 @@ bool MockBackend::setBlockIrStereo(const std::string& blockId, bool stereo) {
   return true;
 }
 
+namespace {
+const char* laneKey(const juce::String& side) {
+  return side == "head" ? "chainHead" : side == "tail" ? "chainTail" : side == "right" ? "chainRight" : "chain";
+}
+bool isInsert(const juce::var& item) { return item["kind"].toString() != "tone"; }
+juce::var makeInsert() {
+  static int serial = 0;
+  return obj({{"blockId", "ins-mock-" + juce::String(++serial)}, {"kind", "insert"}});
+}
+
+// Index of `blockId` in the lane of `side`, -1 when it is not there.
+int laneIndexOf(const juce::var& chain, const juce::String& side, const juce::String& blockId) {
+  if (const auto* items = chain[laneKey(side)].getArray())
+    for (int i = 0; i < items->size(); ++i)
+      if ((*items)[i]["blockId"].toString() == blockId) return i;
+  return -1;
+}
+
+// TONE3000Processor::normalizeLaneInserts: the lane's baseline of empty
+// slots, counted against the columns already filled ahead of it.
+void normalizeInserts(juce::Array<juce::var>& lane, int slotsBefore = 0) {
+  int inserts = 0;
+  for (const auto& item : lane) inserts += isInsert(item) ? 1 : 0;
+  const int required = std::max(5 - slotsBefore - (lane.size() - inserts), 1);
+  for (int i = lane.size() - 1; i >= 0 && inserts > required; --i)
+    if (isInsert(lane[i])) {
+      lane.remove(i);
+      --inserts;
+    }
+  for (; inserts < required; ++inserts) lane.add(makeInsert());
+}
+
+// TONE3000Processor::alignLaneLengths. A shared lane without its routing
+// goes back to its home chain (the head to its front, the tail to its end).
+// The last lane of the rig carries the baseline of free slots (the tail on a
+// merged rig, the chains otherwise); the lanes ahead of it hold what the
+// user put in them, one slot at least. The merge bus is mono behind a
+// loaded, enabled amp in the tail and on a mono rig.
+void shapeLanes(juce::var& chain) {
+  auto* state = chain.getDynamicObject();
+  if (state == nullptr) return;
+  const auto laneOf = [&](const char* key) -> juce::Array<juce::var>* {
+    if (!chain[key].isArray()) state->setProperty(key, juce::Array<juce::var>());
+    return chain[key].getArray();
+  };
+  const bool branched = chain["branch"].isObject(), merged = chain["merge"].isObject();
+  auto* head = laneOf("chainHead");
+  auto* tail = laneOf("chainTail");
+  auto* left = laneOf("chain");
+  // A mono rig has no right chain: the left one stands in for it below.
+  auto* right = chain["chainRight"].isArray() ? chain["chainRight"].getArray() : left;
+  if (!branched && !head->isEmpty()) {
+    auto* home = laneOf(laneKey(chain.getProperty("branchSide", "left").toString()));
+    for (int i = head->size(); --i >= 0;) home->insert(0, (*head)[i]);
+    head->clear();
+  }
+  if (!merged && !tail->isEmpty()) {
+    laneOf(laneKey(chain.getProperty("mergeSide", "left").toString()))->addArray(*tail);
+    tail->clear();
+  }
+  const auto keepOneSlot = [](juce::Array<juce::var>& lane) {
+    if (lane.isEmpty()) lane.add(makeInsert());
+  };
+  if (branched) keepOneSlot(*head);
+  const int headColumns = head->size();
+  if (merged) {
+    keepOneSlot(*left);
+    keepOneSlot(*right);
+    normalizeInserts(*tail, headColumns + std::max(left->size(), right->size()));
+    bool mono = !static_cast<bool>(chain.getProperty("stereoOutput", true));
+    for (const auto& item : *tail)
+      mono = mono || (item["tone"]["format"].toString() == "nam" && item["loaded"] &&
+                      static_cast<bool>(item["params"].getProperty("enabled", true)));
+    chain["merge"].getDynamicObject()->setProperty("mono", mono);
+  } else {
+    normalizeInserts(*left, headColumns);
+    if (right != left) normalizeInserts(*right, headColumns);
+  }
+  if (!branched) state->removeProperty("chainHead");
+  if (!merged) state->removeProperty("chainTail");
+}
+}  // namespace
+
+// TONE3000Processor::moveBlockToChain: from whichever lane holds the block
+// into a live one; an empty slot crosses lanes only on a routed rig.
 bool MockBackend::moveBlockToChain(const std::string& blockId, const juce::String& side, int index) {
   chainMoves_.push_back({blockId, side, index});
-  auto* from = chain_[side == "left" ? "chainRight" : "chain"].getArray();
-  auto* to = chain_[side == "left" ? "chain" : "chainRight"].getArray();
-  if (from == nullptr || to == nullptr) return false;
-  for (int i = 0; i < from->size(); ++i) {
-    if ((*from)[i]["blockId"].toString().toStdString() != blockId) continue;
-    const auto block = (*from)[i];
-    from->remove(i);
-    to->insert(juce::jlimit(0, to->size(), index), block);
-    bumpChain();
-    return true;
+  const bool routed = chain_["branch"].isObject() || chain_["merge"].isObject();
+  auto* to = chain_[laneKey(side)].getArray();
+  if (to == nullptr) return false;
+  for (const char* key : kLaneKeys) {
+    auto* from = chain_[key].getArray();
+    if (from == nullptr || from == to) continue;
+    for (int i = 0; i < from->size(); ++i) {
+      if ((*from)[i]["blockId"].toString().toStdString() != blockId) continue;
+      const auto block = (*from)[i];
+      if (isInsert(block) && !routed) return false;
+      from->remove(i);
+      to->insert(juce::jlimit(0, to->size(), index), block);
+      shapeLanes(chain_);
+      bumpChain();
+      return true;
+    }
   }
   return false;
 }
@@ -383,7 +486,7 @@ juce::var MockBackend::getMeterLevels() {
   if (meters_.isObject())
     return meters_;
   auto* blocks = new juce::DynamicObject();
-  for (const char* lane : {"chain", "chainRight"})
+  for (const char* lane : kLaneKeys)
     if (const auto* items = chain_[lane].getArray())
       for (const auto& item : *items)
         if (item["kind"].toString() == "tone")
@@ -393,6 +496,59 @@ juce::var MockBackend::getMeterLevels() {
               {"blocks", juce::var(blocks)},
               {"cpu", 0.11},
               {"correlation", 0.85}});
+}
+
+// TONE3000Processor's routing gestures. "Branch here" on a chain makes its
+// blocks up to the slot the shared head; "merge here" makes the ones after
+// it the shared tail. One of each at most, and neither moves: a second
+// request is refused until the first is cleared, which returns the shared
+// blocks to the chain they came from.
+bool MockBackend::setChainBranch(const juce::String& side, const std::string& after) {
+  return setRouting("branch", side, after);
+}
+bool MockBackend::clearChainBranch() { return clearRouting("branch"); }
+bool MockBackend::setChainMerge(const juce::String& side, const std::string& after) {
+  return setRouting("merge", side, after);
+}
+bool MockBackend::clearChainMerge() { return clearRouting("merge"); }
+
+bool MockBackend::setRouting(const juce::String& routing, const juce::String& side, const std::string& after) {
+  auto* state = chain_.getDynamicObject();
+  if (state == nullptr || !chain_.getProperty("stereoEnabled", false) || (side != "left" && side != "right")) return false;
+  auto* lane = chain_[laneKey(side)].getArray();
+  const int index = laneIndexOf(chain_, side, juce::String(after));
+  if (lane == nullptr || index < 0 || chain_[juce::Identifier(routing)].isObject()) return false;
+
+  const bool branch = routing == "branch";
+  const int from = branch ? 0 : index + 1, to = branch ? index + 1 : lane->size();
+  juce::Array<juce::var> shared;
+  for (int i = from; i < to; ++i) shared.add((*lane)[i]);
+  lane->removeRange(from, to - from);
+  state->setProperty(branch ? "chainHead" : "chainTail", shared);
+  state->setProperty(juce::Identifier(routing + "Side"), side);
+  state->setProperty(juce::Identifier(routing), branch ? obj({}) : obj({{"mono", false}}));
+  // A branched rig has a mono source: one channel feeds the head.
+  if (const auto mode = chain_["inputMode"].toString(); branch && (mode == "stereo" || mode == "dual"))
+    state->setProperty("inputMode", "left");
+  if (!branch)  // a merged chain ends on its last block
+    for (const char* key : {"chain", "chainRight"})
+      if (auto* chain = chain_[key].getArray())
+        while (chain->size() > 1 && isInsert(chain->getLast())) chain->removeLast();
+  shapeLanes(chain_);
+  bumpChain();
+  return true;
+}
+
+bool MockBackend::clearRouting(const juce::String& routing) {
+  auto* state = chain_.getDynamicObject();
+  if (state == nullptr || !chain_.getProperty("stereoEnabled", false) || !chain_[juce::Identifier(routing)].isObject())
+    return false;
+  state->removeProperty(juce::Identifier(routing));
+  if (chain_["activeSide"].toString() == (routing == "branch" ? "head" : "tail"))
+    state->setProperty("activeSide", chain_.getProperty(juce::Identifier(routing + "Side"), "left"));
+  shapeLanes(chain_);
+  bumpChain();
+  return true;
 }
 
 }  // namespace t3k::ui::testbed

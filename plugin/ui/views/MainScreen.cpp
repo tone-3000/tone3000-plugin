@@ -8,6 +8,7 @@ MainScreen::MainScreen(Services& services)
       inputMeter_(services.meters, /*input=*/true, kMeterHeight, DbMeter::Labels::left),
       outputMeter_(services.meters, /*input=*/false, kMeterHeight, DbMeter::Labels::right),
       chain_(services) {
+  a11y::makeGroup(*this, "Signal chain");
   // The meters sit above the chain (its gutter fades), so stereo columns
   // overflowing into the centre aren't covered by it.
   addAndMakeVisible(chain_);
@@ -33,8 +34,14 @@ void MainScreen::syncMeters() {
   // is on (stereo mode, mono-mode spread, dual mono's two voices, or an IR
   // running in stereo) AND the rig can reproduce it (dualMonoActive and
   // stereoIrActive already imply that).
-  outputMeter_.setStereo(((chain.stereoEnabled || spreadEnabled_.boolValue()) && chain.stereoOutput) ||
-                         chain.dualMonoActive || chain.stereoIrActive);
+  // Merged chains stay two-sided unless the merge sums them (an amp after
+  // it): then one bar, unless a stereo IR in the tail images the sum again
+  // (stereoIrActive).
+  const auto image = outputImage(chain, spreadEnabled_.boolValue());
+  const bool stereoChains =
+      image == OutputImage::twoChains && chain.stereoOutput && !(chain.merge && chain.merge->mono);
+  outputMeter_.setStereo(stereoChains || image == OutputImage::spread || image == OutputImage::spreadPre ||
+                         image == OutputImage::twoVoices || chain.stereoIrActive);
 }
 
 void MainScreen::resized() {

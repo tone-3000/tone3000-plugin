@@ -4,8 +4,10 @@
 
 #include "core/CustomIcons.h"
 #include "core/Fonts.h"
+#include "core/Help.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
+#include "widgets/AccessibleGroup.h"
 #include "widgets/Clickable.h"
 #include "widgets/form/FormControls.h"
 
@@ -197,8 +199,7 @@ SystemSettingsPage::SystemSettingsPage(Services& services)
             "needs it or you prefer it."),
       driverSettings_("Driver Settings", "Buffer and clock options live in the manufacturer's app for this driver."),
       panelButtons_(std::make_unique<ButtonPair>("Open Control Panel", "Reset Device")),
-      midiInputs_(services),
-      account_(services) {
+      midiInputs_(services) {
   auto& dev = services_.audioDevice;
 
   // OS mic gate: the one form error whose fix lives outside the app, so
@@ -211,6 +212,7 @@ SystemSettingsPage::SystemSettingsPage(Services& services)
   hearYourself_.onChange = [this, &dev](bool hear) { apply([&] { return dev.setHearYourself(hear); }); };
   hearYourself_.content().add(feedbackRisk_);
   hearYourself_.content().add(inputMuted_);
+  a11y::makeGroup(hearYourself_, "Monitoring");
   add(hearYourself_);
 
   // Audio interface card.
@@ -275,8 +277,8 @@ SystemSettingsPage::SystemSettingsPage(Services& services)
 
   // MIDI hardware: which devices feed the plugin. Every section carries the
   // SECTION_GAP below it, the last one included.
+  a11y::makeGroup(midiInputs_, "MIDI Inputs");
   add(midiInputs_);
-  account_.addTo(*this);
   setTrailing(form::kSectionGap);
 
   dev.addListener(this);
@@ -291,6 +293,7 @@ template <typename Fn>
 void SystemSettingsPage::apply(Fn&& fn) {
   error_ = fn();
   sync();
+  if (error_.isNotEmpty()) help::announce(error_);
 }
 
 void SystemSettingsPage::sync() {

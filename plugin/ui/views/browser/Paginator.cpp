@@ -1,4 +1,5 @@
 #include "Paginator.h"
+#include "widgets/Accessible.h"
 
 #include "core/Fonts.h"
 #include "core/Icons.h"
@@ -25,7 +26,10 @@ void Paginator::turnTo(int page) {
 }
 
 bool Paginator::keyPressed(const juce::KeyPress& key) {
-  const int step = key.isKeyCode(juce::KeyPress::leftKey) ? -1 : key.isKeyCode(juce::KeyPress::rightKey) ? 1 : 0;
+  if (key.isKeyCode(juce::KeyPress::homeKey)) { turnTo(1); return true; }
+  if (key.isKeyCode(juce::KeyPress::endKey)) { turnTo(totalPages_); return true; }
+  const int step = (key.isKeyCode(juce::KeyPress::leftKey) || key.isKeyCode(juce::KeyPress::downKey)) ? -1
+                 : (key.isKeyCode(juce::KeyPress::rightKey) || key.isKeyCode(juce::KeyPress::upKey)) ? 1 : 0;
   if (step == 0) return false;
   turnTo(page_ + step);
   return true;
@@ -50,10 +54,12 @@ private:
 }  // namespace
 
 std::unique_ptr<juce::AccessibilityHandler> Paginator::createAccessibilityHandler() {
-  juce::AccessibilityHandler::Interfaces interfaces;
-  interfaces.value = std::make_unique<PagesValue>(*this);
-  return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::slider,
-                                                      juce::AccessibilityActions(), std::move(interfaces));
+  // Spoken only: the keys (the hint bar has no hint for the row).
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::slider;
+  spec.interfaces.value = std::make_unique<PagesValue>(*this);
+  spec.help = a11y::fixed("Arrows turn the page. Home: first page. End: last page.");
+  return a11y::handler(*this, std::move(spec));
 }
 
 void Paginator::set(int page, int totalPages) {
@@ -61,6 +67,7 @@ void Paginator::set(int page, int totalPages) {
   page_ = page;
   totalPages_ = totalPages;
   rebuild();
+  a11y::valueChanged(*this);
 }
 
 std::vector<int> Paginator::pagesFor(int page, int totalPages) {

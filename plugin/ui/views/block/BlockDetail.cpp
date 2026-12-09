@@ -1,35 +1,39 @@
 #include "BlockDetail.h"
 
+#include <algorithm>
+
 #include "core/Help.h"
 
 namespace t3k::ui {
 
 namespace {
-// The block across both lanes, and whether an enabled+loaded NAM follows it
-// in its lane (the DSP's lastNamIndex scan: with calibration on, such a
-// block hands off at calibrated output level instead of normalizing).
+// A tone block, and whether an enabled, loaded NAM follows it: later in its
+// lane, or in a lane its signal runs on into (the processor's namFollows).
+// With calibration on, such a block hands off at calibrated output level
+// instead of normalizing.
 struct Found {
   const ChainItem* item = nullptr;
   bool namDownstream = false;
 };
 
 Found find(const ChainState& state, const std::string& blockId) {
-  auto scan = [&](const std::vector<ChainItem>& lane) -> std::optional<Found> {
-    for (size_t i = 0; i < lane.size(); ++i) {
-      if (lane[i].isInsert || lane[i].blockId != blockId) continue;
-      Found f{&lane[i], false};
-      for (size_t j = i + 1; j < lane.size(); ++j) {
-        const auto& b = lane[j];
-        if (b.isTone() && b.tone.isNam() && b.loaded && b.params.enabled) f.namDownstream = true;
-      }
-      return f;
-    }
-    return std::nullopt;
+  const auto side = state.sideOf(blockId);
+  if (!side) return {};
+  const auto isLiveNam = [](const ChainItem& b) {
+    return b.isTone() && b.tone.isNam() && b.loaded && b.params.enabled;
   };
-  if (auto f = scan(state.chain)) return *f;
-  if (state.chainRight)
-    if (auto f = scan(*state.chainRight)) return *f;
-  return {};
+  const auto& lane = state.lane(*side);
+  const auto at = std::find_if(lane.begin(), lane.end(), [&](const ChainItem& b) { return b.blockId == blockId; });
+  if (at->isInsert) return {};
+  Found found{&*at, std::any_of(at + 1, lane.end(), isLiveNam)};
+  // ChainSide is in signal order: every later lane is downstream, except
+  // one chain of the other.
+  for (const auto next : kChainSides) {
+    if (next <= *side || (isChain(*side) && isChain(next))) continue;
+    const auto& after = state.lane(next);
+    found.namDownstream = found.namDownstream || std::any_of(after.begin(), after.end(), isLiveNam);
+  }
+  return found;
 }
 }  // namespace
 
@@ -38,6 +42,7 @@ BlockDetail::BlockDetail(Services& services, const std::string& blockId)
       blockId_(blockId),
       scroller_(std::make_unique<DragScroller>(DragScroller::Axis::vertical)),
       back_(std::make_unique<BackLink>("BLOCK", help::Key::backToChain)) {
+  a11y::makeGroup(*this, "Tone editor");
   back_->onClick = [this] {
     if (onBack) onBack();
   };

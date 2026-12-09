@@ -21,7 +21,8 @@ install, load tones, and use it.
   pick **Load File / Load Folder**; no account needed. Design notes in
   [`plugin/docs/local-models.md`](plugin/docs/local-models.md).
 - **Build a signal chain.** Multiple NAM and IR blocks, per-block EQ and
-  gain/mix, drag to reorder, dual chains in stereo mode with branching,
+  gain/mix, drag to reorder, dual chains in stereo mode with branching and
+  merging,
   undo/redo, and presets. Presets are plain files named after the preset
   (Plugin Settings → Presets opens the folder), so they can be backed up or
   copied between machines.
@@ -204,7 +205,7 @@ flowchart LR
     RS --> OS(("×N ↑ *"))
     subgraph CHAINS["Tone chains, 48 kHz × oversampling factor"]
         direction LR
-        CL["Left chain\n(NAM / IR blocks;\n2 voices in dual mono)"]
+        CL["Left chain\n(NAM / IR blocks;\n2 voices in dual mono\nor under Spread Pre)"]
         CR["Right chain\n(stereo mode only)"]
     end
     OS --> CL
@@ -212,7 +213,7 @@ flowchart LR
     CL --> OS2(("×N ↓ *"))
     CR --> OS2
     OS2 --> RS2(("⇅ 48k"))
-    RS2 --> IMAGE["Spread * (mono) /\nAlign * (stereo)"]
+    RS2 --> IMAGE["Spread * (mono; or\nbefore the chain, Pre) /\nAlign * (stereo)"]
     IMAGE --> PAN["Balance + Pan *\n(per-chain trim, then\nconstant-power blend)"]
     PAN --> DCB["DC Blocker\n(~5 Hz HPF)"]
     DCB --> TS["Tone Stack *"]
@@ -284,7 +285,9 @@ flowchart LR
   candidates, chords, the two-octave range, listening results) is recorded in
   [`plugin/docs/pitch-shift.md`](plugin/docs/pitch-shift.md).
 - **Mono mode**: only the Left chain runs and the pan stage is skipped. With
-  Spread on, the chain output becomes an ADT-style stereo double; see
+  Spread on, the chain output becomes an ADT-style stereo double, or, with
+  Spread placed Pre, the instrument is doubled ahead of the chain and each
+  side plays the amp on its own voice; see
   [`plugin/docs/stereo-image.md`](plugin/docs/stereo-image.md) for the design
   (it also covers the stereo-mode Align feature below, and what happens on a
   rig that can't reproduce stereo at all: Spread stays idle and greyed out,
@@ -310,10 +313,30 @@ flowchart LR
   run and are summed to mono at the output (½(L+R), the host's own mono-fold
   law), with balance/solo/Ø live inside the sum, pans inert, and a MONO chip
   on the pan rail (see the stereo-image doc above).
+- **Branch and merge** (stereo mode): the dot on the connector after any
+  block of either chain opens a routing menu. **Branch here** makes the
+  blocks up to that point a shared lane ahead of the two chains: they run
+  once and feed both. **Merge here** makes the blocks after that point a
+  shared lane behind the two chains: both run through them. Two amps into
+  one cab, one pedalboard into two amps, or a parallel path inside one
+  chain when both are set. A rig has one branch and one merge; the dot on a
+  branch or merge point removes it with a click. The shared lanes are drawn
+  centred before and after the chains, and blocks and empty slots drag
+  freely between all of them. A merge joins the chains, not the channels:
+  balance, pan, solo/Ø and the Align delay place the two chains on a stereo
+  bus at the merge point, and IRs after it process each side (a stereo IR
+  in true stereo). Only an amp (NAM) after the merge needs one signal, so
+  then the chains are summed, ½(L+R), the same law as the mono fold, and
+  the pans go inert behind the MONO chip. Mono mode plays the shared lanes
+  around the Left chain. Reference:
+  [`plugin/docs/chain-merge-spec.md`](plugin/docs/chain-merge-spec.md).
 - **Tone stack**: one global Bass/Middle/Treble EQ after the DC blocker,
   voiced to match the reference
   [NeuralAmpModelerPlugin](https://github.com/sdatkinson/NeuralAmpModelerPlugin)
-  tone stack (150 Hz / 425 Hz / 1.8 kHz, ±20 / ±15 / ±10 dB).
+  tone stack (150 Hz / 425 Hz / 1.8 kHz, ±20 / ±15 / ±10 dB). It is
+  neutral at 5/5/5 (or bypassed). Capture descriptions list the original
+  hardware settings already baked into the model: do not copy those values
+  onto the plugin EQ. Adjust this EQ only for additional tone shaping.
 - **Oversampling**: a Plugin Settings option runs the whole chain at 2x/4x/8x the
   48 kHz base rate: minimum-phase half-band filters (zero added latency),
   with NAM models phase-interleaved across N native-rate instances so
@@ -324,9 +347,9 @@ flowchart LR
   [`plugin/docs/oversampling.md`](plugin/docs/oversampling.md).
 - **Multi-core processing**: a Plugin Settings option (on by default,
   machine-wide) spreads independent chain work across a realtime worker
-  pool. The two stereo chains process concurrently (the Right chain, or the
-  branch lane when branched, on a worker while the audio thread processes
-  the other), and a NAM model's instances (oversampling phases × dual-mono
+  pool. The two stereo chains process concurrently (the Right chain on a
+  worker while the audio thread processes the Left; the shared lanes of a
+  branch or merge run on the audio thread around them), and a NAM model's instances (oversampling phases × dual-mono
   voices) fork across cores too. The forking thread can always steal jobs back and run them
   inline, so the toggle is pure scheduling and the output is bit-identical
   either way (pinned by `test/src/multicore_tests.cpp`). Design notes in
@@ -419,8 +442,13 @@ IR assets in `test/files`:
   gain, a splice between unrelated taps holds the level, the tonality limit
   passes highs unshifted, a pick attack re-syncs the tap, stereo shares one
   tap, absent parameters in older state fall back to off).
-- `spread_tests.cpp`, `swap_fade_tests.cpp`, `branch_tests.cpp`, and friends
-  cover the doubler, engine-swap fades, and chain routing.
+- `spread_tests.cpp`, `swap_fade_tests.cpp`, `branch_tests.cpp`,
+  `merge_tests.cpp`, `merge_mixer_tests.cpp`, and friends cover the doubler,
+  engine-swap fades, and chain routing (a branched-and-merged rig built from
+  identical blocks is bit-identical to the mono chain).
+- `chain_snapshot_migration_tests.cpp`: chain snapshots from builds that
+  stored a branch as a tap on one chain restore into the current lanes, and
+  save back in the current shape.
 
 ```sh
 ./script/test-dsp.sh                        # build + run everything
@@ -473,6 +501,11 @@ source). The CLAP build uses **clap-juce-extensions** and the **CLAP** SDK
   Steven Atkinson: the NAM ecosystem and
   [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore),
   which powers all amp modeling here.
+- A2 models on ARM run on the planar NEON kernels Rik Hemsley wrote for
+  [NeuralAmpModelerCore #313](https://github.com/sdatkinson/NeuralAmpModelerCore/pull/313),
+  carried in [our fork](https://github.com/tone-3000/NeuralAmpModelerCore)
+  until they land upstream. x86-64 builds run the same kernels on SSE2, and
+  eight frames at a time on AVX where the processor has AVX2.
 - [NeuralAmpModelerPlugin](https://github.com/sdatkinson/NeuralAmpModelerPlugin):
   the reference NAM plugin; the faceplate tone stack borrows its band voicing
   and the DC blocker matches its behavior.

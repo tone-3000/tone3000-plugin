@@ -30,6 +30,8 @@ public:
   const ChainState& state() const { return state_; }
   // A fresh pull; `force` ignores the known revision.
   void refresh(bool force = false);
+  // Status transitions only: ordinary polling, edits and reorders stay quiet.
+  static juce::String loadingFeedback(const ChainState& before, const ChainState& after);
 
   void addListener(Listener* l) { listeners.add(l); }
   void removeListener(Listener* l) { listeners.remove(l); }
@@ -42,6 +44,11 @@ public:
   juce::String loadLocalTonePath(const juce::File& source, const std::string& targetId);
   juce::String loadLocalToneUrls(const juce::Array<juce::URL>& sources, const std::string& targetId);
   bool swapTone(const std::string& blockId, const juce::String& toneJson);
+  // Audition a tone at an insert slot or tone block, keep it, or put the
+  // chain back (ToneAudition drives these).
+  bool beginAudition(const juce::String& toneJson, const std::string& targetId);
+  bool commitAudition();
+  bool cancelAudition();
   bool refreshToneMetadata(const juce::String& toneJson);
   bool switchModel(const std::string& blockId, int modelId, const juce::var& model);
   bool retryModelLoad(const std::string& blockId);
@@ -53,6 +60,7 @@ public:
   std::string pasteBlock(ChainSide side, int index);
   void setStereoMode(bool enabled);
   void setInputMode(InputMode mode);
+  void setSpreadPre(bool pre);
   bool setBlockSlimSize(const std::string& blockId, double slimSize);
   bool setBlockIrStereo(const std::string& blockId, bool stereo);
   void setNamSlimSizeDefault(double slimSize);
@@ -61,6 +69,8 @@ public:
   bool swapChains();
   bool setBranch(ChainSide side, const std::string& afterBlockId);
   bool clearBranch();
+  bool setMerge(ChainSide side, const std::string& afterBlockId);
+  bool clearMerge();
   // Fire-and-forget (safe at drag rates); no resync.
   void setBlockParam(const std::string& blockId, const juce::String& param, double value);
   void setBlockParam(const std::string& blockId, const juce::String& param, bool value) {
@@ -78,6 +88,8 @@ private:
   void tick() override;
   template <typename Fn>
   auto run(Fn&& fn) -> decltype(fn());
+  // A routing edit: run it, then say what happened.
+  bool route(const std::function<bool()>& call, const char* done, const char* refused);
   juce::String localLoadResult(const juce::var& res);
 
   Backend& backend_;

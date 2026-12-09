@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/Bitmap.h"
 #include "core/Brand.h"
 #include "core/Design.h"
 #include "core/Fonts.h"
+#include "core/Help.h"
 #include "core/Icons.h"
 #include "core/Labels.h"
 #include "core/Paint.h"
@@ -21,8 +23,9 @@ constexpr float kBadgeWidth = kBadgeHeight * 17.5f / 20.0f;
 constexpr float kBadgeGap = 6;
 }  // namespace
 
-ToneCard::ToneCard(ImageLoader& images, const Tone& tone)
-    : Clickable(tone.title), tone_(tone), image_(images) {
+ToneCard::ToneCard(ImageLoader& images, MeterStore& meters, const Tone& tone)
+    : Clickable(tone.title), tone_(tone), meters_(meters), image_(images) {
+  onOpenUrl = [](const juce::String& target) { juce::URL(target).launchInDefaultBrowser(); };
 
   image_.setCornerRadius(kImageCorner);
   image_.setTone(tone_.images.empty() ? juce::String() : tone_.images.front(), tone_.gear, /*local=*/false);
@@ -38,10 +41,45 @@ ToneCard::ToneCard(ImageLoader& images, const Tone& tone)
     avatar_.setVisible(true);
     avatar_.setImage(images, tone_.user->avatarUrl);
   }
+
+  // A tone the plugin cannot load has nothing to audition.
+  play_.onClick = [this] {
+    if (onPlay) onPlay();
+  };
+  addChildComponent(play_);
+  play_.setVisible(!unavailable(tone_));
   syncState();
 }
 
-ToneCard::~ToneCard() = default;
+ToneCard::~ToneCard() {
+  if (menu_) menu_->close();
+}
+
+juce::String ToneCard::webUrl() const {
+  if (tone_.url.startsWithIgnoreCase("https://") || tone_.url.startsWithIgnoreCase("http://")) return tone_.url;
+  return "https://www.tone3000.com/tones/" + juce::String(tone_.id);
+}
+
+void ToneCard::openMenu(juce::Point<int> point) {
+  if (menu_ && menu_->isOpen()) return;
+  // A dismissed row may still be executing its callback.
+  if (auto* old = menu_.release()) juce::MessageManager::callAsync([old] { delete old; });
+  menu_ = std::make_unique<ContextMenu>(std::vector<ContextMenu::Item>{
+      {"Open on web", Icon::ExternalLink, help::Key::viewOnT3k,
+       [this] { if (onOpenUrl) onOpenUrl(webUrl()); }},
+  });
+  menu_->setTitle(tone_.title + " menu");
+  menu_->openAtPoint(*this, point);
+}
+
+void ToneCard::keyboardContextMenu() {
+  if (canSelect()) openMenu(getLocalBounds().getCentre());
+}
+
+// Spoken only (the card has no hint-bar text).
+juce::String ToneCard::spokenKeys() const {
+  return canSelect() ? "Enter selects. Shift+F10: open on web." : juce::String();
+}
 
 void ToneCard::setLoading(bool loading) {
   if (loading == loading_) return;
@@ -63,8 +101,33 @@ void ToneCard::setDisabled(bool disabled) {
   syncState();
 }
 
+void ToneCard::setAudition(ToneAudition::Status status, const std::string& blockId) {
+  if (blockId != auditionBlockId_) {
+    auditionBlockId_ = blockId;
+    glow_.reset();
+    if (!blockId.empty()) {
+      glow_ = std::make_unique<EnergyGlow>(meters_, MeterStore::blockOutId(blockId));
+      glow_->onChange = [this] { repaint(); };
+    }
+    repaint();
+  }
+  if (status == audition_) return;
+  audition_ = status;
+  syncState();
+}
+
 void ToneCard::syncState() {
   setEnabled(!disabled_);
+  const bool auditioning = audition_ != ToneAudition::Status::off;
+  play_.setEnabled(!disabled_);
+  play_.setMode(audition_ == ToneAudition::Status::loading   ? PlayButton::Mode::loading
+                : audition_ == ToneAudition::Status::playing ? PlayButton::Mode::stop
+                                                             : PlayButton::Mode::play);
+  play_.setTitle((auditioning ? "Stop auditioning " : "Audition ") + tone_.title);
+  play_.setHelpText(help::text(auditioning ? help::Key::browserAuditionStop : help::Key::browserAudition));
+  // Screen readers only: the creator's description, and why a dimmed card
+  // does nothing (a disabled card is still in the screen reader's tree).
+  setDescription((disabled_ ? juce::String("Unavailable in the plugin. ") : juce::String()) + tone_.description.trim());
   // JUCE has no not-allowed cursor; the dimmed card carries the meaning.
   setMouseCursor(disabled_ ? juce::MouseCursor::NormalCursor : juce::MouseCursor::PointingHandCursor);
   // opacity: DISABLED_OPACITY while disabled and not the card being picked.
@@ -85,12 +148,12 @@ void ToneCard::setContentHeight(float height) {
 void ToneCard::measure(int width) {
   if (width == builtWidth_) return;
   builtWidth_ = width;
-  const float colW = static_cast<float>(width - 2 * kPad - kImage - kGapX);
+  const float colW = columnWidthFor(width);
   title_ = std::make_unique<TextFlow>(Fonts::sans(kTitlePx, /*bold=*/true), kTitleLine, tone_.title, colW);
   const float titleH = title_->clampedHeight(kTitleLines);
   const float gearH = static_cast<float>(std::max(Fonts::normalLineHeight(kBodyPx), badge_.isVisible() ? badge_.getHeight() : 0));
   const float statsH = static_cast<float>(std::max(Fonts::normalLineHeight(kBodyPx), kStatIcon));
-  columnHeight_ = titleH + kRowGap + gearH + kRowGap + statsH + (tone_.user ? kRowGap + kAvatar : 0);
+  columnHeight_ = gearH + kRowGap + titleH + (tone_.user ? kRowGap + kAvatar : 0) + kRowGap + statsH;
 }
 
 // The grid stretches every card in a row to the tallest; the image and the
@@ -98,21 +161,22 @@ void ToneCard::measure(int width) {
 void ToneCard::resized() {
   measure(getWidth());
   const float x = kPad + kImage + kGapX;
-  const float colW = static_cast<float>(getWidth() - 2 * kPad - kImage - kGapX);
+  const float colW = columnWidthFor(getWidth());
   const float rowH = (contentHeight_ > 0 ? contentHeight_ : static_cast<float>(getHeight())) - 2 * kPad;
   image_.setBounds(kPad, kPad + design::snap((rowH - kImage) / 2), kImage, kImage);
+  play_.setTopLeftPosition(image_.getX() + kPlayInset, image_.getBottom() - kPlayInset - PlayButton::kSize);
 
   float y = kPad + (rowH - columnHeight_) / 2;
   const float titleH = title_->clampedHeight(kTitleLines);
   const float gearH = static_cast<float>(std::max(Fonts::normalLineHeight(kBodyPx), badge_.isVisible() ? badge_.getHeight() : 0));
   const float statsH = static_cast<float>(std::max(Fonts::normalLineHeight(kBodyPx), kStatIcon));
-  titleBox_ = {x, y, colW, titleH};
-  y += titleH + kRowGap;
   gearRow_ = {x, y, colW, gearH};
   y += gearH + kRowGap;
+  titleBox_ = {x, y, colW, titleH};
+  y += titleH + kRowGap;
+  creatorRow_ = tone_.user ? juce::Rectangle<float>(x, y, colW, static_cast<float>(kAvatar)) : juce::Rectangle<float>();
+  if (tone_.user) y += kAvatar + kRowGap;
   statsRow_ = {x, y, colW, statsH};
-  y += statsH;
-  creatorRow_ = tone_.user ? juce::Rectangle<float>(x, y + kRowGap, colW, static_cast<float>(kAvatar)) : juce::Rectangle<float>();
 
   // Gear label shrinks first; the badge keeps its width (flex-shrink 0).
   const auto gearLabel = labels::gear(tone_.gear);
@@ -127,8 +191,36 @@ void ToneCard::resized() {
   if (busy_) busy_->setBounds(getLocalBounds());
 }
 
+// The surface, with the live energy glow screen-blended into its edge while
+// a block plays the tone. The glow sits under the card's content, like the
+// web's inset box-shadow.
+void ToneCard::paintSurface(juce::Graphics& g) {
+  const auto box = getLocalBounds();
+  const Glow glow = glow_ ? glow_->glow() : Glow{};
+  if (glow.alpha <= 0.0f) {
+    surface_ = {};
+    paint::fill(g, box.toFloat(), kCorner, theme::kSurface);
+    return;
+  }
+  const float scale = bitmap::pixelScale(g);
+  const int w = static_cast<int>(std::ceil(box.getWidth() * scale)), h = static_cast<int>(std::ceil(box.getHeight() * scale));
+  // Re-blend only when the glow moved; any other repaint reuses the last.
+  if (!surface_.isValid() || surface_.getWidth() != w || surface_.getHeight() != h || surfaceGlow_ != glow) {
+    if (surface_.getWidth() != w || surface_.getHeight() != h) surface_ = juce::Image(juce::Image::ARGB, w, h, false);
+    surface_.clear(surface_.getBounds());
+    {
+      juce::Graphics sg(surface_);
+      sg.addTransform(juce::AffineTransform::scale(scale));
+      paint::fill(sg, box.toFloat(), kCorner, theme::kSurface);
+    }
+    glow.compositeInto(surface_, scale, kCorner);
+    surfaceGlow_ = glow;
+  }
+  bitmap::draw(g, surface_, box);
+}
+
 void ToneCard::paintButton(juce::Graphics& g, bool, bool) {
-  paint::fill(g, getLocalBounds().toFloat(), kCorner, theme::kSurface);
+  paintSurface(g);
   // The image box's raised backdrop shows through until artwork paints.
   paint::fill(g, image_.getBounds().toFloat(), kImageCorner, theme::kSurfaceRaised);
 

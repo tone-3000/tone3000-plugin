@@ -43,6 +43,10 @@ public:
   juce::var loadLocalTonePath(const juce::File&, const std::string&) override;
   juce::var loadLocalToneUrls(const juce::Array<juce::URL>&, const std::string&) override;
   bool swapTone(const std::string&, const juce::String&) override { return true; }
+  // The fixture chain never changes, so an audition never comes up.
+  bool beginAudition(const juce::String&, const std::string&) override { return false; }
+  bool commitAudition() override { return false; }
+  bool cancelAudition() override { return false; }
   bool refreshToneMetadata(const juce::String&) override { return true; }
   bool switchModel(const std::string&, int, const juce::var&) override { return true; }
   bool retryModelLoad(const std::string&) override { return true; }
@@ -61,10 +65,13 @@ public:
   bool copyChainBlock(const std::string&) override { return true; }
   std::string pasteChainBlock(const juce::String&, int) override { return {}; }
   bool swapChains() override { return true; }
-  bool setChainBranch(const juce::String&, const std::string&) override { return true; }
-  bool clearChainBranch() override { return true; }
+  bool setChainBranch(const juce::String& side, const std::string& after) override;
+  bool clearChainBranch() override;
+  bool setChainMerge(const juce::String& side, const std::string& after) override;
+  bool clearChainMerge() override;
   void setStereoMode(bool) override {}
   void setInputMode(const juce::String& mode) override;
+  void setSpreadPre(bool pre) override;
   void setActiveEditChain(const juce::String&) override {}
   void setNamSlimSizeDefault(double slimSize) override;
   void setMultiCore(bool enabled) override;
@@ -153,6 +160,9 @@ private:
   static juce::var okResult();
   void bumpChain();
   void notifyMidiMapChanged();
+  // Set or clear the "branch" / "merge" routing.
+  bool setRouting(const juce::String& routing, const juce::String& side, const std::string& after);
+  bool clearRouting(const juce::String& routing);
 
   // Parameters need a processor for change gestures; this one has no audio.
   struct Params;

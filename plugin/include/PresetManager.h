@@ -6,7 +6,6 @@
 #include <vector>
 
 #include "PresetFile.h"
-#include "PresetImportMode.h"
 
 /**
  * On-disk internal preset store. Pure file layer: one preset per file (the
@@ -113,12 +112,11 @@ public:
       global order can't disagree. Persists the whole current order. */
   bool move(const juce::String& id, int delta) const;
 
-  /** ZIP backup of every user preset, with embedded model/IR data and list order.
-      Import validates/stages the whole archive first. Replacement saves a
-      recovery ZIP and rolls back on failure. Factory presets are kept. */
+  /** ZIP backup of every user preset, with embedded model/IR data and list order. */
   juce::Result exportBackup(const juce::File& archive) const;
-  juce::Result importBackup(const juce::File& archive,
-      t3k::PresetImportMode mode = t3k::PresetImportMode::addCopies) const;
+  /** Add the presets in `files` (backup ZIPs and preset files) after the
+      existing ones. Everything is validated and staged first. */
+  juce::Result importPresets(const juce::Array<juce::File>& files) const;
 
   /** presetfile::sanitizeStem, kept here for callers/tests of the store. */
   static juce::String sanitizeFileStem(const juce::String& name) {

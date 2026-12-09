@@ -4,18 +4,22 @@
 //   PresetTool migrate <dir>           rewrite every preset in the v2 framing
 //                                      (PresetFile.h) under its readable
 //                                      filename, keeping its id, with its
-//                                      parameter ids current (LegacyParamIds.h)
+//                                      parameter ids (LegacyParamIds.h) and
+//                                      chain snapshot
+//                                      (ChainSnapshotMigration.h) current
 //   PresetTool rename <file> <name>    change a preset's display name (and
 //                                      filename), keeping its id
 //
 // `migrate` keeps resources/factory-presets in the shipped form: every file
-// in the v2 framing, named after its display name, with its id inside and
-// current parameter ids. A legacy <uuid>.t3kpreset keeps that uuid as its
-// id (the same rule the plugin applies), so "factory:<uuid>" references in
-// users' DAW projects and order.json files keep resolving after the rename.
+// in the v2 framing, named after its display name, with its id inside,
+// current parameter ids and a chain snapshot in the current shape. A legacy
+// <uuid>.t3kpreset keeps that uuid as its id (the same rule the plugin
+// applies), so "factory:<uuid>" references in users' DAW projects and
+// order.json files keep resolving after the rename.
 // Idempotent: a file already in that form is left alone. Safe on a user's
 // Presets folder too, though the plugin migrates those lazily on its own.
 // Build: cmake --build build --target PresetTool
+#include "ChainSnapshotMigration.h"
 #include "LegacyParamIds.h"
 #include "PresetFile.h"
 
@@ -96,8 +100,18 @@ int migrate(const juce::File& dir) {
     const int renamedIds =
         t3k::legacy_ids::migrateParamIds(preset.getChildWithName("Params"), "id");
 
+    // Same conversion the plugin applies when it restores a snapshot.
+    const juce::ValueTree stored = preset.getChildWithName("ChainSnapshot");
+    const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
+    const bool snapshotConverted = stored.isValid() && snapshot != stored;
+    if (snapshotConverted) {
+      const int at = preset.indexOf(stored);
+      preset.removeChild(at, nullptr);
+      preset.addChild(snapshot, at, nullptr);
+    }
+
     const juce::File target = presetfile::uniqueFile(dir, presetfile::sanitizeStem(name), file);
-    if (!header.legacy && renamedIds == 0 && target == file &&
+    if (!header.legacy && renamedIds == 0 && !snapshotConverted && target == file &&
         target.getFileName() == file.getFileName()) {
       std::printf("ok        %s\n", file.getFileName().toRawUTF8());
       continue;
@@ -114,9 +128,9 @@ int migrate(const juce::File& dir) {
     }
     if (target == file && target.getFileName() != file.getFileName())
       file.moveFileTo(target);  // case-only spelling change
-    std::printf("migrated  %s -> %s  (id=%s, %d parameter ids renamed)\n",
+    std::printf("migrated  %s -> %s  (id=%s, %d parameter ids renamed%s)\n",
                 file.getFileName().toRawUTF8(), target.getFileName().toRawUTF8(), id.toRawUTF8(),
-                renamedIds);
+                renamedIds, snapshotConverted ? ", chain snapshot converted" : "");
   }
   return failures == 0 ? 0 : 1;
 }

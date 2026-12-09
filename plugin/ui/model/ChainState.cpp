@@ -2,13 +2,35 @@
 
 #include "VarReader.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace t3k::ui {
 
 using namespace var_reader;
 
-juce::String toString(ChainSide side) { return side == ChainSide::left ? "left" : "right"; }
+juce::String toString(ChainSide side) {
+  switch (side) {
+    case ChainSide::head: return "head";
+    case ChainSide::right: return "right";
+    case ChainSide::tail: return "tail";
+    case ChainSide::left: break;
+  }
+  return "left";
+}
 ChainSide chainSideFromString(const juce::String& s) {
-  return s == "right" ? ChainSide::right : ChainSide::left;
+  for (const auto side : kChainSides)
+    if (s == toString(side)) return side;
+  return ChainSide::left;
+}
+juce::String laneName(ChainSide side, bool stereo) {
+  switch (side) {
+    case ChainSide::head: return "Shared chain before the branch";
+    case ChainSide::tail: return "Shared chain after the merge";
+    case ChainSide::right: return "Right chain";
+    case ChainSide::left: break;
+  }
+  return stereo ? "Left chain" : "Chain";
 }
 
 juce::String toString(InputMode mode) {
@@ -165,6 +187,7 @@ ChainState ChainState::parse(const juce::var& v) {
   s.canRedo = boolean(v, "canRedo");
   s.canPasteBlock = boolean(v, "canPasteBlock");
   s.atDefault = boolean(v, "atDefault");
+  s.auditionBlockId = str(v, "auditionBlockId").toStdString();
   if (v["preset"].isObject())
     s.preset = ActivePreset{str(v["preset"], "id"), str(v["preset"], "name")};
   s.stereoEnabled = boolean(v, "stereoEnabled");
@@ -174,6 +197,7 @@ ChainState ChainState::parse(const juce::var& v) {
   s.standalone = boolean(v, "standalone");
   s.inputMode = inputModeFromString(str(v, "inputMode", "stereo"));
   s.dualMonoActive = boolean(v, "dualMonoActive");
+  s.spreadPre = boolean(v, "spreadPre");
   s.stereoIrActive = boolean(v, "stereoIrActive");
   s.namSlimSizeDefault = num(v, "namSlimSizeDefault", 0);
   s.multiCore = boolean(v, "multiCore", true);
@@ -181,9 +205,14 @@ ChainState ChainState::parse(const juce::var& v) {
   s.chain = list<ChainItem>(v, "chain", parseItem);
   if (v["chainRight"].isArray())
     s.chainRight = list<ChainItem>(v, "chainRight", parseItem);
-  if (v["branch"].isObject())
-    s.branch = ChainBranch{chainSideFromString(str(v["branch"], "side", "left")),
-                           str(v["branch"], "afterBlockId").toStdString()};
+  if (v["branch"].isObject()) {
+    s.branch = ChainBranch{};
+    s.chainHead = list<ChainItem>(v, "chainHead", parseItem);
+  }
+  if (v["merge"].isObject()) {
+    s.merge = ChainMerge{boolean(v["merge"], "mono")};
+    s.chainTail = list<ChainItem>(v, "chainTail", parseItem);
+  }
   return s;
 }
 
@@ -194,16 +223,55 @@ const ChainItem* ChainState::findBlock(const std::string& blockId) const {
   return nullptr;
 }
 
+std::optional<ChainSide> ChainState::sideOf(const std::string& blockId) const {
+  for (const auto side : kChainSides)
+    for (const auto& item : lane(side))
+      if (item.blockId == blockId) return side;
+  return std::nullopt;
+}
+
+bool ChainState::live(ChainSide side) const {
+  switch (side) {
+    case ChainSide::head: return branch.has_value();
+    case ChainSide::tail: return merge.has_value();
+    case ChainSide::right: return chainRight.has_value();
+    case ChainSide::left: break;
+  }
+  return true;
+}
+
+bool ChainState::severalLanes() const {
+  return std::count_if(std::begin(kChainSides), std::end(kChainSides), [this](ChainSide side) { return live(side); }) > 1;
+}
+
+namespace {
+void appendTones(std::vector<const ChainItem*>& out, const std::vector<ChainItem>& lane) {
+  for (const auto& item : lane)
+    if (item.isTone()) out.push_back(&item);
+}
+}  // namespace
+
 std::vector<const ChainItem*> ChainState::toneBlocks() const {
   std::vector<const ChainItem*> out;
-  for (const auto& item : chain)
-    if (item.isTone())
-      out.push_back(&item);
-  if (chainRight)
-    for (const auto& item : *chainRight)
-      if (item.isTone())
-        out.push_back(&item);
+  for (const auto side : kChainSides) appendTones(out, lane(side));
   return out;
+}
+
+std::vector<const ChainItem*> ChainState::pathBlocks(ChainSide chain) const {
+  std::vector<const ChainItem*> out;
+  for (const auto side : {ChainSide::head, chain, ChainSide::tail}) appendTones(out, lane(side));
+  return out;
+}
+
+const std::vector<ChainItem>& ChainState::lane(ChainSide side) const {
+  static const std::vector<ChainItem> none;
+  switch (side) {
+    case ChainSide::head: return chainHead;
+    case ChainSide::tail: return chainTail;
+    case ChainSide::right: return chainRight ? *chainRight : none;
+    case ChainSide::left: break;
+  }
+  return chain;
 }
 
 MeterLevels MeterLevels::parse(const juce::var& v) {
