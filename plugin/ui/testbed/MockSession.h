@@ -32,6 +32,14 @@ public:
   // The names carried by `apiTones` (their tags, makes and creators),
   // narrowed by the text (`api.taxonomy`).
   void listTaxonomy(Taxonomy kind, const juce::String& text, Reply<std::vector<TaxonomyEntry>> reply) override;
+  // Search by audio: the upload reports half-way then done (`api.upload`),
+  // the vector is a stand-in (`api.embedding`), and the nearest tones are
+  // the fixture tones of the query's gear, tags, makes and creators, NAM
+  // only, in fixture order (`api.similar`).
+  void stageAudio(const juce::String& filename, const juce::MemoryBlock& wav, std::function<void(float)> progress,
+                  Reply<juce::String> reply) override;
+  void embedAudio(const juce::String& uploadId, Reply<juce::var> reply) override;
+  void similarTones(const juce::var& embedding, const ToneQuery& query, Reply<std::vector<Tone>> reply) override;
   // The tone (`api.tone`) with its first model.
   void resolveTone(int toneId, Reply<Tone> reply) override { getTone(toneId, std::move(reply)); }
   void ensureNativeAuth(Done done) override;

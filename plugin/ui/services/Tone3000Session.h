@@ -92,6 +92,10 @@ public:
   void searchTones(const ToneQuery& query, int page, int pageSize, Reply<TonePage> reply) override;
   void listTrending(const juce::String& gear, Reply<std::vector<Tone>> reply) override;
   void listTaxonomy(Taxonomy kind, const juce::String& text, Reply<std::vector<TaxonomyEntry>> reply) override;
+  void stageAudio(const juce::String& filename, const juce::MemoryBlock& wav, std::function<void(float)> progress,
+                  Reply<juce::String> reply) override;
+  void embedAudio(const juce::String& uploadId, Reply<juce::var> reply) override;
+  void similarTones(const juce::var& embedding, const ToneQuery& query, Reply<std::vector<Tone>> reply) override;
   void resolveTone(int toneId, Reply<Tone> reply) override;
   void ensureNativeAuth(Done done) override;
 

@@ -14,6 +14,11 @@
 // is set the catalog-only controls dim: the profile streams list by gear
 // alone, so the rest of the query is parked until the profile clears.
 //
+// During a search by audio the row keeps only what that search narrows by
+// (AudioSearch): the filters button over Tags, Makes and Creators, the
+// Verified chip, and the gear chips a capture can be. Sort, Format,
+// Calibrated, the profile chip and the Cabinet and Spaces chips leave the row.
+//
 // Signed out (the browser's trending preview) the row is the gear chips
 // alone: the trending feed takes one gear filter and nothing else. The gear
 // pick is the same query field, so it carries over into the search once
@@ -58,6 +63,8 @@ public:
   bool profileLocked() const { return query_.profile != Profile::none; }
   // Gear chips alone (signed out), or the full row.
   void setGearOnly(bool gearOnly);
+  // The row of a search by audio, or the catalog's.
+  void setAudioMode(bool audio);
 
   // Any filter changed: the browser fetches page 1.
   std::function<void()> onChange;
@@ -97,6 +104,7 @@ private:
   BrowserState& state_;
   ToneQuery& query_;  // state_.query
   bool gearOnly_ = false;
+  bool audio_ = false;
 
   std::unique_ptr<DragScroller> scroller_;
   juce::Component row_;
