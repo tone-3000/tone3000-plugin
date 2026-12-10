@@ -21,6 +21,9 @@ public:
   void getTone(int toneId, Reply<Tone> reply) override;
   void listToneModels(int toneId, const juce::String& format,
                       Reply<std::vector<Model>> reply) override;
+  // The fixture tone holding a model with that `content_hash`, if any
+  // (`api.lookup`).
+  void findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) override;
   void setToneFavorite(int toneId, bool favorite, Done done) override;
   // The catalog search filters and pages `apiTones` the way the API would
   // (`api.search`); a profile filter answers with the suite's 3-page slice

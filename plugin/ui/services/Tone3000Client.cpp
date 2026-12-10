@@ -338,6 +338,12 @@ void Tone3000Client::listModels(int toneId, int pageSize, int architecture, Repl
   getJson(path, "listModels", std::move(reply));
 }
 
+void Tone3000Client::lookupModels(const juce::String& contentHash, int pageSize, Reply<juce::var> reply) {
+  getJson("/api/v1/models/lookup?content_hash=" + juce::URL::addEscapeChars(contentHash, true) +
+              "&page=1&page_size=" + juce::String(pageSize),
+          "lookupModels", std::move(reply));
+}
+
 // Search by audio
 void Tone3000Client::uploadAudio(const juce::String& filename, const juce::MemoryBlock& wav,
                                  std::function<void(float)> progress, Reply<juce::String> reply) {

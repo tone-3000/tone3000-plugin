@@ -86,7 +86,14 @@ void ToneMeta::setTone(const ToneSummary& tone) {
 }
 
 void ToneMeta::setCounts(const Counts& counts) {
+  // The bookmark sits after the download count, so its place follows that
+  // count's width.
+  const bool statsMoved = counts.downloads != counts_.downloads;
   counts_ = counts;
+  if (statsMoved) {
+    builtWidth_ = -1;
+    if (getWidth() > 0) rebuild(getWidth());
+  }
   bookmark_->set(counts_.favorites, counts_.favorited);
   bookmark_->setEnabled(counts_.favoriteToggle);
   bookmark_->setInterceptsMouseClicks(counts_.favoriteToggle, false);
@@ -139,8 +146,8 @@ void ToneMeta::rebuild(int width) {
     gearRow_ = {};
   }
 
-  // Counts (catalog tones only).
-  if (!tone_.local) {
+  // Counts (TONE3000 tones only).
+  if (tone_.inCatalog()) {
     y += kGroupGap;
     statsRow_ = {0, y, width, kStatIcon};
     const int downloadsW = statWidth(labels::count(counts_.downloads));
@@ -149,7 +156,7 @@ void ToneMeta::rebuild(int width) {
   } else {
     statsRow_ = {};
   }
-  bookmark_->setVisible(!tone_.local);
+  bookmark_->setVisible(tone_.inCatalog());
 
   // Creator line.
   if (tone_.user) {

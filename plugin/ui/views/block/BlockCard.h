@@ -42,7 +42,10 @@
 
 namespace t3k::ui {
 
-class BlockCard : public juce::Component, private ToneSession::Listener, private UiPrefs::Listener {
+class BlockCard : public juce::Component,
+                  private ToneSession::Listener,
+                  private UiPrefs::Listener,
+                  private ToneIdentity::Listener {
 public:
   // chainLayout.tsx: 16px-radius card, 45px chrome header, 275px padded
   // body (the last 2px hide under the border, so 273 show).
@@ -77,9 +80,10 @@ private:
   class Indicator;
   class IrImageButton;
 
-  // ToneSession::Listener / UiPrefs::Listener
+  // ToneSession::Listener / UiPrefs::Listener / ToneIdentity::Listener
   void sessionChanged() override;
   void prefChanged(const juce::String& key) override;
+  void toneIdentityChanged() override;
 
   void buildHeader();
   void buildBody();
@@ -96,7 +100,11 @@ private:
   void setShowInfo(bool show);
 
   bool isNam() const { return block_.tone.isNam(); }
+  // The models are the user's own files (the picker lists them, nothing
+  // downloads); a local tone can still be a TONE3000 tone (inCatalog).
   bool isLocal() const { return block_.tone.local; }
+  // The tone has a TONE3000 page: info, share and favorite apply.
+  bool inCatalog() const { return block_.tone.inCatalog(); }
   bool authenticated() const { return services_.session.authenticated(); }
   bool modelBusy() const { return block_.modelLoading || (!block_.loaded && !block_.loadFailed); }
   bool showsNormalize() const;
@@ -110,13 +118,14 @@ private:
 
   // TONE3000 fetches.
   void fetchInfo(bool background);
+  void keepFreshTone();
   void fetchModels();
   void toggleFavorite();
   void switchModel(const juce::String& id);
   void share();
 
   Services& services_;
-  ChainItem block_;
+  ChainItem block_;  // as shown (ToneIdentity)
   bool namDownstream_ = false;
   ParamBinding calibrateInput_;
   ParamBinding spreadEnabled_;

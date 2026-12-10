@@ -137,7 +137,8 @@ plugin/ui/
                       ChainStore, MeterStore, PresetStore, AudioDeviceStore,
                       MidiMapStore, UiPrefs, HintBus, Toast, Banners,
                       ParamBinding, AutoMeasure, SpectrumFeed, TunerFeed,
-                      ModelLoads, LocalFiles, ImageLoader, ConnectionGate,
+                      ModelLoads, LocalFiles, ToneIdentity (the TONE3000
+                      tone a local file is a copy of), ImageLoader, ConnectionGate,
                       UpdateCheck, ToneLoadFlow, Zoom, Pointer (touch or
                       mouse, read off the input at run time); the TONE3000 stack:
                       HttpClient, OAuth (PKCE), LoopbackServer,

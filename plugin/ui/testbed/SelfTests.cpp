@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <thread>
 
@@ -226,6 +227,9 @@ struct ScriptedSession : ToneSession {
   void listToneModels(int, const juce::String&, Reply<std::vector<Model>> reply) override {
     reply(Result<std::vector<Model>>::fail("n/a"));
   }
+  void findToneByContent(const juce::String&, Reply<std::optional<Tone>> reply) override {
+    reply(Result<std::optional<Tone>>::fail("n/a"));
+  }
   void setToneFavorite(int, bool, Done done) override { done("n/a"); }
   void searchTones(const ToneQuery&, int, int, Reply<TonePage> reply) override {
     reply(Result<TonePage>::fail("n/a"));
@@ -256,6 +260,223 @@ struct ScriptedSession : ToneSession {
   void fetchPluginVersion(Reply<juce::var> reply) override { reply(Result<juce::var>::fail("n/a")); }
   AuthFlow flow;
 };
+
+// A session whose sign-in and content lookups the test scripts.
+struct LookupSession : ScriptedSession {
+  bool signedIn = false;
+  bool failing = false;
+  std::map<juce::String, Tone> catalog;  // by content hash
+  std::vector<juce::String> asked;
+  // The content hashes of each tone's models, by tone id, and how often
+  // each list was asked for.
+  std::map<int, std::vector<juce::String>> packs;
+  std::vector<int> listed;
+  bool listFailing = false;
+  void listToneModels(int toneId, const juce::String&, Reply<std::vector<Model>> reply) override {
+    listed.push_back(toneId);
+    if (listFailing) return reply(Result<std::vector<Model>>::fail("offline"));
+    std::vector<Model> models;
+    for (const auto& hash : packs[toneId]) {
+      auto* raw = new juce::DynamicObject();
+      raw->setProperty("content_hash", hash);
+      Model model;
+      model.raw = juce::var(raw);
+      models.push_back(model);
+    }
+    reply(Result<std::vector<Model>>::ok(std::move(models)));
+  }
+
+  bool authenticated() const override { return signedIn; }
+  void findToneByContent(const juce::String& hash, Reply<std::optional<Tone>> reply) override {
+    asked.push_back(hash);
+    if (failing) return reply(Result<std::optional<Tone>>::fail("offline"));
+    const auto found = catalog.find(hash);
+    reply(Result<std::optional<Tone>>::ok(found != catalog.end() ? std::optional<Tone>(found->second) : std::nullopt));
+  }
+  void sign(bool in) {
+    signedIn = in;
+    notifySessionChanged();
+  }
+};
+
+struct ToneIdentityTests : juce::UnitTest {
+  ToneIdentityTests() : juce::UnitTest("ToneIdentity", "ui") {}
+
+  // A chain of one catalog block and one local block of two files, playing
+  // the file with `activeModelId`.
+  static juce::var scenario(int revision, int activeModelId) {
+    return juce::JSON::parse(juce::String(R"({"chain":{"revision":)") + juce::String(revision) + R"(,"chain":[
+      {"blockId":"blk-1","kind":"tone","activeModelId":1101,"loaded":true,
+       "tone":{"id":101,"title":"Catalog tone","format":"nam","models":[{"id":1101,"name":"A"}]}},
+      {"blockId":"blk-2","kind":"tone","activeModelId":)" + juce::String(activeModelId) + R"(,"loaded":true,
+       "tone":{"id":0,"local":true,"title":"My folder","format":"nam","gear":"amp","models":[
+         {"id":7,"name":"known","model_url":"file:///known.nam","content_hash":"nam-content-v1:known"},
+         {"id":8,"name":"unknown","model_url":"file:///unknown.nam","content_hash":"nam-content-v1:unknown"},
+         {"id":9,"name":"unhashed","model_url":"file:///unhashed.nam"},
+         {"id":10,"name":"sibling","model_url":"file:///sibling.nam","content_hash":"nam-content-v1:sibling"}]}}]}})");
+  }
+
+  void runTest() override {
+    Tone vox;
+    vox.id = 101;
+    vox.title = "'02 Vox AC30/6 Top Boost";
+    vox.gear = "amp";
+    vox.images = {"https://img/vox", "https://img/vox-2"};
+    vox.user = User{"user-x", "signaltheoryaudio", {}, false, "https://img/avatar"};
+    vox.favoritesCount = 320;
+    vox.downloadsCount = 5246;
+    vox.a2ModelsCount = 6;
+    vox.url = "https://www.tone3000.com/tones/vox-101";
+
+    struct Ears : ToneIdentity::Listener {
+      int heard = 0;
+      void toneIdentityChanged() override { ++heard; }
+    };
+
+    MockBackend backend(scenario(1, 7));
+    LookupSession session;
+    session.catalog["nam-content-v1:known"] = vox;
+    session.packs[101] = {"nam-content-v1:known", "nam-content-v1:sibling"};
+    UiClock clock;
+    ChainStore chain(backend, clock);
+    chain.refresh(true);
+    ToneIdentity identity(chain, session);
+    juce::int64 nowMs = 1'000'000;
+    identity.now = [&nowMs] { return nowMs; };
+    Ears ears;
+    identity.addListener(&ears);
+    const auto local = [&] { return *chain.state().findBlock("blk-2"); };
+    const auto load = [&](int revision, int activeModelId) {
+      backend.setChain(scenario(revision, activeModelId)["chain"]);
+      chain.refresh(true);
+    };
+
+    beginTest("signed out, a local file is only itself and nothing is asked");
+    expect(session.asked.empty());
+    expect(identity.find(local()) == nullptr);
+    expect(!identity.shown(local()).tone.inCatalog());
+    expectEquals(identity.shown(local()).tone.title, juce::String("My folder"));
+
+    beginTest("signing in finds the playing file's tone, and only that file's");
+    session.sign(true);
+    expectEquals(static_cast<int>(session.asked.size()), 1);
+    expectEquals(session.asked.front(), juce::String("nam-content-v1:known"));
+    expectEquals(ears.heard, 1);
+    expect(identity.find(local()) != nullptr);
+
+    beginTest("the block wears the tone over its own files");
+    const auto shown = identity.shown(local());
+    expectEquals(shown.tone.id, 101);
+    expect(shown.tone.inCatalog());
+    expect(shown.tone.local);
+    expectEquals(shown.tone.title, vox.title);
+    expectEquals(shown.tone.image, juce::String("https://img/vox"));
+    expect(shown.tone.user.has_value() && shown.tone.user->username == "signaltheoryaudio");
+    expectEquals(shown.tone.favoritesCount, 320);
+    expectEquals(shown.tone.downloadsCount, 5246);
+    expectEquals(shown.tone.url, vox.url);
+    expectEquals(shown.tone.format, juce::String("nam"));
+    expectEquals(static_cast<int>(shown.tone.models.size()), 4);
+    expectEquals(shown.tone.models.front().modelUrl, juce::String("file:///known.nam"));
+    expectEquals(shown.activeModelId, 7);
+
+    beginTest("a catalog block is never asked about and is shown as itself");
+    const auto catalog = *chain.state().findBlock("blk-1");
+    expect(identity.find(catalog) == nullptr);
+    expectEquals(identity.shown(catalog).tone.title, juce::String("Catalog tone"));
+
+    beginTest("an answer is kept: later chain changes ask nothing");
+    load(2, 7);
+    expectEquals(static_cast<int>(session.asked.size()), 1);
+
+    beginTest("the found tone brings its pack: its other files are known without asking");
+    expectEquals(static_cast<int>(session.listed.size()), 1);
+    expectEquals(session.listed.front(), 101);
+    load(20, 10);
+    expectEquals(static_cast<int>(session.asked.size()), 1);
+    expectEquals(identity.shown(local()).tone.id, 101);
+    expectEquals(identity.shown(local()).tone.title, vox.title);
+    expectEquals(static_cast<int>(session.listed.size()), 1);
+    expectEquals(ears.heard, 1);  // nothing on screen changed when the pack arrived
+
+    beginTest("a file with no match is asked about once and stays a file");
+    load(3, 8);
+    expectEquals(static_cast<int>(session.asked.size()), 2);
+    expectEquals(session.asked.back(), juce::String("nam-content-v1:unknown"));
+    expect(identity.find(local()) == nullptr);
+    expectEquals(identity.shown(local()).tone.title, juce::String("My folder"));
+    load(4, 8);
+    expectEquals(static_cast<int>(session.asked.size()), 2);
+    expectEquals(ears.heard, 1);
+
+    beginTest("a file with no hash is never asked about");
+    load(5, 9);
+    expectEquals(static_cast<int>(session.asked.size()), 2);
+    expect(identity.find(local()) == nullptr);
+
+    beginTest("signing out drops every identity; signing back in finds it again");
+    load(6, 7);
+    expect(identity.find(local()) != nullptr);
+    session.sign(false);
+    expectEquals(ears.heard, 2);
+    expect(identity.find(local()) == nullptr);
+    session.sign(true);
+    expectEquals(static_cast<int>(session.asked.size()), 3);
+    expectEquals(ears.heard, 3);
+    expect(identity.find(local()) != nullptr);
+
+    beginTest("a failed lookup is retried, but not before it is old enough");
+    session.sign(false);
+    session.failing = true;
+    session.sign(true);
+    const int afterFailure = static_cast<int>(session.asked.size());
+    expect(identity.find(local()) == nullptr);
+    load(7, 7);
+    expectEquals(static_cast<int>(session.asked.size()), afterFailure);
+    session.failing = false;
+    nowMs += ToneIdentity::kRetryMs;
+    load(8, 7);
+    expectEquals(static_cast<int>(session.asked.size()), afterFailure + 1);
+    expect(identity.find(local()) != nullptr);
+
+    beginTest("a pack that cannot be listed leaves its files to be asked about one by one");
+    session.sign(false);
+    session.listFailing = true;
+    session.catalog["nam-content-v1:sibling"] = vox;
+    session.sign(true);
+    const int askedBefore = static_cast<int>(session.asked.size());
+    load(30, 10);
+    expectEquals(static_cast<int>(session.asked.size()), askedBefore + 1);
+    expectEquals(session.asked.back(), juce::String("nam-content-v1:sibling"));
+    expectEquals(identity.shown(local()).tone.id, 101);
+    session.listFailing = false;
+    load(31, 7);
+
+    beginTest("a fresher copy of the tone replaces the one its files are shown with");
+    const int heard = ears.heard;
+    auto favorited = vox;
+    favorited.isFavorite = true;
+    favorited.favoritesCount = 321;
+    auto* raw = new juce::DynamicObject();
+    raw->setProperty("favorites_count", 321);
+    favorited.raw = juce::var(raw);
+    identity.refresh(favorited);
+    expectEquals(ears.heard, heard + 1);
+    expectEquals(identity.shown(local()).tone.favoritesCount, 321);
+    expect(identity.shown(local()).tone.isFavorite.value_or(false));
+    identity.refresh(favorited);  // nothing new: nobody is told
+    expectEquals(ears.heard, heard + 1);
+    auto stranger = favorited;
+    stranger.id = 999;
+    stranger.title = "Another tone";
+    identity.refresh(stranger);
+    expectEquals(ears.heard, heard + 1);
+    expectEquals(identity.shown(local()).tone.title, vox.title);
+
+    identity.removeListener(&ears);
+  }
+};
+static ToneIdentityTests toneIdentityTests;
 
 struct ConnectionGateTests : juce::UnitTest {
   ConnectionGateTests() : juce::UnitTest("ConnectionGate", "ui") {}
@@ -598,6 +819,24 @@ struct Tone3000ClientTests : juce::UnitTest {
     expect(anon.ok());
     expectEquals(static_cast<int>(http.sent.size()), 1);
     expect(http.sent[0].authorization.isEmpty());
+
+    beginTest("a content lookup asks for the hash, one page of it");
+    {
+      UiPrefs lookupPrefs;
+      ScriptedHttp lookupHttp;
+      Tone3000Client lookup(lookupHttp, lookupPrefs, "https://api.test", "pk_test");
+      lookup.now = [] { return juce::int64{1'000'000}; };
+      lookup.setTokens({"A1", "R1", 1'000'000 + 3'600'000});
+      lookupHttp.answer = [](const HttpRequest&) { return jsonResponse(200, R"({"data":[{"id":5,"tone_id":101}]})"); };
+      int toneId = 0;
+      lookup.lookupModels("nam-content-v1:ab12", 1, [&](Result<juce::var> r) {
+        if (r) toneId = static_cast<int>((*r)["data"][0]["tone_id"]);
+      });
+      expectEquals(toneId, 101);
+      expectEquals(static_cast<int>(lookupHttp.sent.size()), 1);
+      expectEquals(lookupHttp.sent[0].url,
+                   juce::String("https://api.test/api/v1/models/lookup?content_hash=nam-content-v1%3Aab12&page=1&page_size=1"));
+    }
 
     beginTest("device authorization: the code pair, with the defaults the response leaves out");
     http.sent.clear();

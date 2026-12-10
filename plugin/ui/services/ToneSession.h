@@ -133,6 +133,11 @@ public:
   // architecture filter, which is all the plugin loads).
   virtual void listToneModels(int toneId, const juce::String& format,
                               Reply<std::vector<Model>> reply) = 0;
+  // The catalog tone a file is a copy of, by its content hash (native's
+  // ContentHash.h): GET /models/lookup for the models holding that content,
+  // then the tone of the oldest one the user can read. No tone when nothing
+  // matches. Signed in only.
+  virtual void findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) = 0;
   // PUT / DELETE /tones/{id}/favorite (idempotent).
   virtual void setToneFavorite(int toneId, bool favorite, Done done) = 0;
   // One page of the browser's results: GET /tones/search for the query, or
@@ -234,6 +239,9 @@ public:
   void getTone(int, Reply<Tone> reply) override { reply(Result<Tone>::fail(kNotSignedIn)); }
   void listToneModels(int, const juce::String&, Reply<std::vector<Model>> reply) override {
     reply(Result<std::vector<Model>>::fail(kNotSignedIn));
+  }
+  void findToneByContent(const juce::String&, Reply<std::optional<Tone>> reply) override {
+    reply(Result<std::optional<Tone>>::fail(kNotSignedIn));
   }
   void setToneFavorite(int, bool, Done done) override { done(kNotSignedIn); }
   void searchTones(const ToneQuery&, int, int, Reply<TonePage> reply) override {

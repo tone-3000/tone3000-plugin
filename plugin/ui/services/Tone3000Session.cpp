@@ -119,6 +119,20 @@ void Tone3000Session::listToneModels(int toneId, const juce::String& format, Rep
   });
 }
 
+void Tone3000Session::findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) {
+  using Found = Result<std::optional<Tone>>;
+  client_.lookupModels(contentHash, kFirstModelOnly, [this, cb = std::move(reply)](Result<juce::var> models) {
+    if (!models) return cb(Found::fail(models.error));
+    const auto* rows = (*models)["data"].getArray();
+    const int toneId = rows != nullptr && !rows->isEmpty() ? static_cast<int>(rows->getFirst()["tone_id"]) : 0;
+    if (toneId == 0) return cb(Found::ok(std::nullopt));
+    getTone(toneId, [cb](Result<Tone> tone) {
+      if (!tone) return cb(Found::fail(tone.error));
+      cb(Found::ok(*tone));
+    });
+  });
+}
+
 void Tone3000Session::setToneFavorite(int toneId, bool favorite, Done done) {
   client_.setFavorite(toneId, favorite, [fin = std::move(done)](Result<bool> r) {
     if (fin) fin(r ? juce::String() : r.error);

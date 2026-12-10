@@ -119,6 +119,10 @@ public:
   void listTaxonomy(Taxonomy kind, const juce::String& query, int pageSize, Reply<juce::var> reply);
   // /models?tone_id&page_size[&architecture]; architecture < 0 omits it.
   void listModels(int toneId, int pageSize, int architecture, Reply<juce::var> reply);
+  // /models/lookup?content_hash=: the models whose file content has that
+  // hash, among those the user can read, oldest first (a hash is not unique:
+  // reposts share it). One page of `pageSize`; no match is an empty page.
+  void lookupModels(const juce::String& contentHash, int pageSize, Reply<juce::var> reply);
   // Search by audio (the embeddings API)
   // POST /uploads for a WAV, then the PUT of its bytes to the returned URL:
   // the `upload_id` to hand to embedAudio. `progress` follows the PUT, 0 to 1.
