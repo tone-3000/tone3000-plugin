@@ -88,6 +88,7 @@ public:
 
   void getTone(int toneId, Reply<Tone> reply) override;
   void listToneModels(int toneId, const juce::String& format, Reply<std::vector<Model>> reply) override;
+  void findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) override;
   void setToneFavorite(int toneId, bool favorite, Done done) override;
   void searchTones(const ToneQuery& query, int page, int pageSize, Reply<TonePage> reply) override;
   void listTrending(const juce::String& gear, Reply<std::vector<Tone>> reply) override;

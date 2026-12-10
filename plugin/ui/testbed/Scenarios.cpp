@@ -160,6 +160,8 @@ const std::map<juce::String, Drive>& drives() {
        [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-stretched", [](PluginRoot&, MockBackend&) { wait(300); }},
+      {"main-detail-local", [](PluginRoot&, MockBackend&) { wait(300); }},
+      {"main-detail-local-matched", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"load-detail-loading", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"load-detail-failed", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-info",

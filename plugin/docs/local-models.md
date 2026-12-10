@@ -35,7 +35,8 @@ Each file is validated at load time (`.nam` must parse and pass the A2
 shape check, `.wav` must open as real audio) so a bad file is a toast, never
 a retry badge. Survivors are stashed (below) and wrapped in a synthetic tone
 JSON: `id: 0`, `local: true`, and each model's `model_url` pointing at its
-stash copy with a `file://` URL. From there `loadTone` takes over, and
+stash copy with a `file://` URL (plus its `content_hash`, see
+[TONE3000 identity](#tone3000-identity)). From there `loadTone` takes over, and
 `fetchModelFromUrl` resolves `file://` URLs from disk instead of the
 network.
 
@@ -57,6 +58,65 @@ WebKitGTK view
 ([issue #22](https://github.com/tone-3000/tone3000-plugin/issues/22)), one
 of the reasons the UI is native.
 
+## TONE3000 identity
+
+A local file that is a copy of a TONE3000 model is shown as the tone it
+belongs to: its artwork, title, gear, creator and counts, with the info
+panel, share link and favorite toggle of any catalog block. The block
+itself stays what the file made it. Its audio, its stored state and its
+model picker (the user's own files) are untouched; the identity is a way of
+showing the block, worked out from what the file plays.
+
+**The hash.** While a file is open for validation, native also computes its
+content hash (`plugin/include/ContentHash.h`) and stores it on the model as
+`content_hash`:
+
+- `.nam`: `nam-content-v1`, a SHA-256 over the weights alone, each rounded
+  to a float32. Renaming the file or editing its metadata keeps the hash.
+  The recipe is NAM's own (the `weights_hash` a trainer writes into
+  `metadata`); the plugin always computes it from the weights, so a file
+  with no stamp, or a wrong one, hashes the same as any other.
+- `.wav`: `ir-content-v1`, a SHA-256 over the WAV's `data` chunk as stored.
+  Retagging keeps the hash; re-encoding or resampling changes it.
+
+TONE3000 stores the same hash for every catalog model. A file that cannot
+be hashed (malformed weights, no `data` chunk) simply has no `content_hash`
+and no identity. `test/src/content_hash_tests.cpp` runs NAM's reference
+vectors (`test/files/nam-content-v1-vectors.json`) and independently
+computed IR values.
+
+**The lookup.** `ToneIdentity` (`plugin/ui/services`) watches the chain.
+For each local block it takes the hash of the file the block is *playing*
+and, when the user is signed in, asks TONE3000 for it
+(`GET /models/lookup?content_hash=`, then the tone of the oldest matching
+model the user can read). Only the hash leaves the machine, never the file.
+The identity follows the active model, so switching files in the picker
+can change the tone shown.
+
+**The pack.** A tone that is found brings its other models with it:
+`ToneIdentity` lists the tone's models once (each carries its
+`content_hash`) and every file with one of those hashes is known as that
+tone without being asked about. Moving between the files of one tone pack
+therefore changes nothing on screen and sends nothing. A file from
+elsewhere is asked about on its own: it is shown as the different tone it
+matches, or as the plain local file it is. If the list cannot be fetched,
+the pack's files are simply asked about one by one.
+
+**Derived, never stored.** Nothing is written back to the block: answers
+live in the UI for the editor's lifetime and are dropped at sign-out (a
+match can be one of the account's private tones). A preset or project
+carries the hash with its local models, so wherever it is opened the same
+tone is found again. Signed out, offline, or with no match, the block is
+the plain local file described above; a failed lookup is retried the next
+time the chain or the session changes, once it is 30 s old.
+
+**In the views.** `ToneIdentity::shown(block)` returns the block as it is
+displayed, and the tile and the detail card show that. Two independent
+facts describe a tone there: `local` (the models are the user's files: the
+picker lists them and nothing downloads) and `inCatalog()` (the tone has a
+TONE3000 page: counts, info, share and favorite apply). A matched local
+file is both.
+
 ## One stored model list, one exception
 
 Catalog tones store only the *active* model natively; the picker pages the
@@ -68,10 +128,12 @@ drive switches (which also work signed out; nothing downloads).
 
 ## The stash
 
-`<app-data>/TONE3000/LocalModels/<content-hash>-<size>.<ext>` is the local
+`<app-data>/TONE3000/LocalModels/<file-hash>-<size>.<ext>` is the local
 equivalent of "the server": the copy that cache-lost reloads (undo after a
 remove, retry) re-fetch from, stable even after the user's original file
-moves. Content-addressed names dedupe re-drops.
+moves. Names are addressed by the file's bytes (an FNV-1a hash, unrelated
+to the `content_hash` above: two files with the same weights and different
+metadata are different files here), which dedupes re-drops.
 
 Its lifecycle is self-maintaining:
 

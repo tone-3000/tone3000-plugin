@@ -76,6 +76,20 @@ void MockSession::getTone(int toneId, Reply<Tone> reply) {
   });
 }
 
+void MockSession::findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) {
+  answer<std::optional<Tone>>("lookup", std::move(reply), [this, contentHash] {
+    std::optional<Tone> found;
+    if (const auto* tones = apiTones_.getArray())
+      for (const auto& tone : *tones) {
+        const auto* models = tone["models"].getArray();
+        if (found || models == nullptr) continue;
+        for (const auto& model : *models)
+          if (model["content_hash"].toString() == contentHash) found = Tone::parse(tone);
+      }
+    return Result<std::optional<Tone>>::ok(std::move(found));
+  });
+}
+
 void MockSession::listToneModels(int toneId, const juce::String&, Reply<std::vector<Model>> reply) {
   answer<std::vector<Model>>("models", std::move(reply), [this, toneId] {
     std::vector<Model> models;

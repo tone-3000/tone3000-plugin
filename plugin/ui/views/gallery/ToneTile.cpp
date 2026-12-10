@@ -47,6 +47,7 @@ ToneTile::ToneTile(Services& services, const ChainItem& block, int size)
   ledSlot_.setSize(BlockLed::kSize, BlockLed::kSize);
   addMouseListener(&hover_, true);
   services.pointer.addListener(this);
+  services.identity.addListener(this);
 
   setBlock(block);
   setHovered(false);
@@ -54,20 +55,27 @@ ToneTile::ToneTile(Services& services, const ChainItem& block, int size)
 }
 
 ToneTile::~ToneTile() {
+  services().identity.removeListener(this);
   services().pointer.removeListener(this);
   removeMouseListener(&hover_);
 }
 
 void ToneTile::setBlock(const ChainItem& block) {
-  block_ = block;
+  // A local file wears the TONE3000 tone it matches.
+  block_ = services().identity.shown(block);
   enabled_ = block.params.enabled;
-  setHelpText(help::toneTile(block.tone.title));
-  setTitle(block.tone.title);
-  power_.setTitle("Enable " + block.tone.title);
-  swap_.setTitle("Replace " + block.tone.title);
-  remove_.setTitle("Remove " + block.tone.title);
-  image_.setTone(block.tone.image, block.tone.gear, block.tone.local, kGlyphSize);
+  const auto& tone = block_.tone;
+  setHelpText(help::toneTile(tone.title));
+  setTitle(tone.title);
+  power_.setTitle("Enable " + tone.title);
+  swap_.setTitle("Replace " + tone.title);
+  remove_.setTitle("Remove " + tone.title);
+  image_.setTone(tone.image, tone.gear, tone.local, kGlyphSize);
   syncState();
+}
+
+void ToneTile::toneIdentityChanged() {
+  if (const auto* block = services().chain.state().findBlock(block_.blockId)) setBlock(*block);
 }
 
 // A model download/prepare is in flight: `modelLoading` covers switches
