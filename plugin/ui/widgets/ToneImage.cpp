@@ -16,18 +16,30 @@ ToneImage::ToneImage(ImageLoader& loader) : loader_(loader) {
   setOpaque(true);
 }
 
+namespace {
+// The stored file a URL names: its last path segment, without the query.
+juce::String fileName(const juce::String& url) {
+  return url.upToFirstOccurrenceOf("?", false, false).fromLastOccurrenceOf("/", false, false);
+}
+}  // namespace
+
 void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, bool local,
                         int glyphSize) {
   gear_ = gear;
   local_ = local;
   glyphSize_ = glyphSize;
   if (imageUrl != url_) {
-    // A new URL (tone swap / model switch) gets a fresh chance to load.
+    // A new URL (tone swap / model switch) gets a fresh chance to load. The
+    // same picture at another address (TONE3000 serves artwork from more
+    // than one host: a stored tone can name one and the API another) stays
+    // up until its copy arrives.
+    const bool samePicture =
+        image_.isValid() && fileName(imageUrl).isNotEmpty() && fileName(imageUrl) == fileName(url_);
     url_ = imageUrl;
-    image_ = {};
+    if (!samePicture) image_ = {};
     if (url_.isNotEmpty())
-      loader_.load(url_, ImageLoader::kArtSide, request_, [this](const juce::Image& image) {
-        image_ = image;
+      loader_.load(url_, ImageLoader::kArtSide, request_, [this, samePicture](const juce::Image& image) {
+        if (image.isValid() || !samePicture) image_ = image;
         base_ = {};
         repaint();
       });
