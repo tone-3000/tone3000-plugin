@@ -1,4 +1,4 @@
-DI: neural-amp-modeler-wasm/ui/public/inputs/Downtown - Bass.wav (48000 Hz, 4.00 s used, +0 dB)
+DI: nam-wasm/library/inputs/Downtown - Bass.wav (48000 Hz, 4.00 s used, +0 dB)
 
 test/files/a2-amp-test.nam
   loaded in 2.9 ms, loudness -14.13 dB

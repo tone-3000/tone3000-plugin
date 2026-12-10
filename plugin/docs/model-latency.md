@@ -259,8 +259,8 @@ measurement is a one-time import cost regardless.
   through each model and writes `<model>-<di>-aligned.wav`: left = model
   output, right = the DI delayed by the measured latency and
   polarity-corrected. The DIs are the clips the TONE3000 web player ships
-  (`ui/public/inputs/` in
-  [neural-amp-modeler-wasm](https://github.com/tone-3000/neural-amp-modeler-wasm/tree/main/ui/public/inputs)):
+  (`library/inputs/` in
+  [nam-wasm](https://github.com/tone-3000/nam-wasm/tree/main/library/inputs)):
   `Power - Guitar.wav` for the guitar renders ([`results-default.txt`](model-latency/results-default.txt))
   and `Downtown - Bass.wav` for the bass ones ([`results-bass-di.txt`](model-latency/results-bass-di.txt)).
   NAM core's own `example_audio/input.wav` is synthetic and was not used.
