@@ -48,7 +48,7 @@ def read_delays():
 
 def first_attack(x, sr):
     """Index of the first pick attack. Clips that open with silence (the
-    neural-amp-modeler-wasm inputs do): the first sample above 1% of peak.
+    nam-wasm inputs do): the first sample above 1% of peak.
     Otherwise: where the 1 ms RMS envelope first jumps to > 4x its level
     20 ms earlier."""
     peak = np.max(np.abs(x))
