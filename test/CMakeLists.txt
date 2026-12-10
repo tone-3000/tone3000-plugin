@@ -46,7 +46,7 @@ target_sources(DspTests PRIVATE
     src/multicore_tests.cpp
     src/nam_block_size_tests.cpp
     src/nam_normalize_tests.cpp
-    src/nam_planar_tests.cpp
+    src/nam_a2_engine_tests.cpp
     src/outgain_tests.cpp
     src/padless_wav_tests.cpp
     src/pitch_shift_tests.cpp

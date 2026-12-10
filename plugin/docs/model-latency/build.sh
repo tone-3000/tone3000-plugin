@@ -27,6 +27,6 @@ if [ -n "${NAM_LIB:-}" ]; then
   esac
   "$CXX" "${FLAGS[@]}" "$HERE/nam_latency_tool.cpp" "${LINK[@]}" -o "$OUT"
 else
-  "$CXX" "${FLAGS[@]}" "$HERE/nam_latency_tool.cpp" "$NAM_CORE"/NAM/*.cpp "$NAM_CORE"/NAM/*/*.cpp -o "$OUT"
+  "$CXX" "${FLAGS[@]}" "$HERE/nam_latency_tool.cpp" "$NAM_CORE"/NAM/*.cpp "$NAM_CORE"/NAM/*/*.cpp "$NAM_CORE"/NAM/*/*/*.cpp -o "$OUT"
 fi
 echo "built $OUT"
