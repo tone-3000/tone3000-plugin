@@ -501,7 +501,7 @@ source). The CLAP build uses **clap-juce-extensions** and the **CLAP** SDK
   [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore),
   which powers all amp modeling here.
 - A2 models run on the simd engine of
-  [nam-a2-engine](https://github.com/tone-3000/embedded): NEON on ARM, and
+  [nam-a2-engine](https://github.com/tone-3000/nam-a2-engine): NEON on ARM, and
   SSE2, AVX or AVX2 on x86-64, chosen for the processor at run time.
 - [NeuralAmpModelerPlugin](https://github.com/sdatkinson/NeuralAmpModelerPlugin):
   the reference NAM plugin; the faceplate tone stack borrows its band voicing
