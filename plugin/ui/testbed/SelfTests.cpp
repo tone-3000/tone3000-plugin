@@ -69,6 +69,7 @@
 #include "widgets/ChromeIconButton.h"
 #include "widgets/Avatar.h"
 #include "widgets/BackLink.h"
+#include "widgets/ToneImage.h"
 #include "widgets/ChromeTextButton.h"
 #include "widgets/Clickable.h"
 #include "widgets/DbMeter.h"
@@ -477,6 +478,51 @@ struct ToneIdentityTests : juce::UnitTest {
   }
 };
 static ToneIdentityTests toneIdentityTests;
+
+// The art widget across an image URL change.
+struct ToneImageTests : juce::UnitTest {
+  ToneImageTests() : juce::UnitTest("ToneImage", "ui") {}
+
+  void runTest() override {
+    ImageLoader loader;
+    loader.localOverride = [](const juce::String&) {
+      juce::Image red(juce::Image::RGB, 64, 64, true);
+      red.clear(red.getBounds(), juce::Colours::red);
+      return std::optional<juce::Image>(red);
+    };
+    ToneImage image(loader);
+    image.setSize(64, 64);
+    const auto settle = [&](const juce::String& url) {
+      for (int i = 0; i < 200 && !loader.cached(url); ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+      juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+    };
+    const auto showsArt = [&] {
+      const auto pixel = image.createComponentSnapshot(image.getLocalBounds(), true, 1.0f).getPixelAt(32, 32);
+      return pixel.getRed() > 200 && pixel.getGreen() < 60 && pixel.getBlue() < 60;
+    };
+
+    beginTest("the picture stays up while the same file loads from another host");
+    const juce::String stored = "https://api.test/storage/v1/object/public/images/amp.jpg";
+    const juce::String moved = "https://assets.test/amp.jpg";
+    image.setTone(stored, "amp", false);
+    settle(stored);
+    expect(showsArt());
+    loader.offline = true;  // the other host never answers
+    image.setTone(moved, "amp", false);
+    expect(showsArt());
+    settle(moved);
+    expect(showsArt());
+
+    beginTest("a different picture clears it at once");
+    const juce::String other = "https://assets.test/cab.jpg";
+    image.setTone(other, "amp", false);
+    expect(!showsArt());
+    settle(other);
+    expect(!showsArt());
+  }
+};
+static ToneImageTests toneImageTests;
 
 struct ConnectionGateTests : juce::UnitTest {
   ConnectionGateTests() : juce::UnitTest("ConnectionGate", "ui") {}
