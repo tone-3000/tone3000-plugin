@@ -136,7 +136,9 @@ public:
   // `{ data: [{ similarity, model, tone }] }`, nearest first.
   void similarModels(const juce::String& jsonBody, Reply<juce::var> reply);
   // /plugin/version with X-Device-Id and X-Plugin-Version (the running
-  // build), each omitted when empty.
+  // build, pre-release stage included), each omitted when empty, and
+  // X-Plugin-Platform (ios, macos, windows, linux), which lets the server
+  // answer one platform with a different latest version.
   void fetchPluginVersion(const juce::String& deviceId, const juce::String& localVersion, Reply<juce::var> reply);
 
 private:

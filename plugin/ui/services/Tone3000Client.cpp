@@ -403,6 +403,15 @@ void Tone3000Client::fetchPluginVersion(const juce::String& deviceId, const juce
   juce::StringPairArray headers;
   if (deviceId.isNotEmpty()) headers.set("X-Device-Id", deviceId);
   if (localVersion.isNotEmpty()) headers.set("X-Plugin-Version", localVersion);
+#if JUCE_IOS
+  headers.set("X-Plugin-Platform", "ios");
+#elif JUCE_MAC
+  headers.set("X-Plugin-Platform", "macos");
+#elif JUCE_WINDOWS
+  headers.set("X-Plugin-Platform", "windows");
+#elif JUCE_LINUX
+  headers.set("X-Plugin-Platform", "linux");
+#endif
   fetchOptionalAuth("/api/v1/plugin/version", headers, [cb = std::move(reply)](Result<HttpResponse> r) {
     if (!r) return cb(Result<juce::var>::fail(r.error));
     if (!r->ok()) return cb(Result<juce::var>::fail("version check failed: " + juce::String(r->status)));

@@ -213,7 +213,8 @@ public:
 
   // Update check (useUpdateNotice.ts)
   // GET /plugin/version, with the Bearer when signed in (beta payloads),
-  // X-Device-Id and X-Plugin-Version (the running build); the raw JSON
+  // X-Device-Id, X-Plugin-Version (the running build) and
+  // X-Plugin-Platform; the raw JSON
   // body, validated by UpdateCheck.
   virtual void fetchPluginVersion(Reply<juce::var> reply) = 0;
 
