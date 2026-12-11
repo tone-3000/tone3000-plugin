@@ -43,6 +43,7 @@ target_sources(DspTests PRIVATE
     src/local_load_tests.cpp
     src/merge_mixer_tests.cpp
     src/merge_tests.cpp
+    src/metronome_tests.cpp
     src/midi_map_tests.cpp
     src/multicore_tests.cpp
     src/nam_block_size_tests.cpp

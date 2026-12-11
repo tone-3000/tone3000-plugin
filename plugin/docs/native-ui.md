@@ -414,7 +414,7 @@ to the host, following the original `keyPassthrough.ts` behavior.
   view (5.8).
 - **Escape** closes the front screen when the plugin window receives the
   key, including after a mouse open leaves no control focused. This covers
-  Settings, the tuner, the sign-in screen, the tone browser and an open
+  Settings, the tuner, the metronome, the sign-in screen, the tone browser and an open
   block detail. Dialogs, popovers and text fields handle Escape first.
   On the main screen, Escape clears ordinary plugin focus or falls
   through if there is no focused control.
@@ -430,6 +430,19 @@ to the host, following the original `keyPassthrough.ts` behavior.
   takes Enter to open, Shift+F10 for its menu, and Space + arrows for keyboard sorting (5.9).
   Space/Enter drops the moving tile; Escape cancels. A text field takes
   everything, as it always did.
+- **The metronome takeover**: its tempo and volume are ordinary detented
+  knobs (one BPM / one % a step), so a focused one takes the arrows like any
+  knob. With nothing focused, Up / Down still step the tempo: the one
+  exception to "every key the UI does not claim reaches the host", because
+  no control draws a focus ring and reaching the knob by Tab takes a dozen
+  presses through the header. Left / Right stay the host's. Space starts /
+  stops the click in the standalone app only (`ChainState::standalone`) and
+  stays the host's in a DAW. In a DAW the window only gets keys once a
+  control has keyboard focus, so with the mouse these keys reach the host
+  there. Like the tuner, opening it from the focused header button focuses
+  the tempo knob, Escape closes it as a front screen, and closing hands the
+  focus back to the button. Under Settings or a modal its keys go to what is
+  in front and its controls drop focus (`PluginRoot::blurMetronome`).
 - **Period / comma** move between the named groups of controls
   (`widgets/AccessibleGroup.h`) once a control has focus. With nothing
   focused they are the host's, like every printable key; so are they in a
