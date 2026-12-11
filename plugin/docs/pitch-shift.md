@@ -153,7 +153,7 @@ per DI and interval.
   E1+A1. Synthetic notes give known harmonics so sidebands and pitch can be
   measured exactly.
 - Real DIs: all 33 files from the
-  [neural-amp-modeler-wasm inputs](https://github.com/tone-3000/neural-amp-modeler-wasm/tree/main/ui/public/inputs)
+  [nam-wasm inputs](https://github.com/tone-3000/nam-wasm/tree/main/library/inputs)
   (29 guitar, 4 bass; 48 kHz, 24-bit mono). Summary rows below use the
   subset Mayer, Power, Pluck, Metalcore, Brit, Fast Thrash, Progression,
   Smooth (guitar) and Downtown, Frogger, Smokin', Rollin' (bass).

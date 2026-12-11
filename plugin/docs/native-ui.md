@@ -724,6 +724,7 @@ tree; the map is the key to the `port of …` notes in the C++ headers.
 | `BlockLed.tsx`, `BlockMeter.tsx`, `DbMeter.tsx`, `meterColor.ts` | `widgets/BlockLed`, `widgets/BlockMeter`, `widgets/DbMeter` | |
 | `GearIcon.tsx`, `FormatBadge.tsx`, `AvatarFallback.tsx`, `RetryLoadBadge.tsx`, `LoadingDots.tsx` | `widgets/GearGlyph`, `widgets/FormatBadge`, `widgets/Avatar`, `widgets/RetryLoadBadge`, `widgets/LoadingDots` | |
 | `ToneBrowser.tsx` | `views/browser/ToneBrowser` (+ `FilterBar`, `FilterChip`, `FilterMenu`, `model/ToneQuery`) | The native Select tone screen: search box, gear / verified / profile chips, an expandable row for sort, format, tags, makes, creators, calibrated; paging, busy overlay. Replaces the web's stream tabs and Select-flow hand-off; the whole screen needs a session |
+| tone3000.com's `AudioSearchModal.tsx` | `views/modals/AudioSearchModal`, `views/browser/AudioSearchField` (+ `services/AudioClip`, `model/AudioSearch`) | Search by audio over the public API: a recording becomes a mono 48 kHz 24-bit WAV, is uploaded and embedded, and the browser lists the closest captures (UI README, "Search by audio") |
 | `TunerView.tsx` | `views/TunerView` | |
 | `Settings.tsx` | `views/settings/SettingsScreen` (header, tabs, scroller), `views/settings/PluginSettingsPage` | Full-window takeover owned by `PluginRoot::openSettings` |
 | `SystemSettings.tsx`, `InputChannelPicker.tsx`, `MidiInputsSection.tsx` | `views/settings/SystemSettingsPage`, `InputChannelPicker`, `MidiInputsSection` | Standalone only; `update()` mutates rows in place so open dropdowns survive polls |
@@ -826,7 +827,7 @@ From `useToneSession`, `useT3kSelect`, `useToneLoadFlow`, `useConnectionGate`,
   avatar/artwork 404 → fallback glyph.
 - Connection gate: probe cadence, exponential backoff, "Retry" affordance,
   standalone vs plugin differences.
-- Update check: opt-in flag, `X-Device-Id`, `X-Plugin-Version`, dismissed-version memory.
+- Update check: opt-in flag, `X-Device-Id`, `X-Plugin-Version`, `X-Plugin-Platform`, dismissed-version memory.
 - Editor closed mid-request: no callbacks into destroyed components.
 
 ## 10. Risks and open questions

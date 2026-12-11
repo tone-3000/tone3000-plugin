@@ -48,6 +48,7 @@
 #include "TunerView.h"
 #include "browser/ToneBrowser.h"
 #include "core/DelayedCall.h"
+#include "modals/AudioSearchModal.h"
 #include "modals/ConnectionModal.h"
 #include "modals/UpdateNotice.h"
 #include "settings/SettingsScreen.h"
@@ -133,12 +134,17 @@ private:
   void authFlowChanged() override;
   void tunerToggleRequested() override;
   void componentMovedOrResized(juce::Component& parent, bool moved, bool resized) override;
-  // Modals stack in the overlay layer (Plugin.tsx z-order): update notice,
-  // then the connection modal on top, all above popovers and the toast.
+  // Modals stack in the overlay layer (Plugin.tsx z-order): the tone
+  // browser's Search by Audio dialog, the update notice, then the
+  // connection modal on top, all above popovers and the toast.
   template <typename Modal, typename... Args>
   std::unique_ptr<Modal> openModal(Args&&... args);
   void restackModals();
   ModalLayer* frontModal() const;
+  // The tone browser's Search by Audio dialog. It lives only while the
+  // browser is up and a session exists; its result goes to the browser.
+  void openAudioSearch();
+  void closeAudioSearch();
   // Manual screen-reader QA only (T3K_DIALOG_PREVIEW=1): sample dialogs.
   enum class DialogPreview { update, offline, insecure };
   bool previewDialogKey(const juce::KeyPress& key);
@@ -159,7 +165,6 @@ private:
   // Which of main screen, faceplate, browser and sign-in screen show under
   // the takeovers.
   void syncTakeovers();
-  bool modalUp() const { return updateNotice_ != nullptr || connectionModal_ != nullptr; }
   void blurMetronome();  // no metronome focus under Settings or a modal
   // The Settings page when it is open and nothing modal sits over it: the
   // Tab cycle to enter with nothing focused.
@@ -203,6 +208,7 @@ private:
   AppBanner banner_;
   juce::Component overlay_;
   ToastView toast_;
+  std::unique_ptr<AudioSearchModal> audioSearch_;
   std::unique_ptr<UpdateNotice> updateNotice_;
   std::unique_ptr<ConnectionModal> connectionModal_;
   HintTracker hintTracker_;

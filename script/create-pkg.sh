@@ -40,9 +40,12 @@
 
 set -euo pipefail
 
-# Version comes from the repo-root VERSION file (single source of truth).
-VERSION="$(tr -d '[:space:]' < "$(dirname "$0")/../VERSION")"
-PKG_NAME="TONE3000-v${VERSION}"
+# Version comes from the repo-root VERSION file (single source of truth). It
+# may carry a pre-release stage (0.0.14-beta): the file name and the installer
+# title show it whole, the package version fields take the numeric part.
+FULL_VERSION="$(tr -d '[:space:]' < "$(dirname "$0")/../VERSION")"
+VERSION="${FULL_VERSION%%-*}"
+PKG_NAME="TONE3000-v${FULL_VERSION}"
 RELEASE="${RELEASE:-./build/plugin/TONE3000_artefacts/Release}"
 STAGE="${STAGE:-./build/pkg-stage}"
 COMPONENTS_DIR="${COMPONENTS_DIR:-./build/pkg-components}"
@@ -253,7 +256,7 @@ RES="$INSTALLER_DIR/Resources"
 {
   echo '<?xml version="1.0" encoding="utf-8"?>'
   echo '<installer-gui-script minSpecVersion="2">'
-  echo "  <title>TONE3000 ${VERSION}</title>"
+  echo "  <title>TONE3000 ${FULL_VERSION}</title>"
   # hostArchitectures: without arm64 listed, Installer.app on Apple Silicon
   # evaluates the distribution under Rosetta 2 and prompts to install it.
   # productbuild only injects this default when it synthesizes the XML

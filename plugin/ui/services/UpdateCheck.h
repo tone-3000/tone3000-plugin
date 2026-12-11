@@ -63,9 +63,12 @@ public:
   void addListener(Listener* l) { listeners_.add(l); }
   void removeListener(Listener* l) { listeners_.remove(l); }
 
-  // Dot-separated numeric versions ("1.2.3"; a leading "v" and non-numeric
-  // suffixes tolerated). Positive when a > b: a strictly-newer check, so dev
-  // builds and forks ahead of the public release are never prompted.
+  // Dot-separated numeric versions with an optional pre-release stage after
+  // a hyphen ("1.2.3", "1.2.3-beta", "1.2.3-beta.2"; a leading "v" tolerated).
+  // A pre-release is older than the final release of the same numbers, and
+  // stages order as beta < beta.2 < rc. Positive when a > b: a strictly-newer
+  // check, so dev builds and forks ahead of the public release are never
+  // prompted, and a beta is prompted once its final release is out.
   static int compareVersions(const juce::String& a, const juce::String& b);
   // The remote payload is untrusted input: exact shape and an http(s) url.
   static std::optional<UpdateInfo> parsePayload(const juce::var& body);

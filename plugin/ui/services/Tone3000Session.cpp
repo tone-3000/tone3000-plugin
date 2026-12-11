@@ -119,6 +119,20 @@ void Tone3000Session::listToneModels(int toneId, const juce::String& format, Rep
   });
 }
 
+void Tone3000Session::findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) {
+  using Found = Result<std::optional<Tone>>;
+  client_.lookupModels(contentHash, kFirstModelOnly, [this, cb = std::move(reply)](Result<juce::var> models) {
+    if (!models) return cb(Found::fail(models.error));
+    const auto* rows = (*models)["data"].getArray();
+    const int toneId = rows != nullptr && !rows->isEmpty() ? static_cast<int>(rows->getFirst()["tone_id"]) : 0;
+    if (toneId == 0) return cb(Found::ok(std::nullopt));
+    getTone(toneId, [cb](Result<Tone> tone) {
+      if (!tone) return cb(Found::fail(tone.error));
+      cb(Found::ok(*tone));
+    });
+  });
+}
+
 void Tone3000Session::setToneFavorite(int toneId, bool favorite, Done done) {
   client_.setFavorite(toneId, favorite, [fin = std::move(done)](Result<bool> r) {
     if (fin) fin(r ? juce::String() : r.error);
@@ -138,6 +152,32 @@ void Tone3000Session::listTrending(const juce::String& gear, Reply<std::vector<T
     std::vector<Tone> tones;
     if (const auto* rows = (*r)["data"].getArray())
       for (const auto& t : *rows) tones.push_back(Tone::parse(t));
+    cb(Result<std::vector<Tone>>::ok(std::move(tones)));
+  });
+}
+
+void Tone3000Session::stageAudio(const juce::String& filename, const juce::MemoryBlock& wav,
+                                 std::function<void(float)> progress, Reply<juce::String> reply) {
+  client_.uploadAudio(filename, wav, std::move(progress), std::move(reply));
+}
+
+void Tone3000Session::embedAudio(const juce::String& uploadId, Reply<juce::var> reply) {
+  client_.embedAudio(uploadId, [cb = std::move(reply)](Result<juce::var> r) {
+    if (!r) return cb(Result<juce::var>::fail(r.error));
+    const auto vector = (*r)["embedding"];
+    if (!vector.isArray() || vector.size() == 0) return cb(Result<juce::var>::fail("embedAudio failed: no vector"));
+    cb(Result<juce::var>::ok(vector));
+  });
+}
+
+void Tone3000Session::similarTones(const juce::var& embedding, const ToneQuery& query,
+                                   Reply<std::vector<Tone>> reply) {
+  client_.similarModels(AudioSearch::requestBody(embedding, query), [cb = std::move(reply)](Result<juce::var> r) {
+    if (!r) return cb(Result<std::vector<Tone>>::fail(r.error));
+    std::vector<Tone> tones;
+    if (const auto* rows = (*r)["data"].getArray())
+      for (const auto& row : *rows)
+        if (row["tone"].isObject()) tones.push_back(Tone::parse(row["tone"]));
     cb(Result<std::vector<Tone>>::ok(std::move(tones)));
   });
 }

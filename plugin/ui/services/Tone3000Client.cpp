@@ -181,7 +181,7 @@ void Tone3000Client::postTokenForm(const juce::StringPairArray& form, Reply<Toke
 }
 
 void Tone3000Client::bearerRequest(const juce::String& path, const juce::String& method,
-                                   const juce::String& jsonBody, const juce::String& token,
+                                   const juce::String& jsonBody, const juce::String& token, int timeoutMs,
                                    std::function<void(HttpResponse)> onDone) {
   HttpRequest request;
   request.url = juce::URL(origin_ + path);
@@ -189,6 +189,7 @@ void Tone3000Client::bearerRequest(const juce::String& path, const juce::String&
   request.headers.set("Authorization", "Bearer " + token);
   if (jsonBody.isNotEmpty() || method == "PUT") request.contentType = "application/json";
   request.body = jsonBody;
+  if (timeoutMs > 0) request.timeoutMs = timeoutMs;
   http_.send(std::move(request), std::move(onDone));
 }
 
@@ -201,15 +202,16 @@ void Tone3000Client::anonymousRequest(const juce::String& path, const juce::Stri
 }
 
 void Tone3000Client::fetch(const juce::String& path, const juce::String& method, const juce::String& jsonBody,
-                           Reply<HttpResponse> reply) {
-  getAccessToken([self = juce::WeakReference<Tone3000Client>(this), path, method, jsonBody,
+                           Reply<HttpResponse> reply, int timeoutMs) {
+  getAccessToken([self = juce::WeakReference<Tone3000Client>(this), path, method, jsonBody, timeoutMs,
                   cb = std::move(reply)](Result<juce::String> token) mutable {
     if (self == nullptr) return;
     if (!token) {
       cb(Result<HttpResponse>::fail(token.error));
       return;
     }
-    self->bearerRequest(path, method, jsonBody, *token, [self, path, method, jsonBody, cb](HttpResponse first) {
+    self->bearerRequest(path, method, jsonBody, *token, timeoutMs,
+                        [self, path, method, jsonBody, timeoutMs, cb](HttpResponse first) {
       if (self == nullptr) return;
       if (first.status != 401) {
         cb(Result<HttpResponse>::ok(std::move(first)));
@@ -223,13 +225,13 @@ void Tone3000Client::fetch(const juce::String& path, const juce::String& method,
       }
       stored->expiresAtMs = 0;
       self->setTokens(*stored);
-      self->getAccessToken([self, path, method, jsonBody, cb](Result<juce::String> fresh) {
+      self->getAccessToken([self, path, method, jsonBody, timeoutMs, cb](Result<juce::String> fresh) {
         if (self == nullptr) return;
         if (!fresh) {
           cb(Result<HttpResponse>::fail(fresh.error));
           return;
         }
-        self->bearerRequest(path, method, jsonBody, *fresh, [self, cb](HttpResponse second) {
+        self->bearerRequest(path, method, jsonBody, *fresh, timeoutMs, [self, cb](HttpResponse second) {
           if (self != nullptr) cb(Result<HttpResponse>::ok(std::move(second)));
         });
       });
@@ -281,6 +283,18 @@ void Tone3000Client::getJson(const juce::String& path, juce::String label, Reply
   });
 }
 
+void Tone3000Client::postJson(const juce::String& path, const juce::String& jsonBody, juce::String label,
+                              int timeoutMs, Reply<juce::var> reply) {
+  fetch(
+      path, "POST", jsonBody,
+      [what = std::move(label), cb = std::move(reply)](Result<HttpResponse> r) {
+        if (!r) return cb(Result<juce::var>::fail(r.error));
+        if (!r->ok()) return cb(Result<juce::var>::fail(what + " failed: " + juce::String(r->status)));
+        cb(Result<juce::var>::ok(r->json()));
+      },
+      timeoutMs);
+}
+
 void Tone3000Client::getUser(Reply<juce::var> reply) { getJson("/api/v1/user", "getUser", std::move(reply)); }
 
 void Tone3000Client::getTone(int toneId, Reply<juce::var> reply) {
@@ -324,11 +338,80 @@ void Tone3000Client::listModels(int toneId, int pageSize, int architecture, Repl
   getJson(path, "listModels", std::move(reply));
 }
 
+void Tone3000Client::lookupModels(const juce::String& contentHash, int pageSize, Reply<juce::var> reply) {
+  getJson("/api/v1/models/lookup?content_hash=" + juce::URL::addEscapeChars(contentHash, true) +
+              "&page=1&page_size=" + juce::String(pageSize),
+          "lookupModels", std::move(reply));
+}
+
+// Search by audio
+void Tone3000Client::uploadAudio(const juce::String& filename, const juce::MemoryBlock& wav,
+                                 std::function<void(float)> progress, Reply<juce::String> reply) {
+  auto* mint = new juce::DynamicObject();
+  const juce::var body(mint);
+  mint->setProperty("kind", "audio");
+  mint->setProperty("filename", filename);
+  mint->setProperty("size_bytes", static_cast<juce::int64>(wav.getSize()));
+  postJson("/api/v1/uploads", juce::JSON::toString(body, true), "createUpload", 0,
+           [self = juce::WeakReference<Tone3000Client>(this), wav, progress = std::move(progress),
+            cb = std::move(reply)](Result<juce::var> minted) mutable {
+             if (self == nullptr) return;
+             if (!minted) return cb(Result<juce::String>::fail(minted.error));
+             const auto uploadId = (*minted)["upload_id"].toString();
+             const auto url = (*minted)["url"].toString();
+             if (uploadId.isEmpty() || url.isEmpty()) return cb(Result<juce::String>::fail("createUpload failed: no URL"));
+
+             // Straight to storage, as signed: the URL goes out untouched
+             // (re-escaping its query would break the signature), with the
+             // headers the mint asked for and no Bearer.
+             HttpRequest put;
+             put.url = juce::URL::createWithoutParsing(url);
+             put.method = (*minted)["method"].toString().isNotEmpty() ? (*minted)["method"].toString() : juce::String("PUT");
+             bool typed = false;
+             if (const auto* headers = (*minted)["headers"].getDynamicObject())
+               for (const auto& header : headers->getProperties()) {
+                 put.headers.set(header.name.toString(), header.value.toString());
+                 typed = typed || header.name.toString().equalsIgnoreCase("Content-Type");
+               }
+             if (!typed) put.contentType = "audio/wav";
+             put.data = std::move(wav);
+             put.onSendProgress = std::move(progress);
+             put.timeoutMs = kUploadTimeoutMs;
+             self->http_.send(std::move(put), [self, uploadId, cb = std::move(cb)](HttpResponse sent) {
+               if (self == nullptr) return;
+               if (!sent.ok()) return cb(Result<juce::String>::fail("uploadAudio failed: " + juce::String(sent.status)));
+               cb(Result<juce::String>::ok(uploadId));
+             });
+           });
+}
+
+void Tone3000Client::embedAudio(const juce::String& uploadId, Reply<juce::var> reply) {
+  auto* audio = new juce::DynamicObject();
+  audio->setProperty("upload_id", uploadId);
+  auto* request = new juce::DynamicObject();
+  const juce::var body(request);
+  request->setProperty("audio", juce::var(audio));
+  postJson("/api/v1/embeddings", juce::JSON::toString(body, true), "embedAudio", kEmbedTimeoutMs, std::move(reply));
+}
+
+void Tone3000Client::similarModels(const juce::String& jsonBody, Reply<juce::var> reply) {
+  postJson("/api/v1/models/similar", jsonBody, "similarModels", 0, std::move(reply));
+}
+
 void Tone3000Client::fetchPluginVersion(const juce::String& deviceId, const juce::String& localVersion,
                                         Reply<juce::var> reply) {
   juce::StringPairArray headers;
   if (deviceId.isNotEmpty()) headers.set("X-Device-Id", deviceId);
   if (localVersion.isNotEmpty()) headers.set("X-Plugin-Version", localVersion);
+#if JUCE_IOS
+  headers.set("X-Plugin-Platform", "ios");
+#elif JUCE_MAC
+  headers.set("X-Plugin-Platform", "macos");
+#elif JUCE_WINDOWS
+  headers.set("X-Plugin-Platform", "windows");
+#elif JUCE_LINUX
+  headers.set("X-Plugin-Platform", "linux");
+#endif
   fetchOptionalAuth("/api/v1/plugin/version", headers, [cb = std::move(reply)](Result<HttpResponse> r) {
     if (!r) return cb(Result<juce::var>::fail(r.error));
     if (!r->ok()) return cb(Result<juce::var>::fail("version check failed: " + juce::String(r->status)));

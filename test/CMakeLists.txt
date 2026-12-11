@@ -26,6 +26,7 @@ target_sources(DspTests PRIVATE
     src/auto_offset_tests.cpp
     src/branch_tests.cpp
     src/clipboard_tests.cpp
+    src/content_hash_tests.cpp
     src/dsp_tests.cpp
     src/dual_mono_tests.cpp
     src/duplicate_tests.cpp
@@ -47,7 +48,7 @@ target_sources(DspTests PRIVATE
     src/multicore_tests.cpp
     src/nam_block_size_tests.cpp
     src/nam_normalize_tests.cpp
-    src/nam_planar_tests.cpp
+    src/nam_a2_engine_tests.cpp
     src/outgain_tests.cpp
     src/padless_wav_tests.cpp
     src/pitch_shift_tests.cpp
@@ -69,6 +70,7 @@ target_sources(DspTests PRIVATE
     ../plugin/src/AutoOffset.cpp
     ../plugin/src/BlockEq.cpp
     ../plugin/src/BlockSpectrum.cpp
+    ../plugin/src/ContentHash.cpp
     ../plugin/src/LegacyParamIds.cpp
     ../plugin/src/MidiMapper.cpp
     ../plugin/src/NamEngine.cpp

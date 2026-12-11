@@ -148,19 +148,47 @@ std::unique_ptr<Modal> PluginRoot::openModal(Args&&... args) {
 }
 
 void PluginRoot::restackModals() {
+  if (audioSearch_) audioSearch_->toFront(false);
   if (updateNotice_) updateNotice_->toFront(false);
   if (connectionModal_) connectionModal_->toFront(false);
-  if (modalUp()) blurMetronome();
+  if (frontModal() != nullptr) blurMetronome();
   // The dialog in front holds the keyboard while it is up; when the last
   // one goes, focus returns to the control it opened over.
   if (connectionModal_ && updateNotice_) updateNotice_->releaseFocus();
+  if (audioSearch_ && (connectionModal_ || updateNotice_)) audioSearch_->releaseFocus();
   if (auto* top = frontModal()) top->takeFocus();
   else modalOpener_.restore();
 }
 
 ModalLayer* PluginRoot::frontModal() const {
   if (connectionModal_) return connectionModal_.get();
-  return updateNotice_.get();
+  if (updateNotice_) return updateNotice_.get();
+  return audioSearch_.get();
+}
+
+// The dialog's own buttons close it, so it goes on the next message-loop
+// turn rather than under their feet.
+void PluginRoot::openAudioSearch() {
+  if (audioSearch_ != nullptr || browser_ == nullptr || !services_.session.authenticated()) return;
+  auto modal = openModal<AudioSearchModal>(services_);
+  const auto close = [self = juce::Component::SafePointer(this)] {
+    juce::MessageManager::callAsync([self] {
+      if (self != nullptr) self->closeAudioSearch();
+    });
+  };
+  modal->onDismiss = close;
+  modal->onSearch = [self = juce::Component::SafePointer(this), close](AudioSearch search) {
+    if (self != nullptr && self->browser_ != nullptr) self->browser_->startAudioSearch(std::move(search));
+    close();
+  };
+  audioSearch_ = std::move(modal);
+  restackModals();
+}
+
+void PluginRoot::closeAudioSearch() {
+  if (audioSearch_ == nullptr) return;
+  audioSearch_.reset();
+  restackModals();
 }
 
 // Sample dialogs for the manual screen-reader checks in a real host
@@ -244,6 +272,7 @@ void PluginRoot::authFlowChanged() {
 // A sign-in started here speaks its landing once (the account button's own
 // description follows the session in PluginHeader).
 void PluginRoot::sessionChanged() {
+  if (!services_.session.authenticated()) closeAudioSearch();  // it needs the session
   if (!announceSignIn_ || !services_.session.authenticated()) return;
   announceSignIn_ = false;
   const auto user = services_.session.user();
@@ -449,7 +478,7 @@ bool PluginRoot::FocusPolicy::keyStateChanged(bool, juce::Component*) {
 
 SettingsScreen* PluginRoot::settingsInFront() const {
   // A modal over the page takes the keyboard with it.
-  if (modalUp()) return nullptr;
+  if (frontModal() != nullptr) return nullptr;
   return settings_.get();
 }
 
@@ -460,7 +489,7 @@ void PluginRoot::blurMetronome() {
 }
 
 DragScroller* PluginRoot::frontScroller() {
-  if (modalUp()) return nullptr;  // behind a scrim: nothing moves
+  if (frontModal() != nullptr) return nullptr;  // behind a scrim: nothing moves
   if (settings_ != nullptr) return &settings_->scroller();
   if (tunerShown() || metronomeShown() || signInShown()) return nullptr;  // neither screen scrolls
   if (browserShown()) return &browser_->scroller();
@@ -637,9 +666,13 @@ void PluginRoot::setBrowserShown(bool shown) {
       if (signInShown()) return;
       services_.connection.requireConnection([this] { services_.session.login(ToneSession::LoginIntent::browse); });
     };
+    browser_->onSearchByAudio = [this] {
+      services_.connection.requireConnection([this] { openAudioSearch(); });
+    };
     // Right above the faceplate: under a tuner, Settings and the overlay.
     addChildComponent(*browser_, getIndexOfChildComponent(&faceplate_) + 1);
   } else {
+    closeAudioSearch();
     browser_.reset();
   }
   syncTakeovers();
@@ -731,7 +764,8 @@ void PluginRoot::closeSettings() {
 void PluginRoot::resized() {
   overlay_.setBounds(getLocalBounds());
   if (settings_ != nullptr) settings_->setBounds(getLocalBounds());
-  for (auto* modal : {static_cast<ModalLayer*>(updateNotice_.get()), static_cast<ModalLayer*>(connectionModal_.get())})
+  for (auto* modal : {static_cast<ModalLayer*>(audioSearch_.get()), static_cast<ModalLayer*>(updateNotice_.get()),
+                      static_cast<ModalLayer*>(connectionModal_.get())})
     if (modal != nullptr) modal->setBounds(getLocalBounds());
 
   // The banner strip, then the content column at its full height (the core

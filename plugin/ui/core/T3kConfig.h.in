@@ -1,9 +1,12 @@
-// Generated from the repo-root .env by plugin/ui/NativeUi.cmake. Edit the
-// .env (see .env.example), not this file.
+// Generated from the repo-root .env and VERSION by plugin/ui/NativeUi.cmake.
+// Edit those (see .env.example), not this file.
 #pragma once
 
 namespace t3k::ui::config {
 
+// The repo-root VERSION file as written, pre-release stage included
+// (`0.0.14-beta`). The plugin formats carry only its numeric part.
+inline constexpr const char* kPluginVersion = "@T3K_VERSION_FULL@";
 // OAuth client_id (`t3k_pub_…`). Empty → the login flow surfaces an error.
 inline constexpr const char* kPublishableKey = "@T3K_PUBLISHABLE_KEY@";
 // API origin without trailing slash.

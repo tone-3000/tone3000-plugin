@@ -22,9 +22,12 @@ set(PLUGIN_NAME "TONE3000")            # Name of the plugin (used in the UI)
 set(PLUGIN_CODE T3K0)                # Unique 4-letter code for the plugin
 
 # Version comes from the repo-root VERSION file (single source of truth).
-# Read here too so this directory still configures standalone.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" T3K_VERSION)
-string(STRIP "${T3K_VERSION}" T3K_VERSION)
+# Read here too so this directory still configures standalone. The file may
+# carry a pre-release stage (0.0.14-beta): T3K_VERSION_FULL is the whole
+# string, T3K_VERSION its numeric part (see the root CMakeLists.txt).
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" T3K_VERSION_FULL)
+string(STRIP "${T3K_VERSION_FULL}" T3K_VERSION_FULL)
+string(REGEX REPLACE "-.*$" "" T3K_VERSION "${T3K_VERSION_FULL}")
 # Only when configured standalone. As a subdirectory the root CMakeLists
 # already registers VERSION as a configure dependency; registering it
 # again (via ../VERSION) makes Ninja reject the duplicate output path.
@@ -107,6 +110,11 @@ endif()
 # ConfigParserHelper registrations (WaveNet, LSTM, SlimmableContainer, ...)
 # are not stripped.
 set(NAM_SRC "${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore/NAM")
+# A2 models run on the simd engine of nam-a2-engine: its two C files, its
+# NeuralAmpModelerCore adapter, and NamA2Engine.cpp, which registers it with
+# core. They are part of this library so that everything that links NAM (the
+# plugin, the tests) gets the same A2 implementation.
+set(NAM_A2_ENGINE "${CMAKE_CURRENT_SOURCE_DIR}/nam-a2-engine")
 add_library(NAM STATIC
     ${NAM_SRC}/activations.cpp
     ${NAM_SRC}/conv1d.cpp
@@ -114,20 +122,30 @@ add_library(NAM STATIC
     ${NAM_SRC}/convnet.cpp
     ${NAM_SRC}/dsp.cpp
     ${NAM_SRC}/get_dsp.cpp
+    ${NAM_SRC}/linear.cpp
     ${NAM_SRC}/lstm.cpp
     ${NAM_SRC}/nam_file.cpp
     ${NAM_SRC}/ring_buffer.cpp
+    ${NAM_SRC}/sequential.cpp
+    ${NAM_SRC}/standard/a2/model.cpp
     ${NAM_SRC}/util.cpp
     ${NAM_SRC}/wav.cpp
-    ${NAM_SRC}/wavenet/a2_fast.cpp
-    ${NAM_SRC}/wavenet/a2_planar.cpp
     ${NAM_SRC}/wavenet/model.cpp
     ${NAM_SRC}/wavenet/slimmable.cpp
+    ${NAM_A2_ENGINE}/engines/simd/a2lite/nam_a2lite.c
+    ${NAM_A2_ENGINE}/engines/simd/a2full/nam_a2full.c
+    ${NAM_A2_ENGINE}/adapters/nam-core/a2_engine_dsp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/NamA2Engine.cpp
 )
 target_include_directories(NAM PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore
     ${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore/Dependencies/eigen
     ${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore/Dependencies/nlohmann
+)
+target_include_directories(NAM PRIVATE
+    ${NAM_A2_ENGINE}/engines/simd/a2lite
+    ${NAM_A2_ENGINE}/engines/simd/a2full
+    ${NAM_A2_ENGINE}/adapters/nam-core
 )
 target_compile_options(NAM PRIVATE -fPIC)
 # Hidden visibility, matching what JUCE sets on the plugin targets (NAM is a
@@ -147,7 +165,7 @@ set_target_properties(NAM PROPERTIES
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(NAM PRIVATE -fno-gnu-unique)
 endif()
-# A2 full / A2 lite models use the hand-optimized path when config matches (see NeuralAmpModelerCore).
+# Core recognises A2-Lite and A2-Full models and hands them to the engine.
 target_compile_definitions(NAM PRIVATE NAM_ENABLE_A2_FAST)
 
 # macOS shows the icns verbatim (no system mask before Tahoe), so its artwork
@@ -354,6 +372,8 @@ target_sources(${PROJECT_NAME}
         include/BlockSpectrum.h
         src/BlockSpectrum.cpp
         include/ChainBlock.h
+        include/ContentHash.h
+        src/ContentHash.cpp
         include/ChainHistory.h
         include/ImageDeck.h
         include/Spread.h

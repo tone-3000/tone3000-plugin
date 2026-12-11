@@ -113,7 +113,7 @@ private:
 
 BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstream)
     : services_(services),
-      block_(block),
+      block_(services.identity.shown(block)),
       namDownstream_(namDownstream),
       calibrateInput_(services.backend, "calibrateInput"),
       spreadEnabled_(services.backend, "spreadEnabled"),
@@ -134,6 +134,7 @@ BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstr
   spreadEnabled_.onChange = [this] { syncFromBlock(); };
   services_.session.addListener(this);
   services_.prefs.addListener(this);
+  services_.identity.addListener(this);
 
   // Optimistic control values start from the block; native converges.
   enabled_ = block_.params.enabled;
@@ -145,13 +146,14 @@ BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstr
 
   // Expand: orphan nothing yet, fetch the latest tone in the background
   // (metadata re-sync + info pre-warm).
-  if (!isLocal() && authenticated()) fetchInfo(/*background=*/true);
+  if (inCatalog() && authenticated()) fetchInfo(/*background=*/true);
   fetchModels();
 
   setSize(kWidth, kHeight);
 }
 
 BlockCard::~BlockCard() {
+  services_.identity.removeListener(this);
   services_.prefs.removeListener(this);
   services_.session.removeListener(this);
 }
@@ -273,7 +275,10 @@ void BlockCard::buildBody() {
 }
 
 // Sync from native
-void BlockCard::setBlock(const ChainItem& block, bool namDownstream) {
+void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
+  // A local file wears the TONE3000 tone it matches, so finding that tone
+  // (or losing it at sign-out) is a tone change like any swap.
+  const ChainItem block = services_.identity.shown(raw);
   const bool toneChanged = block.tone.id != block_.tone.id || block.tone.local != block_.tone.local;
   block_ = block;
   namDownstream_ = namDownstream;
@@ -298,9 +303,11 @@ void BlockCard::setBlock(const ChainItem& block, bool namDownstream) {
     models_.clear();
     modelsLoading_ = false;
     switchingModel_ = false;
+    // The info view belongs to a TONE3000 tone.
+    if (showInfo_ && !inCatalog()) setShowInfo(false);
     // With the info panel already open (swap from the detail view) the fetch
     // runs foreground so its loading / error UI behaves as before.
-    if (!isLocal() && authenticated()) fetchInfo(/*background=*/!showInfo_);
+    if (inCatalog() && authenticated()) fetchInfo(/*background=*/!showInfo_);
     fetchModels();
   }
   syncFromBlock();
@@ -411,9 +418,9 @@ void BlockCard::syncHeader() {
   eqView_->select(eqViewMode_ == BlockEqView::View::sliders ? 0 : 1);
   for (auto* c : std::initializer_list<juce::Component*>{&eqPower_, &preGroup_, eqView_.get()}) c->setVisible(showEq_);
 
-  info_.setVisible(!isLocal());
+  info_.setVisible(inCatalog());
   info_.setOpen(showInfo_);
-  share_.setVisible(!isLocal());
+  share_.setVisible(inCatalog());
   layoutHeader(getLocalBounds().reduced(1).removeFromTop(kHeaderHeight));
 }
 
@@ -466,6 +473,10 @@ void BlockCard::sessionChanged() {
   if (authenticated() && models_.empty()) fetchModels();
   syncMeta();
   syncModelSelect();
+}
+
+void BlockCard::toneIdentityChanged() {
+  if (const auto* block = services_.chain.state().findBlock(block_.blockId)) setBlock(*block, namDownstream_);
 }
 
 void BlockCard::prefChanged(const juce::String& key) {
@@ -737,8 +748,7 @@ void BlockCard::fetchInfo(bool background) {
           // A favorite toggle in flight owns the next metadata write.
           if (!favoriteBusy_) {
             infoTone_ = *result;
-            // Best-effort: native no-ops when nothing changed server-side.
-            services_.chain.refreshToneMetadata(juce::JSON::toString(infoTone_->raw, true));
+            keepFreshTone();
           }
         } else if (background) {
           // Silent by design (offline, API down, tone deleted): the cached
@@ -754,6 +764,15 @@ void BlockCard::fetchInfo(bool background) {
         resized();
         if (showInfo_ && !infoLoading_ && info_.hasKeyboardFocus(false)) meta_.info().focusContent();
       }));
+}
+
+// The freshly fetched tone replaces the copies the block is shown from: the
+// metadata native stores for a catalog block (best-effort: it no-ops when
+// nothing changed server-side, and never touches a local block), and the
+// tone a local file is matched to.
+void BlockCard::keepFreshTone() {
+  services_.chain.refreshToneMetadata(juce::JSON::toString(infoTone_->raw, true));
+  services_.identity.refresh(*infoTone_);
 }
 
 void BlockCard::fetchModels() {
@@ -786,7 +805,7 @@ void BlockCard::toggleFavorite() {
     favoriteBusy_ = false;
     if (base) {
       infoTone_ = base->withFavorite(next, nextCount);
-      services_.chain.refreshToneMetadata(juce::JSON::toString(infoTone_->raw, true));
+      keepFreshTone();
     } else {
       juce::Logger::writeToLog("Failed to update favorite: " + base.error);
       favoriteOverride_.reset();

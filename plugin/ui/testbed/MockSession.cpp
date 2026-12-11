@@ -76,6 +76,20 @@ void MockSession::getTone(int toneId, Reply<Tone> reply) {
   });
 }
 
+void MockSession::findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) {
+  answer<std::optional<Tone>>("lookup", std::move(reply), [this, contentHash] {
+    std::optional<Tone> found;
+    if (const auto* tones = apiTones_.getArray())
+      for (const auto& tone : *tones) {
+        const auto* models = tone["models"].getArray();
+        if (found || models == nullptr) continue;
+        for (const auto& model : *models)
+          if (model["content_hash"].toString() == contentHash) found = Tone::parse(tone);
+      }
+    return Result<std::optional<Tone>>::ok(std::move(found));
+  });
+}
+
 void MockSession::listToneModels(int toneId, const juce::String&, Reply<std::vector<Model>> reply) {
   answer<std::vector<Model>>("models", std::move(reply), [this, toneId] {
     std::vector<Model> models;
@@ -165,6 +179,46 @@ void MockSession::searchTones(const ToneQuery& query, int page, int pageSize, Re
     const auto last = std::min(all.size(), first + static_cast<size_t>(pageSize));
     out.data.assign(all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last));
     return Result<TonePage>::ok(std::move(out));
+  });
+}
+
+void MockSession::stageAudio(const juce::String&, const juce::MemoryBlock&, std::function<void(float)> progress,
+                             Reply<juce::String> reply) {
+  if (progress)
+    juce::MessageManager::callAsync([self = juce::WeakReference<MockSession>(this), progress] {
+      if (self != nullptr) progress(0.64f);
+    });
+  answer<juce::String>("upload", std::move(reply), [] { return Result<juce::String>::ok("up_mock"); });
+}
+
+void MockSession::embedAudio(const juce::String&, Reply<juce::var> reply) {
+  answer<juce::var>("embedding", std::move(reply), [] {
+    juce::Array<juce::var> vector;
+    for (int i = 0; i < 128; ++i) vector.add(i == 0 ? 1.0 : 0.0);
+    return Result<juce::var>::ok(juce::var(vector));
+  });
+}
+
+void MockSession::similarTones(const juce::var&, const ToneQuery& query, Reply<std::vector<Tone>> reply) {
+  answer<std::vector<Tone>>("similar", std::move(reply), [this, query] {
+    const auto spec = override("similar");
+    std::vector<Tone> out;
+    if (spec.isObject()) {
+      if (const auto* rows = spec["data"].getArray())
+        for (const auto& row : *rows) out.push_back(Tone::parse(row["tone"]));
+      return Result<std::vector<Tone>>::ok(std::move(out));
+    }
+    // What the endpoint narrows by, over the captures alone.
+    ToneQuery filters;
+    filters.gear = query.gear;
+    filters.tags = query.tags;
+    filters.makes = query.makes;
+    filters.creators = query.creators;
+    filters.verified = query.verified;
+    filters.format = "nam";
+    out = matching(filters);
+    if (out.size() > static_cast<size_t>(AudioSearch::kResults)) out.resize(static_cast<size_t>(AudioSearch::kResults));
+    return Result<std::vector<Tone>>::ok(std::move(out));
   });
 }
 

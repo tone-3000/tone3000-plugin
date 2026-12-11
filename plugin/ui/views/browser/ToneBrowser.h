@@ -24,6 +24,16 @@
 // and for auditioning: a card's play button plays its tone in the chain
 // (ToneLoadFlow::toggleAudition) until it is stopped, another starts, a
 // card is picked or the browser closes.
+//
+// Signed in, the search box ends in an Audio button, which asks for the
+// Search by Audio dialog (onSearchByAudio). The dialog hands back
+// an AudioSearch (startAudioSearch), which stands where the text search
+// did: the box shows the clip as a chip, the filter row keeps only what
+// that search narrows by, and the results are one unpaginated screen of the
+// nearest tones (POST /models/similar). The chip's × goes back to the
+// catalog. A results request that fails leaves the cards as they were and
+// turns the chip into "Search failed. Try Again". A sign-out drops the
+// search.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -33,6 +43,7 @@
 #include <optional>
 #include <vector>
 
+#include "AudioSearchField.h"
 #include "BrowserPrompt.h"
 #include "FilterBar.h"
 #include "Paginator.h"
@@ -80,6 +91,11 @@ public:
   std::function<void()> onClose;
   // The preview's sign-in CTAs: the browse-intent login that comes back here.
   std::function<void()> onSignIn;
+  // The Audio button: open the Search by Audio dialog.
+  std::function<void()> onSearchByAudio;
+
+  // The dialog's result: search with this recording, from a clean query.
+  void startAudioSearch(AudioSearch search);
 
   // The results list: the screen's main scroller.
   DragScroller& scroller() { return *scroller_; }
@@ -117,6 +133,11 @@ private:
   // its gear (signed out).
   void fetch();
   void fetchTrending();
+  void fetchSimilar();
+  // A search by audio is in force (it needs the session).
+  bool byAudio() const { return state_.audio.has_value() && !signedOut(); }
+  void removeAudioSearch();
+  void syncAudioButton();
   void pageLoaded(TonePage page);
   void pageFailed();
   void pick(const Tone& tone);
@@ -154,6 +175,8 @@ private:
   // paginator pinned under it.
   std::unique_ptr<Body> body_;
   TextField search_;
+  AudioSearchField audioField_;  // in the search box's place during a search by audio
+  AudioButton audioButton_;      // at the right end of whichever shows
   FilterBar filters_;
   std::unique_ptr<DragScroller> scroller_;
   std::unique_ptr<Content> content_;

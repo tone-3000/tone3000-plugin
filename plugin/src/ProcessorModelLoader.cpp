@@ -1,7 +1,8 @@
 #include "Processor.h"
 #include "AppData.h"
+#include "ContentHash.h"
 #include "json.hpp"
-#include "NAM/wavenet/a2_fast.h"
+#include "NAM/standard/a2/model.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -138,7 +139,7 @@ bool namConfigIsA2(const nlohmann::json& modelJson) {
   if (architecture == "WaveNet") {
     int channels = 0;
     return modelJson.contains("config") &&
-           nam::wavenet::a2_fast::is_a2_shape(modelJson["config"], &channels);
+           nam::a2::is_a2_shape(modelJson["config"], &channels);
   }
   if (architecture == "SlimmableContainer") {
     if (!modelJson.contains("config") || !modelJson["config"].contains("submodels"))
@@ -218,8 +219,8 @@ juce::String localGearFromIr(const juce::AudioFormatReader& reader) {
 // Validation happens here, at load time, instead of letting a bad file
 // reach the background loader: its failure surfaces as a retry badge, which
 // is the wrong affordance for a file that can never load. Returns the model
-// object { id, name, model_url[, gear] } for the synthetic tone, or void
-// with `error` set to a user-facing message.
+// object { id, name, model_url[, gear][, content_hash] } for the synthetic
+// tone, or void with `error` set to a user-facing message.
 juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream& decoded,
                           juce::String& error) {
   auto fail = [&](const juce::String& message) {
@@ -233,9 +234,11 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
   if (!isNam && extension != "wav")
     return fail("Only .nam and .wav files are supported");
 
-  // Inferred while the file is open for validation anyway (see
-  // localGearFromNamMetadata / localGearFromIr); "" when unknown.
+  // Read while the file is open for validation anyway: its gear (see
+  // localGearFromNamMetadata / localGearFromIr; "" when unknown) and its
+  // content hash (ContentHash.h; "" when the file has none).
   juce::String gear;
+  std::string contentHash;
   if (isNam) {
     try {
       const auto* bytes = static_cast<const char*>(decoded.getData());
@@ -243,6 +246,7 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
       if (!namConfigIsA2(config))
         return fail("Only A2 NAM files are supported");
       gear = localGearFromNamMetadata(config);
+      contentHash = t3k::content_hash::nam(config);
     } catch (const std::exception&) {
       return fail("Not a valid NAM file");
     }
@@ -255,6 +259,7 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
     if (reader == nullptr || reader->lengthInSamples <= 0)
       return fail("Not a valid WAV file");
     gear = localGearFromIr(*reader);
+    contentHash = t3k::content_hash::ir(decoded.getData(), decoded.getDataSize());
   }
 
   const juce::uint64 hash = fnv1a64(decoded.getData(), decoded.getDataSize());
@@ -286,6 +291,9 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
   model->setProperty("model_url", juce::URL(stash).toString(false));
   if (gear.isNotEmpty())
     model->setProperty("gear", gear);
+  // What TONE3000 finds this file's catalog model by (the UI's ToneIdentity).
+  if (!contentHash.empty())
+    model->setProperty("content_hash", juce::String(contentHash));
   return juce::var(model.get());
 }
 

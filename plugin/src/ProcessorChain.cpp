@@ -234,7 +234,8 @@ juce::var TONE3000Processor::makeToneSummary(const juce::var& toneVar) {
   // switchModel); the picker pages the full catalog from the API
   // client-side. Local tones store all their models, and the switch call
   // needs each one's stash URL (there is no catalog to fetch it from), so
-  // for them model_url ships in the summary too.
+  // for them model_url ships in the summary too, along with the content hash
+  // the UI finds the file's TONE3000 model by.
   juce::Array<juce::var> models;
   if (auto* modelsArr = tone->getProperty("models").getArray()) {
     for (const auto& m : *modelsArr) {
@@ -242,8 +243,11 @@ juce::var TONE3000Processor::makeToneSummary(const juce::var& toneVar) {
         juce::DynamicObject::Ptr slim = new juce::DynamicObject();
         slim->setProperty("id", model->getProperty("id"));
         slim->setProperty("name", model->getProperty("name"));
-        if (local)
+        if (local) {
           slim->setProperty("model_url", model->getProperty("model_url"));
+          if (model->hasProperty("content_hash"))
+            slim->setProperty("content_hash", model->getProperty("content_hash"));
+        }
         models.add(juce::var(slim.get()));
       }
     }

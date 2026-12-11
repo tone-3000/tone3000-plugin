@@ -57,6 +57,9 @@ public:
   using Reply = std::function<void(Result<T>)>;
 
   static constexpr int kRefreshLeadMs = 60'000;
+  // A clip is at most 4.3 MB; the embedding route answers within 60 s.
+  static constexpr int kUploadTimeoutMs = 60'000;
+  static constexpr int kEmbedTimeoutMs = 70'000;
 
   Tone3000Client(HttpTransport& http, UiPrefs& prefs, juce::String apiOrigin, juce::String publishableKey);
 
@@ -94,8 +97,9 @@ public:
 
   // Authenticated calls
   // Bearer fetch with one retry on 401 (the expiry-check race).
+  // `timeoutMs` 0 keeps the transport's default.
   void fetch(const juce::String& path, const juce::String& method, const juce::String& jsonBody,
-             Reply<HttpResponse> reply);
+             Reply<HttpResponse> reply, int timeoutMs = 0);
   // Bearer when a session exists, anonymous otherwise (and anonymous again
   // when the session cannot be refreshed): the version check.
   void fetchOptionalAuth(const juce::String& path, juce::StringPairArray headers, Reply<HttpResponse> reply);
@@ -115,8 +119,26 @@ public:
   void listTaxonomy(Taxonomy kind, const juce::String& query, int pageSize, Reply<juce::var> reply);
   // /models?tone_id&page_size[&architecture]; architecture < 0 omits it.
   void listModels(int toneId, int pageSize, int architecture, Reply<juce::var> reply);
+  // /models/lookup?content_hash=: the models whose file content has that
+  // hash, among those the user can read, oldest first (a hash is not unique:
+  // reposts share it). One page of `pageSize`; no match is an empty page.
+  void lookupModels(const juce::String& contentHash, int pageSize, Reply<juce::var> reply);
+  // Search by audio (the embeddings API)
+  // POST /uploads for a WAV, then the PUT of its bytes to the returned URL:
+  // the `upload_id` to hand to embedAudio. `progress` follows the PUT, 0 to 1.
+  void uploadAudio(const juce::String& filename, const juce::MemoryBlock& wav, std::function<void(float)> progress,
+                   Reply<juce::String> reply);
+  // POST /embeddings for a staged recording: its Tone2Vec vector (`embedding`,
+  // 128 numbers). One synchronous GPU call, so it waits up to a minute. An
+  // upload_id works once, failures included.
+  void embedAudio(const juce::String& uploadId, Reply<juce::var> reply);
+  // POST /models/similar with a ready-made body (AudioSearch::requestBody):
+  // `{ data: [{ similarity, model, tone }] }`, nearest first.
+  void similarModels(const juce::String& jsonBody, Reply<juce::var> reply);
   // /plugin/version with X-Device-Id and X-Plugin-Version (the running
-  // build), each omitted when empty.
+  // build, pre-release stage included), each omitted when empty, and
+  // X-Plugin-Platform (ios, macos, windows, linux), which lets the server
+  // answer one platform with a different latest version.
   void fetchPluginVersion(const juce::String& deviceId, const juce::String& localVersion, Reply<juce::var> reply);
 
 private:
@@ -128,11 +150,14 @@ private:
   void postForm(const juce::String& path, const juce::StringPairArray& form,
                 std::function<void(HttpResponse)> onDone);
   void bearerRequest(const juce::String& path, const juce::String& method, const juce::String& jsonBody,
-                     const juce::String& token, std::function<void(HttpResponse)> onDone);
+                     const juce::String& token, int timeoutMs, std::function<void(HttpResponse)> onDone);
   void anonymousRequest(const juce::String& path, const juce::StringPairArray& headers,
                         std::function<void(HttpResponse)> onDone);
   // GET expecting a JSON body; non-2xx → "<label> failed: <status>".
   void getJson(const juce::String& path, juce::String label, Reply<juce::var> reply);
+  // The same for a POST with a JSON body.
+  void postJson(const juce::String& path, const juce::String& jsonBody, juce::String label, int timeoutMs,
+                Reply<juce::var> reply);
 
   HttpTransport& http_;
   UiPrefs& prefs_;

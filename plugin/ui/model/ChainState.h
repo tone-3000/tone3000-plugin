@@ -93,7 +93,10 @@ struct BlockParams {
 struct ToneModelRef {
   int id = 0;
   juce::String name;
-  juce::String modelUrl;  // local tones only
+  // Local tones only: the stash copy, and the hash of what it plays
+  // (ToneIdentity finds the file's TONE3000 tone by it; "" when it has none).
+  juce::String modelUrl;
+  juce::String contentHash;
 };
 
 struct ToneUserRef {
@@ -122,6 +125,11 @@ struct ToneSummary {
   // Models this plugin loads: A2 for NAM, otherwise models_count.
   int catalogModelCount() const;
   bool isNam() const { return format.equalsIgnoreCase("nam"); }
+  // A TONE3000 tone, with a page, counts and a creator: one loaded from the
+  // catalog, or local files shown as the tone they match (ToneIdentity gives
+  // them its id). `local` says where the models come from; this says what
+  // the tone is.
+  bool inCatalog() const { return !local || id != 0; }
 };
 
 struct ChainItem {
