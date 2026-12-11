@@ -6,7 +6,8 @@
 ; Defines (override with /D on the command line):
 ;   Version       plugin version string, REQUIRED. Pass the contents of the
 ;                 repo-root VERSION file (single source of truth, no default
-;                 here so the installer can never ship a stale version)
+;                 here so the installer can never ship a stale version). It
+;                 may carry a pre-release stage (0.0.14-beta)
 ;   ArtefactsDir  path to the JUCE Release artefacts dir, absolute or relative
 ;                 to this script (default ..\..\..\build\plugin\TONE3000_artefacts\Release)
 ;   OutputDir     where the setup exe is written (default ..\..\..\build)
@@ -14,6 +15,8 @@
 #ifndef Version
   #pragma error "Version not set - pass /DVersion=x.y.z (from the repo-root VERSION file)"
 #endif
+; The numeric part of Version: the exe's version resource takes numbers only.
+#define NumericVersion Copy(Version, 1, Pos("-", Version + "-") - 1)
 #ifndef ArtefactsDir
   #define ArtefactsDir "..\..\..\build\plugin\TONE3000_artefacts\Release"
 #endif
@@ -37,7 +40,7 @@ AppPublisher=TONE3000
 AppPublisherURL=https://www.tone3000.com
 AppSupportURL=https://github.com/tone-3000/plugin/issues
 AppUpdatesURL=https://github.com/tone-3000/plugin/releases
-VersionInfoVersion={#Version}
+VersionInfoVersion={#NumericVersion}
 DefaultDirName={autopf64}\TONE3000
 DefaultGroupName=TONE3000
 OutputDir={#OutputDir}

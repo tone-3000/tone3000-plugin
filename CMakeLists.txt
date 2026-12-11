@@ -27,9 +27,15 @@ elseif(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET ST
 endif()
 
 # Single source of truth for the plugin version (also read by
-# plugin/CMakeLists.txt, the packaging scripts and CI).
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" T3K_VERSION)
-string(STRIP "${T3K_VERSION}" T3K_VERSION)
+# plugin/CMakeLists.txt, the packaging scripts and CI). The file holds the
+# full version, which may carry a pre-release stage: 0.0.14-beta,
+# 0.0.14-beta.2, 0.0.14. T3K_VERSION_FULL is that string, shown in the UI and
+# used in installer file names. T3K_VERSION is its numeric part, for
+# everything that accepts numbers only (CMake, the plugin formats, the
+# installers' version fields, App Store Connect).
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" T3K_VERSION_FULL)
+string(STRIP "${T3K_VERSION_FULL}" T3K_VERSION_FULL)
+string(REGEX REPLACE "-.*$" "" T3K_VERSION "${T3K_VERSION_FULL}")
 # Reconfigure automatically when the VERSION file changes.
 # Use an absolute path so it doesn't collide with plugin/CMakeLists.txt's
 # ../VERSION entry if both ever end up in the same ninja graph.
