@@ -22,9 +22,12 @@ set(PLUGIN_NAME "TONE3000")            # Name of the plugin (used in the UI)
 set(PLUGIN_CODE T3K0)                # Unique 4-letter code for the plugin
 
 # Version comes from the repo-root VERSION file (single source of truth).
-# Read here too so this directory still configures standalone.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" T3K_VERSION)
-string(STRIP "${T3K_VERSION}" T3K_VERSION)
+# Read here too so this directory still configures standalone. The file may
+# carry a pre-release stage (0.0.14-beta): T3K_VERSION_FULL is the whole
+# string, T3K_VERSION its numeric part (see the root CMakeLists.txt).
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" T3K_VERSION_FULL)
+string(STRIP "${T3K_VERSION_FULL}" T3K_VERSION_FULL)
+string(REGEX REPLACE "-.*$" "" T3K_VERSION "${T3K_VERSION_FULL}")
 # Only when configured standalone. As a subdirectory the root CMakeLists
 # already registers VERSION as a configure dependency; registering it
 # again (via ../VERSION) makes Ninja reject the duplicate output path.

@@ -1,5 +1,7 @@
 #include "ProcessorBackend.h"
 
+#include "T3kConfig.h"
+
 #include "WindowKeyEvents.h"
 
 namespace t3k::ui {
@@ -290,7 +292,7 @@ void ProcessorBackend::cancelAutoOffset() { processor_.cancelAutoOffset(); }
 juce::var ProcessorBackend::pollAutoOffset() { return processor_.pollAutoOffset(); }
 
 // Misc
-juce::String ProcessorBackend::pluginVersion() { return JucePlugin_VersionString; }
+juce::String ProcessorBackend::pluginVersion() { return config::kPluginVersion; }
 juce::String ProcessorBackend::uniqueDeviceId() { return juce::SystemStats::getUniqueDeviceID(); }
 void ProcessorBackend::setAccessToken(const juce::String& token) {
   processor_.setAccessToken(token);
