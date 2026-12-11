@@ -190,9 +190,23 @@ struct UpdateCheckTests : juce::UnitTest {
     beginTest("compareVersions");
     expect(UpdateCheck::compareVersions("1.5.0", "1.4.9") > 0);
     expect(UpdateCheck::compareVersions("v1.5", "1.5.0") == 0);
-    expect(UpdateCheck::compareVersions("1.5.0-beta", "1.5.0") == 0);
     expect(UpdateCheck::compareVersions("1.10", "1.9") > 0);
     expect(UpdateCheck::compareVersions("0.9", "1.0") < 0);
+    expect(UpdateCheck::compareVersions("1.5.0", "1.5.0") == 0);
+
+    beginTest("compareVersions orders a pre-release before its final release");
+    expect(UpdateCheck::compareVersions("1.5.0", "1.5.0-beta") > 0);
+    expect(UpdateCheck::compareVersions("1.5.0-beta", "1.5.0") < 0);
+    expect(UpdateCheck::compareVersions("v1.5.0-beta", "1.5.0-beta") == 0);
+    expect(UpdateCheck::compareVersions("1.5.0-beta.2", "1.5.0-beta") > 0);
+    expect(UpdateCheck::compareVersions("1.5.0-beta.10", "1.5.0-beta.2") > 0);
+    expect(UpdateCheck::compareVersions("1.5.0-rc", "1.5.0-beta.2") > 0);
+    expect(UpdateCheck::compareVersions("1.5.0-beta", "1.5.0-alpha.3") > 0);
+    expect(UpdateCheck::compareVersions("1.5.0-beta.2", "1.5.0") < 0);
+    // The numbers decide before the stage does.
+    expect(UpdateCheck::compareVersions("1.5.1-beta", "1.5.0") > 0);
+    expect(UpdateCheck::compareVersions("1.4.9", "1.5.0-beta") < 0);
+    expect(UpdateCheck::compareVersions("0.0.12", "0.0.14-beta") < 0);
 
     beginTest("parsePayload rejects bad shapes and non-http urls");
     auto make = [](const char* url) {
