@@ -2,8 +2,8 @@
 // buttons, a hairline divider and the "n/N" folder tally; clicking the name
 // opens the option list *above* the track (the picker sits at the card's
 // bottom edge). The list lands scrolled to the active row, shows at most
-// five rows before scrolling, and appends a dots row while the catalog
-// fetch is in flight.
+// five rows before scrolling, filters capture names with a search field, and
+// appends a dots row while the catalog fetch is in flight.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>

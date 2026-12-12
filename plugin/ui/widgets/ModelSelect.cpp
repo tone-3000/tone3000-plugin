@@ -10,6 +10,7 @@
 #include "core/Theme.h"
 #include "widgets/Clickable.h"
 #include "widgets/DragScroller.h"
+#include "widgets/TextField.h"
 
 namespace t3k::ui {
 
@@ -26,6 +27,7 @@ constexpr int kCountGap = 6;
 constexpr float kTrackRadius = 8;
 constexpr int kListGap = 4;
 constexpr int kRowPadX = 16;
+constexpr int kSearchHeight = 52;
 constexpr int kDotsRowHeight = 10 + LoadingDots::kDot + 2 * LoadingDots::kMargin + 10;
 const juce::Colour kListBg{0xff39393d};
 const juce::Colour kRowActive = juce::Colours::white.withAlpha(0.10f);
@@ -56,8 +58,19 @@ private:
 class ModelSelect::Dropdown : public Popover {
 public:
   explicit Dropdown(ModelSelect& owner) : owner_(owner) {
+    search_.setPlaceholder("Search captures...");
+    search_.setAccessibleLabel("Search captures");
+    search_.setClearButton(16, 10);
+    search_.setPadding(8, 12, 32);
+    search_.onChange = [this](const juce::String&) { rebuild(); };
+    search_.onEscape = [this] { dismiss(); };
+    addAndMakeVisible(search_);
     viewport_.setViewedComponent(&content_, false);
     addAndMakeVisible(viewport_);
+    empty_.setText("No captures found", juce::dontSendNotification);
+    empty_.setJustificationType(juce::Justification::centred);
+    empty_.setColour(juce::Label::textColourId, kCountColour);
+    content_.addChildComponent(empty_);
     dots_.setVisible(false);
     content_.addChildComponent(dots_);
   }
@@ -67,14 +80,23 @@ public:
     rows_.clear();
     const int width = owner_.getWidth();
     int y = 0;
-    for (size_t i = 0; i < owner_.options_.size(); ++i) {
-      const bool last = i + 1 == owner_.options_.size();
-      auto row = std::make_unique<Row>(owner_.options_[i], owner_.options_[i].id == owner_.value_, !last);
-      row->onClick = [this, id = owner_.options_[i].id] { owner_.dismissAndSelect(id); };
+    std::vector<const Option*> matches;
+    const auto query = search_.text().trim();
+    for (const auto& option : owner_.options_)
+      if (query.isEmpty() || option.name.containsIgnoreCase(query)) matches.push_back(&option);
+    for (size_t i = 0; i < matches.size(); ++i) {
+      const bool last = i + 1 == matches.size();
+      auto row = std::make_unique<Row>(*matches[i], matches[i]->id == owner_.value_, !last);
+      row->onClick = [this, id = matches[i]->id] { owner_.dismissAndSelect(id); };
       row->setBounds(0, y, width, kRowHeight + (last ? 0 : 1));
       content_.addAndMakeVisible(*row);
       rows_.push_back(std::move(row));
       y += kRowHeight + (last ? 0 : 1);
+    }
+    empty_.setVisible(matches.empty() && !owner_.loading_);
+    if (empty_.isVisible()) {
+      empty_.setBounds(0, y, width, kRowHeight);
+      y += kRowHeight;
     }
     dots_.setVisible(owner_.loading_);
     if (owner_.loading_) {
@@ -83,17 +105,24 @@ public:
     }
     content_.setSize(width, y);
     const int maxHeight = kMaxVisibleRows * kRowHeight + (kMaxVisibleRows - 1);
-    setSize(width, std::min(y, maxHeight));
-    viewport_.setBounds(getLocalBounds());
+    setSize(width, kSearchHeight + std::min(y, maxHeight));
+    resized();
     if (isOpen()) reposition();
-    scrollToActive();
+    if (query.isEmpty()) scrollToActive();
+    else viewport_.setViewPosition(0, 0);
   }
+
+  void resetSearch() { search_.setText({}); }
 
   void paint(juce::Graphics& g) override {
     paint::fill(g, getLocalBounds().toFloat(), kTrackRadius, kListBg);
   }
 
-  void resized() override { viewport_.setBounds(getLocalBounds()); }
+  void resized() override {
+    auto area = getLocalBounds();
+    search_.setBounds(area.removeFromTop(kSearchHeight).reduced(8));
+    viewport_.setBounds(area);
+  }
 
 private:
   class Row : public Clickable {
@@ -143,8 +172,10 @@ private:
   }
 
   ModelSelect& owner_;
+  TextField search_;
   DragScroller viewport_{DragScroller::Axis::vertical, DragScroller::Keys::none};  // the arrows walk the rows
   juce::Component content_;
+  juce::Label empty_;
   std::vector<std::unique_ptr<Row>> rows_;
   DotsRow dots_;
 };
@@ -275,6 +306,7 @@ void ModelSelect::toggleList() {
     return;
   }
   if (onOpen) onOpen();
+  list_->resetSearch();
   list_->rebuild();
   list_->open(*this, Popover::Align::left, kListGap, 0, Popover::Placement::above);
 }

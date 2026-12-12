@@ -6332,6 +6332,52 @@ struct KeyboardPathsTests : juce::UnitTest {
       }
     }
 
+    beginTest("ModelSelect filters captures and keeps their IDs");
+    {
+      LiveScenario live(*this, "main-mono");
+      if (live.ok) {
+        auto& root = live.root();
+        ModelSelect select;
+        select.setBounds(100, 200, 300, ModelSelect::kHeight);
+        select.setOptions({{"a", "Clean"}, {"b", "Crunch G7"}, {"c", "CRUNCH G8"}});
+        select.setValue("a");
+        juce::String picked;
+        select.onChange = [&](const juce::String& id) { picked = id; };
+        root.addAndMakeVisible(select);
+        auto* trigger = drive::find(select, [](juce::Component& c) { return c.getName() == "model select"; });
+        if (trigger != nullptr) drive::click(root, *trigger);
+        auto* input = drive::inputWithPlaceholder(root, "Search captures...");
+        expect(input != nullptr);
+        if (input != nullptr) {
+          drive::fill(root, "Search captures...", "crunch");
+          drive::wait(50);
+          auto row = [&](const juce::String& name) {
+            return dynamic_cast<Clickable*>(drive::find(root, [&](juce::Component& c) {
+              auto* button = dynamic_cast<Clickable*>(&c);
+              return button != nullptr && button->accessibleName() == name;
+            }));
+          };
+          expect(row("Clean") == nullptr);
+          expect(row("Crunch G7") != nullptr);
+          expect(row("CRUNCH G8") != nullptr);
+          select.setOptions({{"a", "Clean"}, {"b", "Crunch G7"}, {"c", "CRUNCH G8"}, {"d", "Crunch G9"}});
+          expect(row("Crunch G9") != nullptr, "new catalog results respect the query");
+          drive::fill(root, "Search captures...", "no match");
+          drive::wait(50);
+          expect(row("Crunch G7") == nullptr);
+          drive::fill(root, "Search captures...", "g8");
+          drive::wait(50);
+          if (auto* match = row("CRUNCH G8")) {
+            if (match->onClick) match->onClick();
+          } else {
+            expect(false, "matching capture is selectable");
+          }
+          expectEquals(picked, juce::String("c"));
+        }
+        root.removeChildComponent(&select);
+      }
+    }
+
     beginTest("presets move by keyboard: Space, Down, Space reorders and is spoken");
     {
       LiveScenario live(*this, "chrome-preset-browse");
