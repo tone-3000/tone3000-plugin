@@ -1,5 +1,6 @@
 // The toast pill (port of Toast.tsx's view half): white, black bold text,
-// centred horizontally above the faceplate.
+// centred horizontally above the faceplate (above the column's foot while
+// the tone browser or sign-in screen covers it).
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>

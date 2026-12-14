@@ -65,7 +65,7 @@ public:
         modelLoads(chain, t),
         identity(chain, t),
         connection(t),
-        audition(chain, t),
+        audition(chain, t, toast),
         loadFlow(chain, connection, t, audition, browser),
         updates(t, prefs, b.pluginVersion(), updateNotice) {}
 

@@ -309,6 +309,12 @@ const std::map<juce::String, Drive>& drives() {
          if (auto* v = dynamic_cast<DragScroller*>(scroller)) v->setViewPosition(0, 100);
          wait(100);
        }},
+      {"browser-toast",
+       [](PluginRoot& root, MockBackend&) {
+         // The mock backend cannot audition: pin the toast an audition pins.
+         root.services().toast.pin("Auditioning");
+         wait(100);
+       }},
       {"browser-search-typed",
        [](PluginRoot& root, MockBackend&) {
          submit(root, juce::String::fromUTF8("Search\xe2\x80\xa6"), "vox");

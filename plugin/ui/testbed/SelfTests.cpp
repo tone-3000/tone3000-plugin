@@ -40,6 +40,7 @@
 #include "services/Pointer.h"
 #include "services/Tone3000Client.h"
 #include "services/Tone3000Session.h"
+#include "services/Toast.h"
 #include "services/ToneAudition.h"
 #include "services/ToneLoadFlow.h"
 #include "services/UiClock.h"
@@ -3057,9 +3058,38 @@ struct SwapBrowserViewTests : juce::UnitTest {
     ChainStore chain(backend, clock);
     chain.refresh(true);
     ConnectionGate connection(session);
-    ToneAudition audition(chain, session);
+    Toast toast;
+    ToneAudition audition(chain, session, toast);
     BrowserState browser;
     ToneLoadFlow flow(chain, connection, session, audition, browser);
+
+    beginTest("an audition pins the Auditioning toast until it stops");
+    {
+      Tone tone;
+      tone.id = 104;
+      tone.title = "Muff";
+      audition.start(tone, "ins-1");
+      expectEquals(toast.message(), juce::String("Auditioning"));
+      audition.stop();
+      expect(toast.message().isEmpty());
+      toast.pin("Listening");
+      audition.start(tone, "ins-1");
+      toast.pin("Listening");  // another pin replaces it mid-audition
+      audition.stop();
+      expectEquals(toast.message(), juce::String("Listening"), "a toast that replaced it stays");
+      toast.clear();
+    }
+
+    beginTest("a failed audition says so in readable text and takes the toast down");
+    {
+      Tone tone;
+      tone.id = 104;
+      tone.title = "Muff";
+      audition.start(tone, "ins-1");  // the mock backend cannot audition
+      for (int waited = 0; audition.active() && waited < 3000; waited += 10) pump(10);
+      expectEquals(audition.error(), juce::String::fromUTF8("Couldn\xe2\x80\x99t audition Muff. Please try again."));
+      expect(toast.message().isEmpty());
+    }
 
     BrowserView fender;
     fender.query.text = "Fender";
