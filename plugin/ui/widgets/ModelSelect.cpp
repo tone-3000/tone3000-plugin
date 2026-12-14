@@ -30,11 +30,15 @@ constexpr int kListGap = 4;
 constexpr int kRowPadX = 16;
 // The search field, as the preset browser's: 13px text + 8px padding + 1px
 // border, 12px in from the list's edges, with the rows right under it. A
-// list of fewer than kSearchMinOptions has none.
+// list of fewer than kSearchMinOptions (nothing to choose between) has none.
 constexpr int kSearchHeight = 33;
 constexpr int kSearchPad = 12;
 constexpr int kSearchArea = kSearchPad + kSearchHeight;
-constexpr size_t kSearchMinOptions = 10;
+constexpr int kSearchIconPad = 32;  // text clears the magnifier and the ×
+constexpr int kSearchClear = 16;
+constexpr int kSearchClearRight = 11;
+constexpr size_t kSearchMinOptions = 2;
+constexpr int kCheck = 14;  // the active row's check, kGap after the name
 constexpr int kScrollFade = 16;  // rows slide under the viewport's edges (paint::scrollFades)
 constexpr int kDotsRowHeight = 10 + LoadingDots::kDot + 2 * LoadingDots::kMargin + 10;
 const juce::Colour kListBg{0xff39393d};
@@ -69,11 +73,22 @@ private:
 class ModelSelect::Dropdown : public Popover {
 public:
   explicit Dropdown(ModelSelect& owner) : owner_(owner) {
+    search_.setPlaceholder("Search");
     search_.setAccessibleLabel("Search captures");
-    search_.setPadding(8, 32, 12);
+    search_.setPadding(8, kSearchIconPad, kSearchIconPad);
     search_.setBackground(kSearchBg);
     search_.setLeadingIcon(Icon::Search, 14, 12, theme::kGray);
+    search_.setClearButton(kSearchClear, kSearchClearRight);
+    search_.onKey = [this](const juce::KeyPress& key) {
+      if (key != juce::KeyPress::downKey && key != juce::KeyPress::upKey) return false;
+      moveHighlight(key == juce::KeyPress::downKey ? +1 : -1);
+      return true;
+    };
+    search_.onEnter = [this] {
+      if (auto* row = highlighted()) owner_.dismissAndSelect(row->id());
+    };
     search_.onChange = [this](const juce::String&) {
+      highlightId_.clear();  // a new query: back to its first match
       rebuild();
       searchAnnouncement_.start(350, [this] {
         if (!isOpen()) return;
@@ -117,6 +132,12 @@ public:
       rows_.push_back(std::move(row));
       y += kRowHeight + (last ? 0 : 1);
     }
+    // The highlight stays on its row while that still matches; else the
+    // first match of a query, or the active row of the full list.
+    if (highlighted() == nullptr) {
+      highlightId_ = query.isEmpty() ? owner_.value_ : matches.empty() ? juce::String() : matches.front()->id;
+    }
+    for (auto& row : rows_) row->setHighlighted(row->id() == highlightId_);
     empty_.setVisible(matches.empty() && !owner_.loading_);
     if (empty_.isVisible()) {
       empty_.setBounds(0, y, width, kRowHeight);
@@ -136,7 +157,10 @@ public:
     else viewport_.setViewPosition(0, 0);
   }
 
-  void resetSearch() { search_.setText({}); }
+  void resetSearch() {
+    search_.setText({});
+    highlightId_.clear();
+  }
 
   void paint(juce::Graphics& g) override {
     paint::fill(g, getLocalBounds().toFloat(), kTrackRadius, kListBg);
@@ -164,25 +188,43 @@ private:
   class Row : public Clickable {
   public:
     Row(const Option& option, bool active, bool divider)
-        : Clickable(option.name), name_(option.name), active_(active), divider_(divider) {
+        : Clickable(option.name), id_(option.id), name_(option.name), active_(active), divider_(divider) {
       setMouseCursor(juce::MouseCursor::PointingHandCursor);
+      setToggleable(true);  // the check, to a screen reader
+      setToggleState(active, juce::dontSendNotification);
     }
+    const juce::String& id() const { return id_; }
+    const juce::String& name() const { return name_; }
     bool active() const { return active_; }
+    // The search field's highlight: the row Enter loads from there.
+    void setHighlighted(bool highlighted) {
+      if (highlighted_ == highlighted) return;
+      highlighted_ = highlighted;
+      repaint();
+    }
 
-    void paintButton(juce::Graphics& g, bool highlighted, bool) override {
+    void paintButton(juce::Graphics& g, bool over, bool) override {
       auto box = getLocalBounds();
       if (divider_) paint::hairlineH(g, 0, static_cast<float>(box.getWidth()), static_cast<float>(box.getBottom() - 1), theme::kBorder);
       auto row = divider_ ? box.withTrimmedBottom(1) : box;
-      if (active_ || highlighted) {
+      if (active_ || highlighted_ || over) {
         g.setColour(kRowActive);
         g.fillRect(row);
       }
-      paint::text(g, name_, row.reduced(kRowPadX, 0), Fonts::sans(kNameFontPx), theme::kWhite);
+      auto area = row.reduced(kRowPadX, 0);
+      if (active_) {
+        Icons::draw(g, Icon::Check,
+                    juce::Rectangle<float>(kCheck, kCheck).withCentre(area.removeFromRight(kCheck).toFloat().getCentre()),
+                    theme::kWhite);
+        area.removeFromRight(kGap);
+      }
+      paint::text(g, name_, area, Fonts::sans(kNameFontPx), theme::kWhite);
     }
 
   private:
-    juce::String name_;
+    juce::String id_, name_;
     bool active_, divider_;
+    bool highlighted_ = false;
   };
 
   // Dots row: border-top hairline, dots centred under 10px pads.
@@ -207,7 +249,29 @@ private:
       if (row->active()) viewport_.reveal(*row, 0);
   }
 
+  Row* highlighted() const {
+    if (highlightId_.isEmpty()) return nullptr;
+    for (auto& row : rows_)
+      if (row->id() == highlightId_) return row.get();
+    return nullptr;
+  }
+
+  // Up / Down in the search field: the next row, stopping at the ends, kept
+  // in view and spoken (focus stays in the field).
+  void moveHighlight(int delta) {
+    if (rows_.empty()) return;
+    int index = delta > 0 ? -1 : static_cast<int>(rows_.size());
+    for (size_t i = 0; i < rows_.size(); ++i)
+      if (rows_[i]->id() == highlightId_) index = static_cast<int>(i);
+    auto& row = *rows_[static_cast<size_t>(juce::jlimit(0, static_cast<int>(rows_.size()) - 1, index + delta))];
+    highlightId_ = row.id();
+    for (auto& r : rows_) r->setHighlighted(r.get() == &row);
+    viewport_.reveal(row, 0);
+    help::announce(row.name());
+  }
+
   ModelSelect& owner_;
+  juce::String highlightId_;
   TextField search_;
   DelayedCall searchAnnouncement_;
   DragScroller viewport_{DragScroller::Axis::vertical, DragScroller::Keys::none};  // the arrows walk the rows
