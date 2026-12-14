@@ -869,6 +869,37 @@ struct Tone3000ClientTests : juce::UnitTest {
     expectEquals(http.sent[0].authorization, juce::String("Bearer A2"));
     expectEquals(http.sent[2].authorization, juce::String("Bearer A3"));
 
+    beginTest("a refresh with no verdict from the server keeps the session");
+    {
+      bool signedOut = false;
+      client.onAuthRequired = [&] { signedOut = true; };
+      const std::vector<HttpResponse> noVerdict = {
+          jsonResponse(0, ""),                                        // offline
+          jsonResponse(500, R"({"error":"server_error"})"),           // our proxy's 5xx
+          jsonResponse(503, "<html>maintenance</html>"),
+          jsonResponse(429, R"({"error":"too_many_requests"})"),
+          jsonResponse(403, "<html>captive portal</html>"),           // a proxy, not us
+          jsonResponse(200, "<html>captive portal</html>"),
+      };
+      for (const auto& answer : noVerdict) {
+        client.setTokens({"A3", "R3", 0});  // expired
+        http.answer = [answer](const HttpRequest&) { return answer; };
+        juce::String err;
+        client.getAccessToken([&](Result<juce::String> r) { err = r.error; });
+        expectEquals(err, juce::String("token_refresh_failed"));
+        expect(!signedOut && client.authenticated() && client.tokens()->refresh == "R3",
+               "status " + juce::String(answer.status));
+      }
+      beginTest("the next call after reconnecting refreshes normally");
+      http.answer = [](const HttpRequest&) {
+        return jsonResponse(200, R"({"access_token":"A9","refresh_token":"R9","expires_in":3600})");
+      };
+      juce::String token;
+      client.getAccessToken([&](Result<juce::String> r) { token = r ? *r : juce::String(); });
+      expectEquals(token, juce::String("A9"));
+      expect(!signedOut);
+    }
+
     beginTest("a rejected refresh signs out and reports auth_required");
     bool authRequired = false;
     client.onAuthRequired = [&] { authRequired = true; };
@@ -880,6 +911,13 @@ struct Tone3000ClientTests : juce::UnitTest {
     expect(!client.authenticated());
     expectEquals(error, juce::String("token_refresh_failed"));
     expect(!Tokens::fromVar(prefs.getJson(UiPrefs::kTokens)).has_value());
+    authRequired = false;
+    client.setTokens({"A3", "R3", 0});
+    http.answer = [](const HttpRequest&) {
+      return jsonResponse(400, R"({"code":400,"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token"})");
+    };
+    client.getAccessToken([&](Result<juce::String> r) { error = r.error; });
+    expect(authRequired && !client.authenticated(), "Supabase-style rejection signs out");
 
     beginTest("a rejected refresh adopts the pair another host rotated meanwhile");
     authRequired = false;

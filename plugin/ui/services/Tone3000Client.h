@@ -67,7 +67,8 @@ public:
   // copy follows it).
   std::function<void(const Tokens&)> onTokensUpdated;
   // The refresh token was rejected (or there was none): the tokens are gone
-  // and the user has to sign in again.
+  // and the user has to sign in again. A refresh that gets no answer from the
+  // server keeps the tokens and fails with "token_refresh_failed".
   std::function<void()> onAuthRequired;
   // Clock, replaceable by tests.
   std::function<juce::int64()> now = [] { return juce::Time::currentTimeMillis(); };
