@@ -873,6 +873,18 @@ juce::String TONE3000Processor::stashLocalArtwork(const std::vector<uint8_t>& jp
   return stash.existsAsFile() ? url : juce::String();
 }
 
+juce::String TONE3000Processor::authorizationHeaderFor(const juce::String& modelUrl,
+                                                      const juce::String& token,
+                                                      const juce::String& apiOrigin) {
+  // A prefix match on "<origin>/", not juce::URL's host and port parsing,
+  // which reads "https://our.host:443@other.host/" as our host.
+  if (token.isEmpty() || apiOrigin.isEmpty() || !apiOrigin.contains("://"))
+    return {};
+  if (!modelUrl.startsWithIgnoreCase(apiOrigin + "/"))
+    return {};
+  return "Authorization: Bearer " + token;
+}
+
 std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl) {
   juce::URL url(modelUrl);
 
@@ -895,18 +907,24 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     return std::vector<uint8_t>(bytes, bytes + data.getSize());
   }
 
-  // The TONE3000 API requires a Bearer token on `model_url` requests;
-  // attach the latest token the UI handed us, if any. Anonymous fetches still
-  // work for legacy public URLs, so we degrade gracefully when no token is set.
+  // The TONE3000 API requires a Bearer token on `model_url` requests. The URL
+  // comes from a preset or project, so the token goes only to our own API
+  // origin; anything else (legacy public storage URLs) is fetched anonymously.
   // Chain the option builders since `InputStreamOptions` has no copy-assign.
-  const juce::String token = getAccessToken();
-  const juce::String extraHeaders =
-      token.isNotEmpty() ? juce::String("Authorization: Bearer ") + token
-                         : juce::String();
+  juce::String token, apiOrigin;
+  {
+    juce::ScopedLock lock(accessTokenMutex);
+    token = accessToken;
+    apiOrigin = accessTokenOrigin;
+  }
+  const juce::String extraHeaders = authorizationHeaderFor(modelUrl, token, apiOrigin);
   if (token.isEmpty()) {
     // Happens when a restore-time load misses the embedded cache before the
     // UI has pushed the auth token; the API rejects anonymous model fetches.
     juce::Logger::writeToLog("[ModelLoader] Fetching model without auth token (may be rejected)");
+  } else if (extraHeaders.isEmpty()) {
+    juce::Logger::writeToLog("[ModelLoader] Model URL is not on the API origin; fetching without "
+                             "auth token: " + url.getOrigin());
   }
 
   int statusCode = 0;

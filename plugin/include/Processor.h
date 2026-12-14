@@ -248,11 +248,17 @@ public:
   // (empty clipboard, or the right lane while mono).
   std::string pasteChainBlock(const juce::String& side, int index);
 
-  // TONE3000 OAuth access token. Updated by the UI after the Select flow and
+  // TONE3000 OAuth access token and the API origin it was issued for
+  // (`https://www.tone3000.com`). Updated by the UI after the Select flow and
   // again on every refresh. `fetchModelFromUrl` attaches it as a Bearer header
-  // because the TONE3000 model_url endpoints reject anonymous requests.
-  void setAccessToken(const juce::String& token);
+  // only to URLs on that origin: a preset's `model_url` is untrusted input.
+  void setAccessToken(const juce::String& token, const juce::String& apiOrigin);
   juce::String getAccessToken() const;
+  // The Bearer header `fetchModelFromUrl` sends to `modelUrl`: empty unless the
+  // token is set and the URL starts with `apiOrigin` followed by a path.
+  static juce::String authorizationHeaderFor(const juce::String& modelUrl,
+                                             const juce::String& token,
+                                             const juce::String& apiOrigin);
   
   // Background loading (called by thread pool jobs)
   void loadToneInBackground(const std::string& blockId, int firstModelId,
@@ -1405,9 +1411,11 @@ private:
     return false;
   }
 
-  // TONE3000 OAuth access token (Bearer). Read by `fetchModelFromUrl` from any
-  // thread; written by the UI thread via `setAccessToken`.
+  // TONE3000 OAuth access token (Bearer) and its API origin. Read by
+  // `fetchModelFromUrl` from any thread; written by the UI thread via
+  // `setAccessToken`.
   juce::String accessToken;
+  juce::String accessTokenOrigin;
   mutable juce::CriticalSection accessTokenMutex;
   
   // Thread pool for background model loading

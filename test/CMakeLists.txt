@@ -41,6 +41,7 @@ target_sources(DspTests PRIVATE
     src/ir_stereo_tests.cpp
     src/ir_temp_file_tests.cpp
     src/local_load_tests.cpp
+    src/model_url_auth_tests.cpp
     src/merge_mixer_tests.cpp
     src/merge_tests.cpp
     src/midi_map_tests.cpp

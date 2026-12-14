@@ -1967,9 +1967,10 @@ void TONE3000Processor::disableAllBlockSpectrums() {
       block->spectrum.setEnabled(false);
 }
 
-void TONE3000Processor::setAccessToken(const juce::String& token) {
+void TONE3000Processor::setAccessToken(const juce::String& token, const juce::String& apiOrigin) {
   juce::ScopedLock lock(accessTokenMutex);
   accessToken = token;
+  accessTokenOrigin = apiOrigin;
   DBG("TONE3000 access token updated (" << token.length() << " chars)");
 }
 
