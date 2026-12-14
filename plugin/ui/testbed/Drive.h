@@ -19,6 +19,8 @@ juce::Component* byHelpPrefix(juce::Component& root, const juce::String& prefix)
 juce::Button* buttonNamed(juce::Component& root, const juce::String& name);
 // `input[placeholder="…"]`
 juce::TextEditor* inputWithPlaceholder(juce::Component& root, const juce::String& placeholder);
+// A field with no placeholder, by its accessible name.
+juce::TextEditor* inputTitled(juce::Component& root, const juce::String& title);
 
 // A real click moves the pointer onto the target first, so the hint bar
 // shows the control's help in the shot; hover() reproduces that half.

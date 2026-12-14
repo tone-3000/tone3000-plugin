@@ -193,6 +193,15 @@ const std::map<juce::String, Drive>& drives() {
            click(root, *trigger);
          wait(400);
        }},
+      {"main-detail-model-search",
+       [](PluginRoot& root, MockBackend&) {
+         wait(200);  // the catalog list lands
+         if (auto* trigger = find(root, [](juce::Component& c) { return c.getName() == "model select"; }))
+           click(root, *trigger);
+         wait(400);
+         if (auto* search = inputTitled(root, "Search captures")) search->setText("nrm", true);
+         wait(100);
+       }},
       {"main-tuner-idle", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(200); }},
       {"main-tuner-intune", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
       {"main-tuner-flat", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},

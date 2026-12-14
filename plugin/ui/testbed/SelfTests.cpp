@@ -6332,6 +6332,70 @@ struct KeyboardPathsTests : juce::UnitTest {
       }
     }
 
+    beginTest("ModelSelect filters captures and keeps their IDs");
+    {
+      LiveScenario live(*this, "main-mono");
+      if (live.ok) {
+        auto& root = live.root();
+        ModelSelect select;
+        select.setBounds(100, 200, 300, ModelSelect::kHeight);
+        auto searchField = [&] { return drive::inputTitled(root, "Search captures"); };
+        auto search = [&](const juce::String& text) {
+          if (auto* field = searchField()) field->setText(text, true);
+          drive::wait(50);
+        };
+        // The named captures, filled out to `count` (the field shows from ten).
+        auto options = [](std::vector<ModelSelect::Option> named, size_t count) {
+          for (int i = 1; named.size() < count; ++i) named.push_back({"f" + juce::String(i), "Fuzz " + juce::String(i)});
+          return named;
+        };
+        const std::vector<ModelSelect::Option> crunches{{"a", "Clean"}, {"b", "Crunch G7"}, {"c", "CRUNCH G8"}};
+        select.setOptions(options(crunches, 9));
+        select.setValue("a");
+        juce::String picked;
+        select.onChange = [&](const juce::String& id) { picked = id; };
+        root.addAndMakeVisible(select);
+        auto* trigger = drive::find(select, [](juce::Component& c) { return c.getName() == "model select"; });
+        if (trigger != nullptr) drive::click(root, *trigger);
+        expect(searchField() == nullptr, "nine captures: no search field");
+        select.setOptions(options(crunches, 10));
+        auto* input = searchField();
+        expect(input != nullptr, "ten captures: the search field shows");
+        if (input != nullptr) {
+          expect(!input->hasKeyboardFocus(true), "opening the list leaves the field unfocused");
+          search("crunch");
+          auto row = [&](const juce::String& name) {
+            return dynamic_cast<Clickable*>(drive::find(root, [&](juce::Component& c) {
+              auto* button = dynamic_cast<Clickable*>(&c);
+              return button != nullptr && button->accessibleName() == name;
+            }));
+          };
+          expect(row("Clean") == nullptr);
+          expect(row("Crunch G7") != nullptr);
+          expect(row("CRUNCH G8") != nullptr);
+          auto grown = crunches;
+          grown.push_back({"d", "Crunch G9"});
+          select.setOptions(options(grown, 11));
+          expect(row("Crunch G9") != nullptr, "new catalog results respect the query");
+          expect(row("Fuzz 1") == nullptr, "and the rest stay filtered out");
+          search("no match");
+          expect(row("Crunch G7") == nullptr);
+          select.setOptions(options(crunches, 9));
+          expect(searchField() == nullptr, "back under ten: the field goes");
+          expect(row("Clean") != nullptr && row("Fuzz 1") != nullptr, "and takes its query with it");
+          select.setOptions(options(crunches, 10));
+          search("g8");
+          if (auto* match = row("CRUNCH G8")) {
+            if (match->onClick) match->onClick();
+          } else {
+            expect(false, "matching capture is selectable");
+          }
+          expectEquals(picked, juce::String("c"));
+        }
+        root.removeChildComponent(&select);
+      }
+    }
+
     beginTest("presets move by keyboard: Space, Down, Space reorders and is spoken");
     {
       LiveScenario live(*this, "chrome-preset-browse");

@@ -44,6 +44,13 @@ juce::TextEditor* inputWithPlaceholder(juce::Component& root, const juce::String
   return dynamic_cast<juce::TextEditor*>(hit);
 }
 
+juce::TextEditor* inputTitled(juce::Component& root, const juce::String& title) {
+  auto* hit = find(root, [&](juce::Component& c) {
+    return dynamic_cast<juce::TextEditor*>(&c) != nullptr && shown(c) && c.getTitle() == title;
+  });
+  return dynamic_cast<juce::TextEditor*>(hit);
+}
+
 void hover(PluginRoot& root, juce::Component& target) {
   // Nearest hinted ancestor, as HintTracker resolves a real pointer.
   for (auto* c = &target; c != nullptr; c = c->getParentComponent()) {

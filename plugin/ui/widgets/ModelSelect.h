@@ -2,8 +2,11 @@
 // buttons, a hairline divider and the "n/N" folder tally; clicking the name
 // opens the option list *above* the track (the picker sits at the card's
 // bottom edge). The list lands scrolled to the active row, shows at most
-// five rows before scrolling, and appends a dots row while the catalog
-// fetch is in flight.
+// five rows before scrolling (rows fade out under its edges), and appends a
+// dots row while the catalog fetch is in flight. From ten options up it is
+// headed by a search field, styled as the preset browser's, that filters the
+// rows by name, ignoring case; it is focused by a click or Tab, never on
+// open, and the steppers keep walking the full list.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
