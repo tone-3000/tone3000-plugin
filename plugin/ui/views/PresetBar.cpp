@@ -254,7 +254,11 @@ public:
     reordering_ = false;
     ordered_.reset();
     rebuild();
+    // The field takes focus only when the keyboard opened the panel: a click
+    // leaves it unfocused, so the host keeps its keys.
+    const bool byKeyboard = owner_.hasKeyboardFocus(true);
     open(owner_, Align::left, kPanelGap, kPanelInset);
+    if (byKeyboard) search_.focus();
   }
 
   // Store refresh: drop the optimistic order unless a drag is in flight.
