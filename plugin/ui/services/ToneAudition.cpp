@@ -4,7 +4,12 @@
 
 namespace t3k::ui {
 
-ToneAudition::ToneAudition(ChainStore& chain, ToneSession& session) : chain_(chain), session_(session) {
+namespace {
+const juce::String kToastMessage = "Auditioning";
+}  // namespace
+
+ToneAudition::ToneAudition(ChainStore& chain, ToneSession& session, Toast& toast)
+    : chain_(chain), session_(session), toast_(toast) {
   chain_.addListener(this);
 }
 
@@ -12,6 +17,7 @@ ToneAudition::~ToneAudition() {
   chain_.removeListener(this);
   // The editor is going: nothing is left to keep or stop it.
   if (chain_.state().auditionBlock() != nullptr) chain_.cancelAudition();
+  if (toastPinned_ && toast_.message() == kToastMessage) toast_.clear();
 }
 
 ToneAudition::Status ToneAudition::status(int toneId) const {
@@ -66,8 +72,23 @@ void ToneAudition::chainChanged(const ChainState& state) {
   notify();
 }
 
+void ToneAudition::notify() {
+  syncToast();
+  listeners_.call([](Listener& l) { l.auditionChanged(); });
+}
+
+// Pinned once as the audition starts (not on every load step, which would
+// re-announce it), and taken down only if it is still the toast showing:
+// another message that replaced it (an auto-measure, "Preset Saved") stays.
+void ToneAudition::syncToast() {
+  if (active() == toastPinned_) return;
+  toastPinned_ = active();
+  if (toastPinned_) toast_.pin(kToastMessage);
+  else if (toast_.message() == kToastMessage) toast_.clear();
+}
+
 void ToneAudition::fail(const juce::String& title) {
-  error_ = "Couldn\u2019t audition " + title + ". Please try again.";
+  error_ = juce::String::fromUTF8("Couldn\xe2\x80\x99t audition ") + title + ". Please try again.";
   help::announce(error_);
   notify();
 }

@@ -10,7 +10,8 @@
 namespace t3k::ui {
 
 namespace {
-// Faceplate.tsx PLATE_HEIGHT; the toast floats 24px above it.
+// The toast floats 24px above the faceplate (Faceplate.tsx PLATE_HEIGHT),
+// or above the column's foot while a takeover covers the faceplate.
 constexpr int kToastGap = 24;
 
 bool envFlag(const char* name) { return juce::SystemStats::getEnvironmentVariable(name, "") == "1"; }
@@ -742,9 +743,12 @@ void PluginRoot::resized() {
   main_.setBounds(column);
   if (tuner_) tuner_->setBounds(column);
 
-  // The toast floats above the faceplate, measured from the overlay's bottom.
+  // The toast floats above the faceplate, measured from the overlay's bottom;
+  // over the tone browser or the sign-in screen (no faceplate) it floats the
+  // same gap above the column's foot.
   const int belowColumn = getHeight() - (slotH + coreH + hintH);
-  toast_.setBottomOffset(belowColumn + design::kPlateHeight + hintH + kToastGap);
+  const int plateH = browser_ || signIn_ ? 0 : design::kPlateHeight;
+  toast_.setBottomOffset(belowColumn + plateH + hintH + kToastGap);
 }
 
 }  // namespace t3k::ui
