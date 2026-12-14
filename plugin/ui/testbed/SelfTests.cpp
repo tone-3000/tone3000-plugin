@@ -541,6 +541,21 @@ struct ToneImageTests : juce::UnitTest {
     expect(!showsArt());
     settle(other);
     expect(!showsArt());
+
+    beginTest("a folder's cover image loads from the file URL of its stash copy");
+    loader.localOverride = nullptr;
+    loader.offline = false;
+    juce::TemporaryFile cover(".jpg");
+    {
+      juce::Image red(juce::Image::RGB, 64, 64, true);
+      red.clear(red.getBounds(), juce::Colours::red);
+      juce::FileOutputStream out(cover.getFile());
+      expect(out.openedOk() && juce::JPEGImageFormat().writeImageToStream(red, out));
+    }
+    const juce::String local = juce::URL(cover.getFile()).toString(false);
+    image.setTone(local, "amp", true);
+    settle(local);
+    expect(showsArt());
   }
 };
 static ToneImageTests toneImageTests;
