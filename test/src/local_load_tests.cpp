@@ -226,7 +226,25 @@ TEST(LocalLoadTest, PathLoadsSingleFileAndSwapsInPlace) {
   EXPECT_EQ(block["tone"]["title"].toString(), juce::String("cab-ir-test"));
 }
 
-TEST(LocalLoadTest, FolderArtworkReopensFromPresetWithoutSourceFolder) {
+namespace {
+
+// A solid-colour cover image file, in the format its extension names.
+void writeCover(const juce::File& file, int width, int height, juce::Colour colour) {
+  juce::Image cover(juce::Image::RGB, width, height, true);
+  cover.clear(cover.getBounds(), colour);
+  juce::FileOutputStream out(file);
+  auto* format = juce::ImageFileFormat::findImageFormatForFileExtension(file);
+  ASSERT_TRUE(out.openedOk() && format != nullptr && format->writeImageToStream(cover, out));
+}
+
+// The stash copy a tone summary's `local_image` names.
+juce::File artworkOf(const juce::var& tone) {
+  return juce::URL(tone["local_image"].toString()).getLocalFile();
+}
+
+}  // namespace
+
+TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
   juce::TemporaryFile temp;
   const auto folder = temp.getFile().getChildFile("My Pack");
   const auto presets = temp.getFile().getChildFile("Presets");
@@ -234,34 +252,59 @@ TEST(LocalLoadTest, FolderArtworkReopensFromPresetWithoutSourceFolder) {
     SCOPED_TRACE(model);
     ASSERT_TRUE(folder.createDirectory());
     ASSERT_TRUE(testFile(model).copyFileTo(folder.getChildFile(model)));
-    juce::Image cover(juce::Image::RGB, 400, 300, true);
-    cover.clear(cover.getBounds(), juce::Colours::orange);
-    {
-      juce::FileOutputStream out(folder.getChildFile("folder.png"));
-      ASSERT_TRUE(juce::PNGImageFormat().writeImageToStream(cover, out));
-    }
+    // `folder` outranks `cover`, and names match whatever their case.
+    writeCover(folder.getChildFile("cover.jpg"), 64, 64, juce::Colours::blue);
+    writeCover(folder.getChildFile("Folder.PNG"), 1200, 900, juce::Colours::orange);
+
     juce::String presetId;
+    juce::File stash;
     {
       TONE3000Processor proc;
       proc.setPresetStoreForTesting(presets);
       ASSERT_TRUE(proc.loadLocalTonePath(folder)["error"].isVoid());
       ASSERT_TRUE(waitForChainLoaded(proc));
+      const auto tone = firstToneBlock(proc)["tone"];
+      EXPECT_EQ(tone["images"].size(), 0);
+      stash = artworkOf(tone);
+      ASSERT_TRUE(stash.existsAsFile());
+      EXPECT_EQ(stash.getFileExtension(), juce::String(".jpg"));
+      const auto image = juce::ImageFileFormat::loadFrom(stash);
+      ASSERT_EQ(image.getBounds(), juce::Rectangle<int>(512, 512));
+      const auto centre = image.getPixelAt(256, 256);
+      EXPECT_GT(centre.getRed(), 200);
+      EXPECT_LT(centre.getBlue(), 60);
       presetId = proc.savePreset("Folder cover")["id"].toString();
       ASSERT_TRUE(presetId.isNotEmpty());
     }
+
+    // Neither the source folder nor the stash copy is needed to reopen it.
     ASSERT_TRUE(folder.deleteRecursively());
+    ASSERT_TRUE(stash.deleteFile());
     TONE3000Processor reopened;
     reopened.setPresetStoreForTesting(presets);
     ASSERT_TRUE(reopened.loadPreset(presetId));
     ASSERT_TRUE(waitForChainLoaded(reopened));
-    const auto art = firstToneBlock(reopened)["tone"]["images"][0].toString();
-    ASSERT_TRUE(art.startsWith("data:image/png;base64,"));
-    juce::MemoryOutputStream bytes;
-    ASSERT_TRUE(juce::Base64::convertFromBase64(bytes, art.fromFirstOccurrenceOf(",", false, false)));
-    const auto image = juce::ImageFileFormat::loadFrom(bytes.getData(), bytes.getDataSize());
-    ASSERT_EQ(image.getBounds(), juce::Rectangle<int>(256, 256));
-    EXPECT_EQ(image.getPixelAt(128, 128), juce::Colours::orange);
+    EXPECT_EQ(artworkOf(firstToneBlock(reopened)["tone"]), stash);
+    EXPECT_TRUE(stash.existsAsFile());
   }
+}
+
+TEST(LocalLoadTest, OnlyArtworkAnImportWritesIsAccepted) {
+  const auto accepted = [](int side, const char* name) {
+    juce::TemporaryFile temp(name);
+    writeCover(temp.getFile(), side, side, juce::Colours::orange);
+    juce::MemoryBlock bytes;
+    EXPECT_TRUE(temp.getFile().loadFileAsData(bytes));
+    return TONE3000Processor::isLocalArtwork(bytes.getData(), bytes.getSize());
+  };
+  EXPECT_TRUE(accepted(512, "cover.jpg"));
+  EXPECT_FALSE(accepted(513, "cover.jpg"));
+  EXPECT_FALSE(accepted(512, "cover.png"));
+  EXPECT_FALSE(TONE3000Processor::isLocalArtwork(nullptr, 0));
+
+  // A stored URL only ever names a file inside the stash.
+  const juce::String outside = juce::URL(testFile("cab-ir-test.wav")).toString(false);
+  EXPECT_EQ(TONE3000Processor::localArtworkFile(outside), juce::File());
 }
 
 TEST(LocalLoadTest, MissingNestedOrBrokenFolderArtworkLeavesTheModelAvailableForMatching) {
@@ -271,10 +314,7 @@ TEST(LocalLoadTest, MissingNestedOrBrokenFolderArtworkLeavesTheModelAvailableFor
   ASSERT_TRUE(nested.createDirectory());
   const auto ir = nested.getChildFile("cab.wav");
   ASSERT_TRUE(testFile("cab-ir-test.wav").copyFileTo(ir));
-  {
-    juce::FileOutputStream out(nested.getChildFile("folder.png"));
-    ASSERT_TRUE(juce::PNGImageFormat().writeImageToStream(juce::Image(juce::Image::RGB, 2, 2, true), out));
-  }
+  writeCover(nested.getChildFile("folder.png"), 2, 2, juce::Colours::orange);
   TONE3000Processor proc;
   std::string blockId;
   const auto expectFallback = [&](const juce::File& source) {
@@ -284,7 +324,7 @@ TEST(LocalLoadTest, MissingNestedOrBrokenFolderArtworkLeavesTheModelAvailableFor
     ASSERT_TRUE(waitForChainLoaded(proc));
     const auto tone = firstToneBlock(proc)["tone"];
     EXPECT_EQ(tone["gear"].toString(), juce::String("cab"));
-    EXPECT_EQ(tone["images"].size(), 0);
+    EXPECT_TRUE(tone["local_image"].isVoid());
     EXPECT_TRUE(tone["models"][0]["content_hash"].toString().startsWith("ir-content-v1:"));
   };
   expectFallback(folder);
@@ -293,7 +333,7 @@ TEST(LocalLoadTest, MissingNestedOrBrokenFolderArtworkLeavesTheModelAvailableFor
   ASSERT_GT(png.getSize(), 24u);
   ASSERT_TRUE(folder.getChildFile("folder.png").replaceWithData(png.getData(), 24));
   expectFallback(folder);
-  expectFallback(ir);  // Load File ignores the PNG beside the IR.
+  expectFallback(ir);  // Load File ignores the image beside the IR.
 }
 
 TEST(LocalLoadTest, PathLoadsFolderMajorityExtensionInNaturalOrder) {

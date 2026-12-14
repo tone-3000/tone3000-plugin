@@ -18,7 +18,9 @@ install, load tones, and use it.
   right model or IR.
 - **Or load local files.** Drag a `.nam` file (A2 architecture), an IR
   `.wav`, or a folder of them onto a **+** slot, or right-click a tile and
-  pick **Load File / Load Folder**; no account needed. Design notes in
+  pick **Load File / Load Folder**; no account needed. A `folder` or `cover`
+  image (`.png`, `.jpg`) inside a folder becomes its tile artwork. Design
+  notes in
   [`plugin/docs/local-models.md`](plugin/docs/local-models.md).
 - **Build a signal chain.** Multiple NAM and IR blocks, per-block EQ and
   gain/mix, drag to reorder, dual chains in stereo mode with branching and

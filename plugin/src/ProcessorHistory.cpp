@@ -160,6 +160,13 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       block->toneId = toneId;
     block->activeModelId = activeModelId;
 
+    // Embedded folder artwork (presets and project state): keep its stash
+    // copy, which is what the tone's `local_image` names, in place.
+    if (const auto* jpeg = blockState.getChildWithName("LocalImage")["data"].getBinaryData()) {
+      const auto* bytes = static_cast<const uint8_t*>(jpeg->getData());
+      stashLocalArtwork({bytes, bytes + jpeg->getSize()});
+    }
+
     // Engines survive only when the loaded model is still the right one.
     // Everything else (fresh block, model switch, load still in flight)
     // goes through the background loader: cache-first, network fallback.

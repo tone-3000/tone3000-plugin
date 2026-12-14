@@ -163,6 +163,16 @@ public:
   // desktop case (the root never moves there). Empty File for a non-file URL.
   static juce::File resolveLocalModelFile(const juce::File& stashRoot,
                                           const juce::String& modelUrl);
+  // Folder artwork (a local tone's `local_image`): the cover image of the
+  // folder it was loaded from, kept in the local-model stash as a small
+  // JPEG. The tone names its stash copy by URL, like a model_url; presets
+  // and project state embed the bytes beside the model bytes, and a restore
+  // puts a missing copy back. isLocalArtwork is the one gate on what the
+  // stash takes: a JPEG no larger, in bytes or pixels, than an import
+  // writes. localArtworkFile is the stash file a stored URL names, an empty
+  // File for anything outside the stash.
+  static bool isLocalArtwork(const void* data, size_t size);
+  static juce::File localArtworkFile(const juce::String& artworkUrl);
   // The file name a URL names, percent-decoded. juce::URL::getFileName returns
   // the raw, still-escaped last path component, so a file picked as
   // "Deluxe Reverb 2.nam" reads back as "Deluxe%20Reverb%202.nam" and would
@@ -617,9 +627,15 @@ private:
   // honest for local models: recreates a missing stash copy from the cached
   // bytes and re-stamps an existing one's mtime (the GC's liveness signal).
   void refreshLocalStashCopy(const juce::String& modelUrl, const std::vector<uint8_t>& bytes);
+  // Keeps `jpeg` in the stash under its content hash and returns that
+  // copy's URL; "" when the bytes are not artwork (isLocalArtwork) or the
+  // stash can't be written.
+  juce::String stashLocalArtwork(const std::vector<uint8_t>& jpeg);
   // Shared tail of loadLocalTone / loadLocalTonePath: dedupe the stashed
   // models by content id, synthesize the local tone JSON, and route it
-  // through swapTone (existing tone tile) or loadTone (insert slot).
+  // through swapTone (existing tone tile) or loadTone (insert slot). A
+  // folder load passes its `folder`, whose cover image becomes the tone's
+  // artwork.
   juce::var finishLocalToneLoad(const juce::String& title,
                                 const juce::Array<juce::var>& stashedModels,
                                 const juce::String& firstError, int fileCount,

@@ -270,6 +270,17 @@ void TONE3000Processor::serializeChainToTree(
         cacheState.appendChild(cachedModel, nullptr);
       }
       blockState.appendChild(cacheState, nullptr);
+
+      // A local folder's artwork rides along the same way. Reading it is a
+      // use, so the stash GC's liveness stamp is refreshed too.
+      const juce::File artwork = localArtworkFile(block->toneVar["local_image"].toString());
+      juce::MemoryBlock jpeg;
+      if (artwork.loadFileAsData(jpeg)) {
+        artwork.setLastModificationTime(juce::Time::getCurrentTime());
+        juce::ValueTree artworkState("LocalImage");
+        artworkState.setProperty("data", jpeg, nullptr);
+        blockState.appendChild(artworkState, nullptr);
+      }
     }
 
     chainState.appendChild(blockState, nullptr);
