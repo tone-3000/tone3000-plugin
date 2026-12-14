@@ -3,6 +3,7 @@
 
 #include "LoadingDots.h"
 #include "Popover.h"
+#include "core/DelayedCall.h"
 #include "core/Fonts.h"
 #include "core/Help.h"
 #include "core/Icons.h"
@@ -27,9 +28,19 @@ constexpr int kCountGap = 6;
 constexpr float kTrackRadius = 8;
 constexpr int kListGap = 4;
 constexpr int kRowPadX = 16;
-constexpr int kSearchHeight = 52;
+// The search field, as the preset browser's: 13px text + 8px padding + 1px
+// border, 12px in from the list's edges, with the rows right under it. A
+// list of fewer than kSearchMinOptions has none.
+constexpr int kSearchHeight = 33;
+constexpr int kSearchPad = 12;
+constexpr int kSearchArea = kSearchPad + kSearchHeight;
+constexpr size_t kSearchMinOptions = 10;
+constexpr int kScrollFade = 16;  // rows slide under the viewport's edges (paint::scrollFades)
 constexpr int kDotsRowHeight = 10 + LoadingDots::kDot + 2 * LoadingDots::kMargin + 10;
 const juce::Colour kListBg{0xff39393d};
+// The track's grey as it shows on the card (kSegmentedTrack over the black
+// page), made solid so the field reads the same over the list's lighter fill.
+const juce::Colour kSearchBg = theme::kBlack.overlaidWith(theme::kSegmentedTrack);
 const juce::Colour kRowActive = juce::Colours::white.withAlpha(0.10f);
 const juce::Colour kCountColour = juce::Colours::white.withAlpha(0.60f);
 }  // namespace
@@ -58,27 +69,40 @@ private:
 class ModelSelect::Dropdown : public Popover {
 public:
   explicit Dropdown(ModelSelect& owner) : owner_(owner) {
-    search_.setPlaceholder("Search captures...");
     search_.setAccessibleLabel("Search captures");
-    search_.setClearButton(16, 10);
-    search_.setPadding(8, 12, 32);
-    search_.onChange = [this](const juce::String&) { rebuild(); };
+    search_.setPadding(8, 32, 12);
+    search_.setBackground(kSearchBg);
+    search_.setLeadingIcon(Icon::Search, 14, 12, theme::kGray);
+    search_.onChange = [this](const juce::String&) {
+      rebuild();
+      searchAnnouncement_.start(350, [this] {
+        if (!isOpen()) return;
+        help::announce(rows_.empty() ? juce::String("No matching captures")
+                                    : juce::String(static_cast<int>(rows_.size())) + " captures found");
+      });
+    };
     search_.onEscape = [this] { dismiss(); };
     addAndMakeVisible(search_);
     viewport_.setViewedComponent(&content_, false);
     addAndMakeVisible(viewport_);
-    empty_.setText("No captures found", juce::dontSendNotification);
-    empty_.setJustificationType(juce::Justification::centred);
-    empty_.setColour(juce::Label::textColourId, kCountColour);
+    empty_.setText("No matches.", juce::dontSendNotification);
+    empty_.setFont(Fonts::sans(13));
+    empty_.setJustificationType(juce::Justification::centredLeft);
+    empty_.setBorderSize(juce::BorderSize<int>(0, kRowPadX, 0, kRowPadX));
+    empty_.setColour(juce::Label::textColourId, theme::kGray);
     content_.addChildComponent(empty_);
     dots_.setVisible(false);
     content_.addChildComponent(dots_);
   }
 
-  // Rebuild rows for the current options and size to fit (max five rows).
+  // Rebuild rows for the current options and query, and size to fit (max
+  // five rows under the search field).
   void rebuild() {
     rows_.clear();
     const int width = owner_.getWidth();
+    const bool searchable = owner_.options_.size() >= kSearchMinOptions;
+    if (!searchable) search_.setText({});  // the field goes, and its query with it
+    search_.setVisible(searchable);
     int y = 0;
     std::vector<const Option*> matches;
     const auto query = search_.text().trim();
@@ -105,7 +129,7 @@ public:
     }
     content_.setSize(width, y);
     const int maxHeight = kMaxVisibleRows * kRowHeight + (kMaxVisibleRows - 1);
-    setSize(width, kSearchHeight + std::min(y, maxHeight));
+    setSize(width, (searchable ? kSearchArea : 0) + std::min(y, maxHeight));
     resized();
     if (isOpen()) reposition();
     if (query.isEmpty()) scrollToActive();
@@ -118,9 +142,21 @@ public:
     paint::fill(g, getLocalBounds().toFloat(), kTrackRadius, kListBg);
   }
 
+  // The viewport runs to the list's rounded bottom corners: clip the fades
+  // to the same shape.
+  void paintOverChildren(juce::Graphics& g) override {
+    juce::Path shape;
+    shape.addRoundedRectangle(getLocalBounds().toFloat(), kTrackRadius);
+    g.reduceClipRegion(shape);
+    const int viewY = viewport_.getViewPositionY();
+    paint::scrollFades(g, viewport_.getBounds().toFloat(), kScrollFade, viewY > 0,
+                       viewY + viewport_.getViewHeight() < content_.getHeight(), kListBg);
+  }
+
   void resized() override {
     auto area = getLocalBounds();
-    search_.setBounds(area.removeFromTop(kSearchHeight).reduced(8));
+    if (search_.isVisible())
+      search_.setBounds(area.removeFromTop(kSearchArea).reduced(kSearchPad, 0).withTrimmedTop(kSearchPad));
     viewport_.setBounds(area);
   }
 
@@ -173,6 +209,7 @@ private:
 
   ModelSelect& owner_;
   TextField search_;
+  DelayedCall searchAnnouncement_;
   DragScroller viewport_{DragScroller::Axis::vertical, DragScroller::Keys::none};  // the arrows walk the rows
   juce::Component content_;
   juce::Label empty_;

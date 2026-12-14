@@ -1,7 +1,6 @@
 #include "ToneBrowser.h"
 
 #include <algorithm>
-#include <cmath>
 
 #include "core/Fonts.h"
 #include "core/Help.h"
@@ -27,24 +26,8 @@ constexpr int kSearchIcon = 18;
 constexpr int kSearchPadX = 16;
 constexpr int kSearchIconGap = 10;
 // Cards slide under the filter row and the paginator through this much
-// black: a solid band right at the edge, then a fade that starts steep
-// (alpha (1-t)^1.5) so the cards read as gone before they reach it.
+// black (paint::scrollFades).
 constexpr int kScrollFade = 32;
-constexpr float kFadeSolid = 0.2f;  // 6px
-constexpr float kFadePower = 1.5f;
-
-// One fade band, solid at its top (or bottom) edge running to clear at the
-// other.
-void fillScrollFade(juce::Graphics& g, juce::Rectangle<float> band, bool solidAtTop) {
-  const float edge = solidAtTop ? band.getY() : band.getBottom();
-  const float far = solidAtTop ? band.getBottom() : band.getY();
-  auto fade = juce::ColourGradient::vertical(juce::Colours::black, edge, juce::Colours::transparentBlack, far);
-  fade.addColour(kFadeSolid, juce::Colours::black);
-  for (const float t : {0.25f, 0.5f, 0.75f})
-    fade.addColour(kFadeSolid + t * (1 - kFadeSolid), juce::Colours::black.withAlpha(std::pow(1 - t, kFadePower)));
-  g.setGradientFill(fade);
-  g.fillRect(band);
-}
 
 std::unique_ptr<PillButton> makeFilledButton(const juce::String& label) {
   return std::make_unique<PillButton>(label, PillButton::Style::filled);
@@ -535,11 +518,9 @@ void ToneBrowser::layoutBody() {
 // Scrolled cards fade out under the filter row and the paginator instead
 // of clipping at them; each band shows only while there is more that way.
 void ToneBrowser::paintScrollFades(juce::Graphics& g) {
-  const auto view = scroller_->getBounds().toFloat();
   const int viewY = scroller_->getViewPositionY();
-  if (viewY > 0) fillScrollFade(g, view.withHeight(kScrollFade), /*solidAtTop=*/true);
-  if (viewY + scroller_->getViewHeight() < content_->getHeight())
-    fillScrollFade(g, view.withTop(view.getBottom() - kScrollFade), /*solidAtTop=*/false);
+  paint::scrollFades(g, scroller_->getBounds().toFloat(), kScrollFade, viewY > 0,
+                     viewY + scroller_->getViewHeight() < content_->getHeight(), juce::Colours::black);
 }
 
 void ToneBrowser::layoutContent() {

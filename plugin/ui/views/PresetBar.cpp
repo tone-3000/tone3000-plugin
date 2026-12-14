@@ -26,6 +26,7 @@ constexpr int kRowHeight = 32;
 constexpr int kSectionHeaderHeight = 32;  // 14px bold + 8px padding top/bottom
 constexpr int kListMaxHeight = 362;
 constexpr int kListPadTop = 10, kListPadBottom = 12;
+constexpr int kScrollFade = 16;  // rows slide under the list's edges (paint::scrollFades)
 
 // Borderless white icon button with `pad` around an `icon`-px glyph
 // (PresetBar.tsx iconButtonStyle: radius 4).
@@ -255,6 +256,12 @@ public:
     const auto box = getLocalBounds().toFloat();
     paint::fill(g, box, theme::kPanelCorner, theme::kPanelBg);
     paint::border(g, box, theme::kPanelCorner, theme::kBorder);
+  }
+
+  void paintOverChildren(juce::Graphics& g) override {
+    const int viewY = viewport_.getViewPositionY();
+    paint::scrollFades(g, viewport_.getBounds().toFloat(), kScrollFade, viewY > 0,
+                       viewY + viewport_.getViewHeight() < content_.getHeight(), theme::kPanelBg);
   }
 
   void resized() override {

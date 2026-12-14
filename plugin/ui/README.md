@@ -16,10 +16,6 @@ into the generated `T3kConfig.h` (`NativeUi.cmake`). See
 
 ### The testbed
 
-The model picker on a tone's detail card has a search field in its dropdown.
-It filters capture names without regard to case; clearing the field shows all
-captures again. The previous and next buttons still step through the full list.
-
 `testbed/` is a standalone JUCE app that renders `PluginRoot` over a
 fixture-driven mock backend and mock TONE3000 session. Its own project keeps
 UI iteration from rebuilding the DSP:

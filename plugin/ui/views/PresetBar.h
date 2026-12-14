@@ -2,7 +2,7 @@
 // New buttons, with two anchored panels: the save popover (name + save) and
 // the preset browser (search, user section with inline rename/delete,
 // TONE3000 factory section, and a reorder mode that swaps the row actions
-// for a grip and drag-and-drop).
+// for a grip and drag-and-drop; rows fade out under the list's edges).
 //
 // Pure view over PresetStore + the active preset from ChainStore. Prev/next
 // walk the list in its shown order (user section first, then factory, same
