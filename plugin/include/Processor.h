@@ -255,7 +255,8 @@ public:
   void setAccessToken(const juce::String& token, const juce::String& apiOrigin);
   juce::String getAccessToken() const;
   // The Bearer header `fetchModelFromUrl` sends to `modelUrl`: empty unless the
-  // token is set and the URL starts with `apiOrigin` followed by a path.
+  // token is set and the URL starts with `apiOrigin` (or the bare domain of a
+  // www origin) followed by a path.
   static juce::String authorizationHeaderFor(const juce::String& modelUrl,
                                              const juce::String& token,
                                              const juce::String& apiOrigin);

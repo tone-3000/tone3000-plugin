@@ -22,10 +22,19 @@ TEST(ModelUrlAuthTest, ApiDownloadUrlGetsTheToken) {
   EXPECT_EQ(headerFor("HTTPS://WWW.TONE3000.COM/api/v1/models/42/download/a.nam"), kBearer);
 }
 
+TEST(ModelUrlAuthTest, BareDomainOfAWwwOriginGetsTheToken) {
+  // tone3000.com redirects to www; older URLs may carry the bare domain.
+  EXPECT_EQ(headerFor("https://tone3000.com/api/v1/models/42/download/a.nam"), kBearer);
+  EXPECT_EQ(TONE3000Processor::authorizationHeaderFor("https://www.tone3000.com/api/v1/m", kToken,
+                                                      "https://www.tone3000.com/"),
+            kBearer);
+}
+
 TEST(ModelUrlAuthTest, OtherHostsGetNothing) {
   EXPECT_EQ(headerFor("https://attacker.example/x.nam"), "");
   EXPECT_EQ(headerFor("https://www.tone3000.com.attacker.example/x.nam"), "");
-  EXPECT_EQ(headerFor("https://tone3000.com/api/v1/models/42/download/a.nam"), "");
+  EXPECT_EQ(headerFor("https://tone3000.com.attacker.example/x.nam"), "");
+  EXPECT_EQ(headerFor("https://wwwtone3000.com/x.nam"), "");
   EXPECT_EQ(headerFor("https://abc.supabase.co/storage/v1/object/public/models/a.nam"), "");
 }
 

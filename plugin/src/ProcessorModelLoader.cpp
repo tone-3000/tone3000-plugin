@@ -877,12 +877,17 @@ juce::String TONE3000Processor::authorizationHeaderFor(const juce::String& model
                                                       const juce::String& token,
                                                       const juce::String& apiOrigin) {
   // A prefix match on "<origin>/", not juce::URL's host and port parsing,
-  // which reads "https://our.host:443@other.host/" as our host.
-  if (token.isEmpty() || apiOrigin.isEmpty() || !apiOrigin.contains("://"))
+  // which reads "https://our.host:443@other.host/" as our host. A www origin
+  // also covers its bare domain, which redirects to it.
+  const juce::String origin = apiOrigin.trimCharactersAtEnd("/");
+  if (token.isEmpty() || !origin.contains("://"))
     return {};
-  if (!modelUrl.startsWithIgnoreCase(apiOrigin + "/"))
-    return {};
-  return "Authorization: Bearer " + token;
+  const juce::String scheme = origin.upToFirstOccurrenceOf("://", true, false);
+  const juce::String host = origin.fromFirstOccurrenceOf("://", false, false);
+  const bool onOrigin = modelUrl.startsWithIgnoreCase(origin + "/") ||
+                        (host.startsWithIgnoreCase("www.") &&
+                         modelUrl.startsWithIgnoreCase(scheme + host.substring(4) + "/"));
+  return onOrigin ? "Authorization: Bearer " + token : juce::String();
 }
 
 std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl) {
