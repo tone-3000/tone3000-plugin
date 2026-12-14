@@ -26,8 +26,8 @@ public:
   void findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) override;
   void setToneFavorite(int toneId, bool favorite, Done done) override;
   // The catalog search filters and pages `apiTones` the way the API would
-  // (`api.search`); a profile filter answers with the suite's 3-page slice
-  // of them (`api.gated`).
+  // (`api.search`); a profile filter answers with the fixtures' `gatedPage`
+  // (`api.gated`).
   void searchTones(const ToneQuery& query, int page, int pageSize, Reply<TonePage> reply) override;
   // The fixture tones of the gear (all of them when none), at most ten, in
   // fixture order (`api.trending`).
@@ -51,7 +51,7 @@ public:
   // the sign-in screen stays up), 'browser-failed' (the same, with the
   // browser reported as not opened) and 'app' (the iOS AUv3: no browser,
   // straight to the device page, `api.device` as below). The initial
-  // phase comes from the suite's `query`: `?code=` lands as returning
+  // phase comes from the scenario's `query`: `?code=` lands as returning
   // (with `api.token: 'stall'` it stays there), `?t3k-nav-error=1` as the
   // failed-navigation error, and `?canceled=true` with a `browse` login
   // intent lands in the tone browser.
@@ -72,7 +72,7 @@ public:
   void fetchPluginVersion(Reply<juce::var> reply) override;
 
 private:
-  // The fixture tone by id, else the first one (the suite's fallback).
+  // The fixture tone by id, else the first one.
   juce::var apiTone(int toneId) const;
   // Override for an endpoint group: void when none.
   juce::var override(const char* group) const;

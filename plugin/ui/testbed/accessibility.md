@@ -47,7 +47,7 @@ Normal application launches do not enable these previews.
 Use a normal REAPER launch, enter the TONE3000 editor with F6, then:
 
 1. Click a power button and adjust a knob by mouse, then by NVDA's value
-   controls. A mouse click never takes keyboard focus (as upstream), so
+   controls. A mouse click never takes keyboard focus, so
    the host keeps Space and its shortcuts; Tab (or NVDA's focus) reaches
    the control, after which the arrow keys adjust it without another F6.
 2. Open an option menu, then dismiss it. Focus should return to its button.
@@ -55,7 +55,7 @@ Use a normal REAPER launch, enter the TONE3000 editor with F6, then:
    Amp Head or Spaces: its checked state and the loading announcement should
    change, then the result count or empty/error message should be spoken.
 4. Read each gear filter's accessible description (the gear's definition,
-   spoken only; the hint bar keeps its upstream text). These controls
+   spoken only; the hint bar shows its own shorter text). These controls
    filter the list; choosing a result loads a tone. Pressing a selected
    filter again clears it.
 5. While signed out, choosing a result opens the sign-in prompt. Its button
@@ -81,20 +81,77 @@ message) with focus on the dialog itself; Tab moves to its first button.
 
 ## Menu, page and tuner keyboard checks
 
-- Context menus and advanced panels: Up/Down moves between controls; Left/Right adjusts a focused slider. Tab/Shift+Tab also moves between controls. In text entry fields use Tab/Shift+Tab so arrow keys remain available for editing. Enter activates or edits; Escape closes and restores focus.
-- Tone-results Pages: Up/Right advances, Down/Left goes back, Home/End selects first/last. Verify the accessible page value changes.
-- Mono/Stereo: activation announces the selected mode and exposes checked state.
-- Tone results: the original creator description is the card's accessible description (spoken only; the card shows no hint-bar text, as upstream).
-- Browsing results: with keyboard focus on a card, Shift+F10, the Applications key, or the screen reader's Show menu action opens a menu with Open on web. A right-click does nothing new (upstream). Escape returns to the card. Cards for tones the plugin cannot load are disabled, as upstream; their description starts "Unavailable in the plugin."
-- Loaded tones: Tab to the tone tile and press Enter to open its card. Shift+F10 or the Applications key opens the tile menu; Up/Down selects an action, Enter activates, Escape closes. Space on the tile is reserved for reordering.
-- In the tone card, Tab to Info and press Enter. The panel looks as upstream (description with MORE / LESS, Makes & Models, Tags). Focus moves to an invisible Description stop that reads the whole creator text (or to the sign-in/retry prompt), including after details finish loading; Tab reaches Makes & Models, Tags and View on TONE3000. Enter on View on TONE3000 opens the tone web page. Catalog details require sign-in; local file tones have no catalog Info button.
-- Escape is the front screen's Back: it closes Settings, the tuner, the sign-in page, the tone browser or an open tone card, and returns focus to the control that opened it. In a text field, menu or dialog it only does what it did before.
-- In an opened tone, Favorites announces Add to favorites or Remove from favorites and its checked state. Enter toggles it while retaining focus. Signed-out favorites are disabled.
-- Enter on EQ moves focus into its controls. Bypassed EQ focuses EQ Power first. In the slider view, Tab visits adjustable gain faders; Up/Down changes gain by 0.5 dB, Shift+Up/Down by 0.1 dB, and Home/End select the minimum/maximum gain. NVDA exposes each fader's band, frequency and gain value. Cut bands have no adjustable gain in this view.
-- Opening Tuner focuses its reading. Verify note, octave, hertz, and cents flat/sharp or in tune (within 5 cents). The first detected note is spoken once per opening while the reading has focus; Enter or R repeats. Tab reaches Close tuner; Escape closes. Check no signal after the normal signal hold expires.
-
-- Branch: in Stereo mode, activate Routing after an effect of either chain and pick Branch here from its menu (the menu's rows are pictures; verify each is announced by name, "Branch here" and "Merge here"). Verify the effects up to that point move to a group named "Shared chain before the branch", ahead of both chains, that Branch here is in no routing menu, and that focus is on "Remove branch" (between the shared chain and the chains). Activate it: the shared effects go back to the front of the chain the branch was made on, with that one press, and focus is on the Routing dot after the last of them.
-- Merge: activate Routing after an effect of either chain and pick Merge here. Verify the effects after that point move to a group named "Shared chain after the merge", that both chains end on their last effect with no empty slot added, that focus is on "Remove merge", and that the pan rail keeps both pans live unless an amp follows the merge (then it shows MONO with both pans dimmed). With both a branch and a merge set, no gap offers Routing. Pick up an effect with Space: Right off the end of a chain carries it into the shared chain after the merge and Left off its start carries it back; Left off the start of a chain carries it into the shared chain before the branch; Up and Down from a shared chain go to the Left and Right chain; each move is announced with the chain's name and the position. Activate "Remove merge" (between the chains and the shared chain): the shared effects go back to the end of the chain the merge was made on, and focus is on a Routing dot. Tab walks the rig in signal order: the shared chain before the branch, Remove branch, the Left chain, the Right chain, Remove merge, the shared chain after the merge. In Mono mode a routed rig keeps its shared chains: verify moves and load messages name the chain while more than one is shown.
+- Context menus and advanced panels: Up/Down moves between controls;
+  Left/Right adjusts a focused slider. Tab/Shift+Tab also moves between
+  controls. In text entry fields use Tab/Shift+Tab so arrow keys remain
+  available for editing. Enter activates or edits; Escape closes and
+  restores focus.
+- Tone-results Pages: Up/Right advances, Down/Left goes back, Home/End
+  selects first/last. Verify the accessible page value changes.
+- Mono/Stereo: activation announces the selected mode and exposes checked
+  state.
+- Tone results: the original creator description is the card's accessible
+  description (spoken only; the card shows no hint-bar text).
+- Browsing results: with keyboard focus on a card, Shift+F10, the
+  Applications key, or the screen reader's Show menu action opens a menu
+  with Open on web. A right-click on a card opens nothing. Escape returns to
+  the card. Cards for tones the plugin cannot load are disabled; their
+  description starts "Unavailable in the plugin."
+- Loaded tones: Tab to the tone tile and press Enter to open its card.
+  Shift+F10 or the Applications key opens the tile menu; Up/Down selects an
+  action, Enter activates, Escape closes. Space on the tile is reserved for
+  reordering.
+- In the tone card, Tab to Info and press Enter. The panel shows the
+  description with MORE / LESS, Makes & Models and Tags. Focus moves to an
+  invisible Description stop that reads the whole creator text (or to the
+  sign-in/retry prompt), including after details finish loading; Tab reaches
+  Makes & Models, Tags and View on TONE3000. Enter on View on TONE3000 opens
+  the tone web page. Catalog details require sign-in; local file tones have
+  no catalog Info button.
+- Escape is the front screen's Back: it closes Settings, the tuner, the
+  sign-in page, the tone browser or an open tone card, and returns focus to
+  the control that opened it. In a text field, menu or dialog it acts on
+  that alone.
+- In an opened tone, Favorites announces Add to favorites or Remove from
+  favorites and its checked state. Enter toggles it while retaining focus.
+  Signed-out favorites are disabled.
+- Enter on EQ moves focus into its controls. Bypassed EQ focuses EQ Power
+  first. In the slider view, Tab visits adjustable gain faders; Up/Down
+  changes gain by 0.5 dB, Shift+Up/Down by 0.1 dB, and Home/End select the
+  minimum/maximum gain. NVDA exposes each fader's band, frequency and gain
+  value. Cut bands have no adjustable gain in this view.
+- Opening Tuner focuses its reading. Verify note, octave, hertz, and cents
+  flat/sharp or in tune (within 5 cents). The first detected note is spoken
+  once per opening while the reading has focus; Enter or R repeats. Tab
+  reaches Close tuner; Escape closes. Check no signal after the normal
+  signal hold expires.
+- Branch: in Stereo mode, activate Routing after an effect of either chain
+  and pick Branch here from its menu (the menu's rows are pictures; verify
+  each is announced by name, "Branch here" and "Merge here"). Verify the
+  effects up to that point move to a group named "Shared chain before the
+  branch", ahead of both chains, that Branch here is in no routing menu, and
+  that focus is on "Remove branch" (between the shared chain and the
+  chains). Activate it: the shared effects go back to the front of the chain
+  the branch was made on, with that one press, and focus is on the Routing
+  dot after the last of them.
+- Merge: activate Routing after an effect of either chain and pick Merge
+  here. Verify the effects after that point move to a group named "Shared
+  chain after the merge", that both chains end on their last effect with no
+  empty slot added, that focus is on "Remove merge", and that the pan rail
+  keeps both pans live unless an amp follows the merge (then it shows MONO
+  with both pans dimmed). With both a branch and a merge set, no gap offers
+  Routing. Pick up an effect with Space: Right off the end of a chain
+  carries it into the shared chain after the merge and Left off its start
+  carries it back; Left off the start of a chain carries it into the shared
+  chain before the branch; Up and Down from a shared chain go to the Left
+  and Right chain; each move is announced with the chain's name and the
+  position. Activate "Remove merge" (between the chains and the shared
+  chain): the shared effects go back to the end of the chain the merge was
+  made on, and focus is on a Routing dot. Tab walks the rig in signal order:
+  the shared chain before the branch, Remove branch, the Left chain, the
+  Right chain, Remove merge, the shared chain after the merge. In Mono mode
+  a routed rig keeps its shared chains: verify moves and load messages name
+  the chain while more than one is shown.
 
 ## Control groups and the period and comma keys
 

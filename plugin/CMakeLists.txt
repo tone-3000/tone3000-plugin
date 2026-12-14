@@ -1,10 +1,9 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-# Minimum macOS version; see the comment in the root CMakeLists.txt. Repeated
-# here (before project()) so a standalone configure of this directory gets the
-# same floor instead of the build host's macOS version.
-# See the comment in the root CMakeLists.txt: iOS needs an iOS version here,
-# not the macOS floor. Repeated for a standalone configure of this directory.
+# Minimum OS version; see the comment in the root CMakeLists.txt (iOS needs
+# an iOS version here, not the macOS floor). Repeated here (before project())
+# so a standalone configure of this directory gets the same floor instead of
+# the build host's OS version.
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(T3K_IOS TRUE)
 endif()
@@ -17,7 +16,7 @@ elseif(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET ST
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-# Required by JUCE (Change these to project specs)
+# Required by JUCE
 set(PLUGIN_NAME "TONE3000")            # Name of the plugin (used in the UI)
 set(PLUGIN_CODE T3K0)                # Unique 4-letter code for the plugin
 
@@ -86,26 +85,25 @@ endif()
 
 # NeuralAmpModelerCore's own CMake project is deliberately not added here.
 # Nothing in this build needs it: the NAM static library below is compiled
-# from NAM_SRC precisely to keep the submodule pristine, and the include paths
-# and NAM_ENABLE_A2_FAST definition it would set are directory scoped (they
-# never reached this target anyway; both are set explicitly below). All it
-# contributed were the submodule's own dev tools (benchmarks, render,
-# run_tests), which were already excluded from the default build, at the cost
-# of tying our configure to a CMakeLists we don't control: it hard-fails with
+# from NAM_SRC to keep the submodule pristine, and the include paths and
+# NAM_ENABLE_A2_FAST definition that project sets are directory scoped, so
+# both are set explicitly below. Adding it would bring in only the
+# submodule's own dev tools (benchmarks, render, run_tests) and tie our
+# configure to a CMakeLists we don't control: it hard-fails with
 # "Unrecognized Platform!" on anything but Darwin, Linux and Windows, iOS
 # included.
 # To build those tools, configure the submodule on its own:
 #   cmake -S plugin/NeuralAmpModelerCore -B build-nam-tools
 
-# The one side effect of that project that did reach this build: with no
-# CMAKE_BUILD_TYPE on a single-config generator, it defaulted the cache to
-# Debug. Keep that, so a bare `cmake -B build -S .` behaves as before.
+# With no CMAKE_BUILD_TYPE on a single-config generator, default the cache to
+# Debug, so a bare `cmake -B build -S .` gives a debug build.
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type (Release, Debug, RelWithDebInfo, MinSizeRel)" FORCE)
     message(STATUS "No build type specified; defaulting to Debug")
 endif()
 
-# NAM static library - built here (not in submodule) to keep submodule pristine.
+# NAM static library, built here (not in the submodule) to keep the submodule
+# pristine.
 # Must be linked with -force_load/--whole-archive so the static
 # ConfigParserHelper registrations (WaveNet, LSTM, SlimmableContainer, ...)
 # are not stripped.
@@ -316,9 +314,9 @@ if (T3K_IOS)
 
     # The 1024 App Store icon must carry no alpha channel: with one, App Store
     # Connect returns ITMS-90717 and the icon never appears in TestFlight.
-    # juceaide writes every icon RGBA no matter what the source is - its own
+    # juceaide writes every icon RGBA no matter what the source is (its own
     # opaque pass reallocates through the native image type, which is 32-bit
-    # ARGB on macOS - so the channel is dropped here, after juce_add_plugin
+    # ARGB on macOS), so the channel is dropped here, after juce_add_plugin
     # generated the icon set and before actool compiles it into Assets.car.
     # The pixels are already opaque; only the channel goes.
     #
@@ -589,7 +587,7 @@ endif()
 # than one backend exists). JUCE's ALSA backend opens the selected card
 # directly and exclusively: picking a USB interface's raw device steals the
 # whole card from PipeWire/PulseAudio, killing its other channels for every
-# other app until the audio server recovers (issue #125 - a Scarlett Solo's
+# other app until the audio server recovers (issue #125: a Scarlett Solo's
 # mic dying system-wide while the app holds the guitar channel). The JACK
 # backend connects as a client instead, so on any PipeWire system
 # (pipewire-jack) or real JACK server the interface stays shared. libjack is

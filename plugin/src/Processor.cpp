@@ -44,7 +44,7 @@ TONE3000Processor::TONE3000Processor()
                           .withDesiredThreadPriority(juce::Thread::Priority::low)) {
   // Attach the file logger first thing: state restore (and the background
   // model loads it queues) runs before prepareToPlay, and its diagnostics
-  // used to vanish because the logger didn't exist yet.
+  // would vanish with no logger attached.
   if (!juce::Logger::getCurrentLogger()) {
     juce::Logger::setCurrentLogger(new juce::FileLogger(getLogFile(), "TONE3000 JUCE Log"));
   }
@@ -188,8 +188,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createPar
   // (min, max, default) AudioParameterFloat constructor silently bakes a
   // 0.01 interval into the range, and convertFrom0to1 snaps every UI-set
   // value to that grid: 0.48 dB steps on the ±24 dB knobs, which
-  // mangled typed values (-4.0 landed on -3.8; GitHub issue #16). 1e-4
-  // matches the UI's own text-entry/fine-drag rounding (KnobControl rounds
+  // mangle typed values (-4.0 lands on -3.8; GitHub issue #16). 1e-4
+  // matches the UI's own text-entry/fine-drag rounding (the Knob widget rounds
   // to 4 decimals), so the snap never moves a value the UI can produce.
   const auto normParam = [](const char* id, int versionHint, float defaultValue) {
     return std::make_unique<juce::AudioParameterFloat>(
@@ -201,8 +201,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createPar
   // pitch tonality). A NormalisableRange with skew lambdas has no
   // interval, and JUCE's default stringFromValue then prints seven
   // decimals; a float near 20 kHz only carries about four, so
-  // text -> value -> text drifted in the last digits and clap-validator's
-  // param-conversions test failed. Whole units, like the UI's own readouts
+  // text -> value -> text drifts in the last digits and clap-validator's
+  // param-conversions test fails. Whole units, like the UI's own readouts
   // (KnobScale.h), round-trip exactly. Parsing stays JUCE's default
   // (getFloatValue), so a typed "12.5" still lands on 12.5.
   const auto wholeUnitText = [](const char* label) {
@@ -690,7 +690,7 @@ void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block) {
   block.spectrum.prepare(chainRate);
 }
 
-// See the declaration. Both lanes are scanned regardless of stereo mode:
+// See the declaration. Every lane is scanned regardless of stereo mode:
 // counting a disabled right lane's IR is a harmless over-report, and it means
 // stereo toggles can never truncate a host's tail rendering mid-session.
 void TONE3000Processor::refreshIrTailLength() {
@@ -1070,9 +1070,9 @@ void TONE3000Processor::releaseResources() {
   // outlives the buffers/lanes a stale job could reference.
   rtWorkerPool.stop();
 
-  // DO NOT clear chain blocks here! They should persist across bypass/unbypassed states.
-  // Chain blocks are managed by the plugin's state system and should only be cleared
-  // when the plugin is actually destroyed or when explicitly requested by the user.
+  // Chain blocks are plugin state, not audio resources: they persist across
+  // release/prepare cycles and are cleared only when the plugin is destroyed
+  // or the user asks.
   
   // Only reset the audio processing components, not the plugin state
   bassFilter.reset();
@@ -1249,7 +1249,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     // toward dry); engine swaps ride swapWetMuteGain (wet term mutes, the
     // dry share of the user's mix holds and never exposes the un-processed
     // input). A disabled block keeps processing until the glide reaches
-    // bypass, then is skipped exactly like before.
+    // bypass, then is skipped like any disabled block.
     const bool swapPending = block->swapFadePending.load();
     const bool muteSwap = swapPending && block->swapMuteWet.load();
     const bool wantsWet = block->enabled && !(swapPending && !muteSwap);
@@ -1493,7 +1493,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     // (reverb-like) IRs get no pad; unit-energy normalization already puts
     // them at ≈ dry level (see irIsLong in ChainBlock.h). The UI knob still
     // reads relative dB (0 at center); the pad is invisible chain gain
-    // staging (see gainDbScale in knobScale.ts). Classified at load, so pad
+    // staging (see gainDb in ui/core/KnobScale.h). Classified at load, so pad
     // steps land while the engine-swap fade holds the wet term silent.
     const float irOffsetDb =
         (block->type == ChainBlockType::IR && !block->irIsLong) ? -18.0f : 0.0f;
@@ -2062,7 +2062,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // the tap below outputs silence no matter what the chain produces), skip
   // the stage wait-free: inaudible, and the splice can take as long as it
   // needs. Contention outside a landed fade is ordinary and brief (UI state
-  // pulls, engine installs), so fall back to the blocking lock as before.
+  // pulls, engine installs), so fall back to the blocking lock.
 
   // The rig can reproduce a stereo image: two buffer channels AND a detected
   // stereo output (a standalone mono output device still hands us a stereo

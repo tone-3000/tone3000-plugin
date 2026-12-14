@@ -91,7 +91,7 @@ struct DeckDiffuser {
 /** Random-walk wobble source: white noise through two cascaded 0.3 Hz
     one-poles. One pole is not enough: its 6 dB/oct tail leaves ~1% of the
     noise variance above 20 Hz, and audio-rate delay-time noise FMs the
-    delayed channel into broadband fizz (regression covered by
+    delayed channel into broadband fizz (covered by
     SpreadTest.WobbleAddsNoBroadbandFizz).
 
     next() returns the normalized walk in -1..1; callers scale it by

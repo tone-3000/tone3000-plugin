@@ -2,12 +2,12 @@
 //
 // Some catalog IR WAVs end in an odd-sized data chunk but omit the trailing
 // pad byte the RIFF spec requires (their header's RIFF size counts it, the
-// file doesn't ship it). JUCE 9.0.1's WAV reader rejected the whole data
-// chunk over that one byte, so the file read as zero samples and short cab
-// IRs silently degraded to a dry passthrough; the loader used to append the
-// byte itself. JUCE 9.0.2 reads such files as every other program does, so
-// the loader hands them straight to JUCE, and these tests pin that a
-// pad-less IR keeps loading through both real paths:
+// file doesn't ship it). A WAV reader that rejects the whole data chunk over
+// that one byte (JUCE 9.0.1's did) reads the file as zero samples, and short
+// cab IRs silently degrade to a dry passthrough. JUCE from 9.0.2 reads such
+// files as every other program does, so the loader hands them straight to
+// JUCE, and these tests pin that a pad-less IR loads through both real
+// paths:
 //
 //   - the model-cache path (downloads, presets, embedded DAW state), where
 //     it must sound identical to its well-formed twin through the chain,

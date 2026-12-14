@@ -21,7 +21,7 @@ struct Pkce {
 juce::String base64url(const void* data, size_t size);
 
 // {origin}/api/v1/oauth/authorize?client_id&redirect_uri&response_type=code
-// &code_challenge&code_challenge_method=S256&state[&extra…]
+// &code_challenge&code_challenge_method=S256&state[&extra...]
 juce::String authorizeUrl(const juce::String& origin, const juce::String& clientId, const juce::String& redirectUri,
                           const Pkce& pkce, const juce::StringPairArray& extra);
 

@@ -118,8 +118,7 @@ RadioOption::RadioOption(const juce::String& label, const juce::String& descript
   setTitle(label);
   setDescription(description);
   setMouseCursor(juce::MouseCursor::PointingHandCursor);
-  // Keyboard and screen readers only: a click does not move focus, so the
-  // mouse behaves as before.
+  // Keyboard and screen readers only: a click does not move focus.
   setWantsKeyboardFocus(true);
   setMouseClickGrabsKeyboardFocus(false);
   description_.setInterceptsMouseClicks(false, false);

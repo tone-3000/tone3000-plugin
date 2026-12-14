@@ -234,7 +234,7 @@ std::map<Key, String> buildTable() {
   t[Key::blockMix] = knobDesktop("Mix", "dry/wet blend.");
   t[Key::blockNormalize] = U("Normalize: level this block’s loudness. Off: raw capture level.");
   t[Key::blockNormalizeOverridden] =
-      U("Normalize: overridden — calibration hands this model’s true output level to the next NAM block.");
+      U("Normalize: overridden. Calibration hands this model’s true output level to the next NAM block.");
   t[Key::irStereo] = U("Stereo IR: left and right use their own channels. Click: mono.");
   t[Key::irMonoUser] = U("Stereo IR in mono: the left channel on both sides. Click: stereo.");
   t[Key::irMonoFile] = U("Mono IR.");
@@ -247,8 +247,8 @@ std::map<Key, String> buildTable() {
   t[Key::blockSizeChip] =
       U("NAM Size: this block’s size differs from your default. To choose per block, enable it in Settings.");
   t[Key::blockCalibrated] =
-      U("Calibration: active — levels set from this model’s calibration data.");
-  t[Key::blockUncalibrated] = U("Calibration: inactive — this model has no calibration data.");
+      U("Calibration: active. Levels set from this model’s calibration data.");
+  t[Key::blockUncalibrated] = U("Calibration: inactive. This model has no calibration data.");
   t[Key::eqToggle] = U("EQ: 6-band EQ editor. Outline: EQ shaping the sound.");
   t[Key::toneInfo] = U("Info: tone description, makes, and tags from TONE3000.");
   t[Key::toneInfoLogin] = U("Log In: sign in to TONE3000 to see tone details.");
@@ -269,7 +269,7 @@ std::map<Key, String> buildTable() {
                            : U("Band Fader: gain, ±15 dB. ") + shift("drag") +
                                  U(": fine · double-click / ") + alt("click") + ": reset.";
   t[Key::eqFaderPass] = U("Pass Band: no gain. Shape it in Curve view.");
-  t[Key::eqDot] = kTouch ? U("Band Dot: drag: freq + gain · double tap: reset. Q: two fingers — spread to widen the band, pinch to narrow it.")
+  t[Key::eqDot] = kTouch ? U("Band Dot: drag: freq + gain · double tap: reset. Q: two fingers, spread to widen the band, pinch to narrow it.")
                          : U("Band Dot: drag: freq + gain · scroll: Q · ") + shift("drag") +
                                U(": fine · ") + alt("click") + ": reset.";
   t[Key::eqFreqChip] = U("Freq: click to type (“800”, “1.2k”). Enter: commit · Esc: cancel.");

@@ -2,7 +2,7 @@
 // learned pairings (re-learn / remove per row, a listening row while a learn
 // is armed), the picker of still-unmapped controls, the presets caption and
 // the channel filter. The engine owns the armed state; this renders it and
-// gives up an armed learn after LEARN_TIMEOUT unless the user is typing a
+// gives up an armed learn after kLearnTimeoutMs unless the user is typing a
 // CC number into the listening row.
 //
 // Block-power targets are positional, so rows and the picker name each

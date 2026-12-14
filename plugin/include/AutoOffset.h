@@ -16,7 +16,7 @@
  * the host parameters and resume()s, ramping the output back. The whole
  * measurement mutes the output for under half a second.
  *
- * Why a probe instead of listening to the player (the previous design): a
+ * Why a probe instead of listening to the player: a
  * deterministic stimulus, identical into both chains, makes the model
  * nonlinearities common-mode and the result repeatable to a fraction of a
  * sample. It needs no signal gate, no timeout, no splice handling, and is
@@ -67,7 +67,7 @@
  *     result to the host parameters, then resume(). The unmute never runs
  *     ahead of the parameter write.
  *
- * Threading: the state atomic is the hand-off, same as before. The audio
+ * Threading: the state atomic is the hand-off. The audio
  * thread only copies into pre-allocated buffers and flips the atomic;
  * analyze() runs one-shot on the message thread and may allocate.
  */

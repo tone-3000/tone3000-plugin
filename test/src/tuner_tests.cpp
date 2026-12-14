@@ -65,8 +65,8 @@ TEST(TunerDetectorTest, DetectsBassStringPitches) {
   tuner.prepare(kFs);
   tuner.setEnabled(true);
 
-  // 5-string low B, 4-string low E, A, and G fundamentals. All sit below or
-  // around the old 55 Hz search floor that made bass unusable.
+  // 5-string low B, 4-string low E, A, and G fundamentals: the search floor
+  // (kMinFrequency) sits below the low B.
   for (const double freq : {30.87, 41.2, 55.0, 98.0}) {
     const auto reading = readingFor(tuner, sine(freq, 1.0, 0.25f));
     const double detected = reading.getProperty("frequency", 0.0);

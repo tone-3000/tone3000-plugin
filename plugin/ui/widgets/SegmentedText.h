@@ -1,7 +1,7 @@
 // Segmented chips (theme.ts segmentedGroupStyle / segmentedCellStyle): a
 // 20px track of cells with 4px side padding, each a cap-trimmed mono label
 // or a 16px glyph (the EQ view switcher). Cells carry an on/off state
-// painted by a Style (the pan rail's yellow-on-black [S|Ø], LITE/FULL, …).
+// painted by a Style (the pan rail's yellow-on-black [S|Ø], LITE/FULL, ...).
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>

@@ -235,9 +235,9 @@ TEST(SpreadTest, WobbleAddsNoBroadbandFizz) {
   // The wobble must stay a sub-audio wander: any audio-rate residue in the
   // delay-time noise frequency-modulates the lag channel into broadband
   // noise skirts: audible fizz. Feed a pure sine at full wobble depth and
-  // require the floor far from the carrier to stay down. (Regression: a
-  // single 0.3 Hz one-pole on the noise leaves ~1% of its variance above
-  // 20 Hz, which read as fizz once the depth normalization was corrected.)
+  // require the floor far from the carrier to stay down. (A single 0.3 Hz
+  // one-pole on the noise leaves ~1% of its variance above 20 Hz, which
+  // reads as fizz.)
   const int frames = 288 * kBlock;  // ~3 s
   const auto in = makeSine(frames, 500.0, 0.5f);
   // +20 ms R, wobble 100%.
@@ -336,7 +336,7 @@ TEST(StereoOffsetTest, DelaysTheChosenSideByTheDialedMs) {
   // Full-right knob = the right chain delayed by 24 ms; the left chain must
   // pass through untouched. Same mechanical check as Spread's pure-delay
   // test: compare samples directly once the 40 ms glide has settled.
-  // (A short-window correlation was flaky on MSVC — it once reported a
+  // (A short-window correlation is flaky on MSVC: it can report a
   // spurious peak at 879 samples against a correct 1152-sample delay.)
   const int frames = 96 * kBlock;
   const auto in = makeNoise(frames, 7, 0.5f);

@@ -1,13 +1,12 @@
 // Pins that a block's EQ and spectrum analyzer are designed for the *chain*
 // rate (48 kHz × oversampling factor) no matter how the block entered the
-// chain. Regression guard for issue #212: blocks added mid-session (loadTone,
-// i.e. every browser add and local file load) kept BlockEq's default 48 kHz,
-// so inside an oversampled chain every band landed at freq × factor: a bell
-// dialed in at 250 Hz boosted 1 kHz at ×4, 500 Hz at ×2, and snapped back to
-// 250 Hz on the next prepareToPlay. Blocks that arrive through state restore
-// (presets, undo, DAW state) were always prepared correctly, which is why the
-// other chain tests, all of which seed blocks through restore, never saw it;
-// both origins are exercised here.
+// chain (issue #212). A block added mid-session (loadTone, i.e. every browser
+// add and local file load) that kept BlockEq's default 48 kHz would land
+// every band at freq × factor inside an oversampled chain: a bell dialed in
+// at 250 Hz would boost 1 kHz at ×4, 500 Hz at ×2, and snap back to 250 Hz
+// on the next prepareToPlay. Blocks also arrive through state restore
+// (presets, undo, DAW state), the origin every other chain test seeds
+// through; both origins are exercised here.
 #include "chain_test_helpers.h"
 
 #include <cmath>
@@ -120,7 +119,7 @@ TEST(EqChainRateTest, BellLandsOnItsFrequencyHoweverTheBlockArrived) {
 // The analyzer backdrop maps FFT bins to Hz with the same rate (a stale
 // 48 kHz mapping draws a 1 kHz tone at 250 Hz under ×4), so it has to meet
 // the chain rate on the same paths. Checked on the mid-session origin, the
-// one that used to miss it.
+// one that does not pass through prepareToPlay.
 TEST(EqChainRateTest, AnalyzerPeaksAtTheToneFrequencyForMidSessionBlock) {
   ChainTestProcessor proc;
   const std::string blockId = rigWithOneBlock(proc, BlockOrigin::LoadTone, 4);

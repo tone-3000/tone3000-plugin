@@ -1395,8 +1395,6 @@ struct KnobWheelTests : juce::UnitTest {
   // through the 0.5/256 page scaling, so 0.234375 pages. Positive deltaY is
   // what JUCE sends for a forward turn (away from the user), which is what
   // raises a value, so kNotch is a forward click and -kNotch a backward one.
-  // The earlier version used -0.04f: a trackpad fraction, five times too fine,
-  // and with the sign read as "forward".
   static constexpr float kNotch = 0.5f * 120.0f / 256.0f;
 
   static Knob::Options options(int steps = 0) {
@@ -1431,7 +1429,7 @@ struct KnobWheelTests : juce::UnitTest {
     beginTest("one click moves one arrow-key step, forward raises, Shift divides by 8");
     {
       // One click is one arrow press (kKeyStep = 1 % of the range), and a
-      // forward turn raises the value -- the same direction as the knob's own
+      // forward turn raises the value, the same direction as the knob's own
       // drag and arrow keys, and as the EQ curve and faders one screen away.
       Knob k(options());
       k.setValue(0.5f);
@@ -3674,7 +3672,7 @@ struct AudioSettingsAccessibilityTests : juce::UnitTest {
 
 // The Settings page from the keyboard, in a real window. Issue #203: a
 // pointer with no wheel (a wheel-less mouse; a touchscreen the OS presents
-// as a mouse) had no way to reach the device picker below the fold. With
+// as a mouse) has no other way to reach the device picker below the fold. With
 // nothing focused the scroll keys move the page and Space / Enter still go
 // to the host; the Tab walk stays on the page and lands every control in
 // view; a focused control passes the keys it does not take on to the page.
@@ -3740,7 +3738,7 @@ struct SettingsKeyboardTests : juce::UnitTest {
     }
     expect(wrapped, "the cycle came back to its first stop without leaving the page");
     expect(stops > 3 && followed, "the walk reached controls below the fold and the page followed");
-    // Clear focus without Escape (Escape now closes Settings).
+    // Clear focus without Escape (Escape closes Settings).
     juce::Component::unfocusAllComponents();
     live.pump(30);
     expect(live.focused() == nullptr);
@@ -4022,8 +4020,8 @@ struct ScrollSurfacesTests : juce::UnitTest {
 // A press on the tone browser's results that pans the list, through the
 // peer and JUCE's own drag-to-scroll: a tap picks, a scroll gesture pans and
 // does not pick the card it started on. Any pointer pans (DragScroller), so
-// the mouse source stands in for a finger here; the Button state the fix
-// corrects is the same either way (the card stays under the pointer while
+// the mouse source stands in for a finger here; the Button state under
+// test is the same either way (the card stays under the pointer while
 // the content pans).
 struct TouchScrollTests : juce::UnitTest {
   TouchScrollTests() : juce::UnitTest("Touch scroll", "ui") {}
@@ -4276,7 +4274,7 @@ struct GlowCornerTests : juce::UnitTest {
     const auto rounded = composite(16.0f);
     expectEquals(red(rounded, 6, 6), red(rounded, 2, 32));
     expect(red(rounded, 6, 6) > red(square, 6, 6));
-    // The straight runs and the interior are as before.
+    // The straight runs and the interior match the square glow.
     expectEquals(red(rounded, 6, 32), red(square, 6, 32));
     expectEquals(red(rounded, 32, 6), red(square, 32, 6));
     expectEquals(red(rounded, 32, 32), 0);
@@ -4475,7 +4473,7 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
 
     beginTest("the gallery shows the store's new lanes");
     const auto& state = root.services().chain.state();
-    // Each chain keeps its baseline of free slots, as native shapes them.
+    // Each chain keeps its baseline of free slots, as the processor shapes them.
     expectEquals(static_cast<int>(state.chain.size()), 5);
     expect(!state.chain.empty() && state.chain.front().blockId == "blk-l2");
     expect(state.chainRight.has_value() && state.chainRight->size() == 5
@@ -4996,7 +4994,7 @@ struct TunerMuteTests : juce::UnitTest {
 };
 
 // The preset browser's "PC n" label gets a box at least as wide as its text;
-// a narrower one draws as "PC…" (issue #257).
+// a narrower one draws as "PC..." (issue #257).
 struct PresetPcLabelTests : juce::UnitTest {
   PresetPcLabelTests() : juce::UnitTest("Preset PC label", "ui") {}
 
@@ -6001,7 +5999,7 @@ struct AccessibilitySettingsTests : juce::UnitTest {
     auto* group = a11y::enclosingGroup(LiveScenario::focused(), &scope);
     return group != nullptr ? group->getTitle() : juce::String("(none)");
   }
-  // Nothing focused, without Escape: Escape is the screen's Back now and
+  // Nothing focused, without Escape: Escape is the screen's Back and
   // would close Settings.
   static void clearFocus() {
     juce::Component::unfocusAllComponents();

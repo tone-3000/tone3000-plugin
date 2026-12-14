@@ -7,7 +7,7 @@ namespace t3k::ui {
 namespace {
 // Quantize to 0.5 dB so imperceptible changes don't repaint.
 constexpr float kQuantize = 2;
-// CPU: EMA every poll (~0.5 s time constant), publish a rounded % slowly so
+// CPU: EMA every poll (~0.2 s time constant), publish a rounded % slowly so
 // the digit doesn't flicker.
 constexpr juce::int64 kCpuUiIntervalMs = 400;
 constexpr float kCpuEmaAlpha = 0.15f;

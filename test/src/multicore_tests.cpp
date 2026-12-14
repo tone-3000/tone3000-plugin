@@ -16,8 +16,8 @@
 //     with audio flowing throughout.
 //
 // The stereo rigs deliberately give the lanes different chains and sub-unity
-// mix values: a cross-lane scratch race (the historical hazard: the dry-mix
-// buffer used to be shared) corrupts exactly the dry portion of the blend,
+// mix values: a cross-lane scratch race (a dry-mix buffer shared between
+// the lanes, say) corrupts exactly the dry portion of the blend,
 // which identical lanes or mix = 1.0 would hide. The mono rigs isolate the
 // phase fork: no lanes fork in mono, so any serial/parallel divergence there
 // is the NAM phase path alone.

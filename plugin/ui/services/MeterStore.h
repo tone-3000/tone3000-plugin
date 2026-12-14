@@ -31,7 +31,7 @@ public:
   static constexpr float kClipDb = 0;
 
   // Meter ids: "input" / "output" (max of both channels), "input:l",
-  // "output:r", …, and per block "block:<id>:in" / "block:<id>:out", the
+  // "output:r", ..., and per block "block:<id>:in" / "block:<id>:out", the
   // latter also as "block:<id>:out:l" / ":r".
   enum class Channel { both, left, right };
   static juce::String mainId(bool input, Channel channel = Channel::both);

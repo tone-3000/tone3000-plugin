@@ -170,7 +170,7 @@ public:
     rebuildTypeSelector();
     // Keyboard: the graph itself is the band selector (arrows choose a band,
     // Delete resets it); Tab goes on to the type and the chips. A click
-    // never takes focus, so the pointer path is unchanged.
+    // never takes focus.
     setWantsKeyboardFocus(true);
     setMouseClickGrabsKeyboardFocus(false);
     setSize(kGraphW, eq::kBodyH);
@@ -532,7 +532,7 @@ private:
 
   // Choose the nearest dot when finger-sized targets overlap. Measure touch
   // distance in screen points: the root zoom and SVG stretch must not shrink
-  // the grab area. Mouse input keeps the original, precise hit radius.
+  // the grab area. Mouse input keeps the precise hit radius.
   std::optional<int> dotAt(const juce::MouseEvent& e) const {
     const bool touch = e.source.isTouch() || design::kCoarsePointer;
     const auto p = touch ? localPointToGlobal(e.position) : graphPoint(e);
@@ -621,7 +621,7 @@ private:
     q_.setSpokenValue(spokenQ(band.q));
   }
 
-  // Chip names and keyboard steps. The chips' painted labels stay as they are.
+  // Chip names and keyboard steps, apart from the chips' painted labels.
   void wireChipKeys() {
     freq_.setTitle("Frequency");
     gain_.setTitle("Gain");
@@ -666,8 +666,8 @@ private:
   bool editable() const { return owner_.eqEnabled() && hasSelection(); }
   const EqBand& selectedBandRef() const { return owner_.bands()[static_cast<size_t>(selected_)]; }
 
-  // A typed entry that isn't a number used to drop silently; say so. Values
-  // past the band's limits are clamped, and the reader hears where to.
+  // A typed entry that isn't a number is dropped; say so. Values past the
+  // band's limits are clamped, and the reader hears where to.
   static void announceRejected() { help::announce("Not a number"); }
   static void announceClamped(double typed, double applied, const juce::String& spoken) {
     if (std::abs(typed - applied) > 1e-9) help::announce("Limited to " + spoken);

@@ -10,8 +10,8 @@
 namespace t3k::ui {
 
 // A single line of text at the font's normal line height (sectionLabelStyle
-// and the plain "Rate" field label). Never wraps or ellipsises: the web
-// labels were short by design.
+// and the plain "Rate" field label). Never wraps or ellipsises: the
+// labels are short by design.
 class FormLabel : public FormItem {
 public:
   FormLabel(juce::String text, float px = form::kLabelPx, bool bold = true, juce::Colour colour = theme::kWhite);

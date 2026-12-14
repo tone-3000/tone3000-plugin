@@ -26,14 +26,14 @@
  *    target gain tracks the decaying envelope cubically (a 4:1 expander
  *    curve) down to the range floor, so note tails fade naturally instead of
  *    being cut. The same curve eases the gate open as the envelope
- *    approaches the threshold from below - a soft knee for free.
+ *    approaches the threshold from below: a soft knee for free.
  *  - Gain smoothing: ~0.2 ms attack and a release one-pole ramp. The
  *    near-instant attack is what makes zero lookahead viable: the gate is
  *    fully open before a pick transient develops. Attack is deliberately
  *    not a user control: on a zero-lookahead guitar gate a slower attack
  *    only ever clips pick transients.
  *
- * No lookahead and no internal buffering - zero added latency, safe for
+ * No lookahead and no internal buffering: zero added latency, safe for
  * live monitoring. Channels (up to 2) are fully independent: in stereo mode
  * the two lanes may carry different instruments, and for mono/duplicated
  * sources identical inputs produce identical gains anyway.
@@ -48,11 +48,11 @@ public:
   static constexpr int kMaxChannels = 2;
 
   /** The user-facing controls, in real units (the APVTS stores them the
-      same way). The launch build hard-wired 100 ms release / 50 ms hold and
-      high-gain players found the close slow (github issue #160); these
-      defaults halve that tail, and a state or preset from before the
-      advanced panel picks them up. Deliberate: the change is subtle, and
-      only audible at all with the threshold raised. */
+      same way). The release and hold defaults are about half the 100 ms /
+      50 ms that high-gain players found slow to close (github issue #160),
+      and a state or preset saved without them picks them up. Deliberate:
+      the change is subtle, and only audible at all with the threshold
+      raised. */
   struct Params {
     float thresholdDb = -80.0f;
     // Gain-ramp time constant once the gate closes: the note tail. Short

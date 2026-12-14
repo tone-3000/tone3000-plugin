@@ -3,8 +3,8 @@
 // VST3 hosts never deliver program changes as MIDI: the only route is the
 // wrapper's program parameter, which JUCE creates only when
 // getNumPrograms() > 1, landing host selections in setCurrentProgram. These
-// tests pin the contract the wrappers consume (the regression behind
-// "program changes work standalone but not in the DAW", GitHub issue #38):
+// tests pin the contract the wrappers consume (GitHub issue #38: program
+// changes working standalone but not in the DAW):
 //
 //   - the program count is a constant above 1, no matter how the preset
 //     list changes (a live count would disable the VST3 mechanism outright
@@ -81,7 +81,7 @@ TEST(HostProgramTest, ProgramCountIsConstantAndAboveOne) {
 
   // > 1 is the exact gate JUCE's VST3 wrapper applies before creating the
   // program parameter hosts map MIDI program changes onto; returning 1 here
-  // is what made PC dead in every VST3 host. 128 covers the MIDI PC range.
+  // leaves PC dead in every VST3 host. 128 covers the MIDI PC range.
   EXPECT_EQ(proc.getNumPrograms(), 128);
   ASSERT_GT(proc.getNumPrograms(), 1);
 

@@ -827,7 +827,7 @@ void PresetBar::loadAndClose(const juce::String& id) {
 }
 
 int PresetBar::pcLabelWidth(int pc) {
-  // Rounded up: a box narrower than the text draws as "PC…".
+  // Rounded up: a box narrower than the text draws as "PC...".
   return static_cast<int>(std::ceil(Fonts::width(Fonts::mono(kPcLabelPx), "PC " + juce::String(pc))));
 }
 

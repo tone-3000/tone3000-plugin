@@ -28,10 +28,9 @@ class TONE3000Processor;
  *   mute follows the feedback-risk heuristic (built-in mic feeding speakers),
  *   so interface users hear themselves immediately and laptop users don't
  *   squeal.
- * - The processor's standalone input mode is kept in sync with the device
- *   channel mask (two active channels = stereo, one = mono fold), replacing
- *   the old processor-side Input 1 / Input 2 / Stereo picker. Legacy saved
- *   modes are migrated into the channel mask once.
+ * - Input channels: one active channel is a mono input, two a stereo pair.
+ *   The processor reads the device's active channels itself (prepareToPlay)
+ *   and mirrors a mono input onto both sides.
  *
  * Everything runs on the message thread (the UI's calls and device manager
  * change callbacks both arrive there); the only audio-thread code is
@@ -57,7 +56,7 @@ public:
 
   // Setters. Each returns { ok: bool, error: String }; errors are the
   // human-readable strings setAudioDeviceSetup() reports ("device in use",
-  // locked ALSA device…), surfaced inline by the UI instead of a modal.
+  // locked ALSA device...), surfaced inline by the UI instead of a modal.
   juce::var setDeviceType(const juce::String& typeName);
   /** kind: "input" | "output" | "linked" (linked = single-picker ASIO-style
       types where hasSeparateInputsAndOutputs() is false). An empty name means
@@ -179,7 +178,7 @@ private:
   // this after a successful open: AudioDeviceManager::setAudioDeviceSetup()
   // ends by calling updateCurrentSetup(), which unconditionally overwrites
   // its own currentSetup.inputChannels/outputChannels with the device's
-  // *active* (post-open) readback - on hardware whose channel-count floor is
+  // *active* (post-open) readback. On hardware whose channel-count floor is
   // above what we asked for (ALSA's ensureMinimumNumBitsSet), that's always
   // the padded value, never our request, from the moment setAudioDeviceSetup
   // returns. These members are the only place the true request survives.

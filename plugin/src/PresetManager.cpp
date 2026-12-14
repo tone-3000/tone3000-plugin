@@ -216,7 +216,7 @@ std::vector<PresetManager::Entry> PresetManager::entries() const {
   // order), then everything else. The sort is stable over the name-sorted
   // scan above, so presets missing from the order file (new saves, ids from
   // another machine) stay alphabetical after the ordered block, and a
-  // missing/empty order file leaves the classic ordering untouched.
+  // missing/empty order file leaves the name ordering untouched.
   const juce::StringArray order = readOrder();
   if (!order.isEmpty()) {
     auto rank = [&order](const Entry& entry) {
@@ -325,7 +325,7 @@ juce::ValueTree PresetManager::load(const juce::String& id) const {
 PresetManager::Info PresetManager::save(const juce::String& name, juce::ValueTree preset) const {
   // ensureWritableDir rather than a bare createDirectory: the folder can
   // exist and still be unwritable (root-owned after a sudo'd script), and
-  // that state used to fail every save with this same log line forever.
+  // a bare createDirectory leaves every save failing with this log line.
   if (!TONE3000Processor::ensureWritableDir(userDir)) {
     juce::Logger::writeToLog("[Presets] Failed to create presets directory: " +
                              userDir.getFullPathName());

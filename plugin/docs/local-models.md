@@ -51,12 +51,8 @@ matches, `gear` is simply absent and the tile keeps the generic file glyph
 (`ToneImage`).
 
 The picker isn't sugar: it covers users who never think to drag-drop, works
-signed out, and is the only route on iOS (the Files app has no drag into
-the plugin). Drops work on every desktop platform, Linux included; the old
-web UI never received them there because XDnD died at the embedded
-WebKitGTK view
-([issue #22](https://github.com/tone-3000/tone3000-plugin/issues/22)), one
-of the reasons the UI is native.
+signed out, and is the only route on iOS (the Files app has no drag into the
+plugin). Drops work on every desktop platform, Linux included.
 
 ## TONE3000 identity
 
@@ -174,7 +170,7 @@ Its lifecycle is self-maintaining:
   name under the *current* stash root when the stored path is gone. A path
   this machine wrote always still exists, so desktop loads are untouched; the
   one desktop case it changes is a preset or state carrying a stash URL from
-  another machine, which now re-stashes locally from the embedded bytes
+  another machine, which re-stashes locally from the embedded bytes
   instead of reading the embedded cache alone. It is what keeps iOS working:
   the app data container's UUID rotates on every reinstall or app update.
 - **Self-healing.** Presets and DAW state embed the model bytes

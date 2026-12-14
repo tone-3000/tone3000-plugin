@@ -457,7 +457,7 @@ std::unique_ptr<juce::AccessibilityHandler> Knob::createAccessibilityHandler() {
       }
     });
   // The hint without the name it opens with, then the keys. Screen readers
-  // only: the hint bar shows the hint as it always has.
+  // only: the hint bar shows the whole hint.
   spec.help = [this] {
     auto text = help::spokenHelp(getTitle(), getHelpText());
     if (text.isNotEmpty() && !text.endsWithChar('.')) text << ".";
@@ -550,8 +550,8 @@ void Knob::openEditor() {
 void Knob::commitEdit() {
   if (editor_ == nullptr) return;
   const auto text = editor_->text().replace(",", ".").trim();
-  // Screen readers hear why an entry didn't land as typed; the pointer path
-  // is unchanged (a bad entry still just closes the editor).
+  // Screen readers hear why an entry didn't land as typed; for the pointer
+  // a bad entry just closes the editor.
   juce::String spoken;
   if (text.isNotEmpty() && text.containsOnly("0123456789.-+eE")) {
     const double parsed = text.getDoubleValue();

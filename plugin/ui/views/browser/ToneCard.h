@@ -9,7 +9,7 @@
 // The play button auditions the tone (ToneAudition): it spins while the
 // tone loads and turns to stop while it plays, and the card's edge carries
 // the gallery tiles' live energy glow, off the auditioning block's output
-// meter. Clicking the card itself chooses the tone, as ever.
+// meter. Clicking the card itself chooses the tone.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -66,7 +66,7 @@ public:
   bool canSelect() const { return !disabled_; }
   // Keyboard / screen reader only (Shift+F10, the Applications key, the
   // showMenu action on a focused card): "Open on web". A right-click does
-  // nothing here, as before.
+  // nothing here.
   void openMenu(juce::Point<int> point);
   void keyboardContextMenu() override;
   juce::String spokenKeys() const override;

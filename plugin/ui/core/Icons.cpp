@@ -58,7 +58,7 @@ const juce::Drawable* cached(const char* svg, juce::Colour colour, float strokeW
 // Tint with the *opaque* colour and apply its alpha as group opacity, the way
 // CSS `opacity` composites a whole <svg>. Baking a translucent colour into
 // each sub-path instead would double up wherever Lucide's strokes overlap
-// (dimmed icons got brighter at the crossings), and would also bloat the
+// (dimmed icons get brighter at the crossings), and would also bloat the
 // cache with one entry per alpha.
 void drawTinted(juce::Graphics& g, const char* svg, juce::Rectangle<float> box, juce::Colour colour,
                 float strokeWidth = 0.0f) {
