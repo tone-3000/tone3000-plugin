@@ -223,6 +223,11 @@ juce::var TONE3000Processor::makeToneSummary(const juce::var& toneVar) {
     images.add(imgs->getReference(0));
   out->setProperty("images", images);
 
+  // A local folder's own artwork, re-rooted into this machine's stash.
+  if (const juce::File artwork = localArtworkFile(tone->getProperty("local_image").toString());
+      artwork != juce::File())
+    out->setProperty("local_image", juce::URL(artwork).toString(false));
+
   if (auto* user = tone->getProperty("user").getDynamicObject()) {
     juce::DynamicObject::Ptr u = new juce::DynamicObject();
     u->setProperty("username", user->getProperty("username"));

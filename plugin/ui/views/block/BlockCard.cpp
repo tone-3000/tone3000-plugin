@@ -349,7 +349,7 @@ void BlockCard::syncFromBlock() {
                                          stereoOut ? MeterStore::Channel::left : MeterStore::Channel::both));
   outMeterR_.setVisible(stereoOut && body() == Body::tone);
 
-  image_.setTone(block_.tone.image, block_.tone.gear, block_.tone.local);
+  image_.setTone(block_.tone.artwork(), block_.tone.gear, block_.tone.local);
   const bool busy = modelBusy() || block_.loadFailed;
   image_.setAlpha(busy ? kImageBusyOpacity : 1.0f);
   loading_.setVisible(busy && !block_.loadFailed);

@@ -111,7 +111,10 @@ struct ToneSummary {
   juce::String format;
   juce::String gear;
   bool local = false;
-  juce::String image;  // first image only
+  juce::String image;       // first image only
+  juce::String localImage;  // a local folder's cover image (a file URL)
+  // What the tile draws: TONE3000 artwork first, the folder's own otherwise.
+  const juce::String& artwork() const { return image.isNotEmpty() ? image : localImage; }
   std::optional<ToneUserRef> user;
   juce::String publishedAt;
   std::vector<ToneModelRef> models;

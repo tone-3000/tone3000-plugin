@@ -140,6 +140,7 @@ ToneSummary parseTone(const juce::var& v) {
   t.local = boolean(v, "local", false);
   if (const auto* images = v["images"].getArray(); images != nullptr && !images->isEmpty())
     t.image = images->getFirst().toString();
+  t.localImage = str(v, "local_image");
   if (v["user"].isObject())
     t.user = ToneUserRef{str(v["user"], "username"), str(v["user"], "avatar_url")};
   t.publishedAt = str(v, "published_at");

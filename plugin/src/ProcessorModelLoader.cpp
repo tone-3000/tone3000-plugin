@@ -156,7 +156,8 @@ bool namConfigIsA2(const nlohmann::json& modelJson) {
   return false;
 }
 
-// Stash folder for drop-loaded local models. The block's toneJson persists
+// Stash folder for drop-loaded local models (and a folder's artwork, see
+// stashLocalArtwork). The block's toneJson persists
 // the stash path as its model_url, so a cache-lost reload (undo after
 // remove, undo across a tone swap) re-reads this copy even after the user's
 // original file moved. Content-addressed names dedupe re-drops of the same
@@ -177,6 +178,13 @@ juce::uint64 fnv1a64(const void* data, size_t size) {
     hash *= 1099511628211ULL;
   }
   return hash;
+}
+
+// A stash file's content-addressed name.
+juce::File stashFile(juce::uint64 hash, size_t size, const juce::String& extension) {
+  return localModelsDir().getChildFile(juce::String::toHexString(static_cast<juce::int64>(hash)) +
+                                       "-" + juce::String(static_cast<juce::int64>(size)) + "." +
+                                       extension);
 }
 
 // Caps for local file loads, the same whether the bytes arrive as a
@@ -263,9 +271,7 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
   }
 
   const juce::uint64 hash = fnv1a64(decoded.getData(), decoded.getDataSize());
-  const juce::File stash = localModelsDir().getChildFile(
-      juce::String::toHexString(static_cast<juce::int64>(hash)) + "-" +
-      juce::String(static_cast<juce::int64>(decoded.getDataSize())) + "." + extension);
+  const juce::File stash = stashFile(hash, decoded.getDataSize(), extension);
   if (!stash.existsAsFile()) {
     // The stash folder can exist without being writable (root-owned after a
     // sudo'd install script or a restored backup; github issue #76 saw every
@@ -348,6 +354,66 @@ juce::var stashLocalFileFromUrl(const juce::URL& url, juce::String& error) {
     return {};
   }
   return stashLocalBytes(filename, bytes, error);
+}
+
+// Folder artwork: the cover image a local folder carries for its tile.
+// Stored as a square JPEG of at most kArtworkSide px (the side the UI caches
+// artwork at, ImageLoader::kArtSide), which is also all that is accepted
+// back from a preset or project (isLocalArtwork).
+constexpr int kArtworkSide = 512;
+constexpr juce::int64 kMaxArtworkSourceBytes = 16 * 1024 * 1024;
+constexpr size_t kMaxArtworkBytes = 512 * 1024;
+
+// The larger side a JPEG's frame header declares, 0 when there is none.
+// Read without decoding, so an oversized image is refused before it costs
+// any memory.
+int jpegSide(const uint8_t* data, size_t size) {
+  if (size < 2 || data[0] != 0xFF || data[1] != 0xD8)
+    return 0;
+  for (size_t i = 2; i + 9 <= size; i += 2 + ((data[i + 2] << 8) | data[i + 3])) {
+    if (data[i] != 0xFF)
+      return 0;
+    // SOF0-SOF15, minus the three table markers that share the range.
+    const uint8_t marker = data[i + 1];
+    if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC)
+      return std::max((data[i + 5] << 8) | data[i + 6], (data[i + 7] << 8) | data[i + 8]);
+  }
+  return 0;
+}
+
+// The folder's cover image as the JPEG the stash keeps, empty when it has
+// none it can read. `folder` or `cover` as .png, .jpg or .jpeg, matched by
+// lowercased name (see loadLocalTonePath); the first of that order wins.
+// Centre-cropped to a square, never upscaled; transparency lands on black.
+std::vector<uint8_t> encodeFolderArtwork(const juce::File& folder) {
+  static const juce::StringArray names{"folder.png", "folder.jpg", "folder.jpeg",
+                                       "cover.png",  "cover.jpg",  "cover.jpeg"};
+  juce::File source;
+  int best = names.size();
+  for (const auto& file : folder.findChildFiles(juce::File::findFiles, false)) {
+    const int rank = names.indexOf(file.getFileName().toLowerCase());
+    if (rank >= 0 && rank < best) {
+      best = rank;
+      source = file;
+    }
+  }
+  if (source == juce::File() || source.getSize() > kMaxArtworkSourceBytes)
+    return {};
+  const juce::Image image = juce::ImageFileFormat::loadFrom(source);
+  if (!image.isValid())
+    return {};
+
+  const int side = std::min({kArtworkSide, image.getWidth(), image.getHeight()});
+  juce::Image square(juce::Image::RGB, side, side, true);
+  juce::Graphics(square).drawImage(image, square.getBounds().toFloat(),
+                                   juce::RectanglePlacement::fillDestination);
+  juce::JPEGImageFormat jpeg;
+  jpeg.setQuality(0.85f);
+  juce::MemoryOutputStream bytes;
+  if (!jpeg.writeImageToStream(square, bytes))
+    return {};
+  const auto* data = static_cast<const uint8_t*>(bytes.getData());
+  return {data, data + bytes.getDataSize()};
 }
 
 // Shared user-facing error result for the local-load entry points.
@@ -491,7 +557,7 @@ juce::var TONE3000Processor::loadLocalTonePath(const juce::File& source,
       models.add(model);
     }
 
-    return finishLocalToneLoad(title, models, firstError, picked.size(), targetInsertId);
+    return finishLocalToneLoad(title, models, firstError, picked.size(), targetInsertId, source);
   }
 
   const juce::String title = source.getFileNameWithoutExtension();
@@ -560,7 +626,8 @@ juce::var TONE3000Processor::loadLocalToneUrls(const juce::Array<juce::URL>& sou
 juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
                                                  const juce::Array<juce::var>& stashedModels,
                                                  const juce::String& firstError, int fileCount,
-                                                 const std::string& targetInsertId) {
+                                                 const std::string& targetInsertId,
+                                                 const juce::File& folder) {
   // Identical bytes under two names would collide on the content-derived
   // id (cache key, picker selection); the first name wins.
   juce::Array<juce::var> models;
@@ -586,6 +653,14 @@ juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
   tone->setProperty("title", title);
   tone->setProperty("format", isNam ? "nam" : "ir");
   tone->setProperty("models", models);
+
+  // A folder's cover image, as the URL of its stash copy (see
+  // stashLocalArtwork). Kept apart from `images`, which is catalog artwork.
+  if (folder != juce::File()) {
+    const juce::String artwork = stashLocalArtwork(encodeFolderArtwork(folder));
+    if (artwork.isNotEmpty())
+      tone->setProperty("local_image", artwork);
+  }
 
   // Same catalog `gear` field a TONE3000 tone carries, inferred from the
   // first file (see stashLocalBytes); the tile draws that gear's glyph
@@ -779,6 +854,25 @@ void TONE3000Processor::refreshLocalStashCopy(const juce::String& modelUrl,
     juce::Logger::writeToLog("[LocalLoad] Restored stash copy " + stash.getFileName());
   else
     juce::Logger::writeToLog("[LocalLoad] Couldn't restore stash copy " + stash.getFileName());
+}
+
+bool TONE3000Processor::isLocalArtwork(const void* data, size_t size) {
+  const int side = jpegSide(static_cast<const uint8_t*>(data), size);
+  return size <= kMaxArtworkBytes && side > 0 && side <= kArtworkSide;
+}
+
+juce::File TONE3000Processor::localArtworkFile(const juce::String& artworkUrl) {
+  const juce::File stash = resolveLocalModelFile(localModelsDir(), artworkUrl);
+  return stash.isAChildOf(localModelsDir()) ? stash : juce::File();
+}
+
+juce::String TONE3000Processor::stashLocalArtwork(const std::vector<uint8_t>& jpeg) {
+  if (!isLocalArtwork(jpeg.data(), jpeg.size()))
+    return {};
+  const juce::File stash = stashFile(fnv1a64(jpeg.data(), jpeg.size()), jpeg.size(), "jpg");
+  const juce::String url = juce::URL(stash).toString(false);
+  refreshLocalStashCopy(url, jpeg);
+  return stash.existsAsFile() ? url : juce::String();
 }
 
 std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl) {

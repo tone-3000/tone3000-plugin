@@ -396,6 +396,12 @@ struct ToneIdentityTests : juce::UnitTest {
     expectEquals(shown.tone.models.front().modelUrl, juce::String("file:///known.nam"));
     expectEquals(shown.activeModelId, 7);
 
+    beginTest("a folder's own artwork is drawn only when the block has no TONE3000 artwork");
+    auto folder = local();
+    folder.tone.localImage = "file:///stash/cover.jpg";
+    expectEquals(folder.tone.artwork(), folder.tone.localImage);
+    expectEquals(identity.shown(folder).tone.artwork(), juce::String("https://img/vox"));
+
     beginTest("a catalog block is never asked about and is shown as itself");
     const auto catalog = *chain.state().findBlock("blk-1");
     expect(identity.find(catalog) == nullptr);
@@ -535,6 +541,21 @@ struct ToneImageTests : juce::UnitTest {
     expect(!showsArt());
     settle(other);
     expect(!showsArt());
+
+    beginTest("a folder's cover image loads from the file URL of its stash copy");
+    loader.localOverride = nullptr;
+    loader.offline = false;
+    juce::TemporaryFile cover(".jpg");
+    {
+      juce::Image red(juce::Image::RGB, 64, 64, true);
+      red.clear(red.getBounds(), juce::Colours::red);
+      juce::FileOutputStream out(cover.getFile());
+      expect(out.openedOk() && juce::JPEGImageFormat().writeImageToStream(red, out));
+    }
+    const juce::String local = juce::URL(cover.getFile()).toString(false);
+    image.setTone(local, "amp", true);
+    settle(local);
+    expect(showsArt());
   }
 };
 static ToneImageTests toneImageTests;
