@@ -1,6 +1,6 @@
 // Pins issue #99: Out Gain must apply to the combined dry+wet signal, after
 // the mix blend, not to the wet term alone before it (see the tail loop in
-// Processor.cpp's processChainOnBuffer). At mix < 100%, a wet-only gain
+// Processor.cpp's processLane). At mix < 100%, a wet-only gain
 // leaves the dry share untouched, so pulling the knob down barely moves the
 // block's actual output.
 #include "chain_test_helpers.h"
@@ -113,8 +113,8 @@ TEST(OutGainTest, OutGainAffectsFullSignal) {
   std::printf("[OutGainTest] measured drop at mix=0.5, outputGain -24dB: %.2f dB\n", measuredDropDb);
 
   // A wet-only gain would attenuate roughly half the signal's energy (the
-  // wet share), landing well under half the requested 24 dB; the fixed,
-  // post-mix gain scales the whole combined signal, landing close to it.
+  // wet share), landing well under half the requested 24 dB; the post-mix
+  // gain scales the whole combined signal, landing close to it.
   EXPECT_NEAR(measuredDropDb, 24.0, 3.0)
       << "Out Gain isn't attenuating the full combined signal - looks wet-only again (issue #99)";
 }
@@ -123,8 +123,7 @@ TEST(OutGainTest, OutGainAffectsFullSignal) {
 // RMS: isolate the block's dry component (mix=0) and wet component (mix=1),
 // each captured at the same "unity" outputGain so they combine cleanly, then
 // verify the actual mix=0.5/reduced-gain run matches the post-mix formula
-// and NOT the old wet-only one - i.e. this test would have failed against
-// the previous (wet-only) implementation.
+// and NOT the wet-only one.
 TEST(OutGainTest, OutGainMatchesPostMixFormulaNotWetOnlyFormula) {
   const auto [dryL, dryR] = runWithMixAndGain(0.0, kUnityNorm);  // mix=0 -> pure dry * unityGain
   const auto [wetL, wetR] = runWithMixAndGain(1.0, kUnityNorm);  // mix=1 -> pure wet * unityGain
@@ -139,9 +138,9 @@ TEST(OutGainTest, OutGainMatchesPostMixFormulaNotWetOnlyFormula) {
     for (size_t i = 0; i < dry.size(); ++i) {
       const float d = dry[i], w = wet[i];
       out[i] = postMixGain
-                   // fixed: gain applies to the combined signal
+                   // post-mix: gain applies to the combined signal
                    ? static_cast<float>((d * (1.0 - kMix) + w * kMix) * kGainRatio)
-                   // broken: gain applies to the wet term alone, before mixing
+                   // wet-only: gain applies to the wet term alone, before mixing
                    : static_cast<float>(d * (1.0 - kMix) + (w * kGainRatio) * kMix);
     }
     return out;
@@ -167,8 +166,8 @@ TEST(OutGainTest, OutGainMatchesPostMixFormulaNotWetOnlyFormula) {
       << "current output doesn't match the post-mix Out Gain formula from issue #99";
   // The wet-only formula predicts a substantially different signal (it
   // leaves the dry share at unity while this run's dry share should be
-  // attenuated too); a real gap here, not rounding noise, is what proves
-  // this test would have caught the original bug.
+  // attenuated too); a real gap here, not rounding noise, is what makes
+  // the match above meaningful.
   EXPECT_GT(diffFromBroken, 5e-3f)
       << "current output matches the old wet-only formula - Out Gain regressed to pre-mix (issue #99)";
 }
@@ -203,8 +202,8 @@ TEST(OutGainTest, CabPadStaysOffTheDryPath) {
 // gain that ignores the fade parks the glide at dry * outGain and then jumps
 // to unity dry when the skip kicks in - with the knob at -24 dB that's a
 // 24 dB step. Tracked as a windowed peak envelope on a phase-continuous
-// sine; the fixed fade spreads the level change across several windows while
-// the broken landing concentrates it in one boundary.
+// sine; the glide spreads the level change across several windows while
+// a stepped landing concentrates it in one boundary.
 TEST(OutGainTest, BypassFadeWithReducedGainNeverSteps) {
   ChainTestProcessor proc;
   proc.setPlayConfigDetails(2, 2, kFs, kBlock);
@@ -243,7 +242,7 @@ TEST(OutGainTest, BypassFadeWithReducedGainNeverSteps) {
               maxStepDb);
 
   // The 25 ms fade spreads the -24 dB -> unity landing over ~5 windows
-  // (about 5 dB per window); the broken landing is a one-boundary 24 dB
+  // (about 5 dB per window); a stepped landing is a one-boundary 24 dB
   // jump. 12 dB splits the two with margin on both sides.
   EXPECT_LT(maxStepDb, 12.0) << "power-off with reduced Out Gain steps at the skip boundary "
                                 "instead of gliding to unity dry";

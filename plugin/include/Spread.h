@@ -19,10 +19,10 @@
  * a phase-diffusion cascade (bypassable) and a +1.5 dB precedence trim, to
  * the other. The trim is a level for the listener, so it only applies
  * where Spread's output is what is heard (SpreadParams::precedenceTrim):
- * ahead of an amp it would change that side's drive instead. The wobble (random-walk modulation of the delay time) is what
- * makes the lag read as a second human performance, and it keeps the
- * mono-sum comb moving so fold-down reads as gentle chorus, never a
- * stationary notch.
+ * ahead of an amp it would change that side's drive instead. The wobble
+ * (random-walk modulation of the delay time) is what makes the lag read as
+ * a second human performance, and it keeps the mono-sum comb moving so
+ * fold-down reads as gentle chorus, never a stationary notch.
  *
  * The deck sections (wobble source, diffuser, crossover map) are the shared
  * stereo-image primitives in ImageDeck.h; Align
@@ -50,7 +50,7 @@
  *
  * Center identity: at T = 0 the lag deck's output still differs from dry
  * (the diffuser and lag gain stay engaged), but the center detent must be
- * exactly dual-mono. So I blend the lag path back to the dry high band as
+ * exactly dual-mono. So the lag path blends back to the dry high band as
  * |t| falls below kCenterBlendMs, which keeps sweeps continuous (the
  * tape-flange zone effectively starts around 1 ms).
  *

@@ -268,9 +268,9 @@ TEST(ChainBranchTest, StereoIrDiffersBetweenMonoAndBranchedByDesign) {
 
   // Mono mode: true stereo; the channels genuinely differ.
   EXPECT_GT(settledMaxChannelDiff(ml, mr, skip), 1e-3f) << "true-stereo IR should decorrelate";
-  // Branched: dual mono, identical channels…
+  // Branched: dual mono, identical channels...
   EXPECT_LT(settledMaxChannelDiff(bl, br, skip), 1e-4f) << "branched lanes should stay dual mono";
-  // …whose left is the mono-mode left up to JUCE engine internals (the
+  // ...whose left is the mono-mode left up to JUCE engine internals (the
   // mono and true-stereo convolvers differ ≈ -44 dB on the same kernel,
   // measured and inaudible), while the right audibly loses the IR's second
   // channel.
@@ -416,7 +416,7 @@ TEST(ChainBranchTest, StaysThroughSwapChainsAndMonoMode) {
     EXPECT_FALSE(proc.clearChainBranch());
   }
 
-  // One chain has no second source to lose, so mono mode takes any feed…
+  // One chain has no second source to lose, so mono mode takes any feed...
   proc.setInputMode(TONE3000Processor::InputMode::Stereo);
   EXPECT_EQ(proc.getInputMode(), TONE3000Processor::InputMode::Stereo);
 
@@ -425,7 +425,7 @@ TEST(ChainBranchTest, StaysThroughSwapChainsAndMonoMode) {
     const juce::var state = proc.getChainState(-1);
     ASSERT_TRUE(state["branch"].isObject());
     EXPECT_EQ(laneOf(state, "chainRight"), (Ids{"blk-b", "+", "+", "+"}));
-    // …and stereo mode puts the branched rig back on its mono source.
+    // ...and stereo mode puts the branched rig back on its mono source.
     EXPECT_EQ(state["inputMode"].toString(), "left");
   }
 

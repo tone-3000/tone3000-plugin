@@ -27,8 +27,8 @@
 //
 // The pool is an extension of the audio callback, not a general scheduler:
 // workers only ever run strictly inside the audio thread's chainMutex
-// critical section, so jobs take no locks and the message-thread mutation
-// story is unchanged.
+// critical section, so jobs take no locks and message-thread mutations are
+// excluded exactly as they are for the audio thread.
 //
 // Job protocol (all lock-free, one atomic state per slot):
 //

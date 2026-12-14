@@ -28,8 +28,8 @@ juce::var defaultChain() {
               {"chain", juce::Array<juce::var>()}});
 }
 
-// The relay list from juce-mock.js plus the editor's remaining relays, all
-// normalized 0..1 like the bridge shipped them.
+// The slider parameters and their values where the scenario sets none, all
+// normalized 0..1.
 struct SliderDefault {
   const char* id;
   float value;
@@ -360,7 +360,7 @@ void MockBackend::setMultiCore(bool enabled) {
 
 juce::var MockBackend::getBlockSpectrum(const std::string& blockId) {
   if (signal_ != nullptr) return signal_->spectrum(blockId);
-  // The JS mock's static guitar-ish spectrum: low-mid hump falling off.
+  // A static guitar-ish spectrum: low-mid hump falling off.
   juce::Array<juce::var> bins;
   for (int i = 0; i < 64; ++i) {
     const double x = i / 63.0;

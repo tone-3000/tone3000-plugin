@@ -83,7 +83,7 @@ TEST(IrClassificationTest, GearDecidesWhereUnambiguousLengthOtherwise) {
     EXPECT_FLOAT_EQ(v.mix, 1.0f);
   }
 
-  // Ambiguous gear: the length verdict, exactly as before.
+  // Ambiguous gear: the length verdict.
   {
     const Verdict v = selectFlowVerdict("pedal", "cab-ir-test.wav");
     EXPECT_FALSE(v.irLong);

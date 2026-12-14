@@ -19,7 +19,7 @@ enum class KnobTone { primary, secondary };
 // last plugin instance dies; the host then unloads the module, and the CRT
 // destroys the plugin's statics *inside DllMain*, loader lock held. Releasing
 // the last Direct2D image there tears down the D3D device, which waits on a
-// driver worker thread that needs the loader lock: Cubase froze on every
+// driver worker thread that needs the loader lock: Cubase freezes on every
 // project close / insert removal on Windows. So the cache is a
 // SharedResourcePointer resource instead: every editor (NativeEditor, the
 // testbed host) holds one, so it lives exactly as long as some editor does

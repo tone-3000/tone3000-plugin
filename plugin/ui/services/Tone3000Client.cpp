@@ -77,8 +77,8 @@ void Tone3000Client::refresh(const juce::String& refreshToken) {
       settleRefresh(Result<juce::String>::ok(result->access));
       return;
     }
-    // Rejected. If another host rotated the pair meanwhile, ours was simply
-    // stale: theirs is the live one. Otherwise the session is gone.
+    // Rejected. If another host rotated the pair meanwhile, ours was stale:
+    // theirs is the live one. Otherwise the session is gone.
     prefs_.sync();
     if (const auto theirs = tokens(); theirs && theirs->refresh != refreshToken) {
       if (fresh(*theirs)) settleRefresh(Result<juce::String>::ok(theirs->access));

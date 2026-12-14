@@ -153,9 +153,8 @@ const std::map<juce::String, Drive>& drives() {
          clickByHelp(root, "'02 Vox AC30/6 Top Boost.", /*right=*/true);
          wait(200);
        }},
-      // The detail card opens from the seeded t3k.detailBlockId; the suite's
-      // tile click (the web dropped the seed before the chain arrived) only
-      // re-opens it, leaving no hover behind once the gallery is gone.
+      // The detail card opens from the seeded t3k.detailBlockId: the
+      // main-detail drives only wait, leaving no hover behind.
       {"main-stereo-routing-menu",
        [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},

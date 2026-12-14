@@ -24,7 +24,7 @@
 //     already has
 //   shown --banner clears--> hidden: the strip goes and the window shrinks.
 //
-// Keyboard focus is the keyboard user's alone (docs/native-ui.md 5.8a).
+// Keyboard focus is the keyboard user's alone (plugin/docs/native-ui.md 5.8a).
 // Nothing is focused by default and no click or touch focuses a control, so
 // with the mouse every key the UI does not claim reaches the host through
 // NativeEditor. Tab enters the screen in front; from there a control keeps

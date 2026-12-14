@@ -157,7 +157,7 @@ xcrun devicectl device install app --device <udid> \
 # The app's own log (juce::Logger; the UI's HTTP, OAuth and load flows all
 # write to it), the most useful debugging channel on Simulator and device.
 # The log is the one file that stays in the app's own container (presets,
-# models and settings live in the App Group container, see AUv3 below).
+# models and settings live in the App Group container, see AUv3 above).
 tail -f "$(xcrun simctl get_app_container <udid> <bundle-id> data)/Library/TONE3000/TONE3000.log"
 ```
 
@@ -198,9 +198,9 @@ Simulator build.
   all four orientations or declare itself full-screen; without the key the
   upload is refused with ITMS-90474. It costs nothing at runtime on
   iPadOS 26 (see the multitasking note below).
-- `plugin/icon/icon.png` is 512x512 and juceaide never enlarges a source, so the
-  App Store icon is currently that 512 artwork centred on a blank 1024 field.
-  Exporting the icon at 1024 fixes it; the configure step warns until then.
+- `plugin/icon/icon.png` is 1024x1024, the size the App Store icon needs.
+  juceaide never enlarges a source, so a smaller export would sit centred on
+  a blank 1024 field; the configure step warns if the source is too small.
 - `T3K_IOS_BUILD_NUMBER` is CFBundleVersion, and it defaults to 1. App Store
   Connect refuses a build number it has already seen for the same marketing
   version, so a second upload of one version needs
@@ -226,8 +226,7 @@ scale and its extra height over the design's 1024:578 stretches the content
 column between header and faceplate (about 90 design px on a 4:3 iPad), where
 the signal chain's lanes and the block card centre below their titles and the
 tone browser, Settings and tuner fill the room; see `plugin/docs/native-ui.md`
-§5.1. Three
-gates, from narrowest reach to widest:
+§5.1. Three gates, from narrowest reach to widest:
 
 - `design::kIos`: the app shell only. The fixed window, the Bluetooth
   sample-rate tip (`Banners.cpp`), and the multi-select file picker that
@@ -274,11 +273,11 @@ picker instead (see Known gaps).
   stash URL, in the tone JSON that rides presets, the saved app state and
   undo snapshots. `resolveLocalModelFile` re-roots the stored (content-hashed)
   file name under the current stash folder; a path that still exists is used
-  as-is, which is every desktop case. Presets and project state were never
+  as-is, which is every desktop case. Presets and project state are not
   affected: they embed the model bytes.
-- **Bluetooth headphones cap the whole session at 16 or 24 kHz.** We hit this
-  on an iPad with AirPods: `prepareToPlay: sampleRate=24000` and a sample-rate
-  warning in Settings with nothing saying why. JUCE opens the iOS
+- **Bluetooth headphones cap the whole session at 16 or 24 kHz.** On an
+  iPad with AirPods the symptom is `prepareToPlay: sampleRate=24000` and a
+  sample-rate warning in Settings. JUCE opens the iOS
   session as `PlayAndRecord` with `AllowBluetoothHFP`
   (`juce_Audio_ios.cpp`, `setAudioSessionCategory`), so a headset with a
   microphone wins the route and iOS refuses the requested 48 kHz. Two answers
@@ -311,26 +310,25 @@ picker instead (see Known gaps).
     at 48 kHz" note is suppressed while it shows, so there is one
     explanation instead of two.
 - **Sample-rate discovery uses explicit choices on iOS:** 44.1, 48, 88.2,
-  96, 176.4 and 192 kHz.
-  Some USB interfaces take long enough to handle JUCE's repeated rate probes
-  that startup can exceed the iPadOS launch watchdog deadline. The build sets
-  `JUCE_IOS_AUDIO_EXPLICIT_SAMPLERATES` to skip that scan. A configure-time
-  patch in the root `CMakeLists.txt` retains the rate negotiation/readback
-  before buffer-size discovery, so buffer durations use the actual device
-  rate rather than JUCE's 44.1 kHz constructor default. The choices are
-  requests; iPadOS still determines the actual rate. Higher rates are only
-  negotiated when selected or restored from saved settings; adding choices
-  does not add startup probes. If the route negotiates a different rate,
-  System Settings shows a warning and the selector reflects the actual rate.
-  The actual rate is also included in the selector after startup restoration
-  or route changes, even if it is outside the explicit choices (e.g. 24 kHz).
-  If opening fails, the app attempts to restore the previous audio setup and
-  reports whether recovery succeeded. Re-run the iOS CMake
-  preset before building to apply the patch. Desktop rate discovery is
-  unchanged.
+  96, 176.4 and 192 kHz. Some USB interfaces take long enough to handle
+  JUCE's repeated rate probes that startup can exceed the iPadOS launch
+  watchdog deadline. The build sets `JUCE_IOS_AUDIO_EXPLICIT_SAMPLERATES` to
+  skip that scan. A configure-time patch in the root `CMakeLists.txt`
+  retains the rate negotiation/readback before buffer-size discovery, so
+  buffer durations use the actual device rate rather than JUCE's 44.1 kHz
+  constructor default. The choices are requests; iPadOS still determines the
+  actual rate. Higher rates are only negotiated when selected or restored
+  from saved settings; adding choices does not add startup probes. If the
+  route negotiates a different rate, System Settings shows a warning and the
+  selector reflects the actual rate. The actual rate is also included in the
+  selector after startup restoration or route changes, even if it is outside
+  the explicit choices (e.g. 24 kHz). If opening fails, the app attempts to
+  restore the previous audio setup and reports whether recovery succeeded.
+  Re-run the iOS CMake preset before building to apply the patch. Desktop
+  rate discovery scans as JUCE does by default.
 - `xcrun simctl privacy grant microphone` does not suppress the prompt;
   `AVAudioSession` still asks once.
-- **`UIRequiresFullScreen` no longer opts an app out of multitasking** on
+- **`UIRequiresFullScreen` does not opt an app out of multitasking** on
   iPadOS 26: a second app dragged from the Dock windows itself over this one
   regardless. The app is not resized by it (the other app floats), so the
   layout is unaffected. The key is set anyway because App Store validation
@@ -353,7 +351,7 @@ picker instead (see Known gaps).
   `list()`. The glob runs at configure time, so a new preset file needs a
   reconfigure.
 - **Sign-in runs in an in-app sheet, not Safari.** App Store review
-  rejected the hand-off to the system browser (Guideline 4, Design: "the
+  rejects a hand-off to the system browser (Guideline 4, Design: "the
   user is taken to the default web browser to sign in"), and Apple's answer
   for OAuth is `ASWebAuthenticationSession`: a Safari sheet presented over
   the app with the page's address and certificate visible, Safari's cookies
@@ -364,33 +362,32 @@ picker instead (see Known gaps).
   `NativeUi.cmake`), and `Tone3000Session::openBrowser` uses it in place of
   `launchInDefaultBrowser`. Everything else is the desktop flow
   (`plugin/docs/native-ui.md` §5.14): the sheet is a browser, so it follows
-  the redirect to `http://localhost:<port>/` like Safari did, the loopback
+  the redirect to `http://localhost:<port>/` as Safari would, the loopback
   listener takes the code, and the session dismisses the sheet. The server
   sees the same `redirect_uri`, so nothing new is registered for the
   publishable key and no custom URL scheme is declared. Cancel on the sheet
   (or on the consent alert) abandons the sign-in like the server's
   `canceled=true` redirect does; a sheet the system refuses to present
   leaves the sign-in page up with its Copy Link and device-flow fallbacks.
-  The app no longer leaves the foreground to sign in, so the listener no
-  longer depends on background audio for this. The AUv3 cannot present the
+  The app stays in the foreground for the whole sign-in, so the listener
+  does not depend on background audio. The AUv3 cannot present the
   sheet at all and hands sign-in to the app (see AUv3 above).
 - **Account deletion.** An app that offers account creation must also offer
   account deletion (Guideline 5.1.1(v)), and the sign-in sheet reaches
   tone3000.com's own register page, so the requirement applies. The account
   lives on the website, which the guideline allows for as long as the app
-  links directly to the page where the deletion is done. So while signed
-  in, Plugin Settings ends with an Account section,
+  links directly to the page where the deletion is done. So while signed in,
+  Plugin Settings ends with an Account section,
   `views/settings/AccountSection`, whose **Delete Account** link opens
   `tone3000.com/settings/delete-account` in the browser: a page that holds
-  only the delete form, and that sends a
-  browser that is not signed in through sign-in and back. Leaving the app
-  is what the guideline describes here, unlike for sign-in above. A link to
-  the user's profile, with deletion further on in the web settings, is not
-  enough: the option has to be named for what it does and land on the
-  deletion page. The link is iOS-only (`design::kIos`); the other
-  builds show the section with the profile link alone. The AUv3 cannot
-  open a URL (see Known gaps), so the section is hidden there and the app
-  carries it.
+  only the delete form, and that sends a browser that is not signed in
+  through sign-in and back. Leaving the app is what the guideline describes
+  here, unlike for sign-in above. A link to the user's profile, with
+  deletion further on in the web settings, is not enough: the option has to
+  be named for what it does and land on the deletion page. The link is
+  iOS-only (`design::kIos`); the other builds show the section with the
+  profile link alone. The AUv3 cannot open a URL (see Known gaps), so the
+  section is hidden there and the app carries it.
 
 ## Known gaps
 
@@ -420,7 +417,7 @@ picker instead (see Known gaps).
   iOS is `UIApplication openURL:`; an app extension is not allowed to open
   URLs that way, so in a host these do nothing. The app is unaffected.
 
-### Back up user presets to Files or iCloud Drive
+## Back up user presets to Files or iCloud Drive
 
 In **Settings → Plugin Settings → Presets**, choose **Export Presets**. Select
 **iCloud Drive** or **On My iPad** in Apple's Files picker and save the ZIP.

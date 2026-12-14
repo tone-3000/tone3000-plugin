@@ -69,7 +69,7 @@ void TextFlow::draw(juce::Graphics& g, juce::Point<float> origin, juce::Colour c
   }
 }
 
-// Trim words until "line…" fits.
+// Trim words until the line plus its ellipsis fits.
 const juce::String& TextFlow::ellipsised(int lineIndex) const {
   if (ellipsisIndex_ == lineIndex) return ellipsisLine_;
   const juce::String dots = juce::String::fromUTF8("\xe2\x80\xa6");

@@ -15,7 +15,7 @@ namespace {
 // the anchor itself, something inside it, or a control in the same
 // right-click group (a group's power button opening the panel on its knob).
 // A mouse open leaves nothing focused here (no click takes focus), so it
-// returns nullptr and the panel leaves focus alone on close, as before.
+// returns nullptr and the panel leaves focus alone on close.
 juce::Component* focusedOpener(juce::Component& anchor) {
   auto* focused = juce::Component::getCurrentlyFocusedComponent();
   if (focused == nullptr) return nullptr;

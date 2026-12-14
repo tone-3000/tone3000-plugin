@@ -313,7 +313,7 @@ void TONE3000Processor::retoneBlock(ChainBlock& block, const ParsedTone& parsed)
 // A tone block for `parsed`, not yet in a lane and not yet loading its
 // model: what loadTone and an audition of an insert slot both land.
 std::unique_ptr<ChainBlock> TONE3000Processor::makeToneBlock(const ParsedTone& parsed) {
-  // Collision-proof block id (the old 4-digit random ids could collide with
+  // Collision-proof block id (short random ids can collide across
   // long-lived sessions and undo snapshots).
   auto block = std::make_unique<ChainBlock>(juce::Uuid().toString().toStdString(), parsed.type);
   setToneOnBlock(*block, parsed.toneId, parsed.toneJson, parsed.toneVar);
@@ -1163,8 +1163,8 @@ juce::uint32 TONE3000Processor::getCurrentChainRevision() const {
 juce::var TONE3000Processor::getChainState(int knownRevision) const {
   // Per-block copy of everything the payload needs. juce::String and
   // juce::var are refcounted, so a row copy is a handful of pointer bumps.
-  // I deliberately defer the DynamicObject building (hash-map inserts, many
-  // small allocations) until after chainMutex is released, so a UI resync
+  // The DynamicObject building (hash-map inserts, many small allocations)
+  // is deferred until after chainMutex is released, so a UI resync
   // can't stall the audio thread on lock contention.
   struct BlockRow {
     juce::String id;
@@ -1210,7 +1210,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     stereo = stereoEnabled.load();
 
     // What a loaded IR block does with its file, by the audio loop's rule
-    // (useStereoIr in processChainOnBuffer). The first mono reason wins.
+    // (useStereoIr in processLane). The first mono reason wins.
     const bool stereoOut = stereoOutputDetected.load();
     const bool dualMono = dualMonoEngaged();
     // `onChain`: the block runs on one channel of a stereo rig (a chain or

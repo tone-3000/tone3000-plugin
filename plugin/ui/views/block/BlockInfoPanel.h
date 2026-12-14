@@ -93,8 +93,7 @@ private:
   std::unique_ptr<MoreButton> more_;
   std::unique_ptr<PillButton> view_;
   // Screen-reader text over the painted description / makes / tags: paints
-  // nothing and lets the mouse through, so the panel looks and hovers as
-  // before.
+  // nothing and lets the mouse through.
   std::unique_ptr<Readout> descText_, makesText_, tagsText_;
 };
 

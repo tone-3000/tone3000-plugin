@@ -125,10 +125,9 @@ public:
   // Age out local-model stash files unused for a week (runs once per
   // process, off-thread). Called from the constructor.
   static void cleanLocalModelStash();
-  // Sweep "*_ir.wav" files leaked into the OS temp dir by older builds (the
-  // IR loader wrote one per engine build and never deleted it; it now cleans
-  // up after itself). Runs once per process, off-thread. Called from the
-  // constructor.
+  // Sweep "*_ir.wav" files leaked into the OS temp dir by older builds (one
+  // per IR engine build, never deleted). Runs once per process, off-thread.
+  // Called from the constructor.
   static void cleanLeakedIrTempFiles();
   // The sweep itself: deletes "*_ir.wav" files in `tempDir` untouched for
   // over an hour (the age guard protects a concurrent instance's in-flight
@@ -251,7 +250,7 @@ public:
 
   // TONE3000 OAuth access token. Updated by the UI after the Select flow and
   // again on every refresh. `fetchModelFromUrl` attaches it as a Bearer header
-  // because the new TONE3000 model_url endpoints reject anonymous requests.
+  // because the TONE3000 model_url endpoints reject anonymous requests.
   void setAccessToken(const juce::String& token);
   juce::String getAccessToken() const;
   
@@ -600,18 +599,19 @@ public:
   // macOS: ~/Library/Logs/TONE3000/TONE3000.log, Windows: %APPDATA%/TONE3000/TONE3000.log
   static juce::File getLogFile();
 
-  // Location of the shared machine-wide settings file (the multi-core
-  // preference), in the app-data root (AppData.h). Logged once at startup
-  // (see the constructor) so a "settings don't persist" report can be
-  // diagnosed straight from the log instead of guessed at.
+  // Location of the shared machine-wide settings file (multi-core, the
+  // default A2 size, the machine-default parameters), in the app-data root
+  // (AppData.h). Logged once at startup (see the constructor) so a "settings
+  // don't persist" report can be diagnosed straight from the log instead of
+  // guessed at.
   static juce::File getSettingsFile();
 
   // PropertiesFile options for the native UI's per-machine preferences
-  // (hint bar, PC numbers, cached session…); see plugin/ui/services/UiPrefs.h.
+  // (hint bar, PC numbers, cached session...); see plugin/ui/services/UiPrefs.h.
   static juce::PropertiesFile::Options uiPreferencesOptions();
 
 private:
-  // One chain of blocks. Two of these make up `lanes` (declared below).
+  // One lane of blocks. `lanes` (declared below) holds one per ChainSide.
   using Lane = std::vector<std::unique_ptr<ChainBlock>>;
 
   // Helper methods
@@ -782,7 +782,7 @@ private:
   // Run one lane (the per-block loop) over the supplied working buffer. The
   // buffer may have 1 channel (one chain of stereo mode) or 1-2 channels
   // (mono mode, or the tail's bus). All per-channel work is keyed on
-  // buffer.getNumChannels(). Runs inside the chain domain (48 kHz; see
+  // buffer.getNumChannels(). Runs inside the chain domain (the chain rate; see
   // ChainDomain.h). Must be called while holding `chainMutex`.
   // Each lane blends against its own dry-copy scratch (laneDryScratch), so
   // lanes never share mutable state and the two chains can run concurrently.
@@ -918,7 +918,7 @@ private:
                              const juce::var& parsedTone);
   // Slim tone projection for getChainState: the UI renders only
   // id/title/format/gear/first image/user/model names/share url; shipping
-  // the full API payload (model URLs, tags, counts…) per block per sync is
+  // the full API payload (model URLs, tags, counts...) per block per sync is
   // waste.
   static juce::var makeToneSummary(const juce::var& toneVar);
   void serializeChainToTree(const std::vector<std::unique_ptr<ChainBlock>>& blocks,
@@ -1046,9 +1046,9 @@ private:
   // reload would wipe knob tweaks made since the preset loaded).
   void applyHostProgram(int index);
   // Short-lived preset-list snapshot for getProgramName: hosts ask for all
-  // 128 names in a row and list() reads every preset file (factory presets
-  // embed model bytes), so names must not cost a folder scan each. Message
-  // thread only; preset mutations clear it so fresh names show immediately.
+  // 128 names in a row and list() rescans the preset folders on every call,
+  // so names must not cost a folder scan each. Message thread only; preset
+  // mutations clear it so fresh names show immediately.
   std::vector<PresetManager::Info> hostProgramInfoCache;
   juce::uint32 hostProgramInfoCacheTime{0};
 
@@ -1308,7 +1308,7 @@ private:
   // paths (direct and boundary) share.
   void processOversampledChainStage(float** inputs, float** outputs, int numFrames);
   // The encapsulated callback, built once in the constructor (capturing only
-  // `this`) so ProcessBlock never allocates a std::function per audio block.
+  // `this`) so processBlock never allocates a std::function per audio block.
   ChainBoundaryResampler::BlockProcessFunc chainStageFunc;
   // Boundary latency in host samples (0 at a 48k host). Constant per host
   // rate; chain edits never change reported latency.
@@ -1588,7 +1588,7 @@ private:
   // Per-lane dry-copy scratch for the block mix stage (chain-domain sized;
   // see chainDomainBlockSize). One buffer per lane so the stereo lanes own
   // disjoint scratch and can process concurrently; each stays 2-channel
-  // because mono mode runs a (possibly stereo) buffer through lane 0 alone.
+  // because a lane can carry a stereo buffer (mono mode, the tail's bus).
   std::array<juce::AudioBuffer<float>, kNumLanes> laneDryScratch;
   double hostSampleRate = 48000.0;  // Default, updated dynamically in prepareToPlay
 
@@ -1696,7 +1696,7 @@ private:
   AutoOffset autoOffset;
 
   // Post-chain image matrix gains (per-chain balance trim × constant-power
-  // pan, or the mono fold; see imageMatrixGains in Processor.cpp), smoothed
+  // pan, or the mono fold; see imageMatrixGains in ImageGains.h), smoothed
   // so balance/pan moves don't zipper. LtoR = how much of the Left chain
   // lands in the Right output, etc. At the centered/hard-panned default the
   // matrix is the identity and the image stage skips the mix loop entirely;

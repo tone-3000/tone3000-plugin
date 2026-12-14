@@ -306,7 +306,7 @@ void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
     // The info view belongs to a TONE3000 tone.
     if (showInfo_ && !inCatalog()) setShowInfo(false);
     // With the info panel already open (swap from the detail view) the fetch
-    // runs foreground so its loading / error UI behaves as before.
+    // runs foreground so the panel shows its loading / error UI.
     if (inCatalog() && authenticated()) fetchInfo(/*background=*/!showInfo_);
     fetchModels();
   }

@@ -43,8 +43,7 @@ StereoPanRail::Lane::Lane(Services& services, bool left)
   panOff.addAndMakeVisible(pan);
   panOff.setHelpText(help::text(help::Key::panMonoSum));
   // Screen-reader names for the [S|Ø] cells (the glyphs alone read as "S"
-  // and "O slash"); their on/off state is the toggle's checked state. The
-  // painted glyphs and the hint bar are unchanged.
+  // and "O slash"); their on/off state is the toggle's checked state.
   const juce::String side = left ? "left" : "right";
   if (auto* soloCell = chips.getChildComponent(0)) soloCell->setTitle("Solo " + side);
   if (auto* invertCell = chips.getChildComponent(1)) invertCell->setTitle("Invert " + side + " polarity");
@@ -122,9 +121,10 @@ void StereoPanRail::syncChips() {
   }
 }
 
-// Mono sum (a mono rig, or a merge an amp follows): the pans can't be heard, so they dim and go inert (their wrapper
-// carries the hint that says why); the [S|Ø] chips stay live (solo and
-// polarity act inside the sum); the pill swaps link/swap for the MONO chip.
+// Mono sum (a mono rig, or a merge an amp follows): the pans can't be heard,
+// so they dim and go inert (their wrapper carries the hint that says why);
+// the [S|Ø] chips stay live (solo and polarity act inside the sum); the pill
+// swaps link/swap for the MONO chip.
 void StereoPanRail::setMonoSum(bool monoSum, bool merged) {
   if (monoSum_ == monoSum && merged_ == merged) return;
   monoSum_ = monoSum;

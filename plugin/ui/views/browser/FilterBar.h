@@ -1,12 +1,12 @@
 // The browser's filter row: one line of chips scrolling sideways under the
 // gallery's edge fades, editing the BrowserState's ToneQuery.
 //
-//   [filters] | [verified] [Profile ▾] [Amp + Cab] [Amp Head] …
+//   [filters] | [verified] [Profile ▾] [Amp + Cab] [Amp Head] ...
 //
 // The filters button expands the row in place, pushing the rest right, and
 // stays lit (white) while the row is open; pressing it again folds the row:
 //
-//   [filters] [Trending ▾] [Format ▾] [Tags ▾] [Makes ▾] [Creators ▾] [Calibrated] | [verified] [Profile ▾] …
+//   [filters] [Trending ▾] [Format ▾] [Tags ▾] [Makes ▾] [Creators ▾] [Calibrated] | [verified] [Profile ▾] ...
 //
 // Menu chips open a FilterMenu below themselves; a chip holding a value
 // shows it with an × that clears it. The taxonomy menus (Tags, Makes,

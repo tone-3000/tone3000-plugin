@@ -22,8 +22,7 @@ public:
     setName(input_.name);
     setTitle(input_.name);
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    // Keyboard and screen readers only: a click does not move focus, so the
-    // mouse behaves as before.
+    // Keyboard and screen readers only: a click does not move focus.
     setWantsKeyboardFocus(true);
     setMouseClickGrabsKeyboardFocus(false);
   }

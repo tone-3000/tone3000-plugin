@@ -118,8 +118,7 @@ TEST(ProcessorTest, StereoChainsFoldToMonoWithoutAStereoOutput) {
   // the same fold a host applies when it sums a stereo bus to mono, so a
   // rig keeps its level when moved between track types. With two identical
   // (empty) lanes the sum is transparent; polarity and solo keep acting
-  // inside it, which also pins that the Right lane really processes
-  // (before this, a mono track silently played the Left lane alone).
+  // inside it, which also pins that the Right lane really processes.
   TONE3000Processor proc;
   proc.setPlayConfigDetails(1, 1, kFs, 512);
   proc.setStereoMode(true);

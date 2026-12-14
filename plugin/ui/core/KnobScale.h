@@ -83,7 +83,7 @@ inline const KnobScale& gateHoldMs() {
   return s;
 }
 // Depth of the closed gate as positive attenuation, so clockwise gates
-// harder (80 dB is the full mute the gate shipped with).
+// harder (80 dB is effectively silence, and the default).
 inline const KnobScale& gateRangeDb() {
   static const KnobScale s = linear(20, 80, "dB", 0);
   return s;

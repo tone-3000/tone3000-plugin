@@ -27,10 +27,9 @@ void seedPrefs(UiPrefs& prefs, const Scenario& scenario, const juce::var& fixtur
   if (!scenario.hints()) prefs.setBool(UiPrefs::kShowHints, false);
 }
 
-// The suite's fixtureSvg for keys without a real photo: a deterministic
-// two-stop gradient with a translucent disc, keyed by a hash of the name.
-// (The SVG also drew the key as a label; at avatar size it is invisible and
-// is left out.)
+// Placeholder artwork for keys without a real photo: a deterministic
+// two-stop gradient with a translucent disc and the key as a label, coloured
+// by a hash of the name.
 juce::Image placeholderImage(const juce::String& key) {
   juce::uint32 hash = 7;
   for (const auto c : key.toStdString()) hash = hash * 31u + static_cast<juce::uint32>(static_cast<unsigned char>(c));

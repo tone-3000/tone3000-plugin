@@ -3,12 +3,12 @@
 // An A2 model copies a prepared-size stretch of every layer's history on
 // each process() call, however few frames the call carries. An AUv3 host
 // promises 4096 (maximumFramesToRender) while running 64-sample callbacks,
-// so engines prepared from the promise made one NAM block cost ~3x what it
-// costs in the app at the same buffer. NamEngine now caps what an instance
+// so an engine prepared from the promise makes one NAM block cost ~3x what
+// it costs in the app at the same buffer. NamEngine caps what an instance
 // is prepared for at kMaxInstanceBlockSize and feeds it larger blocks in
 // slices. Same shape as ir_block_size_tests.cpp:
-//  - CPU: the pinned gap is ~2.7x (promise 4096 vs 64 before the fix)
-//    against ~1.2x after it, so a 2x bound leaves margin both ways, and
+//  - CPU: the pinned gap is ~2.7x uncapped (promise 4096 vs 64) against
+//    ~1.2x capped, so a 2x bound leaves margin both ways, and
 //    taking the fastest of several runs keeps a busy machine out of it;
 //  - sound: the processor must render the same audio whatever block size
 //    the host promises or actually delivers.

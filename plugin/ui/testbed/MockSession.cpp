@@ -20,8 +20,8 @@ MockSession::MockSession(const juce::var& scenario, const juce::var& fixtures)
   } else if (query.contains("code=")) {
     flow_.phase = AuthFlow::Phase::returning;
   }
-  // The suite's browserLanding: a canceled browse-intent return opens the
-  // in-plugin browser on arrival. Posted: the root subscribes after we exist.
+  // A canceled browse-intent return opens the in-plugin browser on arrival.
+  // Posted: the root subscribes after we exist.
   const auto intent = scenario["sessionStorage"]["t3k.loginIntent"].toString();
   if (query.contains("canceled=true") && intent == "browse")
     juce::MessageManager::callAsync([self = juce::WeakReference<MockSession>(this)] {
@@ -99,8 +99,7 @@ void MockSession::listToneModels(int toneId, const juce::String&, Reply<std::vec
         for (const auto& m : *rows) models.push_back(Model::parse(m));
       return Result<std::vector<Model>>::ok(std::move(models));
     }
-    // Pad the picker with the active tone's real sibling models, like the
-    // suite's /models handler.
+    // Pad the picker with the active tone's real sibling models.
     const auto tone = apiTone(toneId);
     const auto* own = tone["models"].getArray();
     if (own == nullptr || own->isEmpty()) return Result<std::vector<Model>>::ok(std::move(models));
@@ -150,7 +149,7 @@ std::vector<Tone> MockSession::matching(const ToneQuery& q) const {
 
 void MockSession::searchTones(const ToneQuery& query, int page, int pageSize, Reply<TonePage> reply) {
   if (query.profile != Profile::none) {
-    // The suite's fixed gated page, whatever the page asked for, narrowed
+    // The fixtures' gated page, whatever the page asked for, narrowed
     // by the title search and gear the stream endpoints take.
     answer<TonePage>("gated", std::move(reply), [this, query] {
       const auto spec = override("gated");

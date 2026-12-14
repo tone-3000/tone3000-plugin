@@ -1,6 +1,6 @@
 // Gesture base for the gallery's tiles (the useTileMenu / useSortable /
 // file-drop wiring of GalleryBlock.tsx): a primary click opens, a
-// right-click (or a held touch on coarse-pointer devices) opens the tile's
+// right-click (or a held touch) opens the tile's
 // action sheet, travel past the drag distance hands the tile to the lane's
 // drag host, and an OS file drag arms the tile as a drop target.
 #pragma once

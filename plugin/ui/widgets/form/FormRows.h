@@ -15,7 +15,7 @@
 namespace t3k::ui {
 
 // Label + help + control. Children go into content() (a FormStack); an
-// optional fixed-size component sits at the label's right (labelExtra).
+// optional fixed-size component sits at the label's right (setLabelExtra).
 class FieldRow : public FormItem {
 public:
   static constexpr int kHelpGapTop = 8;

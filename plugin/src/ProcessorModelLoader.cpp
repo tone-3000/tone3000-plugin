@@ -45,11 +45,11 @@ constexpr int kShortIrMaxBaseSamples = static_cast<int>(kShortIrMaxSeconds * kCh
 // from the tone's catalog gear and the kernel-length fallback. The gear tag
 // wins where it is unambiguous: a "cab" is a cab however much room tail or
 // trailing noise floor the file carries, and a "space" is a reverb however
-// short (github issue #89: a 389 ms chamber, and a cab whose fade-out dipped
-// under the trim floor just inside the cutoff, both used to flip on length
-// alone and land 18 dB and a mix default apart from their siblings). Every
-// other gear ("pedal", "experimental", untagged local files) genuinely mixes
-// both species, so there the length decides, as before.
+// short (github issue #89: on length alone, a 389 ms chamber and a cab whose
+// fade-out dips under the trim floor just inside the cutoff both land 18 dB
+// and a mix default apart from their siblings). Every other gear ("pedal",
+// "experimental", untagged local files) genuinely mixes both species, so
+// there the length decides.
 bool irIsLongFor(const juce::String& gear, bool longByLength) {
   if (gear.equalsIgnoreCase("cab")) return false;
   if (gear.equalsIgnoreCase("space")) return true;
@@ -304,8 +304,7 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
 }
 
 // A file shipped as { name, data } with base64 bytes. The DSP tests feed
-// files this way (it predates the on-disk path below, from when the UI
-// could only hand over bytes); the UI itself always has a path.
+// files this way; the UI itself always has a path.
 juce::var stashLocalFile(const juce::String& filename, const juce::String& base64Data,
                          juce::String& error) {
   juce::MemoryOutputStream decoded;
@@ -512,7 +511,7 @@ juce::var TONE3000Processor::loadLocalTone(const juce::String& title, const juce
 juce::var TONE3000Processor::loadLocalTonePath(const juce::File& source,
                                                const std::string& targetInsertId) {
   if (source.isDirectory()) {
-    // Folder rules mirror the UI's folder drop (useToneLoadFlow.ts): every
+    // Folder rules: every
     // .nam/.wav under the folder (subfolders included), the majority
     // extension decides NAM vs IR, everything else is ignored. Extension
     // matching is by lowercased name, not findChildFiles wildcards, which
@@ -782,7 +781,7 @@ bool TONE3000Processor::ensureWritableDir(const juce::File& dir) {
 int TONE3000Processor::sweepLeakedIrTempFiles(const juce::File& tempDir) {
   // Builds through v0.0.2 wrote one "<uuid>_ir.wav" per IR engine build into
   // the OS temp dir and never deleted it (github issue #25: hundreds of MB
-  // after a session of preset browsing). The loader now scopes its temp file
+  // after a session of preset browsing). The loader scopes its temp file
   // to the engine build (see prepareBlockModelOffThread), so anything
   // matching the pattern is that legacy bloat or a crash leftover. Nothing
   // ever reads these files after the build, so deleting them is safe even
@@ -817,17 +816,16 @@ juce::File TONE3000Processor::resolveLocalModelFile(const juce::File& stashRoot,
   // The stored path is gone. On iOS that is the normal case after a
   // reinstall or an app update: the data container's UUID rotates, so every
   // absolute path a preset, an undo snapshot or the saved app state baked in
-  // points at a container that no longer exists, and the block came back as
-  // "Download failed / Retry". Stash names are content hashes in one flat
-  // folder, so re-rooting the name is exact, not a guess. On desktop the
+  // points at a container that no longer exists, and the block would come
+  // back as "Download failed / Retry". Stash names are content hashes in one
+  // flat folder, so re-rooting the name is exact, not a guess. On desktop the
   // root never moves, so a path this machine wrote still exists and comes
-  // back untouched above. The one desktop case this does change is a preset
-  // or saved state carrying a stash URL from another machine or account:
-  // that path is gone here too, and the block now re-roots it into the local
-  // stash (and refreshLocalStashCopy writes the embedded bytes there) instead
-  // of reading from the embedded cache alone. Same bytes, one more file on
-  // disk. Not gated on JUCE_IOS because that case is a repair, not a
-  // regression.
+  // back untouched above. The one desktop case this affects is a preset or
+  // saved state carrying a stash URL from another machine or account: that
+  // path is gone here too, so the block re-roots it into the local stash (and
+  // refreshLocalStashCopy writes the embedded bytes there) instead of reading
+  // from the embedded cache alone. Same bytes, one more file on disk. Not
+  // gated on JUCE_IOS because that case is a repair too.
   const juce::String name = stored.getFileName();
   if (name.isEmpty() || name == "." || name == "..")
     return stored;
@@ -1469,8 +1467,8 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // A restore-time prepare can race prepareToPlay: the engine may have been
   // sized off a stale (or defaulted) host config, and prepareChain can't have
   // covered it (the engine wasn't on the block yet). Re-prepare before it
-  // goes live; feeding an engine more frames than it was prepared for is what
-  // used to silently kill blocks on relaunch ("Processing failed").
+  // goes live, so the engine is never fed more frames per call than it was
+  // prepared for.
   const int requiredBlockSize = chainDomainBlockSize();
   if (prepared.namEngine != nullptr && prepared.preparedBlockSize < requiredBlockSize) {
     juce::Logger::writeToLog("[ModelLoader] Chain domain drifted during prepare (block " +
@@ -1595,7 +1593,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // through the wet-only mute gain; the dry share of the user's mix held
   // steady the whole time, so the un-processed input is never exposed. A
   // bypass-shaped entry (fresh block, or the fade never engaged) crossfades
-  // in from dry via wetFadeGain, exactly as before.
+  // in from dry via wetFadeGain.
   block.swapWetMuteGain.reset(chainSampleRate(), kSwitchFadeSeconds);
   if (muteWetSwap) {
     // wetFadeGain stayed at 1 through the whole swap (the audio thread owns

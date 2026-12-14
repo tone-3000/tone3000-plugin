@@ -1,11 +1,12 @@
-// Local file loading (loadLocalTone for drops, loadLocalTonePath for the
-// tile menus' file pickers): load-time validation (NAM files must be A2),
-// and that accepted files ride the normal load pipeline as `local` blocks:
-// background load from the content-addressed stash (no network), IR mix
-// defaults by kernel length, folder loads as one multi-model tone whose
-// full model list survives switches.
+// Local file loading (loadLocalTonePath for the UI's drops and file pickers,
+// loadLocalToneUrls for the iOS document picker, loadLocalTone as the
+// byte-array form of the same pipeline): load-time validation (NAM files
+// must be A2), and that accepted files ride the normal load pipeline as
+// `local` blocks: background load from the content-addressed stash (no
+// network), IR mix defaults by kernel length, folder loads as one
+// multi-model tone whose full model list survives switches.
 //
-// Note: both entry points write their stash into the real app-data
+// The entry points write their stash into the real app-data
 // LocalModels folder. The names are content hashes, so repeated runs reuse
 // the same few small files (and the week-based GC clears them eventually).
 
@@ -20,8 +21,8 @@
 
 namespace {
 
-// fileEntry / testFileEntry / filesOf (the { name, data } entries the UI
-// ships) live in chain_test_helpers.h.
+// fileEntry / testFileEntry / filesOf (the { name, data } entries
+// loadLocalTone takes) live in chain_test_helpers.h.
 
 // First tone block of the (mono) chain, or void when none.
 juce::var firstToneBlock(TONE3000Processor& proc) {
@@ -129,9 +130,9 @@ TEST(LocalLoadTest, IrMixDefaultsFollowKernelLength) {
   }
 }
 
-// The tile's glyph: a local tone carries the catalog `gear` id when native
-// could infer one from the file, and no `gear` at all otherwise (the UI then
-// keeps its generic file icon). Folders take the first file's answer.
+// The tile's glyph: a local tone carries the catalog `gear` id when the
+// processor can infer one from the file, and no `gear` at all otherwise (the
+// UI then keeps its generic file icon). Folders take the first file's answer.
 TEST(LocalLoadTest, GearIsInferredFromNamMetadataAndIrLength) {
   const auto gearOf = [](const juce::String& title, const juce::Array<juce::var>& files) {
     TONE3000Processor proc;
@@ -197,10 +198,10 @@ TEST(LocalLoadTest, RejectsBadFilesAndSkipsThemInFolders) {
   EXPECT_EQ(firstToneBlock(proc)["tone"]["models"].size(), 1);
 }
 
-// loadLocalTonePath: the tile menus' Load File / Load Folder pickers. Same
-// pipeline as loadLocalTone but fed from disk paths (native FileChooser
-// results); the folder rules (majority extension, natural order, title from
-// the folder name) live natively here instead of in the web UI.
+// loadLocalTonePath: the UI's drops and the tile menus' Load File / Load
+// Folder pickers. Same pipeline as loadLocalTone but fed from disk paths; a
+// directory loads by the folder rules (majority extension, natural order,
+// title from the folder name).
 
 TEST(LocalLoadTest, PathLoadsSingleFileAndSwapsInPlace) {
   TONE3000Processor proc;

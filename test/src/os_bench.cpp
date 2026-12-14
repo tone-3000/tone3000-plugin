@@ -1,10 +1,9 @@
 // CPU benchmark: real WaveNet model at 1x vs 8x phase-interleaved, mono vs
 // dual mono. Approximates NamEngine's instance layout: factor N = N phase
-// instances, each processing every Nth sample (per-call block = hostBlock/N
-// per phase... in chain terms: chain block = 512*N frames -> each phase gets
-// 512); dual mono doubles the set (one voice per channel, each voice its
-// own full phase set), so its serial cost is exactly 2x the mono row and
-// the multi-core fork is what buys it back.
+// instances, each processing every Nth sample (a chain block of 512*N
+// frames gives each phase 512); dual mono doubles the set (one voice per
+// channel, each voice its own full phase set), so its serial cost is exactly
+// 2x the mono row and the multi-core fork is what buys it back.
 //
 // Needs the built static NAM lib (its config parsers self-register from
 // static initializers, hence -force_load on macOS). Build the plugin first

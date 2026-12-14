@@ -92,11 +92,12 @@ constexpr ModeOption kStereoChainsOption{InputMode::stereo, "Stereo", help::Key:
 // chain sums the channels ("Stereo SUM (L+R)"), with stereo chains each
 // takes its own ("Stereo"). "Stereo Dual Mono (L&R)" (mono chain only) runs
 // each channel through its own copy of the chain under the same glyph; L/R
-// take only that channel (mirrored onto both). Every non-default routing keeps the filled
-// "engaged" look so it's obvious at a glance. With stereo chains the Dual
-// Mono row is hidden and a Dual Mono selection shows as Stereo (that's what
-// it does there). While a chain branch is active the chain has a single mono
-// source, so the stereo feeds are unavailable (native enforces the same).
+// take only that channel (mirrored onto both). Every non-default routing
+// keeps the filled "engaged" look so it's obvious at a glance. With stereo
+// chains the Dual Mono row is hidden and a Dual Mono selection shows as
+// Stereo (that's what it does there). While a chain branch is active the
+// chain has a single mono source, so the stereo feeds are unavailable
+// (native enforces the same).
 class Faceplate::InputModeButton : public Clickable {
 public:
   explicit InputModeButton(Services& services) : Clickable("Input Mode"), services_(services) {
@@ -276,8 +277,8 @@ Faceplate::Faceplate(Services& services)
   addAndMakeVisible(outputSection_);
 
   // Tab and the group keys run left to right as the plate reads. (JUCE's
-  // default order is top-to-bottom first, which put the taller primary
-  // knobs ahead of everything else.)
+  // default order is top-to-bottom first, which would put the taller
+  // primary knobs ahead of everything else.)
   int order = 1;
   for (juce::Component* peer : std::initializer_list<juce::Component*>{
            &inputSection_, &gate_, &pitch_, &toneSection_, &imageDim_, &outputSection_})

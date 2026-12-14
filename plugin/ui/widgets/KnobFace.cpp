@@ -122,8 +122,8 @@ void drawKnobFace(juce::Graphics& g, juce::Rectangle<float> box, float angleDeg,
   const float pixelScale = bitmap::pixelScale(g);
   // Pins the shared cache for this paint. Normally the editor's own hold
   // keeps it alive between paints; with no editor holding it (nothing in
-  // the plugin, but a bare testbed call could) the layers are simply
-  // rebuilt each time: correct, just slow.
+  // the plugin, but a bare testbed call could) the layers are rebuilt
+  // each time: correct, just slow.
   KnobFaceCacheHold cache;
   const auto& layers = staticLayers(cache->entries, box.getWidth(), pixelScale, tone);
 

@@ -46,7 +46,7 @@ case "$format" in
       echo "AAX is macOS only in this script (detected $os)" >&2
       exit 1
     fi
-    # Pro Tools (incl. Developer) loads from the system Avid folder —
+    # Pro Tools (incl. Developer) loads from the system Avid folder, the
     # same path as the .pkg. Needs sudo.
     dest_dir="/Library/Application Support/Avid/Audio/Plug-Ins"
     need_sudo=1

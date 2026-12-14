@@ -22,7 +22,6 @@
 
 namespace t3k::ui {
 
-// One page of tone results (the API's PaginatedResponse<Tone[]>).
 // One option of a taxonomy filter: a tag or make name, or a creator's
 // username with their avatar.
 struct TaxonomyEntry {
@@ -30,6 +29,7 @@ struct TaxonomyEntry {
   juce::String avatarUrl;  // creators only
 };
 
+// One page of tone results (the API's PaginatedResponse<Tone[]>).
 struct TonePage {
   std::vector<Tone> data;
   int page = 1;

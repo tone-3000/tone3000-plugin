@@ -26,10 +26,10 @@ cmake --build build-ui -j
 UI=build-ui/UiTestbed_artefacts/Debug/UiTestbed.app/Contents/MacOS/UiTestbed   # macOS path
 
 $UI --scenario main-mono [--live]            # interactive window on one scenario (--live: moving signal)
-$UI --capture out [--ref beforeDir] [filter…] # 2x PNG per scenario (+ diff table against an earlier run); fails on unnamed Tab stops
+$UI --capture out [--ref beforeDir] [filter...] # 2x PNG per scenario (+ diff table against an earlier run); fails on unnamed Tab stops
 $UI --compare before.png after.png [diff.png] # one pair
 $UI --selftest                               # unit tests: pure logic + the focus policy in a real window
-$UI --bench [--seconds 10] [--json out.json] [phase…]   # CPU / memory under load (--list for the phases)
+$UI --bench [--seconds 10] [--json out.json] [phase...]   # CPU / memory under load (--list for the phases)
 ```
 
 ### Accessibility tests
@@ -48,13 +48,13 @@ $env:T3K_UI_TEST_FILTER = 'accessibility'
 Remove-Item Env:T3K_UI_TEST_FILTER
 ```
 
-Use `Dialog accessibility` for just the dialog regressions, or `Focus policy`
+Use `Dialog accessibility` for just the dialog suite, or `Focus policy`
 and `Settings keyboard` for the related keyboard suites. GUI tests need an
 unlocked desktop and may bring test windows to the foreground.
 
 Actual screen-reader speech and host focus handoff also need manual testing.
-See [`testbed/accessibility.md`](testbed/accessibility.md) for the retained
-NVDA, REAPER and standalone dialog procedure and its opt-in launcher.
+See [`testbed/accessibility.md`](testbed/accessibility.md) for the NVDA,
+REAPER and standalone dialog procedure and its opt-in launcher.
 
 ### Measuring load
 
@@ -122,38 +122,40 @@ plugin/ui/
                       LucideIcons.h, CustomIcons, GearGlyphs), Design, Paint,
                       TextFlow / RichText (wrapped and styled text), Tween /
                       AlphaTween (vblank-driven, via juce_animation),
-                      DelayedCall, AsyncScope, Result, Help
-                      (hint strings), Labels, Pitch, EqMath, KnobScale,
-                      MeterScale, MidiCatalog, Alerts, Blur, Bitmap (photos
-                      resampled once at device density), Wheel
+                      DelayedCall, AsyncScope, Result, Help (hint strings),
+                      Labels, Pitch, EqMath, KnobScale, MeterScale,
+                      MidiCatalog, Alerts, Blur, Bitmap (photos resampled
+                      once at device density), Wheel, WindowFit, Brand
   model/              juce::var → structs: ChainState, Tone, AudioDeviceState,
                       MidiMapState (VarReader); ToneQuery (the browser's
-                      filters → the API query string)
+                      filters → the API query string), AudioSearch
   backend/            ui::Backend (everything the UI asks of the processor)
                       and ProcessorBackend over TONE3000Processor
-  services/           Services (one bundle per editor) and its members
-                      (BrowserState: what the tone browser keeps between visits):
+  services/           Services (one bundle per editor) and its members:
                       UiClock (the one 30 Hz tick every poller shares),
                       ChainStore, MeterStore, PresetStore, AudioDeviceStore,
                       MidiMapStore, UiPrefs, HintBus, Toast, Banners,
                       ParamBinding, AutoMeasure, SpectrumFeed, TunerFeed,
                       ModelLoads, LocalFiles, ToneIdentity (the TONE3000
-                      tone a local file is a copy of), ImageLoader, ConnectionGate,
-                      UpdateCheck, ToneLoadFlow, Zoom, Pointer (touch or
-                      mouse, read off the input at run time); the TONE3000 stack:
-                      HttpClient, OAuth (PKCE), LoopbackServer,
-                      Tone3000Client, ToneSession / Tone3000Session;
-                      AudioClip (a recording → the WAV a search by audio uploads)
+                      tone a local file is a copy of), ImageLoader,
+                      ConnectionGate, UpdateCheck, ToneLoadFlow,
+                      ToneAudition, BrowserState (what the tone browser
+                      keeps between visits), Zoom, Pointer (touch or mouse,
+                      read off the input at run time); the TONE3000 stack:
+                      HttpClient, OAuth (PKCE), LoopbackServer, WebAuth (the
+                      iOS sign-in sheet), Tone3000Client, ToneSession /
+                      Tone3000Session; AudioClip (a recording → the WAV a
+                      search by audio uploads)
   widgets/            reusable controls that know nothing about services
                       (Knob, PillButton, Popover, ContextMenu, ModalLayer,
-                      DbMeter, DotMeter, TextField, DragScroller, …);
-                      widgets/form/ is the
-                      settings form kit (FormItem layout, rows, controls)
+                      DbMeter, DotMeter, TextField, DragScroller, ...);
+                      widgets/form/ is the settings form kit (FormItem
+                      layout, rows, controls)
   vendor/             third-party code carried in-tree, each with its licence:
                       qrcodegen (Nayuki's QR Code generator, MIT)
   views/              screens, wiring widgets to services: PluginRoot,
                       PluginHeader, Faceplate, MainScreen, TunerView,
-                      SignInScreen, …
+                      SignInScreen, ...
     gallery/          ChainView, GalleryLane, ToneTile, AddTile, StereoPanRail
     block/            BlockDetail, BlockCard, BlockInfoPanel, BlockEqView
     browser/          ToneBrowser (the Select tone takeover: search + FilterBar over
@@ -161,7 +163,7 @@ plugin/ui/
                       FilterChip / FilterMenu, ToneCard, Paginator, BrowserPrompt,
                       AudioSearchField (the Audio button and the clip chip)
     settings/         SettingsScreen, PluginSettingsPage, SystemSettingsPage,
-                      MidiMapSection, …
+                      MidiMapSection, ...
     modals/           ConnectionModal, UpdateNotice, AudioSearchModal
   testbed/            UiTestbed: Main (--capture/--compare/--selftest/--bench),
                       Host (the root over the mocks, fitted like NativeEditor),
@@ -216,8 +218,8 @@ from (`port of KnobControl.tsx`); that is lineage, recorded in
   Space / Enter keep working after mouse work. Every button derives from
   `widgets/Clickable` (Tab-focusable, never by click, named for screen
   readers from its text or help lead); a new focusable control follows the
-  same two `set…KeyboardFocus` calls and gives itself a name (`setTitle`,
-  button text or a "Name: …" help hint). `PluginRoot::FocusPolicy` owns the
+  same two `set...KeyboardFocus` calls and gives itself a name (`setTitle`,
+  button text or a "Name: ..." help hint). `PluginRoot::FocusPolicy` owns the
   rest (Tab from nothing, Escape / press elsewhere blur). Decorative
   components call `setAccessible(false)`; status that only paints elsewhere
   goes through `help::announce()`. See native-ui.md §5.8a.
@@ -259,9 +261,9 @@ browser's CTAs) shows this same screen; only the landing differs: a login
 started from the tone browser (`LoginIntent::browse`) comes back to it,
 the rest land on the chain.
 
-The browser launch is best effort — JUCE reports success once the launcher
+The browser launch is best effort: JUCE reports success once the launcher
 forks, so a browser that refuses to start (Chromium under root on Linux)
-gives no error — hence the fallbacks, always offered:
+gives no error. Hence the fallbacks, always offered:
 
 - **Copy Link** ("Browser didn't open? Copy link to sign in, then return
   here.") puts the authorize URL (`AuthFlow::authorizeUrl`) on the
@@ -283,10 +285,11 @@ The launch is attempted on every platform regardless; only a launcher that
 refuses outright is reported (`AuthFlow::browserProblem`, the copy says
 so), and a browser that starts and dies simply leaves the user on the
 fallbacks. All paths feed the same token store: the first to finish signs
-in and the others are dropped. The redirect is checked against the PKCE `state` and
-exchanged for tokens (`Tone3000Client`, persisted in `UiPrefs`, refreshed
-transparently with a single in-flight refresh and one 401 retry). Closing
-the editor stops the listener and the polling; a stale callback is ignored.
+in and the others are dropped. The redirect is checked against the PKCE
+`state` and exchanged for tokens (`Tone3000Client`, persisted in `UiPrefs`,
+refreshed transparently with a single in-flight refresh and one 401 retry).
+Closing the editor stops the listener and the polling; a stale callback is
+ignored.
 
 If the listener cannot bind (a machine whose loopback interface has no
 `127.0.0.1`), no browser could hand the redirect back, so `login()` skips
@@ -311,37 +314,38 @@ testbed's `MockSession` plays this with `api.authorize: "app"`
 ## The tone browser (Select tone)
 
 The screen takes over everything under the header (meters, chain and
-faceplate; `PluginRoot` mounts it only while open and hides what it
-covers). Searching needs a session. Signed out, the screen is a preview
-instead: the gear chips alone (`FilterBar::setGearOnly`) over TONE3000's
-trending feed (`ToneSession::listTrending`, `GET /tones/trending[?gear=]`,
-which takes no token; the feed's one filter is the gear, and the pick is
-the same `ToneQuery::gear` so it carries into the search after sign-in),
-with a `BrowserPrompt` CTA under the cards ("Discover a zillion more tones."
-/ "Sign in or create free account"). A card click opens the sign-in page
-(the bare `←` back to the cards, the prompt centred); either button runs the
+faceplate; `PluginRoot` mounts it only while open and hides what it covers).
+Searching needs a session. Signed out, the screen is a preview instead: the
+gear chips alone (`FilterBar::setGearOnly`) over TONE3000's trending feed
+(`ToneSession::listTrending`, `GET /tones/trending[?gear=]`, which takes no
+token; the feed's one filter is the gear, and the pick is the same
+`ToneQuery::gear` so it carries into the search after sign-in), with a
+`BrowserPrompt` CTA under the cards ("Discover a zillion more tones." /
+"Sign in or create free account"). A card click opens the sign-in page (the
+bare `←` back to the cards, the prompt centred); either button runs the
 browse-intent login, which lands back on this same screen signed in
-(`browser-signed-out*`). Signed in, `ToneBrowser` pins a search box and a `FilterBar`
-above the card grid and the `Paginator` below it; the grid scrolls between
-the two, fading out under each, and asks `ToneSession::searchTones` for one
-page at a time. The ← row zooms with the window; the body under it does
-not: it is laid out in screen pixels under the zoom, the search box and
-filter row keep their 1x height and widen with the column, the cards keep
-their 1x height and widen to fill two columns, and go three-up once three
-fit at the default width (`browser-zoom-wide`, `browser-zoom-three-up`,
-`browser-zoom-menu`; a scenario's `zoom` sizes the testbed window).
+(`browser-signed-out*`). Signed in, `ToneBrowser` pins a search box and a
+`FilterBar` above the card grid and the `Paginator` below it; the grid
+scrolls between the two, fading out under each, and asks
+`ToneSession::searchTones` for one page at a time. The ← row zooms with the
+window; the body under it does not: it is laid out in screen pixels under
+the zoom, the search box and filter row keep their 1x height and widen with
+the column, the cards keep their 1x height and widen to fill two columns,
+and go three-up once three fit at the default width (`browser-zoom-wide`,
+`browser-zoom-three-up`, `browser-zoom-menu`; a scenario's `zoom` sizes the
+testbed window).
 
 - Auditioning: a card's play button (`PlayButton`) plays the tone's first
-  model in the chain, at the slot or block the browser was opened for, so
-  it is heard through the rest of the rig before it is chosen. The button
-  sits in the corner of the artwork, spins while the tone loads and turns
-  to stop while it plays, and the card's edge carries the gallery tiles' live
-  energy glow off the auditioning block's output meter. Stopping it, starting another, picking a
-  different card or leaving the browser puts the chain back; picking the
-  card that is playing keeps the tone as it plays. `ToneAudition`
-  (`services/`) is the flow and the one place the views ask what is
-  auditioning; `ToneLoadFlow` holds the target and ties it to the pick
-  (`toggleAudition`, `pickAuditioned`). The processor does the work
+  model in the chain, at the slot or block the browser was opened for, so it
+  is heard through the rest of the rig before it is chosen. The button sits
+  in the corner of the artwork, spins while the tone loads and turns to stop
+  while it plays, and the card's edge carries the gallery tiles' live energy
+  glow off the auditioning block's output meter. Stopping it, starting
+  another, picking a different card or leaving the browser puts the chain
+  back; picking the card that is playing keeps the tone as it plays.
+  `ToneAudition` (`services/`) is the flow and the one place the views ask
+  what is auditioning; `ToneLoadFlow` holds the target and ties it to the
+  pick (`toggleAudition`, `pickAuditioned`). The processor does the work
   (`beginAudition` / `commitAudition` / `cancelAudition`): the auditioning
   tone is an ordinary block in its lane, named by the chain state's
   `auditionBlockId`, but every chain snapshot (DAW state, presets, undo)
@@ -366,12 +370,13 @@ fit at the default width (`browser-zoom-wide`, `browser-zoom-three-up`,
   saved. Unit-tested in `SelfTests.cpp` ("Swap browser view").
 - `ToneQuery` (model) is the one place the filters live: text, sort, gear,
   format, tags / makes / creators, calibrated, verified, profile. It builds
-  the API path itself (`requestPath`): `/tones/search` with the query string,
-  or `/tones/{downloaded,favorited,created}` with the title search and gear
-  alone when a profile filter is set. The plugin's NAM architecture always rides along (the API
-  ignores it for IR, and omitting it falls back to a legacy A1-only default).
-  The default sort (best match with text, else trending) is stored as no
-  pick, so Trending never reads as a filter. Unit-tested in `SelfTests.cpp`.
+  the API path itself (`requestPath`): `/tones/search` with the query
+  string, or `/tones/{downloaded,favorited,created}` with the title search
+  and gear alone when a profile filter is set. The plugin's NAM architecture
+  always rides along (the API ignores it for IR, and omitting it falls back
+  to a legacy A1-only default). The default sort (best match with text, else
+  trending) is stored as no pick, so Trending never reads as a filter.
+  Unit-tested in `SelfTests.cpp`.
 - `FilterBar` edits the state's query through one horizontally scrolling row
   of chips (`FilterChip`): the filters button, then (once unfolded, pushing
   the rest right) Sort, Format, Tags, Makes, Creators, Calibrated, a
@@ -379,12 +384,11 @@ fit at the default width (`browser-zoom-wide`, `browser-zoom-three-up`,
   profile is picked) and the gear chips. A chip holding a value shows it
   with an × that clears it (Sort: back to the default); the filters button
   is lit (white) while the row is unfolded, and folded it stays lit with a
-  dot while any of the unfolded ones are set. A profile filter
-  parks the catalog-only controls (dimmed, hint says why) without losing
-  their values; the search box stays live, matching titles within the
-  stream; IR gear (cabinet, space) or the IR
-  format parks Calibrated the same way, and the flag stays out of the
-  request (`ToneQuery::calibratedInForce`).
+  dot while any of the unfolded ones are set. A profile filter parks the
+  catalog-only controls (dimmed, hint says why) without losing their
+  values; the search box stays live, matching titles within the stream; IR
+  gear (cabinet, space) or the IR format parks Calibrated the same way, and
+  the flag stays out of the request (`ToneQuery::calibratedInForce`).
 - `FilterMenu` is the dropdown (`Popover`). Single-pick menus (Sort, Format,
   Profile) show the current value in white; multi-pick ones add a check
   column. Rows may lead with an icon (Favorites' bookmark) or a creator
@@ -407,9 +411,9 @@ so the feature is too. It runs on the public API alone:
    readers are JUCE's (`registerBasicFormats`), no decoder is carried
    in-tree: WAV and AIFF everywhere, MP3 through the system decoder on
    macOS, iOS and Windows; a Linux build reads no MP3 and the dialog's copy
-   says so (`AudioClip::readsMp3`).
-   Resampling is a windowed sinc behind a low-pass when the rate comes down.
-   A clip under 2 s or over 30 s (plus half a second of slack) is refused.
+   says so (`AudioClip::readsMp3`). Resampling is a windowed sinc behind a
+   low-pass when the rate comes down. A clip under 2 s or over 30 s (plus
+   half a second of slack) is refused.
 2. `ToneSession::stageAudio` mints an upload (`POST /uploads`, kind `audio`)
    and PUTs the WAV to the returned URL with the returned headers; the
    dialog's bar follows the bytes sent.
@@ -426,12 +430,12 @@ While an `AudioSearch` stands, the clip chip (`AudioSearchField`) takes the
 text field's place: the clip's name with an × that returns to the catalog
 (the results area carries the loading state). Starting one clears the text
 and every filter. `FilterBar::setAudioMode` leaves the filters the endpoint
-honors: the Verified chip, the gear chips it serves (`AudioSearch::offersGear`:
-no cabinets or spaces, which are IRs) and, unfolded, Tags, Makes and Creators;
-each change
-fetches the list again with the same embedding. A failed fetch keeps the
-cards on screen and turns the chip into "Search failed. Try Again"; an empty
-one has its own copy. Signing out drops the search.
+honors: the Verified chip, the gear chips it serves
+(`AudioSearch::offersGear`: no cabinets or spaces, which are IRs) and,
+unfolded, Tags, Makes and Creators; each change fetches the list again with
+the same embedding. A failed fetch keeps the cards on screen and turns the
+chip into "Search failed. Try Again"; an empty one has its own copy. Signing
+out drops the search.
 
 Scenarios: `browser-audio-*`. `AudioClip` and the request body are
 unit-tested in `SelfTests.cpp` ("AudioClip").

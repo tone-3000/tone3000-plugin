@@ -24,7 +24,7 @@
  *    deck untouched on BOTH sides. Splitting the undelayed side too is
  *    deliberate: the channels get the identical LR4 phase rotation, so the
  *    inter-chain alignment (the whole point of this engine) is preserved.
- *    Note the flip side: with the crossover on, lows are no longer
+ *    The flip side: with the crossover on, lows are not
  *    corrected by the delay; it is a creative width control, not part of
  *    the corrective path.
  *  - Diffuse: the phase-diffusion cascade on the delayed side's high band.

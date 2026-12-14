@@ -20,7 +20,7 @@ enum class Profile { none, downloaded, favorited, created };
 inline constexpr Profile kProfiles[] = {Profile::downloaded, Profile::favorited, Profile::created};
 // "Recently used", "Favorites", "Created"; "" for none.
 const char* profileLabel(Profile profile);
-// The gated endpoint's path segment ("downloaded", …).
+// The gated endpoint's path segment ("downloaded", ...).
 const char* profileEndpoint(Profile profile);
 
 // The Sort chip's options, in menu order. Best match is only offered (and

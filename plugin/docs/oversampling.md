@@ -46,8 +46,9 @@ convolutions and activations are per-sample, so nothing crosses phases.
 
 `NamEngine` therefore holds N instances of the same model and interleaves
 them. The receptive field stays constant in seconds, so the model sounds the
-same; only the alias behavior improves. `ChainOversamplerTest.PhaseInterleavedDilatedConvIsExact`
-pins the identity sample-exactly.
+same; only the alias behavior improves.
+`ChainOversamplerTest.PhaseInterleavedDilatedConvIsExact` pins the identity
+sample-exactly.
 
 The phase instances are fully independent (separate models, disjoint
 per-phase buffers), which is also what makes them parallelizable: with
@@ -78,7 +79,8 @@ nothing and costs roughly quadratically (kernel length and rate both scale
 with the factor). Each IR block therefore runs inside a "base-rate island":
 `processBaseRateIsland()` decimates the oversampled stream down to 48 kHz,
 convolves there, and interpolates back. IR CPU and sound are identical at
-every factor (`IrConvolutionTest.IslandedConvolutionInOversampledChainMatchesBaseRate`).
+every factor
+(`IrConvolutionTest.IslandedConvolutionInOversampledChainMatchesBaseRate`).
 
 ## Frame-count contract
 

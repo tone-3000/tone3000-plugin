@@ -125,7 +125,7 @@ void click(PluginRoot& root, juce::Component& target, bool right) {
     wait(20);
   }
   // The pointer stays put after a click; if the target went away (a popover
-  // closed), whatever is underneath now is hovered, as in the web shots.
+  // closed), whatever is underneath now is hovered.
   if (alive == nullptr || !alive->isShowing()) hoverPoint(root, rootPos);
 }
 

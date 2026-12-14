@@ -106,10 +106,9 @@ constexpr int kMinLaneSlots = 5;
 // 64-sample callbacks then costs ~90% of a core instead of ~2%. So the
 // convolver's prepared block size is the host's base block *capped* at this
 // (irConvolverBlockSizeFor), and the RT path never feeds it more per call
-// (processConvolverInChunks). Hosts at or below the cap get exactly the
-// partition they always did, so nothing changes for them; hosts above it
-// (or over-promising ones) get a 256 partition and chunked input instead
-// of an oversized FFT per callback.
+// (processConvolverInChunks). Hosts at or below the cap get a partition of
+// their own block size; hosts above it (or over-promising ones) get a 256
+// partition and chunked input instead of an oversized FFT per callback.
 constexpr int kIrConvolverMaxBlockSize = 256;
 
 // The block size convolvers are prepared with for a chain whose base-rate
@@ -161,15 +160,6 @@ struct ChainBlock {
   // Model cache: stores downloaded model data by model ID
   std::map<int, std::vector<uint8_t>> modelCache;
 
-  // True when the block's stored tone can still name this model: it is the
-  // active model, or the toneVar models array lists it (local tones keep
-  // their full list; catalog tones collapse to the active model on every
-  // switch, see switchModel). This is the persistence boundary for
-  // modelCache: saves embed bytes and restores re-seed them only for
-  // referenced models (serializeChainToTree / reconcileChainFromTree).
-  // Anything else in the cache is an in-memory audition convenience;
-  // persisting those bytes is what bloated DAW projects by hundreds of MB
-  // (issue #127).
   // Is this block the given tone's block? A restore keeps a live block (and
   // everything loaded on it) for a snapshot entry with the same id when this
   // holds; insert slots carry no tone.
@@ -177,6 +167,15 @@ struct ChainBlock {
     return type == otherType && (type == ChainBlockType::INSERT || toneId == otherToneId);
   }
 
+  // True when the block's stored tone can still name this model: it is the
+  // active model, or the toneVar models array lists it (local tones keep
+  // their full list; catalog tones collapse to the active model on every
+  // switch, see switchModel). This is the persistence boundary for
+  // modelCache: saves embed bytes and restores re-seed them only for
+  // referenced models (serializeChainToTree / reconcileChainFromTree).
+  // Anything else in the cache is an in-memory audition convenience;
+  // persisting those bytes would bloat DAW projects by hundreds of MB
+  // (issue #127).
   bool referencesModel(int modelId) const {
     if (modelId == activeModelId)
       return true;

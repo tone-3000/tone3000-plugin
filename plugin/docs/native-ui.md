@@ -1,74 +1,65 @@
-# The UI (JUCE/C++): design record
+# The UI (JUCE/C++): design
 
-The plugin UI is native JUCE components (`plugin/ui`). It began life as a
-React app hosted in a `juce::WebBrowserComponent`; this document is the plan
-that re-implemented it as JUCE components, pixel for pixel and feature for
-feature, moved the TONE3000 OAuth flows out of the embedded webview and into
-the user's browser, and then retired the webview entirely. The plan is
-complete (§8, §11); the technical decisions in §5 are the ones the code
-still lives by, and the component map in §6 records where each component's
-layout came from.
+The plugin UI is native JUCE components (`plugin/ui`, `namespace t3k::ui`):
+every screen is drawn and laid out in C++, with no browser engine. This
+document is the design reference: the rules the code follows (§2), how it is
+put together (§3), the technical decisions behind it (§5), where each
+component's layout numbers come from (§6), how it is tested (§7) and the
+networking cases it has to survive (§8). The working guide (build, testbed,
+conventions) is [`plugin/ui/README.md`](../ui/README.md).
 
-Read `notes/MAINTAINING.md` first. Everything below follows it: delete over
-add, one obvious way, comments say *why*, no compatibility scaffolding.
+The layout was ported from a React implementation of the same design. That
+source is not in the tree; components that took their numbers from it name
+the file in their header comment, and §6 maps those names to the C++.
 
 ---
 
-## 1. Goal and non-goals
+## 1. Scope
 
-Goal
-
-- One native `AudioProcessorEditor` (`NativeEditor`) that renders every
-  screen of the React build identically at the same viewport, and reproduces
-  every interaction including the networking edge cases (offline, retry,
-  token refresh, cancelled flows).
-- No change to DSP, processor API, presets, state schema or MIDI mapping.
-- Login runs in the system browser and completes through a loopback
-  redirect; no webview is required for any flow. Tone discovery is native:
-  the Select tone screen searches the TONE3000 API directly (the web's
-  `select_tone` hand-off is retired).
-- Runs on macOS, Windows, Linux, iOS with the same code (platform branches
-  only where the React app already branches: touch/iOS, standalone).
-- A standalone testbed app that drives the UI from the same fixture data the
-  React screenshot suite used, so the two could be diffed during the port,
-  and that stays as the UI's own capture, diff, unit-test and benchmark tool.
-
-Non-goals
-
-- Visual redesign. Where JUCE cannot do what CSS does (backdrop blur, text
-  shadows) the closest faithful equivalent is used and noted in §5.
+- One native `AudioProcessorEditor` (`NativeEditor`) renders every screen
+  and owns every interaction, including the networking edge cases (offline,
+  retry, token refresh, cancelled flows).
+- The UI is a client of the processor. It does not change DSP, the
+  processor API, presets, the state schema or MIDI mapping.
+- Sign-in runs in the system browser (an in-app sheet on iOS) and completes
+  through a loopback redirect. Tone discovery is native: the Select tone
+  screen searches the TONE3000 API directly.
+- macOS, Windows, Linux and iOS run the same code, with platform branches
+  only for touch / iOS and for the standalone app.
+- A standalone testbed app (`plugin/ui/testbed`) drives the UI from fixture
+  data: the UI's capture, pixel-diff, unit-test and benchmark tool.
+- Where JUCE cannot do what the design's CSS does (backdrop blur, text
+  shadows), the closest faithful equivalent is used and noted in §5.
 
 ## 2. Ground rules
 
-- **The React source was the spec.** Every component ported from a React one
-  names it in its header comment (`port of KnobControl.tsx`); layout
-  constants came from `theme.ts` and the component's inline styles, not from
-  eyeballing screenshots. Now that the React tree is gone, those names are
-  lineage: the reason a number is what it is. New components need no such
-  note.
+- **Layout numbers have a source.** A component ported from the React
+  design names that file in its header comment (`port of KnobControl.tsx`);
+  its constants come from the design's theme and that component's styles,
+  not from eyeballing screenshots. The name is lineage: the reason a number
+  is what it is. A component with no React ancestor needs no such note.
 - **1 design px = 1 JUCE logical unit.** The root component is laid out in
   the fixed `1024 × 578(+chrome)` design space and scaled with one
-  `AffineTransform`; children never see the scale (mirrors `useUiScale`).
-- **The UI never touches audio state directly.** All reads/writes go through
-  `ui::Backend` (the C++ twin of `IAudioBackend`), implemented by
-  `ProcessorBackend` in the plugin and `MockBackend` in the testbed.
+  `AffineTransform`; children never see the scale.
+- **The UI never touches audio state directly.** All reads and writes go
+  through `ui::Backend`, implemented by `ProcessorBackend` in the plugin and
+  `MockBackend` in the testbed.
 - **Message thread only.** Network and image decoding run on a `ThreadPool`;
-  results hop back with `MessageManager::callAsync` guarded by
-  `Component::SafePointer`/generation counters, exactly where React used
-  `seq` guards and `AbortController`.
+  results hop back with `MessageManager::callAsync`, guarded by
+  `AsyncScope`, `Component::SafePointer` or a generation counter.
 - **Repaint what changed.** Meters repaint only their own bounds at ≤30 Hz;
   chain re-layout happens only when the `revision` changes. Layers that
   only change on interaction but sit over a live one (the EQ curve and
   sliders over the spectrum) are `setBufferedToImage` so a tick blits them.
-- **Rendering.** Plain JUCE 2D: Direct2D on Windows (JUCE's default since
-  8.0; GDI only under Wine), CoreGraphics on macOS. On macOS the editor is
-  built with `JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS` so each
-  dirty rect paints on its own through a Metal-backed layer; plain
-  CoreGraphics merges them, and the two meters would repaint the whole plate
-  between them 30 times a second. Rasterisation stays on the CPU either
-  way. No `juce_opengl` context: it fights host compositing and would drop
-  Windows to the software renderer.
-- **No new dependencies** unless a JUCE module already ships it. JUCE 9's
+- **Rendering.** Plain JUCE 2D: Direct2D on Windows (GDI only under Wine),
+  CoreGraphics on macOS. On macOS the editor is built with
+  `JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS` so each dirty rect
+  paints on its own through a Metal-backed layer; plain CoreGraphics merges
+  them, and the two meters would repaint the whole plate between them 30
+  times a second. Rasterisation stays on the CPU either way. No
+  `juce_opengl` context: it fights host compositing and would drop Windows
+  to the software renderer.
+- **No new dependencies** unless a JUCE module already ships it.
   `juce_animation` covers tweens; `juce_cryptography` covers PKCE SHA-256.
 
 ## 3. Architecture
@@ -84,26 +75,27 @@ TONE3000Processor ──► ProcessorBackend : ui::Backend ◄── MockBackend
                        │  PresetStore        │
                        │  AudioDeviceStore   │   standalone only
                        │  MidiMapStore       │
-                       │  ToneSession        │   tokens, user, refresh, OAuth phases
-                       │  T3kClient          │   REST calls (HttpClient)
+                       │  ToneSession        │   tokens, user, refresh, sign-in phases
+                       │  Tone3000Client     │   REST calls (HttpClient)
                        │  ImageLoader        │   async artwork/avatars, one small square per URL, 48 MB budget
                        │  ConnectionGate     │   online/offline probing
-                       │  UpdateNotice       │
-                       │  HintBus            │   help-text + pin, toast
+                       │  UpdateCheck        │
+                       │  HintBus            │   help text + pin
+                       │  Toast, Banners     │
                        │  Pointer            │   touch or mouse, from the input that arrives
-                       │  UiPrefs            │   PropertiesFile (was localStorage); see README "Settings and where they live"
+                       │  UiPrefs            │   PropertiesFile; see README "Settings and where they live"
                        └──────────┬──────────┘
                                   │
                  PluginRoot (1024 × H design space, AffineTransform scaled)
                  ├─ PluginHeader ─ PresetBar / AccountMenu / StereoModeToggle
                  ├─ AppBanner (window grows first, then the strip appears)
-                 ├─ middle: ChainView | ChainBlockView | TunerView
-                 ├─ Faceplate (knobs, SpreadControls, AlignControls)
+                 ├─ middle: ChainView | BlockDetail | TunerView
+                 ├─ Faceplate (knobs, Gate / Pitch / Spread / Align groups)
                  │  (ToneBrowser takes over middle + Faceplate while open;
                  │   SignInScreen takes the same slot while a sign-in runs)
                  ├─ HintBar
-                 └─ OverlayLayer: Settings, ConnectionModal, UpdateNotice,
-                    popovers (TileMenu, ImageDeckPanel, …), Toast
+                 └─ overlay layer: Settings, ConnectionModal, UpdateNotice,
+                    popovers (ContextMenu, ImageDeckPanel, ...), ToastView
 ```
 
 Ownership: `NativeEditor` owns `Services` then `PluginRoot`; components hold
@@ -112,13 +104,12 @@ constructor, unregister in their destructor. No singletons.
 
 Data flow: stores are the only things that call the backend. Views subscribe
 to stores (`juce::ListenerList`), read plain structs, and call store actions.
-This is the same shape as `useChainState`/`useChainActions` etc., minus React.
 
 ### Threading
 
 | Work | Thread | Hand-off |
 | --- | --- | --- |
-| Backend calls (`processor.*`) | message | direct (the processor API is message-thread safe; the webview bridge called it the same way) |
+| Backend calls (`processor.*`) | message | direct (the processor API is message-thread safe) |
 | HTTP (T3K API, update check, connectivity probe) | `ThreadPool` (2 threads) | `callAsync` + request generation guard |
 | Image download + decode + resample to a 512 px (art) / 64 px (avatar) square | `ThreadPool` (4 threads, `ImageLoader`'s own) | `callAsync` + `WeakReference`; the component's own final resample to its box is a sub-ms pass from that square |
 | OAuth loopback listener | dedicated `juce::Thread` | `callAsync` |
@@ -126,47 +117,13 @@ This is the same shape as `useChainState`/`useChainActions` etc., minus React.
 
 ## 4. Source layout
 
-```
-plugin/ui/                          namespace t3k::ui
-  README.md                         how to build/run the testbed, add a component
-  core/    Theme.h                  colours, radii, sizes (theme.ts)
-           Fonts.h/.cpp             Roboto Mono (embedded) + Arial, or embedded Arimo
-           Icons.h/.cpp             lucide glyphs → cached Drawables
-           LucideIcons.h            GENERATED by script/gen-lucide-icons.mjs
-           Design.h                 DESIGN_WIDTH/HEIGHT, chrome heights, column band, stretch cap
-           WindowFit.h/.cpp         box → scale + stretch; the resize constrainer (§5.1)
-           Paint.h/.cpp             shared painters: rounded panels, ellipsised text, edge and scroll fades
-           Tween.h / AlphaTween.h   one CSS transition each, over juce_animation
-           HelpText.h/.cpp          hint strings (helpText.ts)
-           Touch.h                  isTouch(), long-press/double-tap helpers
-  model/   ChainState.h/.cpp        var → structs (chain.ts)
-           Tone.h/.cpp              Tone/User/Model/Paginated (tone.ts)
-           AudioDeviceState.h/.cpp  (audioDevice.ts)
-           MidiMapState.h/.cpp      (midiMap.ts)
-  backend/ Backend.h                abstract ui::Backend (IAudioBackend + native fns)
-           ProcessorBackend.h/.cpp  plugin implementation
-  services/ *.h/.cpp                one file pair per store listed in §3
-           HttpClient.h/.cpp        pooled juce::URL requests, JSON, cancellation
-           OAuthFlow.h/.cpp         PKCE + loopback redirect (§5.14)
-           LoopbackServer.h/.cpp
-           WebAuth.h/.mm            iOS in-app sign-in sheet; no-op elsewhere (§5.14)
-  widgets/ reusable leaf controls: Knob, ChromeIconButton, IconButton, Pill,
-           SegmentedControl, SelectField, TextField, Toggle, DbMeter, DotMeter,
-           BlockLed, LoadingDots, BusyOverlay, RetryLoadBadge, FormatBadge,
-           GearGlyph, Avatar, Popover, Scrim, ContextMenu, ScrollView
-  views/   one folder-less file pair per React screen component (§6)
-  NativeEditor.h/.cpp
-  testbed/ CMakeLists.txt           juce_add_gui_app(UiTestbed)
-           Main.cpp                 --capture / --scenario / --compare / --selftest / --bench
-           MockBackend.h/.cpp       fixture-driven ui::Backend
-           Scenarios.h/.cpp         drive steps per scenario id
-           fixtures/scenarios.json  one mock state per scenario (the testbed's own data)
-           Compare.cpp              PNG diff (mismatch %, worst tile, diff image)
-script/gen-lucide-icons.mjs         regenerates core/LucideIcons.h
-```
-
-Two files per component (`.h` + `.cpp`), CamelCase, `t3k::ui` namespace.
-Widgets know nothing about services; views wire widgets to services.
+The annotated tree is in [`plugin/ui/README.md`](../ui/README.md#layout).
+The shape: `core/` has no JUCE components (theme, fonts, icons, text, math);
+`model/` turns `juce::var` into structs; `backend/` is `ui::Backend` and its
+processor implementation; `services/` holds the stores and the TONE3000
+stack; `widgets/` are reusable controls that know nothing about services;
+`views/` are the screens, wiring widgets to services; `testbed/` is the
+`UiTestbed` app. Two files per component (`.h` + `.cpp`), CamelCase.
 
 ## 5. Technical decisions
 
@@ -179,17 +136,16 @@ rendered through a scale transform uses the platform rasteriser at the final
 size, so glyphs stay crisp.
 
 The height is free above the aspect-locked minimum `minDesignH = 578 +
-bannerHeight + hintBarDelta` (mirroring `extraContentHeight`). Whatever the
-box has over `minDesignH * s` becomes the root's *stretch*
-(`PluginRoot::setStretch`, design px, capped at `design::kMaxStretch`): the
-content column between header and faceplate grows by it while header,
-faceplate and chrome strips keep their heights. Screens in the column keep
-their title row under the header and centre the content below it in the
-room (`ChainView`'s lanes, `BlockDetail`'s card) or fill it (the tone
-browser, Settings, the tuner, sign-in). At stretch 0 nothing differs from
-the fixed design. A box too short for its width (a host that refused a resize) scales
-by height instead and letterboxes horizontally, so the UI is never squished
-or clipped.
+bannerHeight + hintBarDelta`. Whatever the box has over `minDesignH * s`
+becomes the root's *stretch* (`PluginRoot::setStretch`, design px, capped at
+`design::kMaxStretch`): the content column between header and faceplate
+grows by it while header, faceplate and chrome strips keep their heights.
+Screens in the column keep their title row under the header and centre the
+content below it in the room (`ChainView`'s lanes, `BlockDetail`'s card) or
+fill it (the tone browser, Settings, the tuner, sign-in). At stretch 0
+nothing differs from the fixed design. A box too short for its width (a host
+that refused a resize) scales by height instead and letterboxes
+horizontally, so the UI is never squished or clipped.
 
 `design::FitConstrainer` is the matching resize policy for desktop windows:
 width between 1x and `kMaxScale`, height from the minimum for that width up
@@ -215,12 +171,12 @@ the filter menus opened from that body are 1x as well.
 
 ### 5.2 Fonts
 Roboto Mono (Regular, Bold) and Arimo (Regular, Bold, Italic, Bold Italic)
-are embedded (both Apache-2.0, `plugin/ui/assets/`). The web UI's
+are embedded (both Apache-2.0, `plugin/ui/assets/`). The design's
 `Arial, sans-serif` maps to the installed Arial on macOS, Windows and iOS.
 JUCE on Linux matches family names against the font files it scans, not
 fontconfig's aliases, so a machine without Arial would get a null typeface
 (height 0, NaN ascent: text at NaN positions, and the software renderer
-writing out of bounds; on x86 the NaN→`INT_MIN` conversion froze the
+writing out of bounds; on x86 the NaN→`INT_MIN` conversion freezes the
 standalone's Settings screen). `Fonts::sans` therefore checks once per
 process whether Arial resolves and otherwise uses the embedded Arimo, whose
 metrics are Arial's, so line boxes and wrapping are identical. Weight
@@ -230,10 +186,10 @@ constructors used; the embedded typefaces are built once and shared.
 ### 5.3 Icons
 `script/gen-lucide-icons.mjs` reads the `__iconNode` arrays from a pinned
 `lucide-react` (installed into a temp dir for the run) for the icons in its
-`ICONS` list and emits SVG strings into `LucideIcons.h`. `Icons::draw(g, id, bounds, colour,
-strokeWidth)` parses once into a `Drawable`, caches per id, tints via
-`replaceColour`. Stroke stays 2 viewBox units → scales with the box, like
-lucide.
+`ICONS` list and emits SVG strings into `LucideIcons.h`. `Icons::draw(g, id,
+bounds, colour, strokeWidth)` parses once into a `Drawable`, caches per id,
+tints via `replaceColour`. Stroke stays 2 viewBox units, so it scales with
+the box, like lucide.
 
 ### 5.4 Text
 - Single-line ellipsis: `GlyphArrangement::addFittedText` with 1 line.
@@ -248,7 +204,7 @@ lucide.
   not 17). `paint::cssLine` draws one nowrap/ellipsised line that way;
   `RichFlow` (core/RichText) is the wrapped, mixed-style paragraph, with
   `InlineBox` runs for chips and icons that ride the text line.
-- Fractional layout (settings forms): the web stacks `1.45`-line-height
+- Fractional layout (settings forms): the design stacks `1.45`-line-height
   paragraphs, so box tops fall on fractions and Blink snaps each box and
   each baseline from its *absolute* position. `FormItem` keeps float
   heights, `placeChild` snaps edges like `PixelSnappedIntRect` and hands the
@@ -262,7 +218,7 @@ CSS `backdrop-filter: blur(4px)` on the full-window scrims: `ModalLayer`
 asks the root for a half-resolution snapshot of everything beneath the
 overlay layer (`PluginRoot::snapshotBeneathOverlay`), runs `core/Blur`'s
 three-pass box blur over it (a few ms) and redraws it a few times a second
-so the meters keep moving softly behind a dialog, as in the browser. The
+so the meters keep moving softly behind a dialog. The
 in-place `BusyOverlay` (a reloading list) keeps the 50 % scrim alone.
 `box-shadow` → `DropShadow`; `text-shadow` → draw twice with offset.
 
@@ -277,23 +233,22 @@ gallery's routing dots appear and disappear in one frame.
 
 ### 5.7 Overlays and dismissal
 `PluginRoot::overlays()` returns the top layer. `Popover` positions itself
-relative to an anchor rectangle (with the same edge clamps the React
-components do) and dismisses on outside pointer-down or Escape through a
-root `MouseListener` (`useDismissable`). The web's menus were children of
-the element that opened them, so they scrolled with it; the overlay layer
-is not, so a `Popover` watches its anchor (or the component a context
-menu's point was given in) with a `ComponentMovementWatcher` and re-places
-itself on every move of it or an ancestor: a wheel or drag on the chain
-lane, the settings page or the filter row carries the open panel along,
-and once the anchor has left its viewport altogether the panel dismisses
-(`PopoverFollowTests`). `ModalLayer` is the modal base
-(blurred scrim + centred content, every press swallowed); `ScrimMessage` is
-the card-less column (glyph or dots, copy, pill row) the connection modal
-uses. `PluginRoot` owns one instance of each modal and rebuilds it from its
-store on the next message-loop turn (a store change usually arrives from
-inside the modal's own button handler), stacked update notice → connection
-modal as in `Plugin.tsx`. A sign-in in flight is not a modal but a page:
-`SignInScreen` takes the tone browser's slot (see the UI README, "Sign-in").
+relative to an anchor rectangle, clamped to the window edges, and dismisses
+on outside pointer-down or Escape through a root `MouseListener`. The
+overlay layer is not a child of the element that opened the menu, so a
+`Popover` watches its anchor (or the component a context menu's point was
+given in) with a `ComponentMovementWatcher` and re-places itself on every
+move of it or an ancestor: a wheel or drag on the chain lane, the settings
+page or the filter row carries the open panel along, and once the anchor
+has left its viewport altogether the panel dismisses (`PopoverFollowTests`).
+`ModalLayer` is the modal base (blurred scrim + centred content, every
+press swallowed); `ScrimMessage` is the card-less column (glyph or dots,
+copy, pill row) the connection modal uses. `PluginRoot` owns one instance of
+each modal and rebuilds it from its store on the next message-loop turn (a
+store change usually arrives from inside the modal's own button handler),
+stacked update notice, then connection modal. A sign-in in flight is not a
+modal but a page: `SignInScreen` takes the tone browser's slot (see the UI
+README, "Sign-in").
 
 ### 5.8 Scrolling
 Every scroll area in the UI is one widget, `DragScroller`: `juce::Viewport`
@@ -303,12 +258,12 @@ room to leave when it follows focus (`setFocusMargin`). There are no
 scrollbars anywhere; the ways in are:
 
 - **Wheel / trackpad.** A plain wheel pans a sideways scroller by the
-  gesture's dominant axis, as the web's `useHorizontalWheelScroll` did, with
-  the sub-pixel remainder carried between events. JUCE's own remap takes
-  `deltaX` whenever it is non-zero, and a mostly vertical trackpad gesture
-  jitters a few sideways pixels of either sign, so it stuttered back and
-  forth until the gesture was big enough to read as purely vertical; it also
-  rounded every event up to a whole pixel.
+  gesture's dominant axis, with the sub-pixel remainder carried between
+  events (`core/Wheel`). JUCE's own remap takes `deltaX` whenever it is
+  non-zero, and a mostly vertical trackpad gesture jitters a few sideways
+  pixels of either sign, so it stutters back and forth until the gesture is
+  big enough to read as purely vertical; it also rounds every event up to a
+  whole pixel.
   **Burst ownership.** Panning moves content under the pointer, so a control
   that also takes the wheel can arrive under a cursor that has not moved.
   A burst therefore belongs to whatever was under the pointer when it began:
@@ -333,9 +288,8 @@ scrollbars anywhere; the ways in are:
   selects text). Gallery tiles make one exception: a quick, mostly sideways
   touch swipe (the drag distance within `GalleryTile::kFlickMs`) clears the
   flag mid-gesture and the lane pans from the press; a slower drag sorts.
-  Mouse drag used to be opted out (`nonHover`: a finger pans, a mouse
-  selects); it is in because it is the only pointer affordance left where
-  the pointer has no wheel and no touch: a mouse without one, or a
+  Mouse drag is included because it is the only pointer affordance left
+  where the pointer has no wheel and no touch: a mouse without one, or a
   touchscreen the OS hands the plugin as a mouse. Raspberry Pi OS's labwc
   does that by default (`<touch mouseEmulation="yes"/>`; the "Multitouch"
   switch in Screen Configuration turns it off and the finger arrives as
@@ -369,26 +323,26 @@ the rows slide under.
 
 What a mouse reveals on hover (the tile's power / swap / trash strip, the
 routing dots in the stereo gaps) has to stay up for a finger, which can't
-hover. The web read that off `pointer: coarse`; here it is
-`Services::pointer`, decided at run time rather than per build, because a
-Windows or Linux tablet runs the desktop build and a convertible is both
-in one session. iOS and Android are touch throughout. A desktop build
-seeds from the hardware where the OS can say (Windows: an integrated touch
-digitizer and slate mode) and then follows the last press or wheel turn
-(`PointerTracker`, a root mouse listener beside `HintTracker`): the first
-touch turns the affordances on everywhere, the next mouse click or scroll
-turns them off again. Moves are deliberately not consulted: JUCE synthesises
-mouse-source moves (`Component::sendFakeMouseMove` on any relayout under the
-pointer, the peers' pointer-leave handling), and on a tablet those arrive
-mid-gesture and would read as a mouse. Views that carry such an affordance listen (`ToneTile`,
-`GalleryLane::RoutingGap`). The hint copy stays compile-time
+hover. That is `Services::pointer`, decided at run time rather than per
+build, because a Windows or Linux tablet runs the desktop build and a
+convertible is both in one session. iOS and Android are touch throughout. A
+desktop build seeds from the hardware where the OS can say (Windows: an
+integrated touch digitizer and slate mode) and then follows the last press
+or wheel turn (`PointerTracker`, a root mouse listener beside
+`HintTracker`): the first touch turns the affordances on everywhere, the
+next mouse click or scroll turns them off again. Moves are deliberately not
+consulted: JUCE synthesises mouse-source moves
+(`Component::sendFakeMouseMove` on any relayout under the pointer, the
+peers' pointer-leave handling), and on a tablet those arrive mid-gesture and
+would read as a mouse. Views that carry such an affordance listen
+(`ToneTile`, `GalleryLane::RoutingGap`). The hint copy stays compile-time
 (`design::kCoarsePointer`): its touch wording is more than a word swap in
 places, so a desktop build with a finger on it reads the desktop copy.
 
 ### 5.8a Keyboard focus and accessibility
 Nothing is focused by default, as in a browser. When the plugin window is
 in front, `NativeEditor::keyPressed` forwards unhandled Space and Enter
-to the host, following the original `keyPassthrough.ts` behavior.
+to the host.
 
 - **The rule**: keyboard focus belongs to the keyboard user. Nothing a
   mouse or a finger does leaves a control focused, so the host keeps its
@@ -431,9 +385,9 @@ to the host, following the original `keyPassthrough.ts` behavior.
   Space is not taken by buttons and still reaches the host. Knobs take the
   arrows (Shift: fine), Home/End and Enter (type-in editor); a chip takes
   Backspace/Delete as its ×; the paginator takes Left/Right; a gallery tile
-  takes Enter to open, Shift+F10 for its menu, and Space + arrows for keyboard sorting (5.9).
-  Space/Enter drops the moving tile; Escape cancels. A text field takes
-  everything, as it always did.
+  takes Enter to open, Shift+F10 for its menu, and Space + arrows for
+  keyboard sorting (5.9). Space/Enter drops the moving tile; Escape cancels.
+  A text field takes everything.
 - **Period / comma** move between the named groups of controls
   (`widgets/AccessibleGroup.h`) once a control has focus. With nothing
   focused they are the host's, like every printable key; so are they in a
@@ -447,7 +401,6 @@ to the host, following the original `keyPassthrough.ts` behavior.
   now), so the keyboard path is for screen-reader users first. The EQ
   graph, chips and faders and the clip LEDs draw one, on keyboard focus
   only: a click never focuses them, so a pointer user never sees it.
-
 - **Advanced panels**: Shift+F10 and the Windows Applications key open
   Gate, Pitch and Spread/Align panels from their focused controls. Escape
   restores the exact opener even when the panel is anchored to another
@@ -462,7 +415,7 @@ to the host, following the original `keyPassthrough.ts` behavior.
 Screen readers get JUCE's accessibility tree with these names and roles:
 `Clickable` reports a button (checkable when toggleable) named by
 `setTitle()`, else the button text, else the component name, else the lead
-of its help hint (`help::lead("Undo: …") == "Undo"`), with the full hint as
+of its help hint (`help::lead("Undo: ...") == "Undo"`), with the full hint as
 help; `Knob` a slider valued in display units ("-3.2 dB", settable); the
 paginator a slider "Page 3 of 12"; tiles a button named by the tone; text
 fields are named by their placeholder; popovers are `popupMenu`s named after
@@ -474,7 +427,7 @@ browser results ("12 tones, page 1 of 3"), nothing found, fetch failures.
 On Windows, stock JUCE speaks these itself through SAPI in-process whenever
 `UiaClientsAreListening()` is set, a machine-wide flag any UIA client
 (Chromium/Electron apps, Magnifier, Game Bar) flips on, so users with no
-screen reader heard a voice from the plugin. The `T3K_UIA_ANNOUNCE` patch in
+screen reader would hear a voice from the plugin. The `T3K_UIA_ANNOUNCE` patch in
 the root `CMakeLists.txt` raises a UIA notification event instead, so only an
 actual screen reader reads them.
 
@@ -486,8 +439,8 @@ announce their result count after typing settles, preset selection
 announces the preset name (model preparation can still be
 pending), and the preset bar exposes the current name. Gallery tiles support
 Enter to open and Shift+F10 to reach local-file loading; keyboard sorting
-announces pickup, position, completion and cancellation. These changes do not
-alter painting or layout. Verify spoken feedback with NVDA in both Standalone
+announces pickup, position, completion and cancellation. None of this
+alters painting or layout. Verify spoken feedback with NVDA in both Standalone
 and a VST3 host: unit tests verify semantics and keyboard routes, not speech.
 
 Audio-settings dropdowns expose their labels and current values as combo boxes.
@@ -509,7 +462,7 @@ focus rests on the dialog itself, never on one of its buttons: a screen
 reader reads the dialog, Tab enters its controls, and Space and Enter keep
 reaching the host until the user has Tabbed to a button (an update notice
 appearing mid-session must not turn the transport key into "Download").
-The update's Close/Escape action retains its existing one-day reminder policy.
+The update's Close/Escape action snoozes the notice for one day.
 Closing restores the opening control if it still exists. Rich message text is
 readable, and inline links have keyboard targets without changing painting.
 Preset text fields dismiss their popup on Escape; context menus and native
@@ -537,28 +490,25 @@ follow to the far end (`ScrollSurfacesTests`: the chain lane, a block's
 detail column, the Settings page, the browser's results and filter chips,
 the preset browser's rows, a select field's rows; plus a drag on a tile
 sorting and a drag across a text field selecting, with the surface around
-each staying put). `--capture` audits
-every scenario for Tab stops without a name (`drive::unnamedFocusables`) and
-fails the run on any.
+each staying put). `--capture` audits every scenario for Tab stops without a
+name (`drive::unnamedFocusables`) and fails the run on any.
 
 ### 5.9 Gallery drag and drop
-`GalleryDrag` (in `ChainView`) replaces `dnd-kit`: press → 8 px slop (touch:
-250 ms hold, `useTouchHold`) → lift ghost into the overlay layer → live lane
-reflow with the same insertion rules as `GalleryLane.tsx` → commit through
-`ChainStore::move/duplicate`. Alt/Option held at drop → duplicate. OS file
-drops onto tiles use `FileDragAndDropTarget` (also fixes Linux drops that
-the webview could not receive).
+`ChainView` runs the drag (`TileDragHost`): a press that moves past the
+drag distance lifts a ghost of the tile into the overlay layer, the lanes
+reflow live from optimistic local state, and the drop commits through
+`ChainStore`. Alt/Option held at the drop duplicates instead of moving. OS
+file drops onto tiles use `FileDragAndDropTarget`.
 
 ### 5.10 Hints
 Components call `setHelpText()` (JUCE built-in). `HintBus` listens to root
 mouse-move, walks from the hit component up to the first non-empty help text
-and publishes it (DOM `data-help` delegation). `pin()`/`unpin()` for drags.
+and publishes it. `pin()`/`unpin()` hold a hint for the length of a drag.
 
 ### 5.11 Meters
 `MeterStore` polls `backend.getMeterLevels()` on the `UiClock` tick,
-quantises, holds the clip latch and CPU EMA (`useMeters.tsx`), notifies only
-meters whose value changed. `DbMeter`/`DotMeter`/`BlockMeter` paint from
-cached values.
+quantises, holds the clip latch and CPU EMA, and notifies only meters whose
+value changed. `DbMeter` and `DotMeter` paint from cached values.
 
 `UiClock` is the single 30 Hz heartbeat behind every UI-side poll (meters,
 `SpectrumFeed`, `TunerFeed`, `ChainStore`'s revision check, the channel
@@ -569,22 +519,22 @@ of once per poller. It runs only while something is subscribed and idles at
 editor), so a hidden UI costs no polls, parsing or painting.
 
 ### 5.12 Chain state
-`ChainStore` mirrors `useChainState`: fetch on `chainChanged`
-(the `UiClock` tick checks `getCurrentChainRevision()`, cheaper than the
-webview event) plus a 1 s fallback poll; parse `var` → `ChainState` structs
-once; optimistic local reorder during drags; `revision` gates re-layout.
+`ChainStore` fetches the chain when its revision moves (the `UiClock` tick
+checks `getCurrentChainRevision()`), plus a 1 s fallback poll; parses `var`
+into `ChainState` structs once; keeps an optimistic local reorder during
+drags; and gates re-layout on `revision`.
 
 The faceplate's input-mode button reads `inputMode` (`stereo` / `dual` /
 `left` / `right`) and the processor-derived `dualMonoActive` flag. The menu
 is built per open: a mono chain offers Stereo SUM (L+R) / Stereo Dual Mono
-(L&R) / Left / Right,
-stereo chains offer Stereo / Left / Right (a stored `dual` displays as
-Stereo there), and a branched chain drops both stereo feeds. `dualMonoActive`
-(mode is dual, chain is mono, source and rig are stereo) is what shows Bal
-and Auto Balance, dims the Spread group with its own reason and splits the
-output meter; the UI never re-derives it from the flags. `MockBackend::
-setInputMode` mirrors the derivation so the testbed's `chrome-dual-mono`
-scenario and the `Faceplate dual mono` self-test see the same state.
+(L&R) / Left / Right, stereo chains offer Stereo / Left / Right (a stored
+`dual` displays as Stereo there), and a branched chain drops both stereo
+feeds. `dualMonoActive` (mode is dual, chain is mono, source and rig are
+stereo) is what shows Bal and Auto Balance, dims the Spread group with its
+own reason and splits the output meter; the UI never re-derives it from the
+flags. `MockBackend:: setInputMode` mirrors the derivation so the testbed's
+`chrome-dual-mono` scenario and the `Faceplate dual mono` self-test see the
+same state.
 
 An IR block's card shows how the IR runs: the processor reports `irImage` per
 loaded IR block (`stereo`, or `mono-user` / `mono-file` / `mono-nam-after` /
@@ -609,7 +559,7 @@ with the same parameter ids so attachments behave identically in the testbed.
 label slot stays a tap target for the type-in editor) and never while the
 editor is open or a drag holds the value. What it does not take (off the
 face, a sideways gesture, a burst the lane began) it passes up. One click
-moves what one arrow key moves — 1 % of the range — and a forward turn (away
+moves what one arrow key moves (1 % of the range), and a forward turn (away
 from the user) raises the value, as this knob's drag and arrow keys do; the
 OS's natural-scrolling flip is undone (`isReversed`, as `juce::Slider` does),
 so the knob follows the hand. Shift divides by 8, the same rule as a drag and
@@ -618,8 +568,8 @@ one detent per click and carries fractional clicks, so a slow trackpad
 gesture still lands on a detent. Inertial events are ignored: momentum
 outlives the finger, and a value that creeps after release is a bug.
 
-One click is `wheel::kNotchPixels` — `WHEEL_DELTA` (120) through JUCE's
-0.5/256 page scaling, i.e. 120 px — so `kWheelSensitivity` is `kKeyStep / 120`,
+One click is `wheel::kNotchPixels`: `WHEEL_DELTA` (120) through JUCE's
+0.5/256 page scaling, i.e. 120 px. So `kWheelSensitivity` is `kKeyStep / 120`,
 not a hand-picked fraction. That is a Windows click: an X11 click is a little
 under one notch (100 px) and a slow macOS click a sixth of one (20 px), so
 those take more clicks.
@@ -632,20 +582,26 @@ when it began (§5.8), so a knob there edits without the lane panning, and a
 pan never edits a knob it slides under the pointer.
 
 ### 5.14 OAuth in the system browser
-Replaces `useT3kSelect` navigation. `OAuthFlow`:
+`Tone3000Session::login` runs the authorization-code flow with PKCE
+(`services/OAuth`):
 
-1. Generate PKCE verifier/challenge (`juce::SHA256`, base64url) and `state`.
+1. Generate the PKCE verifier/challenge (`juce::SHA256`, base64url) and
+   `state`.
 2. Start `LoopbackServer` on `127.0.0.1:0` (ephemeral port): a
-   `StreamingSocket` accept loop on its own thread, answers the single GET
-   with a short "You can return to TONE3000" page, then stops.
-3. `redirect_uri = http://localhost:{port}/` (localhost is auto-allowed for
-   the publishable key), `launchInDefaultBrowser`.
-4. Phase `leaving` shows the existing overlay copy plus a **Cancel** button
-   (new: with an external browser the user may never return). Callback →
-   phase `returning` → exchange code → tokens → `handleToneSelected(tone_id)`
-   exactly as today; `canceled=true` → idle.
+   `StreamingSocket` accept loop on its own thread, which answers the single
+   GET with a short "You can return to TONE3000" page, then stops.
+3. Open the authorize URL with `redirect_uri = http://localhost:{port}/`
+   (localhost is auto-allowed for the publishable key) through
+   `launchInDefaultBrowser`.
+4. `AuthFlow::Phase::leaving` shows the `SignInScreen` with its Copy Link
+   and device-flow fallbacks. The callback moves the flow to `returning`,
+   the code is exchanged for tokens, and the login's intent decides where
+   the user lands; `canceled=true` returns to idle.
 5. Closing the editor stops the listener; a stale callback is ignored by
    `state` mismatch.
+
+The screen, the fallbacks and the iOS AUv3 path are described in the UI
+README, "Sign-in".
 
 iOS runs the same flow with one substitution: step 3's
 `launchInDefaultBrowser` becomes an `ASWebAuthenticationSession` sheet
@@ -662,11 +618,10 @@ declared and nothing new is registered for the publishable key. See
 
 ### 5.15 Session and preferences
 `UiPrefs` wraps a `PropertiesFile` in the same app-data folder
-`ProcessorState.cpp` uses (`userSettingsOptions()` pattern, own filename).
-Keys map 1:1 to the `localStorage` keys in `useToneSession`,
-`uiPreferences.ts`, `useUpdateNotice`. Session-scoped values (`sessionStorage`
-during OAuth) become fields on `OAuthFlow` since the process no longer
-reloads.
+`ProcessorState.cpp` uses (own filename). It holds the view toggles, the
+TONE3000 tokens and cached user, and the dismissed banners and update
+notices. A sign-in's transient values (PKCE verifier, `state`) live on the
+session, not in the file.
 
 The file is one per machine user and shared by every host process (each
 DAW, the standalone), which all hold their own in-memory copy. Instances in
@@ -693,56 +648,53 @@ ctest; the testbed also configures on its own (`cmake -S plugin/ui/testbed`).
 
 ## 6. Component map (React → C++)
 
-Where each component came from. The React files no longer exist in the
-tree; the map is the key to the `port of …` notes in the C++ headers.
+The key to the `port of ...` notes in the C++ headers: which React file each
+component's layout came from. The React files are not in the tree.
 
-| React | C++ (`plugin/ui/…`) | Notes |
+| React | C++ (`plugin/ui/...`) | Notes |
 | --- | --- | --- |
-| `Plugin.tsx`, `App.tsx` | `views/PluginRoot` | screen switching, banner/hint choreography |
+| `Plugin.tsx` | `views/PluginRoot`, `views/MainScreen` | screen switching, banner/hint choreography |
 | `PluginHeader.tsx` | `views/PluginHeader` | |
-| `Tone3000Logo.tsx`, `T3kMark.tsx` | `widgets/Tone3000Logo`, `widgets/T3kMark` | vector paint |
-| `PresetBar.tsx` | `views/PresetBar` (+ `PresetBrowserPopover`) | rename text entry, MIDI PC badge |
-| `AccountMenu.tsx` | `views/AccountMenu` | avatar image, popover |
+| `Tone3000Logo.tsx`, `T3kMark.tsx` | `core/Brand` | vector paint |
+| `PresetBar.tsx` | `views/PresetBar` (with its save and browse panels) | rename text entry, MIDI PC badge |
+| `AccountMenu.tsx` | `views/AccountMenu`, `widgets/MenuRow` | avatar image, popover |
 | `StereoModeToggle.tsx` | `views/StereoModeToggle` | |
-| `AppBanner.tsx` | `views/AppBanner` | slide-in, variants |
+| `AppBanner.tsx` | `views/AppBanner`, `services/Banners` | variants and their rules |
 | `HintBar.tsx` | `views/HintBar` | |
-| `Faceplate.tsx`, `KnobControl.tsx`, `KnobFace.tsx`, `KnobInner.tsx`, `knobScale.ts` | `views/Faceplate`, `widgets/Knob` | drag/fine/double-click type/alt reset; touch variants |
-| `SpreadControls.tsx`, `AlignControls.tsx` | `views/SpreadControls`, `views/AlignControls` | |
+| `Faceplate.tsx`, `KnobControl.tsx`, `KnobFace.tsx`, `KnobInner.tsx`, `knobScale.ts` | `views/Faceplate`, `widgets/Knob`, `widgets/KnobFace`, `core/KnobScale` | drag / fine / type-in / reset; touch variants |
+| `SpreadControls.tsx`, `AlignControls.tsx` | `views/StereoImageGroup` | |
 | `ImageDeckPanel.tsx` | `views/ImageDeckPanel` | |
-| `ChainView.tsx`, `GalleryLane.tsx`, `GalleryBlock.tsx`, `chainLayout.tsx` | `views/ChainView`, `views/GalleryLane`, `views/GalleryTile` | DnD §5.9 |
-| `TileMenu.tsx` | `widgets/ContextMenu` | |
-| `ChainBlock.tsx`, `BlockInfoPanel.tsx`, `ModelSelect.tsx` | `views/ChainBlockView`, `views/BlockInfoPanel`, `views/ModelSelect` | |
-| `BlockEqView.tsx`, `EqSliders.tsx`, `SpectrumBackdrop.tsx`, `eqMath.ts`, `eqShared.ts` | `views/BlockEqView`, `views/EqSliders`, `views/SpectrumBackdrop`, `core/EqMath` | |
-| `BlockLed.tsx`, `BlockMeter.tsx`, `DbMeter.tsx`, `meterColor.ts` | `widgets/BlockLed`, `widgets/BlockMeter`, `widgets/DbMeter` | |
-| `GearIcon.tsx`, `FormatBadge.tsx`, `AvatarFallback.tsx`, `RetryLoadBadge.tsx`, `LoadingDots.tsx` | `widgets/GearGlyph`, `widgets/FormatBadge`, `widgets/Avatar`, `widgets/RetryLoadBadge`, `widgets/LoadingDots` | |
-| `ToneBrowser.tsx` | `views/browser/ToneBrowser` (+ `FilterBar`, `FilterChip`, `FilterMenu`, `model/ToneQuery`) | The native Select tone screen: search box, gear / verified / profile chips, an expandable row for sort, format, tags, makes, creators, calibrated; paging, busy overlay. Replaces the web's stream tabs and Select-flow hand-off; the whole screen needs a session |
-| tone3000.com's `AudioSearchModal.tsx` | `views/modals/AudioSearchModal`, `views/browser/AudioSearchField` (+ `services/AudioClip`, `model/AudioSearch`) | Search by audio over the public API: a recording becomes a mono 48 kHz 24-bit WAV, is uploaded and embedded, and the browser lists the closest captures (UI README, "Search by audio") |
-| `TunerView.tsx` | `views/TunerView` | |
+| `ChainView.tsx`, `GalleryLane.tsx`, `GalleryBlock.tsx` | `views/gallery/ChainView`, `GalleryLane`, `GalleryTile`, `ToneTile`, `AddTile`, `GalleryGeometry`, `StereoPanRail` | drag and drop §5.9 |
+| `TileMenu.tsx` | `widgets/ContextMenu`, `widgets/MenuRow` | |
+| `ChainBlock.tsx`, `chainLayout.tsx`, `BlockInfoPanel.tsx`, `ModelSelect.tsx` | `views/block/BlockDetail`, `BlockCard`, `ToneMeta`, `BlockInfoPanel`, `widgets/ModelSelect` | |
+| `BlockEqView.tsx`, `EqSliders.tsx`, `SpectrumBackdrop.tsx`, `eqMath.ts`, `eqShared.ts` | `views/block/BlockEqView`, `EditableChip`, `core/EqMath` | |
+| `BlockLed.tsx`, `BlockMeter.tsx`, `DbMeter.tsx`, `meterColor.ts` | `widgets/BlockLed`, `widgets/EnergyGlow`, `widgets/DotMeter`, `widgets/DbMeter`, `core/MeterScale` | |
+| `GearIcon.tsx`, `FormatBadge.tsx`, `AvatarFallback.tsx`, `RetryLoadBadge.tsx`, `LoadingDots.tsx` | `core/GearGlyphs`, `widgets/FormatBadge`, `widgets/Avatar`, `widgets/RetryLoadBadge`, `widgets/LoadingDots` | |
+| `ToneBrowser.tsx` | `views/browser/ToneBrowser`, `Paginator`, `BrowserPrompt`, `widgets/BackLink` | The Select tone screen itself (search box, `FilterBar`, `FilterChip`, `FilterMenu`, `model/ToneQuery`) is native-only: see the UI README, "The tone browser" |
+| tone3000.com's `AudioSearchModal.tsx` | `views/modals/AudioSearchModal`, `views/browser/AudioSearchField` (+ `services/AudioClip`, `model/AudioSearch`) | Search by audio over the public API (UI README, "Search by audio") |
+| `TunerView.tsx` | `views/TunerView`, `services/TunerFeed`, `core/Pitch` | |
 | `Settings.tsx` | `views/settings/SettingsScreen` (header, tabs, scroller), `views/settings/PluginSettingsPage` | Full-window takeover owned by `PluginRoot::openSettings` |
 | `SystemSettings.tsx`, `InputChannelPicker.tsx`, `MidiInputsSection.tsx` | `views/settings/SystemSettingsPage`, `InputChannelPicker`, `MidiInputsSection` | Standalone only; `update()` mutates rows in place so open dropdowns survive polls |
 | `MidiMapSettings.tsx`, `midiCatalog.ts` | `views/settings/MidiMapSection`, `core/MidiCatalog` | `LearningRow` instances persist across rebuilds to keep the typed CC draft |
-| `controls.tsx` (FieldRow, ToggleRow, RadioOption, SettingsGroup, TipRow, PillToggle, SegmentedControl, SelectField, AlertCard…) | `widgets/form/*` (`FormItem`/`FormStack` layout, `FormRows`, `FormControls`, `FormText`, `SelectField`, `AlertCard`, `FormStyle`) | One widget per React control; fractional heights per §5.4 |
+| `controls.tsx` (FieldRow, ToggleRow, RadioOption, SettingsGroup, TipRow, PillToggle, SegmentedControl, SelectField, AlertCard, ...) | `widgets/form/*` (`FormItem`/`FormStack` layout, `FormRows`, `FormControls`, `FormText`, `SelectField`, `AlertCard`, `FormStyle`), `core/Alerts` | One widget per React control; fractional heights per §5.4 |
 | banner copy reused inline in settings | `views/settings/InlineBannerAlert`, `views/settings/InlineChrome` (LITE/FULL chip, inline icons) | Same `BannerRule`s as the top banner |
-| `UpdateNotice.tsx`, `ConnectionModal.tsx`, `OAuthOverlay.tsx`, `Toast.tsx` | `views/modals/UpdateNotice`, `views/modals/ConnectionModal`, `views/modals/OAuthOverlay`, `views/ToastView` | on `widgets/ModalLayer`; remote HTML via `core/RichText` (`Html::toRichText`, formatting tags only) |
-| `useConnectionGate.ts`, `useUpdateNotice.ts` | `services/ConnectionGate`, `services/UpdateCheck` | reachability and the version endpoint go through `ToneSession` |
-| `controls.tsx`, `ChromeIconButton.tsx`, `IconButton.tsx` | `widgets/*` | |
-| `ErrorBoundary.tsx`, `keyPassthrough.ts`, `index.html` watchdog, `JuceBackend.ts` | (none) | webview-only; nothing to port |
-| hooks (`use*.ts`) | `services/*` | see §3 |
-| `t3k/*` | `services/T3kClient`, `core/Format` (`formatCount`, `timeAgoShort`, `labels`) | |
+| `UpdateNotice.tsx`, `ConnectionModal.tsx`, `OAuthOverlay.tsx`, `Toast.tsx` | `views/modals/UpdateNotice`, `views/modals/ConnectionModal`, `widgets/ScrimMessage`, `views/ToastView` | on `widgets/ModalLayer`; remote HTML via `core/RichText` (`Html::toRichText`, formatting tags only). Sign-in is a page, `views/SignInScreen`, not an overlay |
+| `ChromeIconButton.tsx`, `ChromeTextButton.tsx`, `IconButton.tsx` | the widgets of the same names | |
+| `chain.ts`, `tone.ts`, `audioDevice.ts`, `midiMap.ts` | `model/ChainState`, `Tone`, `AudioDeviceState`, `MidiMapState` | |
+| `theme.ts`, `helpText.ts`, `labels.ts`, `formatCount.ts`, `timeAgoShort.ts` | `core/Theme`, `core/Help` (+ `services/HintBus`), `core/Labels` | |
+| hooks (`use*.ts`) | the store or service of the matching name in `services/` (`useChainState` → `ChainStore`, `useMeters` → `MeterStore`, `useToneSession` + `useT3kSelect` → `ToneSession` / `Tone3000Session`, `useConnectionGate` → `ConnectionGate`, `useUpdateNotice` → `UpdateCheck`, `useParameter` → `ParamBinding`) | see §3 |
+| `tone3000-client.ts` | `services/Tone3000Client`, `services/OAuth` | |
 
 ## 7. Testbed and verification
 
-During the port the reference side was a Playwright suite that rendered the
-React app at 1024×578 against a JS mock backend and wrote 2× PNGs; the
-native captures were diffed against those. That suite went with the React
-tree. The testbed (`plugin/ui/testbed`) is what remains, and it is the UI's
-own tool now: the fixtures it once imported are its own data, and captures
-are diffed against earlier captures (before/after a change) rather than
-against another renderer.
+The testbed (`plugin/ui/testbed`) is the UI's own tool: it renders
+`PluginRoot` over a fixture-driven `MockBackend` and `MockSession`, and
+captures are diffed against earlier captures (before and after a change).
+Commands and workflow are in the UI README; in outline:
 
 - `UiTestbed --capture <outDir> [--ref <beforeDir>] [scenarioFilter]` builds
   `PluginRoot` over `MockBackend` for each scenario, applies its drive steps
-  (open settings, select block, hover…), snapshots at 2× and writes
+  (open settings, select block, hover, ...), snapshots at 2× and writes
   `<id>.png`; with `--ref` it also diffs each against the same id in an
   earlier run.
 - `UiTestbed --scenario <id>` opens the window for interactive poking.
@@ -750,67 +702,33 @@ against another renderer.
   mismatch %, the densest 64px tile (a shifted control is invisible in the
   global figure but fills its tile) and writes a diff image.
 - `UiTestbed --selftest` runs the `juce::UnitTest` cases in
-  `testbed/SelfTests.cpp` for the pure logic a screenshot can't pin down
+  `testbed/SelfTests.cpp`: the pure logic a screenshot can't pin down
   (HTML → rich text, wrapping, version compare, the connection gate's state
   machine, tuner math, PKCE / callback parsing, the loopback server, token
-  refresh and 401 retry, pagination). CI runs it through ctest next to the
-  DSP tests (`-DT3K_BUILD_UI_TESTBED=ON`).
+  refresh and 401 retry, pagination) and the focus, keyboard, scrolling and
+  accessibility behaviour in a real window (§5.8, §5.8a). CI runs it through
+  ctest next to the DSP tests (`-DT3K_BUILD_UI_TESTBED=ON`).
 - `--bench` runs the UI under a synthetic load (moving meters, spectrum,
   tuner, scripted drags and scrolls) and reports CPU, paint rate, repainted
-  area, stalls and memory per phase (`plugin/ui/README.md`).
+  area, stalls and memory per phase.
 - Drives behave like a user: `click` scrolls the target into its viewport
   first (`drive::scrollIntoView`), and controls are found by their help text.
 - `testbed/fixtures/scenarios.json` is the scenario table: one mock backend
   state per screen, plus `hasDrive` for the ones that need interaction to
   reach. It is edited in place; a new screen gets a new entry.
 
-Behavioural verification during the port: each phase ended with the
-scenario set for that screen green in the testbed, then a manual pass in the
-Standalone against the webview build side by side. Since the switch-over,
-the plugin has been QA'd in hosts on every desktop platform and on iPad;
-DSP tests (`test/`) run unchanged.
+Text and JPEG artwork rasterise identically run to run on one machine, so a
+before/after diff on the same machine is exact. Font rasterisation differs
+between platforms; positions do not.
 
-## 8. Execution phases (complete)
-
-Each phase was a self-contained commit set; the plugin built and ran after
-every phase (screens not yet ported rendered a placeholder in the native
-build until Phase 11 flipped the default).
-
-| # | Phase | Deliverable | Done when |
-| --- | --- | --- | --- |
-| 0 | Scaffold | `plugin/ui` tree, CMake option, `T3kConfig.h` from `.env`, `Theme`, `Fonts`, `Icons` + generator, `Design`, `Paint`, testbed app skeleton, fixture export, compare tool | testbed renders an empty 1024×578 root and compares a PNG |
-| 1 | Model + backend | `model/*` parsers with unit checks against fixture JSON, `ui::Backend`, `ProcessorBackend`, `MockBackend` | all fixtures parse; mock answers every native function |
-| 2 | Services | `ChainStore`, `MeterStore`, `PresetStore`, `AudioDeviceStore`, `MidiMapStore`, `UiPrefs`, `HintBus`, `HttpClient` | stores unit-tested against the mock |
-| 3 | Chrome | `PluginRoot`, `PluginHeader`, logo, `PresetBar` (+popover, rename), `AccountMenu`, `StereoModeToggle`, `HintBar`, `NativeEditor` scaling/resize/persistence | `header-*`, `preset-*` scenarios ≤ budget |
-| 4 | Faceplate | `Knob` family, `Faceplate`, `SpreadControls`, `AlignControls`, `ImageDeckPanel`, parameter attachments, touch paths | `faceplate-*` scenarios; knob interactions match `KnobControl.tsx` (drag, shift-fine, double-click entry, alt reset) |
-| 5 | Meters | `DbMeter`, `DotMeter`, `BlockLed`, `BlockMeter`, `MeterStore` wiring, CPU readout | meter fixtures render identically; CPU of idle UI ≤ webview build |
-| 6 | Chain gallery | `ChainView`, `GalleryLane`, `GalleryTile`, `ContextMenu`, `GearGlyph`, `FormatBadge`, `RetryLoadBadge`, `LoadingDots`, drag/drop, file drop | `main-*`, `gallery-*`, loading/error tile scenarios |
-| 7 | Block detail | `ChainBlockView`, `BlockInfoPanel`, `ModelSelect`, `BlockEqView`, `EqSliders`, `SpectrumBackdrop`, EQ math | `block-*`, `eq-*` scenarios |
-| 8 | Tuner + banners + toast + modals | `TunerView`, `AppBanner` choreography (window grows, then slides), `Toast`, `ModalLayer` + blur, `UpdateNotice`, `ConnectionModal`, `OAuthOverlay`, `ConnectionGate`, `UpdateCheck` | `main-tuner-*`, `banner-*`, `chrome-toast-*`, `load-offline-*`, `load-oauth-*`, `load-update-notice` scenarios; `--selftest` green |
-| 9 | Settings | `widgets/form/*`, `SettingsScreen`, `PluginSettingsPage`, `SystemSettingsPage`, `MidiMapSection`, `MidiInputsSection`, `InputChannelPicker`, `core/MidiCatalog`, subpixel form layout (§5.4) | `settings-*` scenarios at the ~1 % glyph floor |
-| 10 | TONE3000 | `Tone3000Client`, `Tone3000Session`, `ImageLoader`, PKCE `OAuth` + `LoopbackServer`, `SignInScreen` (copy link + device-flow fallbacks), `ToneBrowser`, `Avatar`, tone load flow (`ToneLoadFlow`) incl. retry/cancel/network-error paths | `browser-*`, `oauth-*` scenarios; live login + select against tone3000.com |
-| 11 | Switch-over | `T3K_NATIVE_UI` default ON, CI builds both, `README`/`ui/README` updated, `plugin/ui/README.md` written, dead webview-only UI helpers removed from the native path | full scenario suite green on macOS; Windows/Linux/iOS builds pass |
-
-Status: phases 0-11 are done, and so is §11. At switch-over the full
-scenario suite sat at the glyph floor against the React references on macOS
-(every id ≤ 1.9 % globally, worst 64px tile ≤ 24 %; the residue was CoreText
-vs. Skia anti-aliasing, JPEG resampling and live meter animation),
-`--selftest` was green, and the live sign-in and Select round trip against
-tone3000.com worked through the loopback redirect (§10). The Windows, Linux
-and iOS builds were then exercised on their own hardware, and the plugin was
-QA'd against the webview build in hosts before the webview was removed.
-
-## 9. Networking edge cases (must all survive)
-
-From `useToneSession`, `useT3kSelect`, `useToneLoadFlow`, `useConnectionGate`,
-`useUpdateNotice`, `tone3000-client.ts`, `ToneBrowser.tsx`:
+## 8. Networking edge cases (must all survive)
 
 - Token refresh on 401 with single-flight refresh; logout on refresh failure.
 - Expired/missing session while offline: keep cached user, show offline UI.
 - Login flow: cancel from tone3000, invalid `state`, exchange failure →
-  error overlay with Retry; a `browse` intent lands in the tone browser.
+  error state with Retry; a `browse` intent lands in the tone browser.
 - Tone load: model list fetch fails → retry badge; download failure per
-  block; cancelled by user; block replaced mid-load (seq guard).
+  block; cancelled by user; block replaced mid-load (sequence guard).
 - Browser: pagination race (older page arriving after newer), taxonomy
   lookups superseded by a newer one (`AsyncScope::reset`), a profile filter
   parking the catalog-only controls without losing their values, the
@@ -819,49 +737,11 @@ From `useToneSession`, `useT3kSelect`, `useToneLoadFlow`, `useConnectionGate`,
   avatar/artwork 404 → fallback glyph.
 - Connection gate: probe cadence, exponential backoff, "Retry" affordance,
   standalone vs plugin differences.
-- Update check: opt-in flag, `X-Device-Id`, `X-Plugin-Version`, `X-Plugin-Platform`, dismissed-version memory.
+- Update check: opt-in flag, `X-Device-Id`, `X-Plugin-Version`,
+  `X-Plugin-Platform`, dismissed-version memory.
 - Editor closed mid-request: no callbacks into destroyed components.
-
-## 10. Risks and open questions
-
-- **Loopback redirect URI** must be accepted for the publishable key
-  (`http://localhost:{port}/`). Verify on the first live run; if only fixed
-  ports are allowed, pick from a small fixed list.
-- **iOS sign-in** (resolved): the hand-off to Safari was rejected by App
-  Store review, so iOS presents the authorize URL in an
-  `ASWebAuthenticationSession` sheet instead (§5.14). The loopback redirect
-  is kept; the app stays in the foreground for the whole flow.
-- **Font rasterisation** differs per platform; the diff budget accounts for
-  it, positions do not move.
-- **Linux drag-and-drop from file managers** now works natively; make sure
-  it does not double-handle with the Standalone window.
-- **Gallery scroll with many artwork tiles**: artwork is cached at display
-  size, and tiles paint only their own bounds.
-- **The macOS Metal layer on Intel**: JUCE marks the whole CPU buffer
-  modified each frame under `MTLStorageModeManaged`, a full-frame upload on
-  discrete-GPU Macs. If that measures worse than plain CoreGraphics, apply
-  the define to the arm64 slice only (`-Xarch_arm64`).
-
-## 11. After this plan (done)
-
-The webview is gone: the `T3K_NATIVE_UI` option and its OFF path, `ui/`
-(the React app, its Playwright suite and its npm tooling), the
-`TONE3000Editor` / `EditorWebViewSetup` bridge, `WebViewCookies`,
-`WindowMouseEvents.mm`, the WKWebView and WebKitGTK patches in the root
-`CMakeLists.txt`, the WebView2 requirement on Windows, and the separate CI
-job that kept the webview compiling. `JUCE_WEB_BROWSER` is a constant 0.
-The testbed owns its fixtures and diffs captures against earlier captures.
-What stayed on purpose:
-
-- `UiPrefs` keys and the token store key keep the names the web UI used.
-  Lineage only: the web UI stored those values in the webview's
-  `localStorage` (a per-engine, on macOS per-host, browser store), and
-  nothing reads it, so the first native run after a web-UI build starts
-  with an empty prefs file: one sign-in, default toggles. Plugin state,
-  `preferences.settings`, presets and the model cache are untouched by the
-  port and carry over as they are. Importing the old tokens would have
-  meant a SQLite reader (WebKit) plus a LevelDB reader (WebView2) for one
-  event; a single re-login was the better trade.
-- `loadLocalTone`'s base64 form, which the DSP tests drive.
-- The `port of …` header notes and the map in §6, as the record of where
-  each component's numbers came from.
+- Preferences across processes: `UiPrefs` keys keep the names the web UI
+  used, but nothing reads a webview's `localStorage`, so the first run after
+  a web-UI build starts with an empty preferences file (one sign-in, default
+  toggles). Plugin state, `preferences.settings`, presets and the model
+  cache carry over as they are.

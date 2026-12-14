@@ -2,7 +2,7 @@
 // add (+) and swap entry points that open the tone browser, and the landing
 // that routes a resolved tone into the remembered slot or block. The web
 // parked the pending targets in sessionStorage to survive the OAuth
-// redirect; the process no longer reloads, so they are fields here.
+// redirect; this process does not reload across it, so they are fields here.
 //
 // While the browser is open a tone can be auditioned at the same target
 // (ToneAudition): heard in the chain, then kept by picking it, or dropped
