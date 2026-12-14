@@ -435,6 +435,10 @@ Custom knobs notify `valueChanged` after their stored value changes, including
 host updates. Power/link/armed icon buttons and parameter text toggles expose
 their actual checked state; the shared handler offers a toggle action only
 for toggleable buttons. Preset search and the model picker's capture search
+are not focused by a click that opens them (the host keeps its keys; the
+preset browser's field is when the keyboard opened it), highlight the first
+match of a query (else the current item), move that highlight with Up and
+Down, speaking the row, and load it on Enter; both
 announce their result count after typing settles, preset selection
 announces the preset name (model preparation can still be
 pending), and the preset bar exposes the current name. Gallery tiles support

@@ -24,6 +24,7 @@ TextField::TextField() : border_(theme::kBorder) {
   editor_.setColour(juce::CaretComponent::caretColourId, theme::kWhite);
   editor_.setMouseCursor(juce::MouseCursor::IBeamCursor);
   editor_.addListener(this);
+  editor_.addKeyListener(this);
   setViewportIgnoreDragFlag(true);  // a drag on text selects it; the list or page around it stays put
   setFontSize(13.0f);
   addAndMakeVisible(editor_);
@@ -110,6 +111,8 @@ void TextField::textEditorEscapeKeyPressed(juce::TextEditor&) {
 void TextField::textEditorFocusLost(juce::TextEditor&) {
   if (onBlur) onBlur();
 }
+
+bool TextField::keyPressed(const juce::KeyPress& key, juce::Component*) { return onKey && onKey(key); }
 
 // The editor has no focus-gained callback of its own.
 void TextField::globalFocusChanged(juce::Component* focused) {

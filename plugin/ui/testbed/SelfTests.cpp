@@ -3333,13 +3333,17 @@ struct PresetAccessibilityTests : juce::UnitTest {
     auto& root = live.root();
     beginTest("search narrows named preset buttons and Enter loads the selected chain");
     drive::clickByHelp(root, "Presets:");
-    drive::fill(root, "Search presets", "Church");
+    auto* presetSearch = drive::inputTitled(root, "Search presets");
+    expect(presetSearch != nullptr);
+    if (presetSearch == nullptr) return;
+    expect(!presetSearch->hasKeyboardFocus(true), "opening the browser leaves the field unfocused");
+    presetSearch->setText("Church", true);
     drive::wait(400);
     auto* result = drive::buttonNamed(root, "Church Sunday");
     expect(result != nullptr);
     expect(drive::buttonNamed(root, "My Lead Tone") == nullptr);
     if (result != nullptr) {
-      LiveScenario::focus(*result);
+      LiveScenario::focus(*presetSearch);  // Enter in the field loads the highlighted first match
       live.key(juce::KeyPress::returnKey);
       drive::wait(200);
       const auto& active = root.services().chain.state().preset;
@@ -6393,23 +6397,23 @@ struct KeyboardPathsTests : juce::UnitTest {
           if (auto* field = searchField()) field->setText(text, true);
           drive::wait(50);
         };
-        // The named captures, filled out to `count` (the field shows from ten).
+        // The named captures, filled out to `count`.
         auto options = [](std::vector<ModelSelect::Option> named, size_t count) {
           for (int i = 1; named.size() < count; ++i) named.push_back({"f" + juce::String(i), "Fuzz " + juce::String(i)});
           return named;
         };
         const std::vector<ModelSelect::Option> crunches{{"a", "Clean"}, {"b", "Crunch G7"}, {"c", "CRUNCH G8"}};
-        select.setOptions(options(crunches, 9));
+        select.setOptions(options({{"a", "Clean"}}, 1));
         select.setValue("a");
         juce::String picked;
         select.onChange = [&](const juce::String& id) { picked = id; };
         root.addAndMakeVisible(select);
         auto* trigger = drive::find(select, [](juce::Component& c) { return c.getName() == "model select"; });
         if (trigger != nullptr) drive::click(root, *trigger);
-        expect(searchField() == nullptr, "nine captures: no search field");
+        expect(searchField() == nullptr, "a single capture: no search field");
         select.setOptions(options(crunches, 10));
         auto* input = searchField();
-        expect(input != nullptr, "ten captures: the search field shows");
+        expect(input != nullptr, "more than one capture: the search field shows");
         if (input != nullptr) {
           expect(!input->hasKeyboardFocus(true), "opening the list leaves the field unfocused");
           search("crunch");
@@ -6429,17 +6433,21 @@ struct KeyboardPathsTests : juce::UnitTest {
           expect(row("Fuzz 1") == nullptr, "and the rest stay filtered out");
           search("no match");
           expect(row("Crunch G7") == nullptr);
-          select.setOptions(options(crunches, 9));
-          expect(searchField() == nullptr, "back under ten: the field goes");
-          expect(row("Clean") != nullptr && row("Fuzz 1") != nullptr, "and takes its query with it");
+          select.setOptions(options({{"a", "Clean"}}, 1));
+          expect(searchField() == nullptr, "down to one capture: the field goes");
+          expect(row("Clean") != nullptr, "and takes its query with it");
           select.setOptions(options(crunches, 10));
-          search("g8");
-          if (auto* match = row("CRUNCH G8")) {
-            if (match->onClick) match->onClick();
-          } else {
-            expect(false, "matching capture is selectable");
+          // From the field: the first match is highlighted, Down moves on,
+          // Enter loads the highlighted capture.
+          if (auto* field = searchField()) {
+            LiveScenario::focus(*field);
+            search("crunch");
+            live.key(juce::KeyPress::downKey);
+            live.key(juce::KeyPress::returnKey);
+            drive::wait(50);  // the editor posts Return to itself
           }
-          expectEquals(picked, juce::String("c"));
+          expectEquals(picked, juce::String("c"), "Down then Enter loads the second match");
+          expect(searchField() == nullptr, "and the list closes");
         }
         root.removeChildComponent(&select);
       }
