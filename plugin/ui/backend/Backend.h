@@ -154,7 +154,8 @@ public:
   // Misc
   virtual juce::String pluginVersion() = 0;
   virtual juce::String uniqueDeviceId() = 0;
-  // Bearer token for native model downloads (kept in sync by ToneSession).
+  // Bearer token for native model downloads (kept in sync by ToneSession);
+  // only ever sent to the configured API origin.
   virtual void setAccessToken(const juce::String& token) = 0;
   virtual void copyToClipboard(const juce::String& text) = 0;
   virtual bool copyLogs() = 0;

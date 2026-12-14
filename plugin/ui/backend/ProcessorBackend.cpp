@@ -295,7 +295,7 @@ juce::var ProcessorBackend::pollAutoOffset() { return processor_.pollAutoOffset(
 juce::String ProcessorBackend::pluginVersion() { return config::kPluginVersion; }
 juce::String ProcessorBackend::uniqueDeviceId() { return juce::SystemStats::getUniqueDeviceID(); }
 void ProcessorBackend::setAccessToken(const juce::String& token) {
-  processor_.setAccessToken(token);
+  processor_.setAccessToken(token, config::kApiOrigin);
 }
 void ProcessorBackend::copyToClipboard(const juce::String& text) {
   juce::SystemClipboard::copyTextToClipboard(text);
