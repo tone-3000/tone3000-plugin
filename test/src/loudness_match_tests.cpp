@@ -571,6 +571,11 @@ TEST(LoudnessMatchProcessorTest, DefaultsAreOffAtUnityWithNoReference) {
   EXPECT_FLOAT_EQ(trim->convertFrom0to1(0.0f), -LoudnessMatch::kTrimRangeDb);
   EXPECT_FLOAT_EQ(trim->convertFrom0to1(1.0f), LoudnessMatch::kTrimRangeDb);
   EXPECT_NEAR(trim->convertTo0to1(0.0f), 0.5f, 1e-6f);
+  EXPECT_EQ(trim->convertFrom0to1(0.5f), 0.0f);
+  for (int step = -2400; step <= 2400; ++step) {
+    const auto db = static_cast<float>(step) / 100.0f;
+    EXPECT_EQ(trim->convertFrom0to1(trim->convertTo0to1(db)), db);
+  }
   const juce::var state = proc.getChainState(-1);
   EXPECT_TRUE(state["matchReference"].isVoid());
   EXPECT_EQ(field(state, "compareSlot"), "a");
