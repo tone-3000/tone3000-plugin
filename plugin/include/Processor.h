@@ -1012,6 +1012,8 @@ private:
   juce::SpinLock sceneCacheGate;
   std::atomic<juce::uint32> sceneParameterGeneration{0};
   juce::uint32 renderedSceneGeneration = 0;
+  // Smooth a recalled input trim before any resampling, pitch delay or model.
+  juce::SmoothedValue<float> sceneInputGain{1.0f};
   // Audio-thread-only de-click for discontinuous changes (routing, EQ).
   int sceneRampLength = 1, sceneRampLeft = 0;
   std::array<float, 2> sceneLast{}, sceneStart{};

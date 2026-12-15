@@ -887,6 +887,7 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   sceneRampLength = juce::jmax(1, juce::roundToInt(sampleRate * 0.001));
+  sceneInputGain.reset(sceneRampLength);
   sceneRampLeft = 0;
   sceneLast = {};
   renderedSceneGeneration = sceneParameterGeneration.load();
@@ -1959,6 +1960,16 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       const auto oldInput = cacheInputLevel;
       const bool oldGate = cacheGateEnabled, oldEq = cacheToneEqEnabled;
       updateCachedParameters();
+      if (oldInput != cacheInputLevel) {
+        if (generation != renderedSceneGeneration) {
+          if (!sceneInputGain.isSmoothing())
+            sceneInputGain.setCurrentAndTargetValue(mainStageGain(oldInput));
+          sceneInputGain.setTargetValue(mainStageGain(cacheInputLevel));
+        } else {
+          // Ordinary host automation retains the existing block timing.
+          sceneInputGain.setCurrentAndTargetValue(mainStageGain(cacheInputLevel));
+        }
+      }
       sceneJump = generation != renderedSceneGeneration &&
                   (oldInput != cacheInputLevel || oldGate != cacheGateEnabled ||
                    oldEq != cacheToneEqEnabled || (cacheToneEqEnabled && eqParamsDirty));
@@ -2014,13 +2025,24 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // Input gain + noise gate
   // #########################
 
-  // Input gain (level ±24 dB), constant across the block. Computed up front
-  // so the meters can show the post-gain level without a second pass over
-  // the samples.
-  const float inputGain = mainStageGain(cacheInputLevel);
+  // Feed the tuner from the raw input (pre-gain, pre-gate) while the tuner
+  // screen is open. Channel 0 only: guitar sources are mono, and mixing
+  // channels risks phase cancellation.
+  if (tuner.isEnabled())
+    tuner.pushSamples(buffer.getReadPointer(0), numSamples);
 
-  // Per-channel input meters: raw peaks scaled by the input gain, so the
-  // meter tracks the knob. Pre-gate on purpose: a closed gate would
+  // A step here can emerge from a delayed chain after the output join
+  // has finished. Ramp at the source, with one gain for both channels.
+  const float inputGain = mainStageGain(cacheInputLevel);
+  if (sceneInputGain.isSmoothing()) {
+    sceneInputGain.applyGain(buffer, numSamples);
+  } else {
+    for (int ch = 0; ch < numChannels; ++ch)
+      buffer.applyGain(ch, 0, numSamples, inputGain);
+  }
+
+  // Per-channel input meters after gain, including a scene ramp.
+  // Pre-gate on purpose: a closed gate would
   // otherwise read as a dead input. Mono sources report the same level on
   // both channels.
   auto peakToDb = [](float peak) {
@@ -2038,19 +2060,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     } else {
       peakR = peakL;
     }
-    inputMeterLevelL.store(peakToDb(peakL * inputGain));
-    inputMeterLevelR.store(peakToDb(peakR * inputGain));
+    inputMeterLevelL.store(peakToDb(peakL));
+    inputMeterLevelR.store(peakToDb(peakR));
   }
-
-  // Feed the tuner from the raw input (pre-gain, pre-gate) while the tuner
-  // screen is open. Channel 0 only: guitar sources are mono, and mixing
-  // channels risks phase cancellation.
-  if (tuner.isEnabled())
-    tuner.pushSamples(buffer.getReadPointer(0), numSamples);
-
-  // Apply the input gain (vectorized).
-  for (int ch = 0; ch < numChannels; ++ch)
-    buffer.applyGain(ch, 0, numSamples, inputGain);
 
   // Noise gate, post input gain so the threshold knob's dB meaning matches
   // the level heading into the chain. Envelope/hysteresis gate (NoiseGate.h);
