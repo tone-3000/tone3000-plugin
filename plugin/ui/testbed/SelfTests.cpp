@@ -3748,16 +3748,35 @@ struct InputProfileTests : juce::UnitTest {
     const auto done = [&] { return live.until([&] { return backend.inputProbe.isVoid(); }); };
     const auto baseline = value("inputLevel");
     const auto dbu = value("inputCalibrationLevel");
-    beginTest("clipped audio has no Apply and cancelling a preview never changes gain");
+    beginTest("cancelling a measurement keeps keyboard focus on the same control for a retry");
     click("Input profiles");
+    auto* measure = drive::buttonNamed(root, "Measure for 3 seconds");
+    expect(measure != nullptr);
+    if (measure == nullptr) return;
+    live.focus(*measure);
+    expect(live.key(KP::returnKey));
+    expect(live.until([&] { return drive::buttonNamed(root, "Cancel measurement") == measure; }));
+    expect(live.focused() == measure && !applyVisible());
+    expect(live.key(KP::returnKey));
+    expect(live.until([&] { return drive::buttonNamed(root, "Measure for 3 seconds") == measure; }));
+    expect(live.focused() == measure && !applyVisible());
+    expectEquals(value("inputLevel"), baseline);
+
+    beginTest("clipped audio has no Apply and cancelling a preview never changes gain");
     click("Measure for 3 seconds");
     backend.inputProbe = juce::JSON::parse(R"({"clipped":true,"peakDb":0})");
     expect(done());
     expect(!applyVisible());
+    auto* clipping = drive::find(root, [](juce::Component& c) {
+      return c.isShowing() && c.getTitle().startsWith("Possible clipping.");
+    });
+    expect(clipping != nullptr && clipping->getTitle().contains("measure again"));
     click("Measure for 3 seconds");
     backend.inputProbe = juce::JSON::parse(R"({"peakDb":-18})");
     expect(done() && applyVisible());
-    click("Cancel setup");
+    if (clipping != nullptr) expect(!clipping->isShowing());
+    mouseClick("Cancel setup");
+    expect(live.focused() == nullptr);
     expectEquals(value("inputLevel"), baseline);
     expect(backend.machineDefaults().empty());
 
