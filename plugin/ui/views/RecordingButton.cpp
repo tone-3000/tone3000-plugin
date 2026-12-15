@@ -245,7 +245,7 @@ RecordingButton::RecordingButton(Services& services)
 #endif
   };
   panel_.forget.onClick = [this] {
-    destination_ = {};
+    destination_ = juce::File{};
     refresh();
   };
   panel_.arm.onClick = [this] {
