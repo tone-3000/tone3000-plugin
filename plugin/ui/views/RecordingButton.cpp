@@ -401,6 +401,8 @@ void RecordingButton::completeTake() {
   if (destination_ == juce::File{}) return showKeptTake();
   busy_ = true;
   retry_ = true;
+  // Match a manual save. The open panel covers the export result toast.
+  panel_.close();
   refresh();
   write(destination_);
 }
