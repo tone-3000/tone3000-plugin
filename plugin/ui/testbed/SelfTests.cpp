@@ -3407,15 +3407,49 @@ struct LivePerformanceTests : juce::UnitTest {
       return active && active->id == id;
     };
 
-    beginTest("The account menu opens a locked screen and Escape restores the opener");
+    beginTest("Hiding Live mode leaves two adjacent account rows and a keyboard path back through Settings");
     auto* account = drive::byHelpPrefix(root, "Account:");
     if (!account) return;
     LiveScenario::focus(*account);
     live.key(juce::KeyPress::returnKey);
     expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Live mode") != nullptr; }));
     auto* mode = drive::buttonNamed(root, "Live mode");
-    if (!mode) return;
+    auto* settings = drive::buttonNamed(root, "Settings");
+    auto* login = drive::buttonNamed(root, "Login");
+    expect(settings && login);
+    if (!mode || !settings || !login) return;
+    const int height = settings->getParentHeight();
     LiveScenario::focus(*mode);
+    services.prefs.setBool(UiPrefs::kShowLiveMode, false);
+    expect(drive::buttonNamed(root, "Live mode") == nullptr);
+    expect(!account->getHelpText().contains("Live mode"));
+    expectEquals(settings->getParentHeight(), height - mode->getHeight());
+    expectEquals(login->getY(), settings->getBottom());
+    expect(LiveScenario::focused() == settings);
+    expect(live.key(juce::KeyPress::tabKey));
+    expect(LiveScenario::focused() == login);
+    expect(live.key(juce::KeyPress::tabKey));
+    expect(LiveScenario::focused() == settings);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return root.settings() != nullptr; }));
+    auto* showLive = drive::buttonNamed(root, "Show Live Mode");
+    expect(showLive && !showLive->getToggleState());
+    if (!showLive) return;
+    LiveScenario::focus(*showLive);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return services.prefs.getBool(UiPrefs::kShowLiveMode, false); }));
+    expect(showLive->getToggleState());
+    expect(live.key(juce::KeyPress::escapeKey));
+    expect(LiveScenario::until([&] { return !root.settings() && LiveScenario::focused() == account; }));
+
+    beginTest("The account menu opens a locked screen and Escape restores the opener");
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Live mode") != nullptr; }));
+    expect(account->getHelpText().contains("Live mode"));
+    expectEquals(settings->getParentHeight(), height);
+    LiveScenario::focus(*settings);
+    expect(live.key(juce::KeyPress::tabKey));
+    expect(LiveScenario::focused() == mode);
     live.key(juce::KeyPress::returnKey);
     expect(LiveScenario::until([&] { return root.live() != nullptr; }));
     if (!root.live()) return;
@@ -3477,6 +3511,10 @@ struct LivePerformanceTests : juce::UnitTest {
     expect(LiveScenario::until([&] { return root.live()->getDescription().contains("All entries available"); }));
     press("Done");
     expect(drive::buttonNamed(root, "Remove") == nullptr);
+    // A preference change from another editor only hides the entry point.
+    const auto* performance = root.live();
+    services.prefs.setBool(UiPrefs::kShowLiveMode, false);
+    expect(root.live() == performance && live.backend->liveStep);
     press("Exit Live");
     expect(LiveScenario::until([&] { return root.live() == nullptr; }));
 

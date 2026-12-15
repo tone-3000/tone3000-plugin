@@ -6,6 +6,7 @@
 
 #include <functional>
 
+#include "services/UiPrefs.h"
 #include "widgets/Avatar.h"
 #include "widgets/Clickable.h"
 #include "widgets/MenuRow.h"
@@ -13,12 +14,12 @@
 
 namespace t3k::ui {
 
-class AccountMenu : public Clickable {
+class AccountMenu : public Clickable, private UiPrefs::Listener {
 public:
   static constexpr int kHeight = 40;
   static constexpr int kWidth = 71;  // 12 + 18 + 10 + 24 + 5 + 2px border
 
-  AccountMenu();
+  explicit AccountMenu(UiPrefs& prefs);
   ~AccountMenu() override;
 
   void setAuthenticated(bool authenticated);
@@ -37,6 +38,7 @@ private:
   class Menu : public Popover {
   public:
     Menu();
+    void setLiveVisible(bool show);
     void paint(juce::Graphics& g) override;
     void resized() override;
     MenuRow settings{"Settings", Icon::Settings};
@@ -45,8 +47,10 @@ private:
     MenuRow logout{"Logout", Icon::LogOut};
   };
 
+  void prefChanged(const juce::String& key) override;
   void updateDescription();
 
+  UiPrefs& prefs_;
   Avatar avatar_;
   Menu menu_;
   bool authenticated_ = false;

@@ -30015,7 +30015,7 @@
    "id": "settings-plugin",
    "section": "settings",
    "title": "Plugin Settings (in a DAW)",
-   "description": "Hosted builds get a single page: Show Info Bar, Show Gate and Show Pitch Shift view toggles (gate on, pitch off by default; a powered effect shows regardless), MIDI Mapping and Advanced entry points, the update row when a newer version exists, and the running version in the footer.",
+   "description": "Hosted builds get a single page with Show Info Bar, Show Gate, Show Pitch Shift and Show Live Mode. Gate and Live mode are visible by default. Powered effects always appear. The page also includes MIDI Mapping and a version footer with any available update.",
    "chain": {
     "revision": 1,
     "canUndo": true,
@@ -33789,7 +33789,7 @@
    "id": "chrome-account-signed-out",
    "section": "chrome",
    "title": "Account menu - signed out",
-   "description": "Hamburger + avatar pill; signed out it offers Settings and Login.",
+   "description": "Signed out, the account menu offers Settings, Live mode and Login.",
    "chain": {
     "revision": 1,
     "canUndo": true,

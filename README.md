@@ -388,6 +388,10 @@ In a DAW the performance view fills the plugin editor. **Exit Live** or
 Escape returns to the rig. The current preset keeps playing when you open
 Live, change setlists or check files.
 
+**Show Live Mode** in **Plugin Settings** is on by default. Switch it off
+to hide the account menu entry. You can turn it back on there at any time.
+Hiding the entry preserves your setlists and leaves an open Live view running.
+
 1. Choose **Edit setlists**. Create a named list, pick a saved preset and
    choose **Add preset**. Select a numbered entry to move, remove or play
    it. A preset can appear more than once. **All presets** follows the
@@ -447,9 +451,10 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   moving the same parameter does not).
 - **Machine-wide UI preferences** (`ui-preferences.settings`,
   `plugin/ui/services/UiPrefs.h`). View toggles (Info Bar, which effects the
-  faceplate shows, the per-block size and normalization controls, preset PC
-  numbers), Live setlists and the last selected list, the TONE3000 sign-in,
-  dismissed banners and update notices. Up to 64 named lists of 128
+  faceplate shows, the Live mode menu entry, the per-block size and
+  normalization controls, preset PC numbers), Live setlists and the last
+  selected list, the TONE3000 sign-in, dismissed banners and update notices.
+  Up to 64 named lists of 128
   positions each refer to presets by id and remember missing names.
   Merged across processes under a lock, so a DAW and the standalone never
   overwrite each other's writes.
