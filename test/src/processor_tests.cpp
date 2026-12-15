@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace {
@@ -206,6 +207,37 @@ TEST(ProcessorTest, BoundaryReportedLatencyMatchesMeasuredDelay) {
     const auto sineOut = processThrough(proc2, sine, 512);
     EXPECT_NEAR(settledGainDb(sineOut, sine, 997.0, hostRate), 0.0, 0.1)
         << hostRate << " Hz: boundary not transparent";
+  }
+}
+
+TEST(ProcessorTest, BoundaryLatencyMatchesPulseAcrossDecimationPhases) {
+  // A one-sample impulse can disappear entirely when decimating to 48 kHz.
+  // Use broad peaks one frame further into the decimation cycle each time.
+  // Include blocks shorter than the silence the boundary needs at startup.
+  for (double rate : {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0}) {
+    for (int block : {16, 127, 512}) {
+      SCOPED_TRACE(::testing::Message() << rate << " Hz, " << block << " frames");
+      TONE3000Processor proc;
+      proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+      proc.setPlayConfigDetails(2, 2, rate, block);
+      proc.prepareToPlay(rate, block);
+
+      const int centres[] = {512, 769, 1026, 1283};
+      std::vector<float> input(((1536 + block - 1) / block) * block, 0.0f);
+      for (int centre : centres) {
+        for (int i = -24; i <= 24; ++i)
+          input[centre + i] = 0.5f * static_cast<float>(std::exp(-0.5 * i * i / 16.0));
+      }
+      const auto output = processThrough(proc, input, block);
+      EXPECT_TRUE(std::all_of(output.begin(), output.begin() + 256,
+                              [](float sample) { return sample == 0.0f; }));
+      for (int centre : centres) {
+        const auto start = output.begin() + centre;
+        const auto peak = std::max_element(start - 24, start + 128);
+        ASSERT_GT(*peak, 0.25f) << "Missing pulse at " << centre;
+        EXPECT_EQ(peak - start, proc.getLatencySamples()) << "Pulse at " << centre;
+      }
+    }
   }
 }
 

@@ -37,6 +37,22 @@ constexpr char kStateMagic[] = {'T', '3', 'K', 'B'};
 // newer schema rather than guessing at it.
 constexpr int kStateSchemaVersion = 1;
 
+// ValueTree can return a partial tree on EOF. In particular, a missing
+// final child count reads as zero, indistinguishable from a complete leaf.
+class StateInput final : public juce::MemoryInputStream {
+public:
+  using MemoryInputStream::MemoryInputStream;
+
+  int read(void* dest, int bytes) override {
+    const int count = MemoryInputStream::read(dest, bytes);
+    if (count != bytes)
+      truncated = true;
+    return count;
+  }
+
+  bool truncated = false;
+};
+
 juce::PropertiesFile::Options userSettingsOptions() {
   juce::PropertiesFile::Options options;
   // getDefaultFile() uses applicationName as the filename stem. "preferences"
@@ -323,26 +339,45 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
 }
 
 void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
+  if (sizeInBytes > 0)
+    trySetStateInformation(data, static_cast<size_t>(sizeInBytes));
+}
+
+// Called only by our CLAP wrapper, whose createPluginFilter() constructs a
+// TONE3000Processor. Keep the wrapper independent of the NAM headers.
+bool loadTone3000ClapState(juce::AudioProcessor& processor, const juce::MemoryBlock& data) {
+  return static_cast<TONE3000Processor&>(processor).trySetStateInformation(data.getData(),
+                                                                         data.getSize());
+}
+
+bool TONE3000Processor::trySetStateInformation(const void* data, size_t sizeInBytes) {
   juce::ValueTree state;
-  if (sizeInBytes > static_cast<int>(sizeof(kStateMagic)) &&
+  if (data != nullptr && sizeInBytes > sizeof(kStateMagic) &&
       std::memcmp(data, kStateMagic, sizeof(kStateMagic)) == 0) {
-    state = juce::ValueTree::readFromData(
-        static_cast<const char*>(data) + sizeof(kStateMagic),
-        static_cast<size_t>(sizeInBytes) - sizeof(kStateMagic));
+    StateInput input(static_cast<const char*>(data) + sizeof(kStateMagic),
+                     sizeInBytes - sizeof(kStateMagic), false);
+    state = juce::ValueTree::readFromStream(input);
+    // Older hosts may pad a state chunk after the tree.
+    if (input.truncated)
+      state = {};
   }
 
-  if (!state.isValid()) {
+  // Legacy .t3kpreset files also start with T3KB. Validate the session
+  // envelope before changing parameters, MIDI mappings, history or routing.
+  const juce::ValueTree snapshot = state.getChildWithName("ChainSnapshot");
+  if (!state.hasType("TONE3000State") || !snapshot.isValid()) {
     juce::Logger::writeToLog("[Restore] Failed to parse plugin state (" +
                              juce::String(sizeInBytes) + " bytes)");
-    return;
+    return false;
   }
 
-  if (static_cast<int>(state.getProperty("schemaVersion", 1)) > kStateSchemaVersion) {
-    juce::Logger::writeToLog("[Restore] State schema is newer than this build; ignoring");
-    return;
+  const auto version = state.getProperty("schemaVersion", 1);
+  if ((!version.isInt() && !version.isInt64()) || static_cast<juce::int64>(version) < 1 ||
+      static_cast<juce::int64>(version) > kStateSchemaVersion) {
+    juce::Logger::writeToLog("[Restore] Unsupported state schema, ignoring");
+    return false;
   }
 
-  const juce::ValueTree snapshot = state.getChildWithName("ChainSnapshot");
   juce::Logger::writeToLog(
       "[Restore] Restoring state (" + juce::String(sizeInBytes) + " bytes, " +
       juce::String(snapshot.getChildWithName("ChainBlocks").getNumChildren()) + " left / " +
@@ -422,4 +457,5 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
     updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
 
   DBG("Plugin state restored successfully");
+  return true;
 }
