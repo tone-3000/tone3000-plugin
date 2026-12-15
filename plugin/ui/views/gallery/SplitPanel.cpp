@@ -25,18 +25,12 @@ double bandGain(double hz, double crossoverHz, int slope, bool high) {
   return high ? r / (1.0 + r) : 1.0 / (1.0 + r);
 }
 
-namespace {
-juce::String hertz(double hz) {
-  return hz < 999.5 ? juce::String(juce::roundToInt(hz)) + " hertz"
-                    : labels::toFixed(hz / 1000.0, 1) + " kilohertz";
-}
-}  // namespace
-
 juce::String describe(bool crossover, double crossoverHz, int slope) {
   const auto rate = juce::String(kSlopeDb[juce::jlimit(0, kNumSlopes - 1, slope)]) + " decibels per octave";
+  const auto frequency = labels::toFixed(crossoverHz, 0) + " hertz";
   if (!crossover)
-    return "Off: both chains get the whole signal. Set to split at " + hertz(crossoverHz) + ", " + rate + ".";
-  return "Lows below " + hertz(crossoverHz) + " to the Left chain, highs above to the Right chain, " + rate + ".";
+    return "Off: both chains get the whole signal. Set to split at " + frequency + ", " + rate + ".";
+  return "Lows below " + frequency + " to the Left chain, highs above to the Right chain, " + rate + ".";
 }
 
 }  // namespace split
@@ -116,15 +110,18 @@ public:
 
     auto inner = getLocalBounds().reduced(8, 4);
     const auto captions = inner.removeFromTop(kLabelRow);
-    // Each band's caption in its curve's colour: which chain it feeds.
+    // Keep the cutoff visible even when the knob goes back to its label.
     const auto font = Fonts::mono(10);
-    paint::text(g, juce::String::fromUTF8("LOW \xc2\xb7 LEFT"), captions, font, theme::kWhite,
+    const auto cutoff = frequency_.normalised();
+    paint::text(g, juce::String::fromUTF8("LOW \xc2\xb7 L"), captions, font, theme::kWhite,
                 juce::Justification::centredLeft);
-    paint::text(g, juce::String::fromUTF8("HIGH \xc2\xb7 RIGHT"), captions, font, theme::kMuted,
+    paint::text(g, scales::splitHz().format(cutoff), captions, font, theme::kWhite,
+                juce::Justification::centred);
+    paint::text(g, juce::String::fromUTF8("HIGH \xc2\xb7 R"), captions, font, theme::kMuted,
                 juce::Justification::centredRight);
 
     const auto plot = inner.reduced(0, 2).toFloat();
-    const double fc = crossoverHz();
+    const double fc = scales::splitHz().toDisplay(cutoff);
     const int slope = slopeIndex();
     const auto xFor = [&](double hz) {
       return plot.getX() +
@@ -188,6 +185,7 @@ SplitPanel::SplitPanel(Services& services)
       slope_({{"12", help::Key::splitSlope12}, {"24", help::Key::splitSlope24}, {"48", help::Key::splitSlope48}},
              [] {
                auto style = SegmentedText::selection();
+               style.onBg = theme::kHighlight;
                style.minCellWidth = kSlopeCellWidth;
                return style;
              }()),
@@ -197,6 +195,8 @@ SplitPanel::SplitPanel(Services& services)
   // the group nor its shield (up while the split is off) can take its
   // clicks.
   addAndMakeVisible(sections_);
+  // The full-height group starts above the power in JUCE's default order.
+  power_.setExplicitFocusOrder(1);
   power_.setTitle("Frequency split");
   power_.onClick = [this] { services_.chain.setSplit(!power_.isOn()); };
   addAndMakeVisible(power_);
@@ -228,6 +228,11 @@ void SplitPanel::sync() {
   const auto& state = services_.chain.state();
   const bool crossover = state.branch.has_value() && state.branch->crossover;
   power_.setOn(crossover);
+  // The shield only blocks the pointer. A routing change can also arrive
+  // via undo while keyboard focus is inside the section.
+  const bool returnFocus = !crossover && sections_.hasKeyboardFocus(true);
+  sections_.setEnabled(crossover);
+  if (returnFocus && power_.isShowing()) power_.grabKeyboardFocus();
   sections_.setOff(!crossover);
   response_->setCrossover(crossover);
   repaint();  // the Slope label dims with its selector
@@ -247,7 +252,8 @@ void SplitPanel::paint(juce::Graphics& g) {
   const int slopeColumn = getWidth() - kBorder - kPadSide - kSectionWidth;
   // The label dims with the selector it names.
   const auto colour = sections_.isOff() ? theme::kGray.withMultipliedAlpha(theme::kDisabledOpacity) : theme::kGray;
-  paint::text(g, "Slope", {slopeColumn, labelTop, kSectionWidth, Knob::kLabelSlot}, Fonts::sans(14), colour,
+  const juce::Rectangle<int> label{slopeColumn, labelTop, kSectionWidth, Knob::kLabelSlot};
+  paint::text(g, "Slope (dB/oct)", label.expanded(kSectionGap / 2, 0), Fonts::sans(14), colour,
               juce::Justification::centred);
 }
 

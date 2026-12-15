@@ -180,23 +180,14 @@ inline const KnobScale& offsetMs() {
 
 // Frequency split (a branch's crossover): log map over 40 Hz-8 kHz, the
 // splitFrequency parameter's range (Processor.cpp); the 250 Hz default sits
-// about a third of the way. Whole hertz below 1 kHz, a tenth of a kilohertz
-// above ("250 Hz", "1.2 kHz"); typed values are hertz.
+// about a third of the way. Keep the readout in the host's whole hertz:
+// VoiceOver can write the displayed number back to the slider.
 inline const KnobScale& splitHz() {
-  static const KnobScale s = [] {
-    KnobScale c;
-    const auto hz = [](double n) { return 40.0 * std::pow(200.0, n); };
-    c.toDisplay = hz;
-    // A typed value at or below the floor (0, a negative, garbage) lands on
-    // 40 Hz instead of a NaN from the log.
-    c.fromDisplay = [](double d) { return d > 40.0 ? std::log(d / 40.0) / std::log(200.0) : 0.0; };
-    c.format = [hz](double n) {
-      const double v = hz(n);
-      return v < 999.5 ? juce::String(juce::roundToInt(v)) + " Hz" : labels::toFixed(v / 1000.0, 1) + " kHz";
-    };
-    c.editText = [hz](double n) { return juce::String(juce::roundToInt(hz(n))); };
-    return c;
-  }();
+  static const KnobScale s = make(
+      [](double n) { return 40.0 * std::pow(200.0, n); },
+      // Values at or below the floor (including 0 and negatives) land on
+      // 40 Hz instead of a NaN from the log.
+      [](double d) { return d > 40.0 ? std::log(d / 40.0) / std::log(200.0) : 0.0; }, "Hz", 0);
   return s;
 }
 

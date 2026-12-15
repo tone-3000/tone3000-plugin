@@ -1582,6 +1582,22 @@ struct KnobWheelTests : juce::UnitTest {
       k.mouseUp(up);
     }
 
+    beginTest("disabling a knob ends its wheel gesture and lets automation take over");
+    {
+      Knob k(options());
+      k.setValue(0.5f);
+      int begins = 0, ends = 0;
+      k.onDragStateChange = [&](bool dragging) { (dragging ? begins : ends)++; };
+      wheelTo(k, faceCentre(k), kNotch);
+      k.setEnabled(false);
+      expectEquals(ends, 1);
+      k.setValue(0.75f);
+      wheelTo(k, faceCentre(k), kNotch);
+      expect(!k.keyPressed(juce::KeyPress(juce::KeyPress::rightKey)));
+      expectEquals(begins, 1);
+      expectEquals(k.value(), 0.75f);
+    }
+
     beginTest("a detented knob steps once per notch even from an unsnapped value");
     {
       // 0.51 is not on a detent of five. Stepping from the raw accumulator
@@ -2846,7 +2862,7 @@ struct SplitTests : juce::UnitTest {
     expectEquals(split::slopeIndex(0.5f), 1);
     expectEquals(split::slopeIndex(1.0f), 2);
     expectEquals(scales::splitHz().format(scales::splitHz().fromDisplay(250.0)), juce::String("250 Hz"));
-    expectEquals(scales::splitHz().format(scales::splitHz().fromDisplay(1200.0)), juce::String("1.2 kHz"));
+    expectEquals(scales::splitHz().format(scales::splitHz().fromDisplay(1234.0)), juce::String("1234 Hz"));
     expectWithinAbsoluteError(scales::splitHz().toDisplay(0.0), 40.0, 1.0e-9);
     expectWithinAbsoluteError(scales::splitHz().toDisplay(1.0), 8000.0, 1.0e-6);
     // A typed 0 or negative lands on the floor, not on a NaN.
@@ -2957,6 +2973,63 @@ struct SplitTests : juce::UnitTest {
              "a click on the power while the split is off turns it on");
       expect(live.key(juce::KeyPress::escapeKey));
       expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) == nullptr; }));
+    }
+
+    beginTest("the split follows keyboard order and respects host updates while its controls are disabled");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto* button = shownOf<SplitButton>(live.root());
+      expect(button != nullptr);
+      if (button == nullptr) return;
+      press(*button);
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) != nullptr; }));
+      auto* panel = shownOf<SplitPanel>(live.root());
+      auto* power = shownWithHint(live.root(), "Split:");
+      auto* frequency = dynamic_cast<Knob*>(shownWithHint(live.root(), "Frequency:"));
+      expect(panel != nullptr && power != nullptr && frequency != nullptr);
+      if (panel == nullptr || power == nullptr || frequency == nullptr) return;
+      const auto tabTo = [&](juce::Component* target) {
+        expect(live.key(juce::KeyPress::tabKey));
+        expect(target != nullptr && LiveScenario::focused() == target);
+      };
+      tabTo(power);
+      tabTo(frequency);
+      for (const auto* label : {"12", "24", "48"}) tabTo(drive::buttonNamed(*panel, label));
+      tabTo(power);
+      tabTo(frequency);
+
+      auto* handler = frequency->getAccessibilityHandler();
+      auto* value = handler != nullptr ? handler->getValueInterface() : nullptr;
+      expect(value != nullptr && !value->isReadOnly());
+      if (value == nullptr) return;
+      auto* parameter = live.backend->parameter("splitFrequency");
+      value->setValue(1234.0);
+      const auto spoken = value->getCurrentValueAsString();
+      value->setValue(250.0);
+      value->setValueAsString(spoken);
+      expectWithinAbsoluteError(scales::splitHz().toDisplay(parameter->getValue()), 1234.0, 0.01);
+      expect(button->getDescription().contains("1234 hertz"));
+
+      // A route change during text entry must not commit the pending edit.
+      expect(live.key(juce::KeyPress::returnKey));
+      auto* editor = drive::inputTitled(*panel, "Frequency value");
+      expect(editor != nullptr);
+      if (editor == nullptr) return;
+      editor->setText("4000");
+      expect(live.root().services().chain.setSplit(false));
+      expect(LiveScenario::focused() == power);
+      tabTo(power);
+      expect(value->isReadOnly());
+      value->setValue(40.0);
+      value->setValueAsString("8000 Hz");
+      expectWithinAbsoluteError(scales::splitHz().toDisplay(parameter->getValue()), 1234.0, 0.01);
+      parameter->setValueNotifyingHost(1.0f);
+      expectEquals(accessibleValue(*frequency), juce::String("8000 Hz"));
+      expect(live.root().services().chain.setSplit(true));
+      tabTo(frequency);
+      expectEquals(accessibleValue(*frequency), juce::String("8000 Hz"));
     }
 
     beginTest("removing the branch takes the split button and its panel with it");
