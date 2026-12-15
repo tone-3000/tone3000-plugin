@@ -39,7 +39,7 @@ constexpr char kStateMagic[] = {'T', '3', 'K', 'B'};
 
 // Bump when the TONE3000State tree changes shape. Readers ignore state from a
 // newer schema rather than guessing at it.
-constexpr int kStateSchemaVersion = 1;
+constexpr int kStateSchemaVersion = 2;
 
 juce::PropertiesFile::Options userSettingsOptions() {
   juce::PropertiesFile::Options options;
@@ -368,9 +368,12 @@ void TONE3000Processor::serializeChainToTree(
 
 void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   juce::ValueTree state("TONE3000State");
-  state.setProperty("schemaVersion", kStateSchemaVersion, nullptr);
-
-  state.appendChild(parameters.copyState(), nullptr);
+  const auto params = parameters.copyState();
+  // A v1 reader would silently drop an active trim of up to 24 dB.
+  // Use the saved parameter, not a second read racing host automation.
+  const bool matched = params.getChildWithProperty("id", "matchEnabled").getProperty("value");
+  state.setProperty("schemaVersion", matched ? kStateSchemaVersion : 1, nullptr);
+  state.appendChild(params, nullptr);
 
   // Session-only settings. Presets deliberately don't carry these: input
   // mode is I/O routing, editor scale is a workstation preference, and the

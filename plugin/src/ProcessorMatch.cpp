@@ -53,7 +53,7 @@ void setAsGesture(juce::RangedAudioParameter* param, float normalised) {
 
 std::vector<float> TONE3000Processor::allParameterValues() const {
   std::vector<float> values;
-  const auto& all = getParameters();
+  const auto& all = juce::AudioProcessor::getParameters();
   values.reserve(static_cast<size_t>(all.size()));
   for (const auto* param : all)
     values.push_back(param->getValue());

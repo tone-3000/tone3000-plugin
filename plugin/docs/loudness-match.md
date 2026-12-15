@@ -80,7 +80,10 @@ stored models. The first copy and staging can copy model bytes under the
 chain lock. Large rigs may take longer. Slot capture skips artwork I/O.
 
 * `matchEnabled` and `matchTrim` are host parameters saved in projects and
-  presets. Older rigs start with Match off at 0 dB.
+  presets. Older rigs start with Match off at 0 dB. A project with Match
+  enabled uses state schema 2 so an older reader cannot silently drop a
+  level cut. Preset files keep their format. Turn down monitoring before
+  opening a matched preset on a version without Match.
 * The reference is saved in the project and as a default for new instances
   in `preferences.settings`. A project without one retains the instance
   reference. Presets leave it alone. Accepted values range from −70 to +12 LUFS.

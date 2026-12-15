@@ -903,8 +903,10 @@ TEST(LoudnessMatchProcessorTest, MatchSurvivesStateRoundTrip) {
   juce::MemoryBlock state;
   {
     TONE3000Processor a;
+    EXPECT_EQ(static_cast<int>(stateTreeOf(a).getProperty("schemaVersion")), 1);
     setMatchEnabled(a, true);
     setDenormalised(a, "matchTrim", -4.5f);
+    EXPECT_EQ(static_cast<int>(stateTreeOf(a).getProperty("schemaVersion")), 2);
     a.setMatchReference(-16.5, false);
     a.getStateInformation(state);
   }
