@@ -1,11 +1,19 @@
 #include "LiveView.h"
 
+#include "core/Brand.h"
+#include "core/Design.h"
 #include "core/Fonts.h"
 #include "core/Help.h"
+#include "core/Paint.h"
 #include "core/Theme.h"
+#include "widgets/DotMeter.h"
+#include "widgets/form/FormStyle.h"
 
 namespace t3k::ui {
 namespace {
+constexpr int kMargin = 24, kMonitorHeight = 80;
+constexpr int kFormInset = 20, kLabelWidth = 88;
+
 juce::String position(int index) {
   return juce::String(index + 1).paddedLeft('0', 2);
 }
@@ -24,12 +32,24 @@ LiveView::LiveView(Services& services)
   a11y::makeGroup(*this, "Live mode");
   for (auto* b : {&edit_, &exit_, &previous_, &next_, &tuner_, &clear_}) addAndMakeVisible(b);
   for (auto* b : {&previous_, &next_, &tuner_}) b->setMetrics({24, 14, 24, 12});
+  edit_.setLeadingIcon(Icon::Pencil, 16);
+  exit_.setLeadingIcon(Icon::X, 16);
+  previous_.setLeadingIcon(Icon::ChevronLeft, 24);
+  next_.setLeadingIcon(Icon::ChevronRight, 24);
+  add_.setLeadingIcon(Icon::Plus, 16);
+  up_.setLeadingIcon(Icon::ChevronUp, 16);
+  down_.setLeadingIcon(Icon::ChevronDown, 16);
+  erase_.setLeadingIcon(Icon::Trash2, 16);
   addChildComponent(editor_);
   for (auto* b : {&create_, &erase_, &add_, &remove_, &up_, &down_, &play_, &check_}) editor_.addAndMakeVisible(b);
   for (auto* select : {&lists_, &presets_, &slots_}) editor_.addAndMakeVisible(select);
   editor_.addAndMakeVisible(name_);
   name_.setAccessibleLabel("New setlist name");
   name_.setPlaceholder("New setlist name");
+  name_.setFontSize(form::kFieldPx);
+  name_.setCornerRadius(form::kFieldRadius);
+  name_.setBackground(theme::kBlack);
+  name_.setBorder(form::kFieldBorder);
   presets_.setPlaceholder("No saved presets");
   slots_.setPlaceholder("No entries");
 
@@ -163,6 +183,7 @@ void LiveView::setEditing(bool edit) {
   editing_ = edit;
   if (!editing_) set_.cancelCheck();
   label(edit_, editing_ ? "Done" : "Edit setlists");
+  edit_.setLeadingIcon(editing_ ? Icon::Check : Icon::Pencil, 16);
   editor_.setVisible(editing_);
   if (focus && !editing_) edit_.grabKeyboardFocus();
   slot_ = juce::jmax(0, set_.current());
@@ -210,14 +231,23 @@ void LiveView::updateEditor() {
   }
 }
 
+juce::String LiveView::cueAction() const {
+  return set_.missed() ? "Skipped" : set_.switching() ? "Loading" : "Next";
+}
+
+juce::String LiveView::cueStatus() const {
+  if (set_.switching() || set_.cue() < 0) return {};
+  const auto& error = set_.error(set_.cue());
+  if (error.isNotEmpty()) return error;
+  return set_.ready() ? "Offline ready" : "Preparing";
+}
+
 juce::String LiveView::cueLabel() const {
-  if (set_.cue() < 0) return set_.selected() ? "Edit setlists to add presets" : "Save a preset to get started";
   const auto i = set_.cue();
-  const auto prefix = set_.missed() ? "Skipped   " : set_.switching() ? "Loading   " : "Next   ";
-  const auto prompt = prefix + position(i) + "   " + set_.slots()[i].name;
-  if (set_.switching()) return prompt;
-  if (set_.error(i).isNotEmpty()) return prompt + "   /   " + set_.error(i);
-  return prompt + (set_.ready() ? "   /   Offline ready" : "   /   Preparing");
+  if (i < 0) return set_.selected() ? "Edit setlists to add presets" : "Save a preset to get started";
+  auto prompt = cueAction() + "   " + position(i) + "   " + set_.slots()[i].name;
+  if (const auto status = cueStatus(); status.isNotEmpty()) prompt += "   /   " + status;
+  return prompt;
 }
 
 juce::String LiveView::checkLabel() const {
@@ -229,7 +259,7 @@ juce::String LiveView::checkLabel() const {
   if (set_.size() && set_.checked() == set_.size())
     return set_.failed() ? juce::String(set_.failed()) + " unavailable. See setlist positions."
                          : juce::String("All entries available offline");
-  if (!set_.selected()) return "All presets follows your library. Create a setlist to arrange your own order.";
+  if (!set_.selected()) return "Create a setlist to play your presets in a different order.";
   return cueLabel();
 }
 
@@ -275,111 +305,163 @@ void LiveView::updateMonitors() {
 }
 
 void LiveView::resized() {
-  auto area = getLocalBounds().reduced(36, 24);
-  auto top = area.removeFromTop(40);
+  auto area = getLocalBounds().reduced(kMargin, 0);
+  auto top = area.removeFromTop(design::kHeaderHeight).reduced(0, 12);
   exit_.setBounds(top.removeFromRight(112));
   top.removeFromRight(12);
-  edit_.setBounds(top.removeFromRight(136));
+  edit_.setBounds(top.removeFromRight(144));
 
-  auto footer = area.removeFromBottom(52);
-  clear_.setBounds(footer.removeFromRight(112).withSizeKeepingCentre(112, 36));
-  monitors_ = footer;
-  area.removeFromBottom(30);
-  auto controls = area.removeFromBottom(72);
-  previous_.setBounds(controls.removeFromLeft(292));
+  auto footer = area.removeFromBottom(kMonitorHeight);
+  clear_.setBounds(footer.removeFromRight(112).withSizeKeepingCentre(112, 38));
+  monitors_ = footer.withTrimmedRight(24);
+  area.removeFromBottom(20);
+  auto controls = area.removeFromBottom(64);
+  previous_.setBounds(controls.removeFromLeft(300));
   tuner_.setBounds(controls.removeFromRight(200));
-  next_.setBounds(controls.reduced(16, 0));
+  next_.setBounds(controls.reduced(form::kControlGap, 0));
 
   readout_ = area.reduced(0, 20);
-  editor_.setBounds(readout_.withSizeKeepingCentre(readout_.getWidth(), 142).translated(0, -4));
-  auto fields = editor_.getLocalBounds();
-  auto first = fields.removeFromTop(38);
-  erase_.setBounds(first.removeFromRight(144));
-  first.removeFromRight(12);
-  create_.setBounds(first.removeFromRight(98));
-  first.removeFromRight(12);
-  lists_.setBounds(first.removeFromLeft(340));
-  name_.setBounds(first.withTrimmedLeft(12));
+  // Stretch the gaps between rows with the window, keeping the title
+  // and controls together on a tall display.
+  const auto panel = readout_.withSizeKeepingCentre(readout_.getWidth(), juce::jmin(346, readout_.getHeight()));
+  editor_.setBounds(panel.withTrimmedTop(40));
+  auto fields = editor_.getLocalBounds().reduced(kFormInset, 16);
+  const int height = form::fieldHeight();
+  const int gap = (fields.getHeight() - 4 * height) / 3;
+  auto first = fields.removeFromTop(height).withTrimmedLeft(kLabelWidth);
+  lists_.setBounds(first.removeFromLeft(280));
+  first.removeFromLeft(12);
+  erase_.setBounds(first.removeFromLeft(144));
+  create_.setBounds(first.removeFromRight(104));
+  name_.setBounds(first.withTrimmedLeft(28).withTrimmedRight(12));
 
-  fields.removeFromTop(14);
-  auto second = fields.removeFromTop(38);
-  check_.setBounds(second.removeFromRight(144));
-  second.removeFromRight(12);
-  add_.setBounds(second.removeFromRight(132));
+  fields.removeFromTop(gap);
+  auto second = fields.removeFromTop(height).withTrimmedLeft(kLabelWidth);
+  add_.setBounds(second.removeFromRight(144));
   presets_.setBounds(second.withTrimmedRight(12));
 
-  fields.removeFromTop(14);
+  fields.removeFromTop(gap);
+  auto third = fields.removeFromTop(height).withTrimmedLeft(kLabelWidth);
   for (auto* b : {&play_, &remove_, &down_, &up_}) {
-    b->setBounds(fields.removeFromRight(112));
-    fields.removeFromRight(12);
+    b->setBounds(third.removeFromRight(112));
+    third.removeFromRight(12);
   }
-  slots_.setBounds(fields);
+  slots_.setBounds(third);
+  check_.setBounds(fields.removeFromBottom(height).removeFromRight(144));
+}
+
+void LiveView::paintMonitors(juce::Graphics& g) const {
+  const auto& meters = services_.meters;
+  auto row = monitors_.reduced(0, 20);
+  const int width = (row.getWidth() - 144) / 2;
+  for (const auto& id : {juce::String("input"), juce::String("output")}) {
+    auto channel = row.removeFromLeft(width).withTrimmedRight(36);
+    const auto db = meters.level(id);
+    const bool clip = meters.clipped(id);
+    const auto info = channel.removeFromTop(20);
+    paint::text(g, id == "input" ? "Input" : "Output", info, Fonts::sans(15, true), theme::kWhite);
+    paint::text(g, clip ? "CLIP" : juce::String(db, 1) + " dB", info, Fonts::mono(14),
+                clip ? theme::kBrandYellow : theme::kMuted, juce::Justification::centredRight);
+    // Same dB thresholds, colour ramp and latching final LED as the rig.
+    constexpr float dot = 8, gap = 6;
+    const DotRail rail{dot, gap, DotRail::countForStrip(channel.getWidth(), dot, gap), false};
+    rail.paint(g, rail.boxAt({static_cast<float>(channel.getX()), channel.getBottom() - dot}), db, clip);
+  }
+  const auto cpu = meters.cpuPercent();
+  Icons::draw(g, Icon::Gauge, row.removeFromLeft(28).toFloat().withSizeKeepingCentre(20, 20), theme::kMuted);
+  paint::text(g, "DSP " + juce::String(cpu, 1) + "%", row.withTrimmedLeft(6), Fonts::mono(15, true),
+              cpu >= 100 ? theme::kBrandYellow : theme::kWhite);
+}
+
+void LiveView::paintEditor(juce::Graphics& g, const juce::String& title) const {
+  const auto box = editor_.getBounds();
+  auto heading = box.withHeight(28).translated(0, -40);
+  paint::text(g, "Playing", heading.removeFromLeft(74), Fonts::sans(16), theme::kMuted);
+  paint::text(g, title, heading, Fonts::sans(22, true), theme::kWhite);
+  paint::fill(g, box.toFloat(), theme::kPanelCorner, theme::kSurface);
+  paint::border(g, box.toFloat(), theme::kPanelCorner, theme::kBorder);
+  const auto caption = [&](const char* text, const SelectField& field) {
+    const auto line = field.getBounds().translated(box.getX(), box.getY());
+    paint::text(g, text, line.withWidth(kLabelWidth).translated(-kLabelWidth, 0),
+                Fonts::sans(form::kLabelPx, true), theme::kWhite);
+  };
+  caption("Setlist", lists_);
+  caption("Preset", presets_);
+  caption("Position", slots_);
+
+  auto status = box.reduced(kFormInset, 0).withY(box.getY() + check_.getY()).withHeight(check_.getHeight());
+  const int divider = box.getY() + (slots_.getBottom() + check_.getY()) / 2;
+  paint::hairlineH(g, status.getX(), status.getRight(), divider, theme::kBorder);
+  status.removeFromRight(check_.getWidth() + form::kControlGap);
+  const bool warning = error_.isNotEmpty() || set_.missed() || (!set_.checking() && set_.failed() > 0);
+  const bool checked = !set_.checking() && !set_.switching() && set_.size() && set_.checked() == set_.size();
+  const auto icon = warning ? Icon::TriangleAlert : checked ? Icon::Check : Icon::Info;
+  const auto colour = warning ? theme::kBrandYellow : checked ? theme::kWhite : theme::kMuted;
+  Icons::draw(g, icon, status.removeFromLeft(18).toFloat().withSizeKeepingCentre(18, 18), colour);
+  paint::text(g, checkLabel(), status.withTrimmedLeft(10), Fonts::sans(form::kBodyPx), colour);
+}
+
+void LiveView::paintCue(juce::Graphics& g, juce::Rectangle<int> box) const {
+  paint::fill(g, box.toFloat(), theme::kPanelCorner, theme::kSurfaceRaised);
+  auto row = box.reduced(kMargin, 0);
+  const int cue = set_.cue();
+  if (cue < 0) {
+    paint::text(g, cueLabel(), row, Fonts::sans(18), theme::kMuted, juce::Justification::centred);
+    return;
+  }
+  // Reserve the status first so a long name cannot hide a failed load.
+  const bool failed = !set_.switching() && set_.error(cue).isNotEmpty();
+  const auto action = cueAction() + "  " + position(cue);
+  paint::text(g, action, row.removeFromLeft(138), Fonts::mono(17, true),
+              failed ? theme::kBrandYellow : theme::kMuted);
+  const auto status = cueStatus();
+  if (status.isNotEmpty()) {
+    const auto font = Fonts::sans(16, true);
+    const int iconWidth = failed || set_.ready() ? 28 : 0;
+    const auto width = juce::jmin(row.getWidth() / 2, juce::roundToInt(Fonts::width(font, status)) + iconWidth + 2);
+    auto feedback = row.removeFromRight(width);
+    if (iconWidth > 0)
+      Icons::draw(g, failed ? Icon::TriangleAlert : Icon::Check,
+                  feedback.removeFromLeft(iconWidth).toFloat().withSizeKeepingCentre(20, 20), theme::kBrandYellow);
+    g.setColour(failed ? theme::kBrandYellow : theme::kWhite);
+    g.setFont(font);
+    g.drawFittedText(status, feedback, juce::Justification::centredRight, 2, 0.9f);
+  }
+  g.setColour(theme::kWhite);
+  g.setFont(Fonts::sans(24, true));
+  g.drawFittedText(set_.slots()[cue].name, row.withTrimmedRight(20), juce::Justification::centredLeft, 2, 0.85f);
 }
 
 void LiveView::paint(juce::Graphics& g) {
   g.fillAll(theme::kBlack);
-  // Only the bottom strip needs to paint at meter rate.
-  if (g.clipRegionIntersects(monitors_)) {
-    const auto& meters = services_.meters;
-    auto row = monitors_;
-    g.setFont(Fonts::mono(15, true));
-    for (const auto& id : {juce::String("input"), juce::String("output")}) {
-      auto channel = row.removeFromLeft(336).withTrimmedRight(32);
-      const auto db = meters.level(id);
-      const bool clip = meters.clipped(id);
-      auto info = channel.removeFromTop(26);
-      g.setColour(theme::kWhite);
-      g.drawText(id.toUpperCase(), info, juce::Justification::centredLeft);
-      g.setColour(clip ? theme::kBrandYellow : theme::kMuted);
-      g.drawText(clip ? "CLIP" : juce::String(db, 1) + " dB", info, juce::Justification::centredRight);
-      channel = channel.withHeight(10).translated(0, 5);
-      g.setColour(theme::kHighlight);
-      g.fillRect(channel);
-      g.setColour(clip ? theme::kBrandRed : theme::kWhite);
-      const auto level = juce::jlimit(0.0f, 1.0f, 1.0f - db / MeterStore::kFloorDb);
-      g.fillRect(channel.withWidth(juce::roundToInt(channel.getWidth() * level)));
-    }
-    const auto cpu = meters.cpuPercent();
-    g.setColour(cpu >= 100 ? theme::kBrandYellow : theme::kWhite);
-    g.drawText("DSP  " + juce::String(cpu, 1) + "%", row, juce::Justification::centredLeft);
-  }
-  if (g.getClipBounds().getY() >= monitors_.getY()) return;
+  const auto footer = getLocalBounds().removeFromBottom(kMonitorHeight);
+  g.setColour(theme::kSurfaceRaised);
+  g.fillRect(footer);
+  paint::hairlineH(g, 0, getWidth(), footer.getY(), theme::kBorder);
+  if (g.clipRegionIntersects(monitors_)) paintMonitors(g);
+  if (g.getClipBounds().getY() >= footer.getY()) return;
 
-  g.setColour(theme::kBrandYellow);
-  g.setFont(Fonts::mono(22, true));
-  g.drawText("LIVE", 36, 24, 90, 40, juce::Justification::centredLeft);
-  g.setColour(theme::kWhite);
-  g.setFont(Fonts::sans(21, true));
-  g.drawText(set_.lists()[set_.selected()].name, 128, 24, edit_.getX() - 152, 40, juce::Justification::centredLeft);
-  g.setColour(theme::kBorder);
-  g.drawHorizontalLine(83, 36, static_cast<float>(getWidth() - 36));
+  auto header = getLocalBounds().removeFromTop(design::kHeaderHeight).reduced(kMargin, 0);
+  Brand::drawLogo(g, header.removeFromLeft(160).toFloat().withSizeKeepingCentre(160, 24));
+  header.removeFromLeft(24);
+  paint::text(g, "LIVE", header.removeFromLeft(72), Fonts::mono(18, true), theme::kBrandYellow);
+  paint::text(g, set_.lists()[set_.selected()].name, header.withRight(edit_.getX() - 20),
+              Fonts::sans(20, true), theme::kWhite);
+  paint::hairlineH(g, 0, getWidth(), design::kHeaderHeight - 1, theme::kBorder);
 
   const auto& current = services_.chain.state().preset;
   const auto title = current ? current->name : juce::String("Current rig");
+  if (editing_) return paintEditor(g, title);
   auto body = readout_;
-  if (editing_) {
-    g.setColour(theme::kWhite);
-    g.setFont(Fonts::sans(22, true));
-    g.drawText("Playing   " + title, body.removeFromTop(48), juce::Justification::centredLeft);
-    g.setColour(error_.isEmpty() ? theme::kMuted : theme::kBrandYellow);
-    g.setFont(Fonts::sans(16));
-    g.drawText(checkLabel(), body.removeFromBottom(40), juce::Justification::centredLeft);
-    return;
-  }
-
-  auto centre = body.withSizeKeepingCentre(body.getWidth(), 202);
-  g.setFont(Fonts::mono(19, true));
-  g.setColour(theme::kMuted);
+  paintCue(g, body.removeFromBottom(68));
+  body = body.withSizeKeepingCentre(body.getWidth(), juce::jmin(176, body.getHeight()));
   const auto index = set_.current();
-  const auto action = index >= 0 ? position(index) + " / " + juce::String(set_.size()) : juce::String("PLAYING");
-  g.drawText(action, centre.removeFromTop(30), juce::Justification::centred);
+  const auto playing = index >= 0 ? "Playing   " + position(index) + " / " + position(set_.size() - 1)
+                                  : juce::String("Playing");
+  paint::text(g, playing, body.removeFromTop(32), Fonts::mono(18, true), theme::kMuted, juce::Justification::centred);
   g.setColour(theme::kWhite);
   g.setFont(Fonts::sans(74, true));
-  g.drawFittedText(title, centre.removeFromTop(118), juce::Justification::centred, 2, 0.7f);
-  const bool failed = set_.cue() >= 0 && set_.error(set_.cue()).isNotEmpty();
-  g.setColour(failed ? theme::kBrandYellow : theme::kLinkBlue);
-  g.setFont(Fonts::sans(23, true));
-  g.drawFittedText(cueLabel(), centre, juce::Justification::centred, 2, 0.85f);
+  g.drawFittedText(title, body, juce::Justification::centred, 2, 0.7f);
 }
 
 }  // namespace t3k::ui

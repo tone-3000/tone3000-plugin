@@ -33,6 +33,11 @@ private:
   void createList();
   void sync();
   void updateEditor();
+  void paintEditor(juce::Graphics&, const juce::String& title) const;
+  void paintCue(juce::Graphics&, juce::Rectangle<int>) const;
+  void paintMonitors(juce::Graphics&) const;
+  juce::String cueAction() const;
+  juce::String cueStatus() const;
   juce::String cueLabel() const;
   juce::String checkLabel() const;
   void message(const juce::String&);
