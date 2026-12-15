@@ -3753,6 +3753,14 @@ struct InputProfileTests : juce::UnitTest {
     expectEquals(value("inputLevel"), baseline);
     expect(backend.machineDefaults().empty());
 
+    beginTest("interruption leaves the original gain and hides Apply");
+    click("Input profiles");
+    click("Measure for 3 seconds");
+    backend.inputProbe = juce::JSON::parse(R"({"interrupted":true})");
+    expect(done() && !applyVisible());
+    expectEquals(value("inputLevel"), baseline);
+    click("Cancel setup");
+
     beginTest("a playing estimate changes Input only");
     click("Input profiles");
     click("Measure for 3 seconds");
@@ -3808,7 +3816,7 @@ struct InputProfileTests : juce::UnitTest {
 
     beginTest("only a verified reference can convert a known analog level into a full-scale profile");
     options->onChange("tone");
-    drive::fill(root, "Reference tone in dBu", "-6");
+    drive::fill(root, "Reference tone in dBu", juce::String::charToString(0x2212) + "6");
     click("Measure for 3 seconds");
     backend.inputProbe = juce::JSON::parse(R"({"peakDb":-18})");
     expect(done() && !applyVisible());
@@ -3818,6 +3826,26 @@ struct InputProfileTests : juce::UnitTest {
     backend.parameter("inputCalibrationLevel")->setValueNotifyingHost(0.5f);
     click("Apply");
     expectWithinAbsoluteError(value("inputCalibrationLevel"), 0.6f, 0.0001f);
+
+    beginTest("deleting a known profile preserves an unrecognized entry");
+    auto& prefs = root.services().prefs;
+    prefs.set("t3k.inputProfiles", R"([{"method":"future","name":"Other input","custom":7}])");
+    click("Input profiles");
+    options->onChange("known");
+    drive::fill(root, "Full scale in dBu", "14");
+    click("Preview calibration");
+    drive::fill(root, "Instrument and gain (optional)", "DI");
+    expect(live.until([&] { return drive::buttonNamed(root, "Save and apply") != nullptr; }));
+    click("Save and apply");
+    click("Input profiles");
+    expect(options->options().size() == 4);
+    if (options->options().size() != 4) return;
+    options->onChange(options->options().back().value);
+    click("Delete profile");
+    click("Confirm deletion");
+    const auto stored = juce::JSON::parse(prefs.get("t3k.inputProfiles"));
+    expectEquals(stored.size(), 1);
+    if (stored.size() == 1) expectEquals(static_cast<int>(stored[0]["custom"]), 7);
   }
 };
 

@@ -30,7 +30,7 @@ bool validLevel(double level, bool estimate) {
 }
 
 std::optional<double> parseLevel(const juce::String& raw) {
-  const auto text = raw.trim().replaceCharacter(',', '.');
+  const auto text = raw.trim().replaceCharacter(',', '.').replaceCharacter(0x2212, '-');
   const auto value = text.startsWithChar('+') || text.startsWithChar('-') ? text.substring(1) : text;
   if (!value.containsAnyOf("0123456789") || !value.containsOnly("0123456789.") ||
       value.indexOfChar('.') != value.lastIndexOfChar('.'))
@@ -179,7 +179,7 @@ void InputProfiles::choose(const juce::String& choice) {
   } else if (method_ == "known") {
     text += "Enter the interface's maximum input at this gain and impedance. Use the rating for 0 dBFS.";
   } else if (method_ == "tone") {
-    text += "Mute monitoring. Feed one input a steady 1 kHz sine. Enter its known RMS level at the jack.";
+    text += "Turn down speakers and headphones. Feed one input a steady 1 kHz sine. Enter its known RMS level at the jack.";
   } else {
     text += "Play your loudest notes during measurement. This estimates Input for 12 dB of headroom. "
             "Playing cannot establish dBu.";
@@ -188,7 +188,7 @@ void InputProfiles::choose(const juce::String& choice) {
 }
 
 void InputProfiles::measure() {
-  stop();
+  if (listening_) return;
   if (method_ != "estimate") {
     const auto value = parseLevel(dbu_.text());
     if (!value) return status("Enter a number from -60 to 60 dBu.");
@@ -198,11 +198,16 @@ void InputProfiles::measure() {
     if (chain.stereoInput && chain.inputMode != InputMode::left && chain.inputMode != InputMode::right)
       return status("Select Left or Right on the faceplate, or use a mono input.");
   }
+  if (const auto& device = services_.audioDevice.state()) {
+    if (device->micPermission == MicPermission::denied)
+      return status("Allow microphone access in system settings, then try again.");
+    if (!device->hearYourself)
+      return status("Input muted. Turn down speakers and enable Hear Yourself in System Settings.");
+  }
   listening_ = true;
   started_ = juce::Time::getMillisecondCounter();
   services_.backend.startInputProbe(method_ == "tone");
   services_.clock.addListener(this);
-  measure_.setEnabled(false);
   status(method_ == "tone" ? "Measuring. Keep the reference steady." : "Measuring. Play your loudest notes now.");
 }
 
@@ -211,7 +216,6 @@ void InputProfiles::stop() {
   listening_ = false;
   services_.clock.removeListener(this);
   services_.backend.cancelInputProbe();
-  measure_.setEnabled(true);
 }
 
 void InputProfiles::tick() {
@@ -219,7 +223,7 @@ void InputProfiles::tick() {
   if (reading.isVoid() && juce::Time::getMillisecondCounter() - started_ < 10000) return;
   stop();
   if (!reading.hasProperty("peakDb"))
-    return status("Measurement interrupted. Check audio is running and try again.");
+    return status("Measurement interrupted. Check audio is running and bypass is off, then retry.");
   if (static_cast<bool>(reading["clipped"]))
     return status("Possible clipping. Reduce physical gain or source level and measure again.");
   if (method_ == "tone") {
@@ -255,7 +259,8 @@ void InputProfiles::preview(double level, const juce::String& detail) {
   const bool estimate = method_ == "estimate";
   if (!validLevel(level, estimate)) return status("Level outside range. Check the reference and measure again.");
   status(detail + describe(method_, level) +
-         (estimate ? ". Calibration stays unchanged." : ". Enables Calibration and resets Input to 0 dB."));
+         (estimate ? ". Calibrated NAMs still apply their level correction."
+                   : ". Stop the tone before applying. Enables Calibration and resets Input to 0 dB."));
   level_ = level;
   setShown(metadata_, !estimate);
   setShown(nameBox_, selected_ < 0);
@@ -315,23 +320,32 @@ void InputProfiles::load() {
       {"known", "Known interface level", {}},
       {"tone", "Measure a 1 kHz tone", {}}};
   const auto stored = juce::JSON::parse(snapshot_);
+  writable_ = snapshot_.isEmpty();
   if (const auto* items = stored.getArray()) {
+    writable_ = items->size() <= kMaxProfiles;
     for (const auto& item : *items) {
       if (profiles_.size() >= kMaxProfiles) break;
+      // Use the original index. A future method may be unreadable by
+      // this version, but saving a different profile must preserve it.
+      const auto index = profiles_.size();
+      profiles_.add(item);
       const auto name = item["name"].toString(), method = item["method"].toString();
       const auto& level = item["level"];
       if (!item["name"].isString() || name.trim().isEmpty() || name.length() > kMaxName ||
           !item["source"].isString() || (method != "known" && method != "tone" && method != "estimate") ||
           !(level.isInt() || level.isDouble()) || !validLevel(level, method == "estimate"))
         continue;
-      choices.push_back({"#" + juce::String(profiles_.size()), name, describe(method, level)});
-      profiles_.add(item);
+      choices.push_back({"#" + juce::String(index), name, describe(method, level)});
     }
   }
   options_.setOptions(std::move(choices));
 }
 
 bool InputProfiles::store(const juce::Array<juce::var>& updated) {
+  if (!writable_) {
+    feedback("Cannot edit this profile list. Check the app version and local settings.");
+    return false;
+  }
   if (services_.prefs.replaceIfCurrent(kProfiles, snapshot_, juce::JSON::toString(juce::var(updated), true)))
     return true;
   open(true);

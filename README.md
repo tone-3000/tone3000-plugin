@@ -401,8 +401,10 @@ Choose the method that fits your setup.
 * **Known interface level**. Enter the interface's maximum input in dBu
   at 0 dBFS for the actual jack, gain, pad and impedance settings. A
   nominal line level alone is insufficient.
-* **Measure a 1 kHz tone**. Mute monitoring and select a mono input or
-  one side of a stereo input. Supply a steady 1 kHz sine of **known**
+* **Measure a 1 kHz tone**. Turn speakers and headphones down. Leave
+  **Hear Yourself** on in Standalone, as switching it off silences the
+  input to the processor. Select a mono input or one side of a stereo
+  input. Supply a steady 1 kHz sine of **known**
   RMS level in dBu at the jack. Enter that analog level and measure.
   The plugin checks the signal in 50 ms windows and uses the sine's RMS
   to calculate digital peak level. Subtracting that dBFS value from

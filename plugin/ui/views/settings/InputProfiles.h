@@ -39,7 +39,7 @@ private:
   juce::String snapshot_, source_, method_;
   juce::Array<juce::var> profiles_;
   int selected_ = -1;
-  bool listening_ = false, confirming_ = false;
+  bool listening_ = false, confirming_ = false, writable_ = false;
   juce::uint32 started_ = 0;
   double reference_ = 0;
   std::optional<double> level_;

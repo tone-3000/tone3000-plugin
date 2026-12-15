@@ -171,7 +171,7 @@ TEST(ProcessorTest, InputProbeRejectsSilenceOtherPitchesAndChangingReferenceLeve
   }
 }
 
-TEST(ProcessorTest, InputProfilesLeaveFinalNormalizationIntactAndRespectMissingMetadata) {
+TEST(ProcessorTest, InputProfilesApplyCalibrationOnlyWhenInputMetadataIsPresent) {
   const auto signal = makeNoise(96 * 512, 217, 0.08f);
   const auto render = [&](const char* model, std::optional<float> fullScale) {
     ChainTestProcessor proc;
