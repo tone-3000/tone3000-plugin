@@ -1721,7 +1721,10 @@ bool TONE3000Processor::setChainSplit(const juce::String& mode) {
       return false;  // nothing to change: no fade, no history entry
   }
 
-  ChainEditFade editFade(*this);
+  // Both cab convolvers can still hold the old full-range input when
+  // their bus changes from averaging to summing. Give them the same
+  // transition time as a large cutoff jump before returning to unity.
+  ChainEditFade editFade(*this, SplitCrossover::kGlideSeconds);
   juce::ScopedLock lock(chainMutex);
   if (!applies())
     return false;

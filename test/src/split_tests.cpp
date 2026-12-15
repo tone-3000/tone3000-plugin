@@ -455,6 +455,29 @@ TEST(ChainSplitTest, SoloBalanceAndPolarityActPerBand) {
   EXPECT_NEAR(toneDb(flipped, 8000.0), highIn, 0.1);
 }
 
+TEST(ChainSplitTest, SwitchingToBandSumLetsBothFullRangeCabResponsesDecay) {
+  // At 250 Hz each 512-frame buffer advances the sine by 2/3 of a
+  // cycle. Exercise all three phases without relying on pump timing.
+  for (int phase = 0; phase < 3; ++phase) {
+    SCOPED_TRACE(phase);
+    ChainTestProcessor proc;
+    prepare(proc);
+    load(proc, branchedRig({makeIrBlockTree("blk-l", 1, 100)}, {makeIrBlockTree("blk-r", 2, 101)},
+                           "full", true));
+    setSlope(proc, 0);
+    setDenormalised(proc, "splitFrequency", 80.0f);
+    const int boundary = (102 + phase) * kBlock;
+    const auto tone = makeSine(boundary + 12 * kBlock, 250.0, 0.4f);
+    const auto before = processStereo(proc, {tone.begin(), tone.begin() + boundary}).first;
+    const float steady = settledPeak(before, 90 * kBlock);
+    ASSERT_GT(steady, 0.01f);
+    letAudioGoIdle();
+    ASSERT_TRUE(proc.setChainSplit("crossover"));
+    const auto after = processStereo(proc, {tone.begin() + boundary, tone.end()}).first;
+    EXPECT_LE(settledPeak(after, 0), steady * 1.05f + 1e-4f);
+  }
+}
+
 TEST(ChainSplitTest, MutedSpliceBetweenCallbacksDiscardsInFlightRetune) {
   ChainTestProcessor proc;
   prepare(proc);

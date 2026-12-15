@@ -379,7 +379,9 @@ and in the MIDI map's catalog. They act only while the split is on.
   splice holds the output silent (a preset, undo or state restore, any
   routing edit) the split jumps to its parameters instead, so a recalled
   frequency does not sweep across the fade-in, and the merge point snaps
-  to its new law when the split turns on or off.
+  to its new law when the split turns on or off. This explicit routing
+  change uses 50 ms fades on either side of the edit so the old full-range
+  cabinet responses decay before the new band sum reaches full level.
 - **Recombination.** The bands are parts of one signal, so they sum at
   unity (`MergeMixer`, `bands`): `balL·L + balR·R` on both channels, not the
   ½ of two chains fed one signal, and on a stereo bus too: the pans are
