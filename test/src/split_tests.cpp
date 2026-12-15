@@ -294,7 +294,7 @@ TEST(ChainSplitTest, ParametersHaveFreshHintsRangesAndDefaults) {
   EXPECT_EQ(frequency->getVersionHint(), 45);
   EXPECT_EQ(slope->getVersionHint(), 46);
   std::set<int> hints;
-  for (auto* p : proc.getParameters())
+  for (auto* p : proc.juce::AudioProcessor::getParameters())
     EXPECT_TRUE(hints.insert(p->getVersionHint()).second)
         << "version hint " << p->getVersionHint() << " reused";
 }
