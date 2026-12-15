@@ -264,6 +264,26 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // and model caches intact. A lane whose routing is not set has no tree and
   // comes back empty.
   BlockPool live;
+  if (!wasStereo) {
+    // The destination Right is prepared below, but an engine may also
+    // leave the parked Right lane for a live lane. Clear only those old
+    // histories before pooling. They missed the entire mono passage.
+    Lane returning;
+    for (auto& b : lane(ChainSide::Right)) {
+      if (!b || b->type == ChainBlockType::INSERT) continue;
+      for (const auto side : kChainSides) {
+        if (side == ChainSide::Right) continue;
+        const auto target = snapshot.getChildWithName(chainSideTreeName(side));
+        if (target.getChildWithProperty("id", juce::String(b->id)).isValid()) {
+          returning.push_back(std::move(b));
+          break;
+        }
+      }
+    }
+    if (!returning.empty()) prepareChain(returning);
+    for (auto& b : returning)
+      live[b->id] = std::move(b);
+  }
   for (auto& l : lanes) {
     for (auto& b : l)
       if (b)

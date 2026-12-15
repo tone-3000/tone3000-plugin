@@ -483,9 +483,10 @@ TEST(ChainSplitTest, SwitchingToBandSumLetsBothFullRangeCabResponsesDecay) {
 TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
   // An early tap keeps the loader from trimming the delay. The main
   // reflection lands after both the preset and the split-button ramps.
-  constexpr int delay = 8 * kBlock;
+  int delay = 8 * kBlock;
   juce::MemoryBlock wav;
-  {
+  const auto makeReflection = [&] {
+    wav.reset();
     juce::AudioBuffer<float> ir(1, delay + 1);
     ir.clear();
     ir.setSample(0, 0, 0.1f);
@@ -498,7 +499,8 @@ TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
                                                   .withBitsPerSample(32));
     ASSERT_NE(writer, nullptr);
     ASSERT_TRUE(writer->writeFromAudioSampleBuffer(ir, 0, ir.getNumSamples()));
-  }
+  };
+  makeReflection();
   const auto reflection = [&](const char* id, int toneId, const char* gear) {
     auto block = makeIrBlockTree(id, toneId, 100 + toneId, "cab-ir-test.wav", gear);
     block.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(wav), nullptr);
@@ -576,6 +578,42 @@ TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
   check(Change::Button, head, Echo::BeforeSplit);
   check(Change::Button, branchedRig({}, {}, "crossover", true, {reflection("tail", 3, "space")}),
         Echo::AfterMerge);
+
+  // Cross the one-second threshold so the late tap goes through IrTail.
+  delay = 100 * kBlock;
+  makeReflection();
+  check(Change::Button, branchedRig({reflection("left", 1, "space")}, {reflection("right", 2, "space")},
+                                    "crossover", true), Echo::Cleared);
+
+  // A reused IR can also leave the dormant Right lane for a shared lane.
+  // After a long mono passage its old reflection must never play again.
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp);
+  prepare(proc);
+  auto move = branchedRig({}, {}, "crossover", true);
+  move.getChildWithName("HeadChainBlocks").appendChild(reflection("return", 3, "space"), nullptr);
+  load(proc, move);
+  setParam(proc, "gateEnabled", 0.0f);
+  const auto saved = proc.savePreset("Return in head")["id"].toString();
+  ASSERT_TRUE(saved.isNotEmpty());
+  load(proc, branchedRig({}, {reflection("return", 3, "space")}, "full", true));
+  const std::vector<float> quiet(2 * delay);
+  std::vector<float> pulse(kBlock);
+  pulse[0] = 0.5f;
+  processStereo(proc, quiet);
+  processStereo(proc, pulse);
+  letAudioGoIdle();
+  proc.setStereoMode(false);
+  processStereo(proc, quiet);
+  letAudioGoIdle();
+  ASSERT_TRUE(proc.loadPreset(saved));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto resumed = processStereo(proc, quiet);
+  processStereo(proc, pulse);
+  const auto fresh = settledPeak(processStereo(proc, quiet).first, delay / 2);
+  ASSERT_GT(fresh, 0.001f);
+  for (const auto* channel : {&resumed.first, &resumed.second})
+    EXPECT_LT(settledPeak(*channel, 0), 0.01f * fresh);
 }
 
 TEST(ChainSplitTest, MutedSpliceBetweenCallbacksDiscardsInFlightRetune) {
