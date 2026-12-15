@@ -1539,8 +1539,11 @@ void TONE3000Processor::setStereoMode(bool enabled) {
   enforceBranchInputMode();
 
   // Make sure the right chain's engines are ready to run in the chain domain.
-  if (enabled)
+  if (enabled) {
     prepareChain(right);
+    if (branchSplitsBands())
+      resetBandInputs(true);
+  }
 
   // Dual mono only applies to a mono chain, so with it selected the mode
   // switch moves the NAM voice requirement (see wantedNamVoices): rebuild
@@ -1706,6 +1709,23 @@ bool TONE3000Processor::clearChainMerge() {
   return clearSharedLane(chainMerge, ChainSide::Tail);
 }
 
+// Both lanes can hold the same full-range audio. A reflection arriving
+// even seconds after the mute would play twice at the new unity sum.
+// Clear only those inputs, keeping the engines and shared tails intact.
+void TONE3000Processor::resetBandInputs(bool rightPrepared) {
+  const auto reset = [](Lane& blocks) {
+    for (auto& block : blocks) {
+      if (block->type != ChainBlockType::IR)
+        continue;
+      block->resetIr();
+      block->irBaseRateIsland.reset();
+    }
+  };
+  reset(lane(ChainSide::Left));
+  if (!rightPrepared)
+    reset(lane(ChainSide::Right));
+}
+
 // Change how the branch feeds the chains. The bus the chains meet on
 // changes with it (the bands sum at unity, the pans go inert), so it is
 // mute-spliced like any routing edit, and it is one undo step.
@@ -1721,16 +1741,15 @@ bool TONE3000Processor::setChainSplit(const juce::String& mode) {
       return false;  // nothing to change: no fade, no history entry
   }
 
-  // Both cab convolvers can still hold the old full-range input when
-  // their bus changes from averaging to summing. Give them the same
-  // transition time as a large cutoff jump before returning to unity.
-  ChainEditFade editFade(*this, SplitCrossover::kGlideSeconds);
+  ChainEditFade editFade(*this);
   juce::ScopedLock lock(chainMutex);
   if (!applies())
     return false;
 
   pushChainHistory();
   chainBranch.split = *split;
+  if (branchSplitsBands())
+    resetBandInputs();
   bumpChainRevision();
   DBG("Branch split: " << mode);
   return true;

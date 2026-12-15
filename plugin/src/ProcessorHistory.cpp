@@ -247,6 +247,8 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
                                                                 : ChainSide::Left;
   };
   const bool branched = static_cast<bool>(snapshot.getProperty("branched", false));
+  const bool wasStereo = stereoEnabled.load();
+  const bool wasSplitting = wasStereo && branchSplitsBands();
   // No split property (every snapshot before the split existed, and every
   // plain branch since) or one this build does not know: the plain branch.
   // An unbranched rig has no split.
@@ -275,7 +277,6 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   for (auto& [id, b] : live)
     retired.push_back(std::move(b));
 
-  const bool wasStereo = stereoEnabled.load();
   const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
   stereoEnabled.store(snapStereo);
 
@@ -289,6 +290,8 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // their blocks are prepared as they load, like the Left chain's.)
   if (snapStereo && !wasStereo)
     prepareChain(lane(ChainSide::Right));
+  if (snapStereo && branchSplitsBands() && !wasSplitting)
+    resetBandInputs(!wasStereo);
 
   // Engines kept by the reconciliation were built for the voice count in
   // force when they loaded. A restore can move the requirement (a stereo

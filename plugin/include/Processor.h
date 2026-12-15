@@ -1138,6 +1138,9 @@ private:
   bool branchSplitsBands() const {
     return chainBranch.active && chainBranch.split == BranchSplit::Crossover;
   }
+  // Entering a live split, under the edit mute and chainMutex. Waking a
+  // dormant Right chain already clears its IR histories in prepareChain.
+  void resetBandInputs(bool rightPrepared = false);
   // The chains meet at the merge point: merged, or the two bands of a split,
   // which always sum back (at the end of the chains when nothing merges them
   // sooner; the Tail is then empty and inactive). Routing only: whether the

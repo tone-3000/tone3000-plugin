@@ -379,9 +379,15 @@ and in the MIDI map's catalog. They act only while the split is on.
   splice holds the output silent (a preset, undo or state restore, any
   routing edit) the split jumps to its parameters instead, so a recalled
   frequency does not sweep across the fade-in, and the merge point snaps
-  to its new law when the split turns on or off. This explicit routing
-  change uses 50 ms fades on either side of the edit so the old full-range
-  cabinet responses decay before the new band sum reaches full level.
+  to its new law when the split turns on or off.
+- **IR tails.** On entry to a live split, the two chains can still hold
+  the same full-range audio. A delayed reflection could add 6 dB even
+  after a long fade. During the routing mute, `resetBandInputs` clears
+  the Left and Right IR histories (including reverbs) and their oversampling
+  filters without reloading the models. This applies to the split button,
+  returning from mono mode and restoring a preset, project or undo step.
+  Shared Head and Tail histories survive, as do the parallel tails when
+  recalling the same split with the same engines.
 - **Recombination.** The bands are parts of one signal, so they sum at
   unity (`MergeMixer`, `bands`): `balL·L + balR·R` on both channels, not the
   ½ of two chains fed one signal, and on a stereo bus too: the pans are

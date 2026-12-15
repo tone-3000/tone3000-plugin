@@ -340,6 +340,10 @@ flowchart LR
   lows against highs, solo and Ø work per band, and the pans are inactive.
   Toggling the split is one undo step. Removing the branch removes the
   split. Mono mode plays the full signal through the Left chain.
+  When the split starts, a brief fade clears cabinet and reverb tails in
+  the two parallel chains so old reflections cannot play twice. To let a
+  reverb ring through the switch, place it before the branch or after the
+  merge. Changing frequency or slope leaves tails intact.
   With no other processing the sum has flat magnitude and rotates phase.
   Different amps and cabs can change the response around the crossover.
   Use Align to compensate for a timing offset or Ø for reversed polarity.

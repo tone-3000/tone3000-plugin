@@ -23,8 +23,10 @@
 #include "chain_test_helpers.h"
 
 #include <gtest/gtest.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 
 #include <atomic>
+#include <memory>
 #include <set>
 #include <thread>
 #include <utility>
@@ -476,6 +478,100 @@ TEST(ChainSplitTest, SwitchingToBandSumLetsBothFullRangeCabResponsesDecay) {
     const auto after = processStereo(proc, {tone.begin() + boundary, tone.end()}).first;
     EXPECT_LE(settledPeak(after, 0), steady * 1.05f + 1e-4f);
   }
+}
+
+TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
+  // An early tap keeps the loader from trimming the delay. The main
+  // reflection lands after both the preset and the split-button ramps.
+  constexpr int delay = 8 * kBlock;
+  juce::MemoryBlock wav;
+  {
+    juce::AudioBuffer<float> ir(1, delay + 1);
+    ir.clear();
+    ir.setSample(0, 0, 0.1f);
+    ir.setSample(0, delay, 0.8f);
+    juce::WavAudioFormat format;
+    std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream>(wav, false);
+    auto writer = format.createWriterFor(out, juce::AudioFormatWriterOptions()
+                                                  .withSampleRate(kFs)
+                                                  .withNumChannels(1)
+                                                  .withBitsPerSample(32));
+    ASSERT_NE(writer, nullptr);
+    ASSERT_TRUE(writer->writeFromAudioSampleBuffer(ir, 0, ir.getNumSamples()));
+  }
+  const auto reflection = [&](const char* id, int toneId, const char* gear) {
+    auto block = makeIrBlockTree(id, toneId, 100 + toneId, "cab-ir-test.wav", gear);
+    block.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(wav), nullptr);
+    return block;
+  };
+  const auto tmp = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                       .getChildFile("t3k-split-echo-" + juce::Uuid().toString());
+  ASSERT_TRUE(tmp.createDirectory().wasOk());
+  const juce::ScopeGuard cleanup{[&] { tmp.deleteRecursively(); }};
+  enum class Change { Button, Preset, Stereo, SameSplit };
+  const auto check = [&](Change change, const juce::ValueTree& rig, bool keepTail) {
+    ChainTestProcessor proc;
+    proc.setPresetStoreForTesting(tmp);
+    prepare(proc);
+    load(proc, rig);
+    setParam(proc, "gateEnabled", 0.0f);
+    juce::String preset;
+    if (change == Change::Preset || change == Change::SameSplit) {
+      preset = proc.savePreset("Bands")["id"].toString();
+      ASSERT_TRUE(preset.isNotEmpty());
+    }
+    if (change == Change::Stereo) {
+      proc.setStereoMode(false);
+    } else if (change != Change::SameSplit) {
+      ASSERT_TRUE(proc.setChainSplit("full"));
+    }
+
+    // Measure the actual late peak through this rig, including cab padding.
+    const std::vector<float> silence(2 * delay);
+    std::vector<float> impulse(kBlock);
+    impulse[0] = 0.5f;
+    processStereo(proc, silence);
+    processStereo(proc, impulse);
+    const float reference = settledPeak(processStereo(proc, silence).first, delay / 2);
+    ASSERT_GT(reference, 0.001f);
+
+    // No new audio enters the split. Replaying both full-range responses
+    // under the unity sum would give twice the reference (+6 dB).
+    processStereo(proc, impulse);
+    letAudioGoIdle();
+    if (change == Change::Stereo) {
+      proc.setStereoMode(true);
+    } else if (preset.isNotEmpty()) {
+      ASSERT_TRUE(proc.loadPreset(preset));
+    } else {
+      ASSERT_TRUE(proc.setChainSplit("crossover"));
+    }
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    ASSERT_EQ(splitOf(proc), "crossover");
+    const auto after = processStereo(proc, silence);
+    // A fresh impulse must still reach the loaded engines. Measure it
+    // through the split too, as the allpass can reshape a transient.
+    processStereo(proc, impulse);
+    const float fresh = settledPeak(processStereo(proc, silence).first, delay / 2);
+    EXPECT_GT(fresh, 0.5f * reference);
+    for (const auto* channel : {&after.first, &after.second})
+      EXPECT_NEAR(settledPeak(*channel, delay / 2), keepTail ? fresh : 0.0f, 0.01f * reference);
+  };
+  for (const char* gear : {"cab", "space"}) {
+    SCOPED_TRACE(gear);
+    const auto bands = branchedRig({reflection("blk-l", 1, gear)}, {reflection("blk-r", 2, gear)},
+                                   "crossover", true);
+    for (auto change : {Change::Button, Change::Preset, Change::Stereo, Change::SameSplit}) {
+      SCOPED_TRACE(static_cast<int>(change));
+      check(change, bands, change == Change::SameSplit);
+    }
+  }
+  // Shared reverbs are never doubled and must keep ringing.
+  auto head = branchedRig({}, {}, "crossover", true);
+  head.getChildWithName("HeadChainBlocks").appendChild(reflection("head", 3, "space"), nullptr);
+  check(Change::Button, head, true);
+  check(Change::Button, branchedRig({}, {}, "crossover", true, {reflection("tail", 3, "space")}),
+        true);
 }
 
 TEST(ChainSplitTest, MutedSpliceBetweenCallbacksDiscardsInFlightRetune) {
