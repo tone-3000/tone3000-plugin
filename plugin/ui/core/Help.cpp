@@ -142,9 +142,9 @@ std::map<Key, String> buildTable() {
 
   // Live performance
   t[Key::livePrevious] = kTouch ? U("Previous: play the previous preset.")
-                               : U("Previous: press Left Arrow to play the previous preset.");
+                               : U("Previous: press Left Arrow or Page Up for the previous preset.");
   t[Key::liveNext] = kTouch ? U("Next: play the next preset.")
-                           : U("Next: press Right Arrow to play the next preset.");
+                           : U("Next: press Right Arrow or Page Down for the next preset.");
   t[Key::liveTuner] = kTouch ? U("Tuner: open the chromatic tuner.")
                             : U("Tuner: press T to open the tuner. Escape returns to Live.");
 

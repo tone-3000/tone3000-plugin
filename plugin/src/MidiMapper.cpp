@@ -248,7 +248,9 @@ void MidiMapper::handleAsyncUpdate() {
 
   // 2. Deliver deferred performance events (presets, block powers).
   const int program = pendingProgram.exchange(-1);
-  if (program >= 0 && onProgramChange)
+  const int steps = pendingPresetSteps.exchange(0);
+  const bool inSet = program >= 0 && onLiveProgram && onLiveProgram(program);
+  if (program >= 0 && !inSet && onProgramChange)
     onProgramChange(program);
 
   auto toggles = pendingBlockToggles.exchange(0);
@@ -267,7 +269,7 @@ void MidiMapper::handleAsyncUpdate() {
   if (pendingTunerToggles.exchange(0) % 2 != 0 && onTunerToggle)
     onTunerToggle();
 
-  if (const int steps = pendingPresetSteps.exchange(0); steps != 0) {
+  if (steps != 0 && !inSet) {
     if (onLiveStep) onLiveStep(steps);
     else if (onPresetStep) onPresetStep(steps);
   }

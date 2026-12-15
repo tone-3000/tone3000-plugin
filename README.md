@@ -404,14 +404,27 @@ Hiding the entry preserves your setlists and leaves an open Live view running.
 3. Choose **Done** to hide editing controls. **Next** and **Previous** step
    through the list and wrap at either end. To use a footswitch, map
    those preset actions and the tuner in **Settings → MIDI Mapping**.
-   MIDI Program Change keeps its usual absolute numbering. The editor must
-   stay open for setlist navigation.
+   The editor must stay open for setlist navigation.
 4. **Tuner** opens the normal tuner with its mute control. The meters show
    the louder channel of each signal and latch clipping until **Clear
    clips**. CPU shows audio callback load as a share of the buffer period.
 
-With the performance view in front, press **Left Arrow** for the previous
-preset or **Right Arrow** for the next. Each press moves one position.
+For a controller with numbered switches, choose **Edit setlists** and
+select **PC uses setlist** on a named list. MIDI Program Change 0 plays
+position 1, 1 plays position 2 and so on through 127. Some pedals show
+these numbers as 1 to 128. Reordering the list changes what those buttons
+play. Unused numbers leave the rig alone. If a switch also sends Next or
+Previous in the same dispatch, the numbered position wins.
+
+The choice is saved per list. **PC uses library** is the default, and
+always applies to **All presets** and outside Live. The DAW's own program
+list never changes. Check the receive channel and send a single Note On or
+a momentary CC (127 on press, 0 on release) for Next, Previous and Tuner.
+Two high CCs mean two presses. Disable repeat on the MIDI controller.
+
+With the performance view in front, press **Left Arrow** or **Page Up** for
+the previous preset, **Right Arrow** or **Page Down** for the next.
+Page-turner pedals can send the same keys. Holding a key moves only once.
 Press **T** with a Live control focused to open the tuner, then **Escape**
 to return. If you opened Live with the mouse, press **Tab** before **T**.
 These shortcuts pause while you edit setlists. In a DAW they work only

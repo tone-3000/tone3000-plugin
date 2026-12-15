@@ -14,6 +14,7 @@ public:
   struct List {
     juce::String name;
     std::vector<ActivePreset> slots;
+    bool programByPosition = false;
   };
 
   LiveSet(Backend&, ChainStore&, PresetStore&, UiPrefs&);
@@ -34,6 +35,7 @@ public:
   int checked() const { return checked_; }
 
   void select(int list);
+  juce::Result setProgramByPosition(bool);
   juce::Result create(const juce::String& name);
   juce::Result erase();
   juce::Result append(const juce::String& presetId);

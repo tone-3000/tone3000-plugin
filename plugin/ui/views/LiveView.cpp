@@ -44,7 +44,7 @@ LiveView::LiveView(Services& services)
   erase_.setLeadingIcon(Icon::Trash2, 16);
   addChildComponent(editor_);
   for (auto* b : {&create_, &erase_, &add_, &remove_, &up_, &down_, &play_, &check_}) editor_.addAndMakeVisible(b);
-  for (auto* select : {&lists_, &presets_, &slots_}) editor_.addAndMakeVisible(select);
+  for (auto* select : {&lists_, &presets_, &slots_, &programs_}) editor_.addAndMakeVisible(select);
   editor_.addAndMakeVisible(name_);
   name_.setAccessibleLabel("New setlist name");
   name_.setPlaceholder("New setlist name");
@@ -54,6 +54,14 @@ LiveView::LiveView(Services& services)
   name_.setBorder(form::kFieldBorder);
   presets_.setPlaceholder("No saved presets");
   slots_.setPlaceholder("No entries");
+  programs_.setOptions({{"library", "PC uses library", "Preset number"},
+                        {"setlist", "PC uses setlist", "0 = first position"}});
+  programs_.onChange = [this](const juce::String& value) {
+    confirmDelete(false);
+    error_.clear();
+    const auto result = set_.setProgramByPosition(value == "setlist");
+    if (result.failed()) message(result.getErrorMessage());
+  };
 
   edit_.onClick = [this] { setEditing(!editing_); };
   exit_.onClick = [this] { if (onClose) onClose(); };
@@ -156,25 +164,27 @@ bool LiveView::handleShortcut(const juce::KeyPress& key) {
     tuner_.onClick();
     return true;
   }
-  if (key != juce::KeyPress::leftKey && key != juce::KeyPress::rightKey) return false;
-  const bool forward = key == juce::KeyPress::rightKey;
-  auto& button = forward ? next_ : previous_;
-  if (!button.isEnabled()) return false;
-  // Key repeat must never run through a setlist. A separate press of the
-  // other arrow can still change direction before this one comes up.
-  auto& held = forward ? nextHeld_ : previousHeld_;
-  if (!std::exchange(held, true)) button.onClick();
-  return true;
+  // Page-turner pedals often send Page Up/Down instead of arrows. Latch
+  // each physical key independently so repeat cannot run through a set.
+  const auto step = [&](int code, int& held, PillButton& button) {
+    if (key != code || !button.isEnabled()) return false;
+    if (!std::exchange(held, code)) button.onClick();
+    return true;
+  };
+  return step(juce::KeyPress::leftKey, heldKeys_[0], previous_) ||
+         step(juce::KeyPress::rightKey, heldKeys_[1], next_) ||
+         step(juce::KeyPress::pageUpKey, heldKeys_[2], previous_) ||
+         step(juce::KeyPress::pageDownKey, heldKeys_[3], next_);
 }
 
 void LiveView::releaseStepKeys() {
-  if (previousHeld_ && !juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::leftKey)) previousHeld_ = false;
-  if (nextHeld_ && !juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::rightKey)) nextHeld_ = false;
+  for (auto& code : heldKeys_)
+    if (code && !juce::KeyPress::isKeyCurrentlyDown(code)) code = 0;
 }
 
 void LiveView::globalFocusChanged(juce::Component*) {
   // The host can take focus and receive the release instead of the editor.
-  if (getPeer() == nullptr || !getPeer()->isFocused()) previousHeld_ = nextHeld_ = false;
+  if (getPeer() == nullptr || !getPeer()->isFocused()) heldKeys_.fill(0);
 }
 
 void LiveView::message(const juce::String& text) {
@@ -235,6 +245,8 @@ void LiveView::updateEditor() {
   lists_.setDisabled(lists.size() < 2);
   lists_.setOptions(std::move(lists));
   lists_.setValue(juce::String(set_.selected()));
+  programs_.setDisabled(!custom);
+  programs_.setValue(set_.lists()[set_.selected()].programByPosition ? "setlist" : "library");
   for (int i = 0; i < set_.size(); ++i) {
     // Keep availability in the visible and spoken field value, even
     // with the menu closed or a preset name wider than the field.
@@ -387,7 +399,10 @@ void LiveView::resized() {
     third.removeFromRight(b == &play_ ? 32 : 12);
   }
   slots_.setBounds(third);
-  check_.setBounds(fields.removeFromBottom(height).removeFromRight(144));
+  auto actions = fields.removeFromBottom(height);
+  check_.setBounds(actions.removeFromRight(144));
+  actions.removeFromRight(form::kControlGap);
+  programs_.setBounds(actions.removeFromRight(184));
 }
 
 void LiveView::paintMonitors(juce::Graphics& g) const {
@@ -447,7 +462,7 @@ void LiveView::paintEditor(juce::Graphics& g, const juce::String& title) const {
   const int divider = box.getY() + (slots_.getBottom() + check_.getY()) / 2;
   paint::hairlineH(g, status.toFloat().getX(), status.toFloat().getRight(), static_cast<float>(divider),
                    theme::kBorder);
-  status.removeFromRight(check_.getWidth() + form::kControlGap);
+  status.removeFromRight(check_.getWidth() + programs_.getWidth() + 2 * form::kControlGap);
   const bool warning = error_.isNotEmpty() || set_.missed() || (!set_.checking() && set_.failed() > 0);
   const bool checked = !set_.checking() && !set_.switching() && set_.size() && set_.checked() == set_.size();
   const auto icon = warning ? Icon::TriangleAlert : checked ? Icon::Check : Icon::Info;

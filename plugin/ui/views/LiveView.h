@@ -2,6 +2,8 @@
 // and Tab paths in performance mode. The normal tuner opens above it.
 #pragma once
 
+#include <array>
+
 #include "services/LiveSet.h"
 #include "services/Services.h"
 #include "widgets/AccessibleGroup.h"
@@ -55,6 +57,7 @@ private:
 
   a11y::AccessibleGroup editor_{"Edit setlists"};
   SelectField lists_{"Setlist"}, slots_{"Setlist position"}, presets_{"Preset to add"};
+  SelectField programs_{"MIDI Program Change"};
   TextField name_;
   PillButton create_{"Create", Style::outline}, erase_{"Delete list", Style::outline};
   PillButton add_{"Add preset", Style::outline}, remove_{"Remove", Style::outline};
@@ -65,7 +68,7 @@ private:
   juce::String error_, spoken_;
   int slot_ = 0;
   bool editing_ = false, confirming_ = false;
-  bool previousHeld_ = false, nextHeld_ = false;
+  std::array<int, 4> heldKeys_{};
   bool inputClipped_ = false, outputClipped_ = false;
 };
 

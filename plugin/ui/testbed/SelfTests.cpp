@@ -3507,6 +3507,15 @@ struct LivePerformanceTests : juce::UnitTest {
     live.peer->handleKeyUpOrDown(false);
     expect(LiveScenario::until([&] { return playing("factory-1"); }));
 
+    beginTest("Page turners step once per press and respect modifiers");
+    expect(!live.key(KP::pageDownKey, juce::ModifierKeys::ctrlModifier));
+    expect(live.key(KP::pageDownKey));
+    expect(live.key(KP::pageDownKey));
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] { return playing("factory-2"); }));
+    expect(live.key(KP::pageUpKey));
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] { return playing("factory-1"); }));
     beginTest("T opens the tuner from a Live control. Screens over Live keep their own keys");
     expect(!live.key('T', juce::ModifierKeys::ctrlModifier));
     expect(live.peer->handleKeyPress(KP('T', {}, 't')));
@@ -3544,6 +3553,7 @@ struct LivePerformanceTests : juce::UnitTest {
     press("Edit setlists");
     expect(drive::unnamedFocusables(root).isEmpty());
     expect(!live.key(KP::rightKey));
+    expect(!live.key(KP::pageDownKey));
     auto* name = drive::inputWithPlaceholder(root, "New setlist name");
     expect(name != nullptr);
     if (name) {
@@ -3570,6 +3580,21 @@ struct LivePerformanceTests : juce::UnitTest {
     } else {
       expect(false, "Move up available");
     }
+    beginTest("Program Change selects a position only when opted in for a named setlist");
+    auto* programs = dynamic_cast<SelectField*>(drive::find(root, [](juce::Component& c) {
+      return c.getName() == "MIDI Program Change";
+    }));
+    expect(programs && live.backend->liveProgram);
+    if (!programs || !live.backend->liveProgram) return;
+    expect(!live.backend->liveProgram(0));
+    LiveScenario::focus(*programs);
+    expect(live.key(KP::returnKey));
+    expect(LiveScenario::until([&] { return programs->isOpen() && !programs->hasKeyboardFocus(false); }));
+    expect(live.key(KP::downKey));
+    expect(live.key(KP::returnKey));
+    expect(LiveScenario::until([&] { return programs->value() == juce::String("setlist"); }));
+    expect(live.backend->liveProgram(127), "An unused program must not fall through to the library");
+    expect(playing("factory-1"));
     press("Check offline");
     expect(LiveScenario::until([&] { return root.live()->getDescription().contains("All entries available"); }));
     press("Done");
@@ -3580,6 +3605,7 @@ struct LivePerformanceTests : juce::UnitTest {
     expect(root.live() == performance && live.backend->liveStep);
     press("Exit Live");
     expect(LiveScenario::until([&] { return root.live() == nullptr; }));
+    expect(!live.backend->liveProgram);
 
     {
       // Reopen the same preferences with a smaller library. The first
@@ -3593,6 +3619,7 @@ struct LivePerformanceTests : juce::UnitTest {
       PresetStore presets(offline, chain);
       LiveSet set(offline, chain, presets, services.prefs);
       expectEquals(set.size(), 2);
+      expect(set.lists()[set.selected()].programByPosition);
       expect(set.append("user-1").wasOk());
       set.move(2, -1);
       set.checkAll();
@@ -3607,6 +3634,10 @@ struct LivePerformanceTests : juce::UnitTest {
       expectEquals(set.current(), -1);
       set.step(1);
       expect(LiveScenario::until([&] { return set.current() == 1; }));
+      expect(offline.liveProgram(0));
+      expect(LiveScenario::until([&] { return set.missed() && set.current() == 1; }));
+      expect(offline.liveProgram(1));
+      expect(LiveScenario::until([&] { return !set.switching() && !set.missed() && set.current() == 1; }));
       set.remove(1);
     }
 

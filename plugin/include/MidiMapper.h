@@ -111,6 +111,9 @@ public:
   // While the performance view is open, relative steps walk its setlist.
   // Absolute program numbers continue to address the host's preset list.
   std::function<void(int delta)> onLiveStep;
+  /** A custom setlist can claim incoming MIDI programs. Host program
+      indices and the ordinary library default remain unchanged. */
+  std::function<bool(int program)> onLiveProgram;
   /** A mapped tuner control fired (net of parity coalescing). Set by the
       editor, which owns the tuner screen. */
   std::function<void()> onTunerToggle;
