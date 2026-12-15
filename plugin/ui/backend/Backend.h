@@ -10,6 +10,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <future>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,34 @@ public:
   virtual bool renamePreset(const juce::String& presetId, const juce::String& newName) = 0;
   virtual bool deletePreset(const juce::String& presetId) = 0;
   virtual bool movePreset(const juce::String& presetId, int delta) = 0;
+
+  // Session-only capture. A negative duration means capture is off.
+  // Freeze stops capture and returns a retryable command. It launches a
+  // processor-owned export to a folder or (for Files) a temporary ZIP.
+  // MIDI requests go through the same editor controls as a button press.
+  std::function<void()> onRecorderStart;
+  std::function<void()> onRecorderSave;
+  using TakeExport = std::future<std::pair<juce::File, juce::Result>>;
+  using TakeWriter = std::function<TakeExport(const juce::File&, std::shared_ptr<juce::TemporaryFile>)>;
+  struct BarTake {
+    int bars = 4;
+    double bpm = 120;
+    int numerator = 4, denominator = 4;
+    int countIn = 1;
+    bool click = false;
+  };
+  struct BarPosition {
+    int countInBeats, bar, beat;
+    bool complete;
+    bool interrupted = false;
+    bool operator==(const BarPosition&) const = default;
+  };
+  virtual juce::Result startRecording(int seconds) = 0;
+  virtual juce::Result startBarRecording(const BarTake&) = 0;
+  virtual BarPosition barPosition() const = 0;
+  virtual int recordingMilliseconds() const = 0;
+  virtual void clearRecording() = 0;
+  virtual TakeWriter freezeRecording() = 0;
 
   // Completion runs on the message thread. File work runs in the background.
   using PresetTransferDone = std::function<void(juce::Result)>;

@@ -26,6 +26,9 @@ install, load tones, and use it.
   merging, undo/redo, and presets. Presets are plain files named after the
   preset (Plugin Settings → Presets opens the folder), so they can be backed
   up or copied between machines.
+- **Keep a riff after playing it.** [Retrospective recording](#retrospective-recording)
+  keeps a rolling history in memory while armed. Save the clean DI, processed
+  audio and a portable snapshot of the current tone together.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
   [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn
@@ -381,6 +384,96 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Retrospective recording
+
+In **Plugin Settings**, turn on **Show Recorder**. The button is
+hidden by default. Showing it does not start recording. If you turn the
+setting off during a take, the button stays until you save or clear it.
+
+1. Open the waveform beside the tuner, pick **15**, **30**, **60**, **120** or
+   **180** seconds of history and press **Start recording**. The red waveform
+   stays in the header while recording, even with the panel closed.
+2. Play as usual. **Save take** stops capture and keeps what you have played
+   so far. Once the history fills, the button shows the duration, for example
+   **Save last 60 seconds**. Older audio rolls out as new audio arrives.
+3. Choose a destination. On desktop each save creates a new dated folder.
+   On iPad choose **Save to Files** in the share sheet, then unzip the saved
+   archive. Keep the editor open through export. If you cancel or the write
+   fails, the yellow save icon offers **Retry save** or **Discard take**.
+   Start recording again for the next take.
+
+With the editor focused on the main chain, press **Ctrl+Shift+R** to start
+and **Ctrl+Shift+S** to save. On Apple keyboards use **Command** instead
+of **Ctrl**. Close menus and panels first. Your DAW may reserve these keys.
+
+For a footswitch, open **Plugin Settings → MIDI Mapping → Recorder**.
+Assign **Start Recording** and **Keep Take** to separate notes or CCs.
+Keep the editor open. **Keep Take** stops recording and holds the take
+in memory without writing files or opening a dialog, even in timed mode.
+Use the yellow save icon or the save shortcut **before closing the editor**.
+Repeated presses never restart recording or discard a take. To throw one
+away, choose **Stop and clear** or **Discard take**, then **Confirm discard**.
+
+#### Record a fixed number of bars
+
+1. Switch **History** to **Bars**. Set the number of bars (1 to 64),
+   quarter-note BPM (20 to 300) and meter (1 to 12 over 4 or 8). These are
+   fixed for this take, independent of the DAW transport and tempo changes.
+2. Set **Count-in** to **Off**, **1 bar** or **2 bars**. The default 4/4
+   gives you four clicks to pick up your instrument. Turn on **Click while
+   playing** to keep hearing the pulse during the take. The click goes to
+   the plugin output, so a DAW recording that output or a live PA can hear
+   it. Neither exported WAV includes it. Tuner mute silences the click.
+3. For hands-free saving, choose a local folder before you start. Each
+   complete take gets its own folder there until you turn auto-save off or
+   close the editor. On standalone iPad use **Save to Files** to enable
+   saving into the app's Documents folder. In AUv3 use manual export.
+4. Press **Start recording**, use the shortcut or tap the assigned pedal.
+   The header counts down in yellow, then shows the bar number in red.
+   A four-bar take at 120 BPM in 4/4 lasts eight seconds. Only the playing
+   bars are recorded. With auto-save off, the take waits in memory for
+   **Save take**. Keep the editor open through saving.
+
+The recorder starts at the next audio callback after arming. It pauses
+when the host stops supplying audio. A same-rate host restart joins the
+audio on either side of the pause without inserting silence. Check the
+timing against your backing track. For a host deactivation during a timed
+take, `Take.json` marks `interrupted` even if `complete` confirms all bars
+were captured. A pause without deactivation, such as a host suspending a
+track or a call interrupting iPad audio, can go undetected. A channel-count change restarts a
+timed take with its count-in. A sample-rate change stops an unfinished take.
+The memory limit below also applies to long or slow takes. Capture ends on
+the bar boundary. Leave room for hardware latency and effect tails in the
+last bar if you want to keep the whole decay.
+
+Both WAVs are 32-bit float at the host rate, with the same frame count.
+`DI.wav` follows the selected input mode, before gain and gate. For example,
+selecting Right on a stereo track puts that input on both channels.
+`Processed.wav` contains the rig output before the optional click, including
+effects, latency and tuner mute. Both files cover the same samples without shifting
+the DI, so allow for the rig's latency before blending them. `Take.json`
+includes the sample rate, channels, frame count, reported plugin latency
+at save time (`latencySamplesAtSave`) and, when available, the final tempo.
+Latency may have changed during the performance.
+
+Import `At save.t3kpreset` through **Plugin Settings → Presets**. It uses
+the normal preset format, including cached model and IR data. It captures
+the committed tone when the take is frozen. Edits and automation over the
+course of a take are audible in the processed WAV but have no timeline in
+the preset. Saving leaves your preset library and active program alone.
+
+Recording starts off and only runs while the host supplies real-time audio.
+It writes audio only on Save or after a complete take with auto-save enabled.
+History survives suspension at the
+same rate and channel count, including host restarts after latency changes.
+Confirming discard, closing the editor or changing sample rate or channel
+count clears rolling history. Closing the editor also discards a pending
+retry. No history or armed state travels with a project. The ring reserves
+16 bytes per host frame (about 44 MiB for one minute at 48 kHz), up to
+192 MiB per instance on desktop. On iPad the limit is 120 MiB to leave
+room for a temporary copy of one WAV in memory during ZIP export.
+Choose a shorter history if the selected rate would exceed that limit.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what
@@ -413,7 +506,7 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   moving the same parameter does not).
 - **Machine-wide UI preferences** (`ui-preferences.settings`,
   `plugin/ui/services/UiPrefs.h`). View toggles (Info Bar, which effects the
-  faceplate shows, the per-block size and normalization controls, preset PC
+  faceplate shows, Show Recorder, per-block size and normalization, preset PC
   numbers), the TONE3000 sign-in, dismissed banners and update notices.
   Merged across processes under a lock, so a DAW and the standalone never
   overwrite each other's writes.
@@ -434,6 +527,8 @@ IR assets in `test/files`:
   toggles, state round trips).
 - `multicore_tests.cpp`: parallel stereo output is bit-identical to serial,
   across topologies, host rates, and oversampling factors.
+- `retrospective_recording_tests.cpp`: sample-for-sample WAV readback across
+  mono, stereo and ring wrap, preset import, export collisions and restart.
 - `gate_tests.cpp`: the noise gate's release / hold / range contracts, and
   the compatibility of the first parameters added after launch (a state
   saved before they existed lands on their defaults; presets carry them).

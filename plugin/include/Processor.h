@@ -31,6 +31,7 @@
 #include "MergeMixer.h"
 #include "StereoOffset.h"
 #include "PresetManager.h"
+#include "RetrospectiveRecorder.h"
 #include "TunerDetector.h"
 
 class TONE3000Processor;
@@ -529,6 +530,9 @@ public:
   bool undoChain();
   bool redoChain();
 
+  t3k::RetrospectiveRecorder recorder;
+  std::unique_ptr<t3k::RetrospectiveRecorder::Take> freezeRecording();
+
   // Internal presets (ProcessorPresets.cpp).
   // A preset = chain snapshot (with embedded model bytes, so it loads
   // offline) + the faceplate parameter values (kPresetParameterIds). The
@@ -916,7 +920,7 @@ private:
   // serializeBlockSettings/applyBlockSettings cover everything user-editable
   // on a block (identity, tone refs, gains, mix, EQ): the single source of
   // truth shared by plugin state persistence and undo/redo snapshots. Model
-  // bytes are only included when `includeModelData` is set (project files).
+  // bytes are only included for portable snapshots (projects and presets).
   static juce::ValueTree serializeBlockSettings(const ChainBlock& block);
   void applyBlockSettings(ChainBlock& block, const juce::ValueTree& blockState);
   // Set a block's tone identity in one place: raw JSON, parsed var, and the
@@ -928,8 +932,12 @@ private:
   // the full API payload (model URLs, tags, counts...) per block per sync is
   // waste.
   static juce::var makeToneSummary(const juce::var& toneVar);
+  // A portable snapshot collects references into its detached tree so that
+  // reading local covers never holds the audio chain lock.
+  using PendingArtwork = std::vector<std::pair<juce::ValueTree, juce::String>>;
+  static void embedArtwork(PendingArtwork& pending);
   void serializeChainToTree(const std::vector<std::unique_ptr<ChainBlock>>& blocks,
-                            juce::ValueTree& chainState, bool includeModelData) const;
+                            juce::ValueTree& chainState, PendingArtwork* artwork) const;
 
   // The audition in progress, if any (see beginAudition). `committed` is
   // what the chain holds at the auditioning block's position as far as
@@ -965,8 +973,9 @@ private:
   // Undo/redo internals (ProcessorHistory.cpp).
   // Snapshot every lane, the routing and the stereo mode as a ValueTree. History snapshots stay
   // settings-only; presets embed the model bytes so they load offline.
-  // Caller must hold chainMutex.
-  juce::ValueTree captureChainSnapshot(bool includeModelData = false) const;
+  // Caller must hold chainMutex. For portable snapshots pass an artwork
+  // list and call embedArtwork after releasing the lock.
+  juce::ValueTree captureChainSnapshot(PendingArtwork* artwork = nullptr) const;
   // Record the pre-mutation state before a chain edit. `coalesceKey` groups a
   // continuous gesture (knob/EQ drags) into a single undo step; pass an empty
   // string for discrete edits. Caller must hold chainMutex.
@@ -1018,6 +1027,7 @@ private:
   bool toggleBlockPower(int position, bool rightLane);
 
   // Preset internals (ProcessorPresets.cpp).
+  juce::ValueTree capturePreset();
   // The faceplate parameters a preset carries. Explicitly scoped: rig
   // calibration (calibrateInput, inputCalibrationLevel) and the global
   // loudness target (targetLoudness) describe the user's setup, not the

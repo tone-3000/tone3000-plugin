@@ -15,6 +15,7 @@
 //   - block-power targets deliver their position and lane (left / right),
 //   - preset prev/next virtual targets deliver coalesced step deltas,
 //   - the tuner target delivers one toggle per stomp,
+//   - recorder commands fire on presses and expose no clear target,
 //   - program changes deliver their program number unmapped.
 //
 // The mapper defers non-parameter work to the message thread via
@@ -24,6 +25,8 @@
 
 #include <gtest/gtest.h>
 #include <juce_events/juce_events.h>
+
+#include <thread>
 
 namespace {
 
@@ -244,6 +247,141 @@ TEST(MidiMapperTest, TunerTargetTogglesOncePerStomp) {
   ASSERT_NE(mappings, nullptr);
   ASSERT_EQ(mappings->size(), 1);
   EXPECT_EQ((*mappings)[0]["targetId"].toString(), "tuner");
+}
+
+TEST(MidiMapperTest, RecorderCcRequiresAFreshPressAfterLearnAndTracksChannelsSeparately) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  int starts = 0;
+  mapper.setRecorderCallbacks([&] { ++starts; }, {});
+  learn(proc, "recorderStart", ccEvent(24, 127));
+  mapper.processMidi(ccEvent(24, 100));  // still holding the pedal used for Learn
+  mapper.processMidi(ccEvent(24, 63));
+  mapper.processMidi(ccEvent(24, 0));
+  pumpMessages();
+  EXPECT_EQ(starts, 0);
+
+  mapper.processMidi(ccEvent(24, 64));
+  pumpMessages();
+  EXPECT_EQ(starts, 1);
+  mapper.processMidi(ccEvent(24, 127));
+  mapper.processMidi(ccEvent(24, 0, 2));  // channel 1 is still held
+  mapper.processMidi(ccEvent(24, 80));
+  pumpMessages();
+  EXPECT_EQ(starts, 1);
+  mapper.processMidi(ccEvent(24, 127, 2));
+  pumpMessages();
+  EXPECT_EQ(starts, 2);
+  mapper.processMidi(ccEvent(24, 0));
+  mapper.processMidi(ccEvent(24, 127));
+  pumpMessages();
+  EXPECT_EQ(starts, 3);
+}
+
+TEST(MidiMapperTest, RestoredRecorderCommandsRunOnceInPressOrderOnTheMessageThread) {
+  juce::MemoryBlock state;
+  {
+    TONE3000Processor proc;
+    proc.midiMapper.setChannelFilter(3);
+    ASSERT_TRUE(proc.midiMapper.setCcMapping("recorderStart", 25));
+    proc.midiMapper.startLearn("recorderSave");
+    proc.midiMapper.processMidi(noteOnEvent(50, 1));  // filtered during Learn
+    proc.midiMapper.processMidi(noteOnEvent(51, 3));
+    pumpMessages();
+    proc.getStateInformation(state);
+  }
+
+  TONE3000Processor restored;
+  restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+  auto& mapper = restored.midiMapper;
+  std::vector<std::string> actions;
+  const auto receive = [&](const char* command) {
+    EXPECT_TRUE(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    actions.emplace_back(command);
+  };
+  mapper.setRecorderCallbacks([&] { receive("start"); }, [&] { receive("save"); });
+  mapper.processMidi(ccEvent(25, 127, 1));
+  mapper.processMidi(noteOnEvent(51, 1));
+  juce::MidiBuffer releases;
+  releases.addEvent(juce::MidiMessage::noteOff(3, 51), 0);
+  releases.addEvent(juce::MidiMessage::noteOn(3, 51, static_cast<juce::uint8>(0)), 1);
+  mapper.processMidi(releases);
+  pumpMessages();
+  EXPECT_TRUE(actions.empty());
+
+  const auto press = ccEvent(25, 127, 3);
+  const auto save = noteOnEvent(51, 3);
+  std::thread audio([&] {
+    mapper.processMidi(save);
+    mapper.processMidi(save);
+    mapper.processMidi(press);
+  });
+  audio.join();
+  EXPECT_TRUE(actions.empty()) << "the audio callback must only enqueue requests";
+  pumpMessages();
+  EXPECT_EQ(actions, (std::vector<std::string>{"save", "start"}));
+
+  actions.clear();
+  mapper.processMidi(ccEvent(25, 0, 3));
+  mapper.processMidi(press);
+  mapper.processMidi(save);
+  pumpMessages();
+  EXPECT_EQ(actions, (std::vector<std::string>{"start", "save"}));
+}
+
+TEST(MidiMapperTest, RecorderRequestsCannotLeakAcrossEditorsOrProjectRestores) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  ASSERT_TRUE(mapper.setCcMapping("recorderStart", 25));
+  const auto map = mapper.toValueTree();
+  int starts = 0;
+  mapper.setRecorderCallbacks([&] { ++starts; }, {});
+  mapper.processMidi(ccEvent(25, 127));
+  mapper.setRecorderCallbacks({}, {});
+  mapper.processMidi(ccEvent(25, 0));
+  mapper.processMidi(ccEvent(25, 127));
+  mapper.setRecorderCallbacks([&] { ++starts; }, {});
+  pumpMessages();
+  EXPECT_EQ(starts, 0);
+
+  mapper.processMidi(ccEvent(25, 0));
+  mapper.processMidi(ccEvent(25, 127));
+  mapper.startLearn("recorderStart");
+  mapper.processMidi(noteOnEvent(50));
+  mapper.restoreFromValueTree(map);
+  pumpMessages();
+  EXPECT_EQ(starts, 0);
+  mapper.processMidi(ccEvent(25, 127));
+  pumpMessages();
+  EXPECT_EQ(starts, 1) << "restore discards pending Learn and resets held controls";
+}
+
+TEST(MidiMapperTest, InvalidRecorderMappingsCannotBecomeCommands) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  EXPECT_FALSE(mapper.setCcMapping("recorderClear", 12));
+  EXPECT_FALSE(mapper.setCcMapping("recorderSave", 128));
+  mapper.startLearn("recorderClear");
+  EXPECT_TRUE(mapper.getState()["learnTargetId"].toString().isEmpty());
+
+  juce::ValueTree tree("MidiMappings");
+  const auto add = [&](const char* source, const juce::var& number) {
+    juce::ValueTree child("Mapping");
+    child.setProperty("targetId", "recorderSave", nullptr);
+    child.setProperty("source", source, nullptr);
+    child.setProperty("number", number, nullptr);
+    tree.appendChild(child, nullptr);
+  };
+  add("bad", 10);
+  add("note", -1);
+  add("cc", 128);
+  add("cc", "27x");
+  add("cc", 27);
+  add("note", 45);
+  mapper.restoreFromValueTree(tree);
+  const auto restored = mapper.toValueTree();
+  ASSERT_EQ(restored.getNumChildren(), 1);
+  EXPECT_EQ(static_cast<int>(restored.getChild(0).getProperty("number")), 27);
 }
 
 TEST(MidiMapperTest, ProgramChangeDeliversProgramNumber) {

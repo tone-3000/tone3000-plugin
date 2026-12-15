@@ -23,6 +23,9 @@ ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component
   processor_.midiMapper.onTunerToggle = [this] {
     listeners.call([](Listener& l) { l.tunerToggleRequested(); });
   };
+  processor_.midiMapper.setRecorderCallbacks(
+      [this] { if (onRecorderStart) onRecorderStart(); },
+      [this] { if (onRecorderSave) onRecorderSave(); });
 }
 
 ProcessorBackend::~ProcessorBackend() {
@@ -30,11 +33,13 @@ ProcessorBackend::~ProcessorBackend() {
   // The mapper outlives the editor (it's the processor's): detach our hooks.
   processor_.midiMapper.onChanged = nullptr;
   processor_.midiMapper.onTunerToggle = nullptr;
+  processor_.midiMapper.setRecorderCallbacks({}, {});
   // Tear down the audio settings controller before the listeners it reports to.
   audioSettings_.reset();
   // The tuner and block spectrum analyzers are only useful while the UI is
   // visible; stop feeding them when the editor goes away.
   processor_.setTunerEnabled(false);
+  clearRecording();
   processor_.disableAllBlockSpectrums();
 }
 
@@ -173,6 +178,36 @@ bool ProcessorBackend::deletePreset(const juce::String& presetId) {
 }
 bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
   return processor_.movePreset(presetId, delta);
+}
+
+juce::Result ProcessorBackend::startRecording(int seconds) {
+  return processor_.recorder.start(seconds);
+}
+
+juce::Result ProcessorBackend::startBarRecording(const BarTake& plan) {
+  return processor_.recorder.startBars(plan.bars, plan.bpm, plan.numerator, plan.denominator,
+                                       plan.countIn, plan.click);
+}
+
+Backend::BarPosition ProcessorBackend::barPosition() const {
+  const auto position = processor_.recorder.transport();
+  return {position.countIn, position.bar, position.beat, position.complete, position.interrupted};
+}
+
+int ProcessorBackend::recordingMilliseconds() const {
+  return processor_.recorder.recording() ? processor_.recorder.milliseconds() : -1;
+}
+
+void ProcessorBackend::clearRecording() {
+  processor_.recorder.stop();
+}
+
+Backend::TakeWriter ProcessorBackend::freezeRecording() {
+  std::shared_ptr<t3k::RetrospectiveRecorder::Take> take = processor_.freezeRecording();
+  if (!take) return {};
+  return [this, take = std::move(take)](const juce::File& directory, std::shared_ptr<juce::TemporaryFile> archive) {
+    return processor_.recorder.exportTake(take, directory, std::move(archive));
+  };
 }
 
 void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransferDone done) {

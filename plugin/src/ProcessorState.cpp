@@ -235,7 +235,7 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
 
 void TONE3000Processor::serializeChainToTree(
     const std::vector<std::unique_ptr<ChainBlock>>& blocks, juce::ValueTree& chainState,
-    bool includeModelData) const {
+    PendingArtwork* artwork) const {
   for (const auto& live : blocks) {
     // An auditioned tone is not part of the chain: its position stores what
     // it stands in for.
@@ -244,7 +244,7 @@ void TONE3000Processor::serializeChainToTree(
       continue;
     juce::ValueTree blockState = serializeBlockSettings(*block);
 
-    if (includeModelData && block->type != ChainBlockType::INSERT) {
+    if (artwork != nullptr && block->type != ChainBlockType::INSERT) {
       juce::ValueTree cacheState("ModelCache");
       for (const auto& [modelId, modelData] : block->modelCache) {
         // Only models the block's tone still references are persisted: the
@@ -271,19 +271,24 @@ void TONE3000Processor::serializeChainToTree(
       }
       blockState.appendChild(cacheState, nullptr);
 
-      // A local folder's artwork rides along the same way. Reading it is a
-      // use, so the stash GC's liveness stamp is refreshed too.
-      const juce::File artwork = localArtworkFile(block->toneVar["local_image"].toString());
-      juce::MemoryBlock jpeg;
-      if (artwork.loadFileAsData(jpeg)) {
-        artwork.setLastModificationTime(juce::Time::getCurrentTime());
-        juce::ValueTree artworkState("LocalImage");
-        artworkState.setProperty("data", jpeg, nullptr);
-        blockState.appendChild(artworkState, nullptr);
-      }
+      const auto url = block->toneVar["local_image"].toString();
+      if (url.isNotEmpty()) artwork->emplace_back(blockState, url);
     }
 
     chainState.appendChild(blockState, nullptr);
+  }
+}
+
+void TONE3000Processor::embedArtwork(PendingArtwork& pending) {
+  for (auto& [block, url] : pending) {
+    const auto artwork = localArtworkFile(url);
+    juce::MemoryBlock jpeg;
+    if (!artwork.loadFileAsData(jpeg)) continue;
+    // Reading it is a use, so refresh the stash GC's liveness stamp too.
+    artwork.setLastModificationTime(juce::Time::getCurrentTime());
+    juce::ValueTree artworkState("LocalImage");
+    artworkState.setProperty("data", jpeg, nullptr);
+    block.appendChild(artworkState, nullptr);
   }
 }
 
@@ -303,6 +308,7 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   state.setProperty("editorExtraHeight", editorExtraHeight.load(), nullptr);
   state.appendChild(midiMapper.toValueTree(), nullptr);
 
+  PendingArtwork artwork;
   {
     juce::ScopedLock lock(chainMutex);
     state.setProperty("activePresetId", activePresetId, nullptr);
@@ -310,8 +316,9 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
     // The same ChainSnapshot tree that undo and presets use, with the
     // referenced models' bytes embedded so the project reopens offline
     // (see serializeChainToTree for what qualifies).
-    state.appendChild(captureChainSnapshot(true), nullptr);
+    state.appendChild(captureChainSnapshot(&artwork), nullptr);
   }
+  embedArtwork(artwork);
 
   // Magic-prefixed binary ValueTree stream. Binary rather than XML so the
   // embedded model bytes go out verbatim; Base64 in XML costs 100+ ms per
