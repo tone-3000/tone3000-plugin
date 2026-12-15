@@ -25,7 +25,8 @@ class RetrospectiveRecorder {
 public:
   // Publish one consistent transport position to the editor at a block boundary.
   struct Position {
-    bool complete = false;
+    bool complete : 1 = false;
+    bool interrupted : 1 = false;
     juce::uint8 countIn = 0, beat = 0, bar = 0;
   };
   static_assert(std::atomic<Position>::is_always_lock_free);
@@ -55,6 +56,7 @@ public:
     int next = 0, count = 0;
     double bpm = 0;
     Timing timing{};
+    bool interrupted = false;
     int frame = 0, beat = 0, clickFrames = 0;
   };
 

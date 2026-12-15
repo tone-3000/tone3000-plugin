@@ -191,7 +191,7 @@ juce::Result ProcessorBackend::startBarRecording(const BarTake& plan) {
 
 Backend::BarPosition ProcessorBackend::barPosition() const {
   const auto position = processor_.recorder.transport();
-  return {position.countIn, position.bar, position.beat, position.complete};
+  return {position.countIn, position.bar, position.beat, position.complete, position.interrupted};
 }
 
 int ProcessorBackend::recordingMilliseconds() const {

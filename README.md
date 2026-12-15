@@ -390,7 +390,7 @@ In **Plugin Settings**, turn on **Show Recorder**. The button is
 hidden by default. Showing it does not start recording. If you turn the
 setting off during a take, the button stays until you save or clear it.
 
-1. Open the circle beside the tuner, pick **15**, **30**, **60**, **120** or
+1. Open the waveform beside the tuner, pick **15**, **30**, **60**, **120** or
    **180** seconds of history and press **Start recording**. The red waveform
    stays in the header while recording, even with the panel closed.
 2. Play as usual. **Save take** stops capture and keeps what you have played
@@ -435,7 +435,11 @@ away, choose **Stop and clear** or **Discard take**, then **Confirm discard**.
    **Save take**. Keep the editor open through saving.
 
 The recorder starts at the next audio callback after arming. It pauses
-when the host stops supplying audio. A channel-count change restarts a
+when the host stops supplying audio. A same-rate host restart joins the
+audio on either side of the pause without inserting silence. Check the
+timing against your backing track. For a host deactivation during a timed
+take, `Take.json` marks `interrupted` even if `complete` confirms all bars
+were captured. A channel-count change restarts a
 timed take with its count-in. A sample-rate change stops an unfinished take.
 The memory limit below also applies to long or slow takes. Capture ends on
 the bar boundary. Leave room for hardware latency and effect tails in the

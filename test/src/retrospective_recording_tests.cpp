@@ -491,6 +491,7 @@ TEST(RetrospectiveRecording, MeteredTransportSkipsInvalidCallbacksAndSavesOnlyPl
   proc.suspendProcessing(false);
   recorder.suspend();
   EXPECT_EQ(render(2, beat), 0);
+  EXPECT_FALSE(recorder.transport().interrupted);  // no audio yet
   recorder.prepare(rate);
   EXPECT_EQ(render(3, beat), 0);
   EXPECT_EQ(recorder.transport().countIn, 1);
@@ -512,6 +513,7 @@ TEST(RetrospectiveRecording, MeteredTransportSkipsInvalidCallbacksAndSavesOnlyPl
   EXPECT_EQ(recorder.transport().countIn, 1);
   EXPECT_EQ(recorder.milliseconds(), 0);
   recorder.suspend();
+  EXPECT_TRUE(recorder.transport().interrupted);
   recorder.prepare(rate);
   EXPECT_EQ(render(1, 2), 0);
   EXPECT_EQ(recorder.milliseconds(), 1);
@@ -525,6 +527,22 @@ TEST(RetrospectiveRecording, MeteredTransportSkipsInvalidCallbacksAndSavesOnlyPl
   EXPECT_EQ(static_cast<int>(meta["frames"]), 1);
   EXPECT_EQ(static_cast<int>(meta["channels"]), 1);
   EXPECT_FALSE(static_cast<bool>(meta["complete"]));
+  EXPECT_TRUE(static_cast<bool>(meta["interrupted"]));
+  ASSERT_TRUE(recorder.startBars(2, 300, 1, 8, 0, true).wasOk());
+  EXPECT_FALSE(recorder.transport().interrupted);
+  render(1, beat);
+  recorder.suspend();
+  recorder.prepare(rate);
+  render(1, beat);
+  EXPECT_TRUE(recorder.complete());
+  EXPECT_TRUE(recorder.transport().interrupted);
+  take = proc.freezeRecording();
+  ASSERT_NE(take, nullptr);
+  TakeDirectory resumed;
+  ASSERT_TRUE(take->writeFolder(resumed.dir).wasOk());
+  const auto saved = juce::JSON::parse(resumed.dir.getChildFile("Take.json"));
+  EXPECT_TRUE(static_cast<bool>(saved["complete"]));
+  EXPECT_TRUE(static_cast<bool>(saved["interrupted"]));
 }
 
 TEST(RetrospectiveRecording, ClickRespectsHeadroomAndStopsAtTheLastSample) {

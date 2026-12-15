@@ -279,7 +279,11 @@ RecordingButton::RecordingButton(Services& services)
   // Protect the audio immediately without opening a chooser or moving focus.
   services_.backend.onRecorderSave = [self] {
     if (self == nullptr || !self->isShowing()) return;
-    if (self->takePending() || self->services_.backend.recordingMilliseconds() <= 0) return;
+    if (self->takePending()) return;
+    if (self->services_.backend.recordingMilliseconds() <= 0) {
+      self->services_.toast.show("No audio to keep yet.");
+      return;
+    }
     if (self->panel_.timed && self->services_.backend.barPosition().complete) {
       self->completeTake();
     } else if (self->freeze()) self->showKeptTake();
@@ -371,6 +375,8 @@ void RecordingButton::tick() {
 void RecordingButton::timerCallback() {
   const auto pos = services_.backend.barPosition();
   const auto ms = services_.backend.recordingMilliseconds();
+  if (ms >= 0 && pos.interrupted && !position_.interrupted)
+    services_.toast.show("Audio paused. Check the timing of this take.");
   if (ms < 0) {
     stopTimer();
     services_.toast.show("Audio restarted. The unfinished take was discarded.");
@@ -452,7 +458,7 @@ void RecordingButton::refresh() {
   if (panel_.timed && active) {
     position_ = services_.backend.barPosition();
     const bool counting = position_.countInBeats > 0;
-    panel_.status = counting ? "Count-in" : "Recording";
+    panel_.status = position_.interrupted ? "Check timing" : counting ? "Count-in" : "Recording";
     panel_.duration = counting ? juce::String(position_.countInBeats) +
                                      (position_.countInBeats == 1 ? " beat left" : " beats left")
                                : "Bar " + juce::String(position_.bar) + "/" + juce::String(plan_.bars) +
@@ -478,8 +484,9 @@ bool RecordingButton::takePending() {
 }
 
 bool RecordingButton::start() {
-  if (!isVisible() || !isEnabled() || takePending() ||
-      !services_.prefs.getBool(UiPrefs::kShowRecorderControl, false) ||
+  if (!isVisible() || !isEnabled()) return false;
+  if (takePending()) return true;
+  if (!services_.prefs.getBool(UiPrefs::kShowRecorderControl, false) ||
       services_.backend.recordingMilliseconds() >= 0) return false;
   auto result = panel_.timed ? panel_.readPlan(plan_) : services_.backend.startRecording(seconds_);
   if (panel_.timed && result.wasOk()) result = services_.backend.startBarRecording(plan_);

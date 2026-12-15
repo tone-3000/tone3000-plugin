@@ -86,6 +86,14 @@ void RetrospectiveRecorder::suspend() {
   // processor again. Keep its history but refuse new arms while suspended.
   const juce::ScopedLock lock(controls);
   rate = 0;
+  if (!ring || !ring->timing.bars) return;
+  const juce::SpinLock::ScopedLockType guard(boundary);
+  if (ring->channels && !complete()) {
+    // Keep the played samples, but a resumed click may now be out of
+    // time with the musician. Mark the discontinuity even during count-in.
+    ring->interrupted = true;
+    position.store(ring->position());
+  }
 }
 
 juce::Result RetrospectiveRecorder::start(int seconds) {
@@ -247,6 +255,7 @@ void RetrospectiveRecorder::Take::prepareClicks() noexcept {
 }
 
 void RetrospectiveRecorder::Take::rewindTiming() noexcept {
+  interrupted = false;
   beat = -timing.countInBeats();
   frame = timing.frameAt(beat, rate);
 }
@@ -272,8 +281,8 @@ void RetrospectiveRecorder::Take::advance(juce::AudioBuffer<float>& buffer, int 
 }
 
 RetrospectiveRecorder::Position RetrospectiveRecorder::Take::position() const noexcept {
-  if (count == capacity) return {true};
-  return {false, static_cast<juce::uint8>(std::max(0, -beat)),
+  if (count == capacity) return {true, interrupted};
+  return {false, interrupted, static_cast<juce::uint8>(std::max(0, -beat)),
           static_cast<juce::uint8>((beat + timing.countInBeats()) % timing.numerator + 1),
           static_cast<juce::uint8>(beat < 0 ? 0 : beat / timing.numerator + 1)};
 }
@@ -330,6 +339,7 @@ juce::Result RetrospectiveRecorder::Take::writeFolder(const juce::File& dir) con
     details->setProperty("countInBars", timing.countInBars);
     details->setProperty("click", timing.click);
     details->setProperty("complete", count == capacity);
+    details->setProperty("interrupted", interrupted);
   }
   details->setProperty("presetAtSave", kFiles[2]);
   if (!writeWave(dir.getChildFile(kFiles[0]), 0) || !writeWave(dir.getChildFile(kFiles[1]), 2) ||
