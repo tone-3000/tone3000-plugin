@@ -412,9 +412,11 @@ leave the shortcut to the host. Some DAWs reserve these keys.
 In **Plugin Settings → MIDI Mapping**, learn a CC or note for **Scene A**
 through **Scene D**. The mapping follows the letter across presets. A press
 on an empty slot does nothing. If several presses arrive before the message
-thread handles them, the last one wins. A pedal can send a Program Change
-followed by a scene CC. The scene waits for the destination preset to load.
-Selecting another preset cancels the queued scene.
+thread handles them, the last one wins. In standalone and hosts that deliver
+raw MIDI Program Change, a pedal can send a program followed by a scene CC.
+The scene waits for the destination preset. Selecting another preset cancels
+the queued scene. VST3 handles host programs separately. Wait for the preset
+to load before pressing the scene switch in a VST3 host.
 Recall sends host gestures for changed faceplate controls, so check the
 track's automation write mode before performing.
 
