@@ -172,17 +172,17 @@ juce::var TONE3000Processor::pollMatchMeasure() {
   if (!reference.has_value())
     return finish("idle");  // cleared while the window listened: nothing to aim for
 
-  const auto decision = LoudnessMatch::decide(*reference, reading);
-  float trimDb = decision.trimDb;
+  auto decision = LoudnessMatch::decide(*reference, reading);
   if (trimParam != nullptr) {
     setAsGesture(trimParam, trimParam->convertTo0to1(decision.trimDb));
-    // What the parameter holds after its own rounding.
-    trimDb = trimParam->convertFrom0to1(trimParam->getValue());
+    // Report the level actually held by the parameter.
+    decision.setAppliedTrim(trimParam->convertFrom0to1(trimParam->getValue()), *reference, reading);
   }
   // A trim nobody hears is no match: the stage comes on with it.
   if (!enabled)
     setAsGesture(enabledParam, 1.0f);
 
+  const float trimDb = decision.trimDb;
   obj->setProperty("trimDb", trimDb);
   obj->setProperty("loudness", reading.loudnessLufs + trimDb);
   if (std::abs(decision.shortfallDb) >= kMatchShortfallFloorDb) {

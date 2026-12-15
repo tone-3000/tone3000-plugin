@@ -389,14 +389,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createPar
   // the player can nudge by hand or automate.
   layout.add(std::make_unique<juce::AudioParameterBool>(
       juce::ParameterID{"matchEnabled", 47}, "matchEnabled", false));
-  // Snap around unity. JUCE's default start + n * 0.01f can leave a
-  // nonzero trim at the centre on targets with fused multiply-add.
   juce::NormalisableRange<float> trimRange{
       -LoudnessMatch::kTrimRangeDb, LoudnessMatch::kTrimRangeDb, nullptr, nullptr,
-      [](float low, float high, float db) {
-        return std::floor(juce::jlimit(low, high, db) * 100.0f + 0.5f) / 100.0f;
-      }};
-  trimRange.interval = 0.01f;
+      [](float, float, float db) { return LoudnessMatch::snapTrim(db); }};
+  trimRange.interval = 1.0f / LoudnessMatch::kTrimStepsPerDb;
   layout.add(std::make_unique<juce::AudioParameterFloat>(
       juce::ParameterID{"matchTrim", 48}, "matchTrim", trimRange, 0.0f));
 

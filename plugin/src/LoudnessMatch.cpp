@@ -61,10 +61,15 @@ LoudnessMatch::Decision LoudnessMatch::decide(double referenceLufs, const Readin
   const float headroom = kCeilingDb - reading.peakDb;
   d.headroomLimited = wanted > headroom;
   const float safe = d.headroomLimited ? headroom : wanted;
-  d.trimDb = juce::jlimit(-kTrimRangeDb, kTrimRangeDb, safe);
-  d.rangeLimited = d.trimDb != safe;
-  d.shortfallDb = wanted - d.trimDb;
-  d.clips = overCeiling(reading.peakDb + d.trimDb);
+  d.rangeLimited = std::abs(safe) > kTrimRangeDb;
+  float trimDb = snapTrim(safe);
+  // Nearest can round above the ceiling, even when the requested gain
+  // just fits. Take the next lower legal step before notifying the host.
+  if (reading.clipsAfter(trimDb) && trimDb > -kTrimRangeDb) {
+    trimDb = snapTrim(trimDb - 1.0f / kTrimStepsPerDb);
+    d.headroomLimited = true;
+  }
+  d.setAppliedTrim(trimDb, referenceLufs, reading);
   return d;
 }
 

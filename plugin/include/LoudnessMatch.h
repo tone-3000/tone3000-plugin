@@ -86,6 +86,12 @@ public:
   static constexpr float kCeilingDb = -1.0f;
   // The trim parameter's span, each way.
   static constexpr float kTrimRangeDb = 24.0f;
+  static constexpr float kTrimStepsPerDb = 100.0f;
+  // Shared with the parameter. Snapping around unity keeps the centre
+  // exactly zero even on targets with fused multiply-add.
+  static float snapTrim(float db) noexcept {
+    return std::floor(juce::jlimit(-kTrimRangeDb, kTrimRangeDb, db) * kTrimStepsPerDb + 0.5f) / kTrimStepsPerDb;
+  }
 
   enum class Phase : int { Idle = 0, Armed, Listening, Measured, TimedOut };
 
@@ -93,6 +99,10 @@ public:
   struct Reading {
     double loudnessLufs = kAbsoluteGateLufs;
     float peakDb = -120.0f;  // loudest sample of the whole window, rests included
+
+    bool clipsAfter(float trimDb) const noexcept {
+      return static_cast<double>(peakDb) + trimDb > kCeilingDb;
+    }
   };
 
   /** The trim that takes a reading to a reference, and what held it back. */
@@ -105,11 +115,17 @@ public:
     // The loudest sample still passes the ceiling with this trim: the tone
     // came in so hot that the whole range could not pull it under.
     bool clips = false;
+
+    void setAppliedTrim(float db, double referenceLufs, const Reading& reading) noexcept {
+      trimDb = db;
+      shortfallDb = static_cast<float>(referenceLufs - (reading.loudnessLufs + db));
+      clips = reading.clipsAfter(db);
+    }
   };
   static Decision decide(double referenceLufs, const Reading& reading) noexcept;
 
-  /** Whether a level (dBFS, as heard) is over the ceiling, with the slack a
-      parameter's 0.01 dB steps need. */
+  /** The advisory warning on a reference as heard allows a small margin.
+      An applied match uses the strict ceiling in Reading::clipsAfter. */
   static bool overCeiling(float peakDb) noexcept { return peakDb > kCeilingDb + 0.05f; }
 
   /** The trim as a linear gain: unity while the stage is off. The processor

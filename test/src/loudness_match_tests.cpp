@@ -395,6 +395,23 @@ TEST(LoudnessMatchTest, TheTrimIsUnityWhileOffAndAtZeroDb) {
       << "a value past the range is the range's end";
 }
 
+TEST(LoudnessMatchTest, RoundingAloneCanExhaustHeadroom) {
+  // The requested +8.006 fits into +8.008 dB. Nearest (+8.01) does not.
+  const auto held = LoudnessMatch::decide(-11.994, {-20.0, -9.008f});
+  EXPECT_EQ(held.trimDb, 8.0f);
+  EXPECT_NEAR(held.shortfallDb, 0.006, 1e-6);
+  EXPECT_TRUE(held.headroomLimited);
+  EXPECT_FALSE(held.rangeLimited);
+  EXPECT_FALSE(held.clips);
+
+  // Even a small excess must be reported when no more cut is available.
+  const auto hot = LoudnessMatch::decide(-30.0, {-10.0, 23.002f});
+  EXPECT_EQ(hot.trimDb, -24.0f);
+  EXPECT_EQ(hot.shortfallDb, 4.0f);
+  EXPECT_TRUE(hot.rangeLimited);
+  EXPECT_TRUE(hot.clips);
+}
+
 // Processor-level contracts.
 
 namespace {
@@ -581,6 +598,33 @@ TEST(LoudnessMatchProcessorTest, DefaultsAreOffAtUnityWithNoReference) {
   EXPECT_EQ(field(state, "compareSlot"), "a");
 }
 
+TEST(LoudnessMatchProcessorTest, TheHostStepOnlyRoundsDownWhenNearestWouldExceedHeadroom) {
+  TONE3000Processor proc;
+  auto* trim = proc.parameters.getParameter("matchTrim");
+  ASSERT_NE(trim, nullptr);
+  for (int step = -2400; step < 2400; ++step) {
+    const float lower = static_cast<float>(step) / 100.0f;
+    const float upper = static_cast<float>(step + 1) / 100.0f;
+    const double wanted = lower + 0.007;
+    const auto ordinary = LoudnessMatch::decide(-42.0 + wanted, {-42.0, -28.0f});
+    EXPECT_EQ(ordinary.trimDb, upper);
+    EXPECT_FALSE(ordinary.headroomLimited);
+    EXPECT_FALSE(ordinary.rangeLimited);
+
+    // At every fractional cap (boosts and cuts), send the result through
+    // the same normalisation and snapping as the host gesture.
+    const float peak = LoudnessMatch::kCeilingDb - static_cast<float>(wanted);
+    const auto limited = LoudnessMatch::decide(-12.0, {-42.0, peak});
+    const float published = trim->convertFrom0to1(trim->convertTo0to1(limited.trimDb));
+    EXPECT_EQ(published, lower);
+    EXPECT_LE(static_cast<double>(peak) + published, LoudnessMatch::kCeilingDb);
+    EXPECT_NEAR(limited.shortfallDb, 30.0 - published, 3e-6);
+    EXPECT_TRUE(limited.headroomLimited);
+    EXPECT_FALSE(limited.rangeLimited);
+    EXPECT_FALSE(limited.clips);
+  }
+}
+
 // The opt-in contract: a trim nobody switched on is not in the signal.
 TEST(LoudnessMatchProcessorTest, ATrimWithThePowerOffChangesNothing) {
   MatchRig plain, trimmed;
@@ -666,11 +710,20 @@ TEST(LoudnessMatchProcessorTest, AMatchStopsWhereTheOutputWouldClip) {
   MatchRig rig;
   // A full-scale stereo tone is 0 LUFS: no sine reaches that under the ceiling.
   rig.proc.setMatchReference(0.0, false);
-  const float amplitude = 0.25f;  // -12 dBFS peak, -12 LUFS
+  const float amplitude = gainOf(-12.007);
   const double headroom = LoudnessMatch::kCeilingDb - 20.0 * std::log10(amplitude);
 
-  const juce::var match = rig.measure(Measure::Match, amplitude);
+  rig.play(0.5, amplitude);  // let the output settle before the window
+  ASSERT_TRUE(rig.proc.startMatchMeasure(Measure::Match));
+  const auto heard = readingOf(rig.play(4.5, amplitude));
+  ASSERT_TRUE(heard.has_value());
+  const juce::var match = rig.proc.pollMatchMeasure();
   ASSERT_EQ(field(match, "state"), "done");
+  const float applied = denormalised(rig.proc, "matchTrim");
+  EXPECT_EQ(static_cast<float>(match["trimDb"]), applied);
+  EXPECT_LE(static_cast<double>(heard->peakDb) + applied, LoudnessMatch::kCeilingDb);
+  EXPECT_GT(static_cast<double>(heard->peakDb) + applied, LoudnessMatch::kCeilingDb - 0.0101);
+  EXPECT_NEAR(static_cast<double>(match["shortDb"]), -(heard->loudnessLufs + applied), 1e-5);
   EXPECT_NEAR(static_cast<double>(match["trimDb"]), headroom, 0.15);
   EXPECT_EQ(field(match, "limit"), "headroom");
   EXPECT_NEAR(static_cast<double>(match["shortDb"]), 1.0, 0.2);
