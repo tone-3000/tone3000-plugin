@@ -236,6 +236,9 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // The restored chain is the whole truth: an audition ends here, its block
   // reconciled like any other the snapshot does not hold.
   audition.reset();
+  // A loudness measurement still listening would average the outgoing rig
+  // with the incoming one; it ends here too (the UI's poll reads idle).
+  loudnessMatch.cancel();
 
   const auto homeOf = [&](const char* property) {
     return snapshot.getProperty(property).toString() == "right" ? ChainSide::Right

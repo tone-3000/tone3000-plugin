@@ -48,6 +48,8 @@ constexpr SliderDefault kSliders[] = {
     // Off (top), the 30 ms buffer (second of four detents), Mix fully shifted.
     {"pitchSemitones", 0.5f},    {"pitchTonality", 1.0f},  {"pitchWindow", 1.0f / 3.0f},
     {"pitchMix", 1.0f},
+    // The loudness match trim at 0 dB (centre of its ±24 dB).
+    {"matchTrim", 0.5f},
 };
 struct ToggleDefault {
   const char* id;
@@ -64,6 +66,7 @@ constexpr ToggleDefault kToggles[] = {
     {"gateEnabled", true},             {"toneEqEnabled", true},
     {"pitchEnabled", false},           {"pitchStep", true},
     {"calibrateInput", false},         {"osEnabled", false},
+    {"matchEnabled", false},
 };
 
 }  // namespace
@@ -131,6 +134,7 @@ MockBackend::MockBackend(const juce::var& scenario)
       tuner_(scenario["tuner"].isObject() ? scenario["tuner"]
                                           : obj({{"frequency", 0}, {"confidence", 0}, {"level", -60}})),
       autoMeasure_(obj({{"state", "listening"}})),
+      matchMeasure_(obj({{"state", "idle"}})),
       version_(scenario["version"].isVoid() ? "1.4.2" : scenario["version"].toString()) {
   if (!chain_["revision"].isInt() && !chain_["revision"].isDouble())
     chain_.getDynamicObject()->setProperty("revision", 1);
@@ -493,6 +497,60 @@ juce::var MockBackend::getMeterLevels() {
               {"blocks", juce::var(blocks)},
               {"cpu", 0.11},
               {"correlation", 0.85}});
+}
+
+// TONE3000Processor::startMatchMeasure and pollMatchMeasure: the window
+// listens until a drive step finishes it, and a finished result is applied
+// here and handed to the poll once.
+bool MockBackend::startMatchMeasure(bool reference) {
+  if (!matchReady_ || (!reference && chain_["matchReference"].isVoid())) return false;
+  matchMeasureIsReference_ = reference;
+  matchMeasure_ = obj({{"state", "listening"}, {"kind", reference ? "reference" : "match"}, {"progress", 0.4}});
+  return true;
+}
+
+void MockBackend::cancelMatchMeasure() { matchMeasure_ = obj({{"state", "idle"}}); }
+
+juce::var MockBackend::pollMatchMeasure() {
+  const auto result = matchMeasure_;
+  if (result["state"].toString() != "listening") matchMeasure_ = obj({{"state", "idle"}});
+  return result;
+}
+
+void MockBackend::finishMatchMeasure(double value, double shortDb, bool clips) {
+  if (matchMeasureIsReference_) {
+    chain_.getDynamicObject()->setProperty("matchReference", value);
+    bumpChain();
+    matchMeasure_ = obj({{"state", "done"}, {"kind", "reference"}, {"loudness", value}});
+  } else {
+    // The trim is ±24 dB around the parameter's centre, and a match switches
+    // the stage on.
+    if (auto* trim = params_->find("matchTrim"))
+      trim->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, static_cast<float>((value + 24.0) / 48.0)));
+    if (auto* enabled = params_->find("matchEnabled")) enabled->setValueNotifyingHost(1.0f);
+    matchMeasure_ = obj({{"state", "done"}, {"kind", "match"}, {"trimDb", value}});
+    if (shortDb > 0) {
+      matchMeasure_.getDynamicObject()->setProperty("shortDb", shortDb);
+      matchMeasure_.getDynamicObject()->setProperty("limit", "headroom");
+    }
+  }
+  if (clips) matchMeasure_.getDynamicObject()->setProperty("clips", true);
+}
+
+void MockBackend::timeOutMatchMeasure() {
+  matchMeasure_ = obj({{"state", "timeout"}, {"kind", matchMeasureIsReference_ ? "reference" : "match"}});
+}
+
+void MockBackend::disturbMatchMeasure() {
+  matchMeasure_ = obj({{"state", "changed"}, {"kind", matchMeasureIsReference_ ? "reference" : "match"}});
+}
+
+// TONE3000Processor::toggleCompareSlot, as far as the UI sees it: the slot
+// the rig is flips. (The fixture chain itself never changes.)
+void MockBackend::toggleCompareSlot() {
+  ++compareToggles_;
+  chain_.getDynamicObject()->setProperty("compareSlot", chain_["compareSlot"].toString() == "b" ? "a" : "b");
+  bumpChain();
 }
 
 // TONE3000Processor's routing gestures. "Branch here" on a chain makes its

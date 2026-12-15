@@ -201,6 +201,11 @@ struct ChainState {
   // An enabled IR block is running in true stereo, so the output is stereo
   // even on a mono chain. The output meter splits while this is set.
   bool stereoIrActive = false;
+  // Loudness match: the reference level in LUFS, once the player has set
+  // one (the trim and the power are host parameters).
+  std::optional<double> matchReference;
+  // A/B compare: the rig showing, 0 = A, 1 = B.
+  int compareSlot = 0;
   double namSlimSizeDefault = 0;
   bool multiCore = true;
   double sampleRate = 48000;
@@ -277,13 +282,23 @@ struct TunerReading {
   static TunerReading parse(const juce::var& v);
 };
 
-// pollAutoBalance / pollAutoOffset.
+// pollAutoBalance / pollAutoOffset / pollMatchMeasure.
 struct AutoMeasureResult {
-  enum class State { idle, listening, done, timeout };
+  // `changed` is the loudness match's alone: the rig moved under the
+  // measurement, which was dropped without setting anything.
+  enum class State { idle, listening, done, timeout, changed };
   State state = State::idle;
   std::optional<double> matchedDb;
   std::optional<double> matchedMs;
   bool polarityFlipped = false;
+  // Loudness match: the level in LUFS (the new reference, or the matched
+  // tone's), the trim a match set, and how far under the reference it had
+  // to stop (negative: over it, at the end of the trim's range). `clips`:
+  // the loudest playing heard is over the ceiling even so.
+  std::optional<double> loudness;
+  std::optional<double> trimDb;
+  std::optional<double> shortDb;
+  bool clips = false;
   double progress = 0;
 
   static AutoMeasureResult parse(const juce::var& v);

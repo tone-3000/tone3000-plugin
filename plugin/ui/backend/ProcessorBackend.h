@@ -112,6 +112,10 @@ public:
   void startAutoOffset() override;
   void cancelAutoOffset() override;
   juce::var pollAutoOffset() override;
+  bool startMatchMeasure(bool reference) override;
+  void cancelMatchMeasure() override;
+  juce::var pollMatchMeasure() override;
+  void toggleCompareSlot() override;
 
   juce::String pluginVersion() override;
   juce::String uniqueDeviceId() override;

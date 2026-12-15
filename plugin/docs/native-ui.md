@@ -90,7 +90,7 @@ TONE3000Processor ──► ProcessorBackend : ui::Backend ◄── MockBackend
                  ├─ PluginHeader ─ PresetBar / AccountMenu / StereoModeToggle
                  ├─ AppBanner (window grows first, then the strip appears)
                  ├─ middle: ChainView | BlockDetail | TunerView
-                 ├─ Faceplate (knobs, Gate / Pitch / Spread / Align groups)
+                 ├─ Faceplate (knobs, Gate / Pitch / Spread / Align / Match groups)
                  │  (ToneBrowser takes over middle + Faceplate while open;
                  │   SignInScreen takes the same slot while a sign-in runs)
                  ├─ HintBar
@@ -402,9 +402,11 @@ to the host.
   graph, chips and faders and the clip LEDs draw one, on keyboard focus
   only: a click never focuses them, so a pointer user never sees it.
 - **Advanced panels**: Shift+F10 and the Windows Applications key open
-  Gate, Pitch and Spread/Align panels from their focused controls. Escape
-  restores the exact opener even when the panel is anchored to another
-  control. Windows delivers Applications through key-state callbacks.
+  Gate, Pitch, Spread/Align and Match panels from their focused controls.
+  Escape restores the exact opener even when the panel is anchored to
+  another control. Windows delivers Applications through key-state
+  callbacks. The Match panel holds buttons only (REF, A, B), so it is a
+  menu to a screen reader and Tab walks it in reading order.
 - **Toggle state**: text toggles and segmented controls expose checked
   state through JUCE toggle-button accessibility handlers. Spread/Align
   transfer focus to the replacement switch when their layout collapses or
@@ -553,6 +555,23 @@ only: placed Pre (`spreadPre` in the chain state, set through
 `setSpreadPre` from the Spread panel's PRE button) it is upstream of
 the IR and takes nothing from it. Views derive what is on the output bus
 from one function, `outputImage` (`model/ChainState.h`).
+
+The loudness match group (`views/MatchGroup`, design in
+[`loudness-match.md`](loudness-match.md)) reads two fields of the chain
+state: `matchReference` (LUFS, absent until one is set), which decides
+whether its Auto Match button takes a reference or levels to one and is
+what the deck's reading shows, and `compareSlot` (`a` / `b`), the rig the
+deck's A | B cells show. `compareSlot` is where the rig is heading: while a
+flip is still building its engines it already names the other slot, so the
+cell of the rig still playing is the one that calls the flip off. The trim
+and its power are parameters (`matchTrim`, `matchEnabled`). The two
+measurements run through `AutoMeasure` like Auto Balance, and share one
+native window, so arming one stands the other down; `MockBackend` holds a
+window open until a test or a drive finishes it (`finishMatchMeasure`,
+`timeOutMatchMeasure`, `disturbMatchMeasure`, `setMatchReady`). The group
+shows like the gate and pitch groups (Plugin Settings → Show Loudness
+Match, or a powered trim); the `chrome-match-deck` scenario and the
+`Loudness match` self-test cover it.
 
 ### 5.13 Parameters
 Faceplate knobs and toggles bind via `juce::ParameterAttachment` to
