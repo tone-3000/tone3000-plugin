@@ -13,38 +13,29 @@ namespace t3k::ui {
 
 namespace {
 
-// The gate deck's padding and column gap (see GateDeckPanel.cpp).
-constexpr int kPadTop = 14, kPadSide = 16, kPadBottom = 8;
-constexpr int kColumnGap = 18;
-// REF leads the panel the way PRE leads the Spread panel: its own margin,
-// centred in the panel's height.
-constexpr int kRefMargin = 12;
-// Sized for the widest reading ("-70.0 LUFS" at 14px) and for "Compare".
-constexpr int kReferenceWidth = 84;
-constexpr int kCompareWidth = 64;
-// A knob's label slot, so the two captions sit on the decks' label line.
-constexpr int kLabelHeight = 17;
-constexpr float kTextPx = 14;
+// The deck's 36px control row holds the readout, Set REF and the rig
+// switch. Its inset highlight follows the header's Mono/Stereo switch.
+constexpr int kPadX = 16, kPadY = 12;
+constexpr int kRow = theme::kKnobSizeSecondary;
+constexpr int kReadingWidth = 100;  // "-70.0 LUFS", 17px bold
+constexpr int kButtonWidth = 88;
+constexpr int kGapX = 10;
+constexpr int kInset = 4;
+constexpr int kHeadingHeight = 17;
 
-juce::Rectangle<int> padded(juce::Rectangle<int> content) {
-  content.removeFromTop(kPadTop);
-  content.removeFromBottom(kPadBottom);
-  content.reduce(kPadSide, 0);
-  return content;
-}
-
-// White for the rig showing, muted for the other, on the shared track; the
-// cells square up to the chrome box like the pan rail's.
 SegmentedText::Style compareStyle() {
   auto style = SegmentedText::selection();
-  style.minCellWidth = theme::kIconBoxSize;
+  style.minCellWidth = 44;
+  style.fontPx = 14;
+  // The deck paints the pill behind the two full-height hit targets.
+  style.track = juce::Colours::transparentBlack;
   return style;
 }
 
 }  // namespace
 
 // Readout
-// The reference level as read-only text, where a deck knob's face would be.
+// The stored value remains intact during a new take, including on cancel.
 class MatchDeckPanel::Readout : public juce::Component {
 public:
   Readout() {
@@ -52,40 +43,54 @@ public:
     setHelpText(help::text(help::Key::matchReferenceLevel));
   }
 
-  void setLevel(const std::optional<double>& lufs) {
-    if (level_ == lufs) return;
+  void update(const std::optional<double>& lufs, bool listening) {
+    if (level_ == lufs && listening_ == listening) return;
     level_ = lufs;
+    listening_ = listening;
     repaint();
     a11y::valueChanged(*this);
   }
 
+  juce::String text() const { return listening_ ? juce::String("Listening") : referenceText(level_); }
+
   void paint(juce::Graphics& g) override {
-    paint::text(g, referenceText(level_), getLocalBounds(), Fonts::sans(kTextPx),
-                level_.has_value() ? theme::kWhite : theme::kSubtle, juce::Justification::centred);
+    paint::text(g, text(), getLocalBounds(), Fonts::sans(17, true),
+                listening_ ? theme::kBrandYellow : theme::kWhite);
   }
 
   // "Reference, -18.4 LUFS".
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
     a11y::Spec spec;
     spec.role = juce::AccessibilityRole::staticText;
-    spec.value = [this] { return referenceText(level_); };
+    spec.value = [this] { return text(); };
     spec.help = a11y::fixed("The loudness Auto Match levels a tone to.");
     return a11y::handler(*this, std::move(spec));
   }
 
 private:
   std::optional<double> level_;
+  bool listening_ = false;
 };
+
+void MatchDeckPanel::ReferenceButton::paintButton(juce::Graphics& g, bool highlighted, bool down) {
+  const auto box = getLocalBounds().toFloat();
+  const float radius = box.getHeight() / 2;
+  if (isArmed()) {
+    paint::fill(g, box, radius, theme::kBrandYellow);
+  } else {
+    if (highlighted || down) paint::fill(g, box, radius, theme::kHighlight);
+    paint::border(g, box, radius, theme::kWhite);
+  }
+  paint::text(g, getButtonText(), getLocalBounds(), Fonts::sans(14), isArmed() ? theme::kBlack : theme::kWhite,
+              juce::Justification::centred);
+}
 
 // Panel
 MatchDeckPanel::MatchDeckPanel(Services& services)
     : services_(services),
-      reference_("REF", help::Key::matchReference),
       readout_(std::make_unique<Readout>()),
       compare_(std::vector<SegmentedText::Cell>{{"A", help::Key::compareA}, {"B", help::Key::compareB}},
                compareStyle()) {
-  // "REF" is the label on screen; a screen reader gets the action.
-  reference_.setTitle("Set reference");
   reference_.setToggleable(true);
   reference_.onClick = [this] { services_.matchReference.toggle(); };
   addAndMakeVisible(reference_);
@@ -98,12 +103,10 @@ MatchDeckPanel::MatchDeckPanel(Services& services)
     // other one flips.
     if (index == services_.chain.state().compareSlot) return;
     services_.chain.toggleCompare();
-    help::announce(index == 0 ? "Rig A selected" : "Rig B selected");
   };
   addAndMakeVisible(compare_);
 
-  // Tab and the arrows walk the panel as it reads: REF, A, B. (JUCE's own
-  // order is top to bottom first, and the cells sit a few px above REF.)
+  // Tab and the arrows walk the panel as it reads: Set REF, A, B.
   reference_.setExplicitFocusOrder(1);
   compare_.setExplicitFocusOrder(2);
 
@@ -113,9 +116,8 @@ MatchDeckPanel::MatchDeckPanel(Services& services)
   autoMeasureChanged();
 
   primaryOnly = true;          // right-click toggles the panel; don't dismiss on it
-  dismissOnAnchorPress = true; // the anchor is the Match knob, a control
-  setSize(2 * kBorder + 2 * kPadSide + kRefMargin + reference_.getWidth() + kColumnGap + kReferenceWidth +
-              kColumnGap + kCompareWidth,
+  dismissOnAnchorPress = true;
+  setSize(2 * kBorder + 4 * kPadX + kReadingWidth + kGapX + kButtonWidth + compare_.getWidth() + 2 * kInset,
           kHeight);
 }
 
@@ -131,20 +133,32 @@ juce::String MatchDeckPanel::referenceText(const std::optional<double>& lufs) {
 // A sync never rebuilds a control: the flip's own click may be on the stack
 // (the store notifies inside the action).
 void MatchDeckPanel::chainChanged(const ChainState& chain) {
-  readout_->setLevel(chain.matchReference);
+  readout_->update(chain.matchReference, reference_.isArmed());
+  if (compare_.isOn(chain.compareSlot) && pending_ == chain.comparePending) return;
+  pending_ = chain.comparePending;
   compare_.select(chain.compareSlot);
+  const bool a = chain.compareSlot == 0;
+  compare_.getChildComponent(0)->setHelpText(pending_ && !a ? "A: cancel the switch and keep rig A."
+                                                           : help::text(help::Key::compareA));
+  compare_.getChildComponent(1)->setHelpText(pending_ && a ? "B: cancel the switch and keep rig B."
+                                                          : help::text(help::Key::compareB));
+  repaint();
+  if (isOpen()) {
+    if (pending_)
+      help::announce(a ? "Loading rig A. Select B to cancel." : "Loading rig B. Select A to cancel.");
+    else
+      help::announce(a ? "Rig A selected" : "Rig B selected");
+  }
 }
 
-void MatchDeckPanel::autoMeasureChanged() { reference_.setArmed(services_.matchReference.listening()); }
-
-juce::Rectangle<int> MatchDeckPanel::referenceColumn() const {
-  const auto content = padded(contentBounds());
-  return content.withX(content.getX() + kRefMargin + reference_.getWidth() + kColumnGap).withWidth(kReferenceWidth);
-}
-
-juce::Rectangle<int> MatchDeckPanel::compareColumn() const {
-  const auto reference = referenceColumn();
-  return reference.withX(reference.getRight() + kColumnGap).withWidth(kCompareWidth);
+void MatchDeckPanel::autoMeasureChanged() {
+  const bool listening = services_.matchReference.listening();
+  reference_.setArmed(listening);
+  reference_.setTitle(listening ? "Cancel reference measurement" : "Set reference");
+  reference_.setButtonText(listening ? "Cancel" : "Set REF");
+  reference_.setHelpText(listening ? "REF: stop measuring and keep the previous reference."
+                                   : help::text(help::Key::matchReference));
+  readout_->update(services_.chain.state().matchReference, listening);
 }
 
 void MatchDeckPanel::paint(juce::Graphics& g) {
@@ -152,30 +166,28 @@ void MatchDeckPanel::paint(juce::Graphics& g) {
   paint::fill(g, box, theme::kPanelCorner, theme::kPanelBg);
   paint::border(g, box, theme::kPanelCorner, theme::kBorder);
 
-  // Captions on the knob decks' label line: neither control is a knob, so
-  // the panel draws them (as the image deck does for Diffuse).
-  const auto caption = [&](const char* text, juce::Rectangle<int> column) {
-    paint::text(g, text,
-                column.withY(column.getY() + theme::kKnobSizeSecondary + theme::kKnobLabelGap)
-                    .withHeight(kLabelHeight),
-                Fonts::sans(kTextPx), theme::kGray, juce::Justification::centred);
-  };
-  caption("Reference", referenceColumn());
-  caption("Compare", compareColumn());
+  const auto content = contentBounds().reduced(kPadX, kPadY);
+  const auto heading = content.withHeight(kHeadingHeight);
+  const auto track = compare_.getBounds().expanded(kInset, 0);
+  const auto label = pending_ ? (compare_.isOn(0) ? "Loading A" : "Loading B") : "Compare";
+  paint::text(g, "Reference", heading, Fonts::sans(14), theme::kMuted);
+  paint::text(g, label, heading.withLeft(track.getX()), Fonts::sans(14),
+              pending_ ? theme::kBrandYellow : theme::kMuted, juce::Justification::centred);
+  g.setColour(theme::kBorder);
+  g.fillRect(track.getX() - kPadX, content.getY(), 1, content.getHeight());
+
+  paint::fill(g, track.toFloat(), kRow / 2.0f, theme::kSurfaceRaised);
+  const auto selected = compare_.getChildComponent(compare_.isOn(0) ? 0 : 1);
+  const auto highlight = selected->getBounds().translated(compare_.getX(), compare_.getY()).reduced(0, kInset);
+  paint::fill(g, highlight.toFloat(), highlight.getHeight() / 2.0f, theme::kHighlight);
 }
 
 void MatchDeckPanel::resized() {
-  const auto content = padded(contentBounds());
-  // REF: first, centred in the panel's height (the text is its own label).
-  reference_.setTopLeftPosition(content.getX() + kRefMargin,
-                                getLocalBounds().getCentreY() - reference_.getHeight() / 2);
-
-  // The reading and the cells take the row a deck knob's face would.
-  const auto reference = referenceColumn();
-  readout_->setBounds(reference.withHeight(theme::kKnobSizeSecondary));
-  const auto compare = compareColumn();
-  compare_.setTopLeftPosition(compare.getCentreX() - compare_.getWidth() / 2,
-                              compare.getY() + (theme::kKnobSizeSecondary - compare_.getHeight()) / 2);
+  auto row = contentBounds().reduced(kPadX, kPadY).removeFromBottom(kRow);
+  readout_->setBounds(row.removeFromLeft(kReadingWidth));
+  row.removeFromLeft(kGapX);
+  reference_.setBounds(row.removeFromLeft(kButtonWidth));
+  compare_.setBounds(row.removeFromRight(compare_.getWidth() + kInset).withTrimmedRight(kInset));
 }
 
 }  // namespace t3k::ui

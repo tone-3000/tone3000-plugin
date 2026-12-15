@@ -1172,12 +1172,14 @@ TEST(CompareSlotTest, ALiveFlipIsStagedAndAFlipBackStandsItDown) {
   const juce::var heading = proc.getChainState(known);
   EXPECT_FALSE(static_cast<bool>(heading["unchanged"])) << "the pending flip bumps the revision";
   EXPECT_EQ(field(heading, "compareSlot"), "a") << "the slot shown is where the rig is heading";
+  EXPECT_TRUE(static_cast<bool>(heading["comparePending"]));
   EXPECT_EQ(toneCount(proc), 0) << "rig B keeps playing while rig A's amp builds";
   EXPECT_FALSE(proc.startMatchMeasure(Measure::Reference))
       << "the rig about to be heard is not the one playing";
 
   proc.toggleCompareSlot();
   EXPECT_EQ(compareSlot(proc), "b");
+  EXPECT_FALSE(static_cast<bool>(proc.getChainState(-1)["comparePending"]));
   pumpMessages(600);  // the stood-down build would hand over in here
   EXPECT_EQ(compareSlot(proc), "b");
   EXPECT_EQ(toneCount(proc), 0);
@@ -1187,6 +1189,7 @@ TEST(CompareSlotTest, ALiveFlipIsStagedAndAFlipBackStandsItDown) {
     return compareSlot(proc) == "a" && toneCount(proc) == 1 && !proc.isChainEditFadeHeld() &&
            waitForChainLoaded(proc, 1);
   })) << "the staged flip to rig A did not complete";
+  EXPECT_FALSE(static_cast<bool>(proc.getChainState(-1)["comparePending"]));
 }
 
 TEST(CompareSlotTest, AProjectRestoreDropsTheSlots) {

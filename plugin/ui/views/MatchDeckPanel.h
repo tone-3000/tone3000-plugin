@@ -1,15 +1,14 @@
 // The match group's advanced panel (right-click the group; touch-and-hold
 // the knob): what the trim is measured against, and the rig it is compared
 // with.
-//  - REF: takes the tone playing now as the reference. Armed (yellow) while
-//    it listens to ~3 s of playing; a second click cancels. The text is its
-//    own label, like the pitch deck's STEP.
+//  - Set REF: takes the tone playing now as the reference. Changes to a
+//    yellow Cancel button while it listens to ~3 s of playing.
 //  - Reference: the level every Auto Match aims for, in LUFS, "Not set"
 //    until there is one. A readout, not a control: a loudness is something
 //    you measure by ear on a tone you like, not a number you dial in.
 //  - A | B: the two compare slots. Each holds a whole rig with its own
-//    trim, so two matched rigs flip at equal level. The cell showing is the
-//    rig playing; clicking the other flips.
+//    trim, so two matched rigs flip at equal level. During a staged switch
+//    the heading names the rig loading. Select the other one to cancel.
 // Buttons and a readout only, no knobs, so the panel is a menu to a screen
 // reader and Tab walks REF, A, B. Same chrome and height as the gate and
 // pitch decks so the three read as one family.
@@ -44,16 +43,18 @@ public:
 
 private:
   class Readout;
+  struct ReferenceButton : ChromeTextButton {
+    ReferenceButton() : ChromeTextButton("Set REF", help::Key::matchReference) {}
+    void paintButton(juce::Graphics& g, bool highlighted, bool down) override;
+  };
   void chainChanged(const ChainState& chain) override;
   void autoMeasureChanged() override;
-  // The columns after REF: the readout's and the compare cells'.
-  juce::Rectangle<int> referenceColumn() const;
-  juce::Rectangle<int> compareColumn() const;
 
   Services& services_;
-  ChromeTextButton reference_;
+  ReferenceButton reference_;
   std::unique_ptr<Readout> readout_;
   SegmentedText compare_;
+  bool pending_ = false;
 };
 
 }  // namespace t3k::ui

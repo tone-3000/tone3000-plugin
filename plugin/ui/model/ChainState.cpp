@@ -202,6 +202,7 @@ ChainState ChainState::parse(const juce::var& v) {
   s.stereoIrActive = boolean(v, "stereoIrActive");
   s.matchReference = optNum(v, "matchReference");
   s.compareSlot = str(v, "compareSlot", "a") == "b" ? 1 : 0;
+  s.comparePending = boolean(v, "comparePending");
   s.namSlimSizeDefault = num(v, "namSlimSizeDefault", 0);
   s.multiCore = boolean(v, "multiCore", true);
   s.sampleRate = num(v, "sampleRate", 48000);

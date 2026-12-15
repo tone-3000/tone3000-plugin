@@ -26,6 +26,7 @@
 #include "core/Pitch.h"
 #include "core/RichText.h"
 #include "core/TextFlow.h"
+#include "core/Theme.h"
 #include "core/WindowFit.h"
 #include "model/AudioSearch.h"
 #include "model/ChainState.h"
@@ -6027,10 +6028,12 @@ struct LoudnessMatchUiTests : juce::UnitTest {
       const auto bare = ChainState::parse(juce::JSON::parse(R"({"revision":1,"chain":[]})"));
       expect(!bare.matchReference.has_value());
       expectEquals(bare.compareSlot, 0);
-      const auto set = ChainState::parse(
-          juce::JSON::parse(R"({"revision":2,"chain":[],"matchReference":-18.4,"compareSlot":"b"})"));
+      expect(!bare.comparePending);
+      const auto set = ChainState::parse(juce::JSON::parse(
+          R"({"revision":2,"chain":[],"matchReference":-18.4,"compareSlot":"b","comparePending":true})"));
       expect(set.matchReference.has_value() && std::abs(*set.matchReference + 18.4) < 1e-9);
       expectEquals(set.compareSlot, 1);
+      expect(set.comparePending);
     }
 
     beginTest("a poll says when the rig moved, and when the result still clips");
@@ -6189,6 +6192,8 @@ struct LoudnessMatchUiTests : juce::UnitTest {
     expect(ref != nullptr && a != nullptr && b != nullptr);
     if (ref == nullptr || a == nullptr || b == nullptr) return;
     expect(!ref->isArmed());
+    for (auto* target : std::initializer_list<Clickable*>{ref, a, b})
+      expect(target->getHeight() >= theme::kKnobSizeSecondary && target->getWidth() >= target->getHeight());
     expectEquals(readingOf(*panel), juce::String("-18.4 LUFS"));
     expect(checked(a) && !checked(b), "rig A is the one playing");
 
@@ -6198,6 +6203,13 @@ struct LoudnessMatchUiTests : juce::UnitTest {
     drive::click(root, *ref);
     expect(services.matchReference.listening() && !services.matchLevel.listening(),
            "arming one stands the other down");
+    expect(ref->isArmed() && checked(ref));
+    expectEquals(readingOf(*panel), juce::String("Listening"));
+    expectEquals(speech::describe(*ref).name, juce::String("Cancel reference measurement"));
+    drive::click(root, *ref);
+    expect(!ref->isArmed() && !services.matchReference.listening());
+    expectEquals(readingOf(*panel), juce::String("-18.4 LUFS"), "cancel keeps the previous reference");
+    drive::click(root, *ref);
     expect(ref->isArmed() && checked(ref));
     backend.finishMatchMeasure(-12.0);
     toastReads(root, text("Reference set \xc2\xb7 -12.0 LUFS"));
@@ -6214,6 +6226,22 @@ struct LoudnessMatchUiTests : juce::UnitTest {
     drive::click(root, *a);
     expectEquals(backend.compareToggles(), 2);
     expect(LiveScenario::until([&] { return checked(a) && !checked(b); }));
+
+    beginTest("a staged switch says what is loading and how to cancel until the rig lands");
+    const auto& notices = announcementLog();
+    const int firstNotice = notices.size();
+    auto incoming = backend.getChainState(-1).clone();
+    incoming.getDynamicObject()->setProperty("compareSlot", "b");
+    incoming.getDynamicObject()->setProperty("comparePending", true);
+    backend.setChain(incoming);
+    services.chain.refresh();
+    expect(checked(b) && a->getHelpText().containsIgnoreCase("cancel"));
+    expectEquals(notices[firstNotice], juce::String("Loading rig B. Select A to cancel."));
+    incoming.getDynamicObject()->removeProperty("comparePending");
+    backend.setChain(incoming);
+    services.chain.refresh();
+    expect(checked(b) && !a->getHelpText().containsIgnoreCase("cancel"));
+    expectEquals(notices[firstNotice + 1], juce::String("Rig B selected"));
 
     beginTest("every control reads clearly to a screen reader");
     for (juce::Component* c : std::initializer_list<juce::Component*>{autoButton, match, power, ref, a, b}) {

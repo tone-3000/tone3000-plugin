@@ -204,8 +204,10 @@ struct ChainState {
   // Loudness match: the reference level in LUFS, once the player has set
   // one (the trim and the power are host parameters).
   std::optional<double> matchReference;
-  // A/B compare: the rig showing, 0 = A, 1 = B.
+  // A/B compare: the selected rig, 0 = A, 1 = B. During staging the
+  // other rig is still playing and selecting it cancels the switch.
   int compareSlot = 0;
+  bool comparePending = false;
   double namSlimSizeDefault = 0;
   bool multiCore = true;
   double sampleRate = 48000;

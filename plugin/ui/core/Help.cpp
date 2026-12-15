@@ -130,12 +130,12 @@ std::map<Key, String> buildTable() {
 
   // Faceplate: loudness match. The trim is a plain output gain; the copy
   // says what it is for, since "Match" alone could be anything.
-  t[Key::matchTrim] = knobDesktop(
-      "Match", "output trim that levels this tone to your reference, ±24 dB. Right-click: advanced.");
+  t[Key::matchTrim] = knobDesktop("Match", kTouch ? "output trim, ±24 dB. Hold to set REF or compare A/B."
+                                                : "output trim, ±24 dB. Right-click or Shift+F10 for REF and A/B.");
   // Same touch caveat as the gate power: the deck answers a hold on the knob only.
   t[Key::matchPower] = kTouch ? U("Match Power: loudness match on/off. Off: the tone’s own level.")
                               : U("Match Power: loudness match on/off. Off: the tone’s own level. "
-                                  "Right-click: advanced.");
+                                  "Right-click or Shift+F10 for REF and A/B.");
   t[Key::matchAuto] =
       U("Auto Match: click, play ~3 s to level this tone to your reference. No reference yet: "
         "this take sets it. Click again: cancel.");
