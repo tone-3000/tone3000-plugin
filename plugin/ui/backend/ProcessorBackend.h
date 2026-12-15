@@ -74,6 +74,7 @@ public:
   void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) override;
   bool playLivePreset(const juce::String& id) override;
   void setLiveStep(std::function<void(int)> step) override;
+  bool receivesMidiPrograms() const override;
   void setLiveProgram(std::function<bool(int)> program) override;
   bool renamePreset(const juce::String& presetId, const juce::String& newName) override;
   bool deletePreset(const juce::String& presetId) override;

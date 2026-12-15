@@ -3607,6 +3607,24 @@ struct LivePerformanceTests : juce::UnitTest {
     expect(LiveScenario::until([&] { return root.live() == nullptr; }));
     expect(!live.backend->liveProgram);
 
+    beginTest("VST3 keeps library programs without erasing the saved setlist mapping");
+    live.backend->forwardsMidiPrograms = false;
+    services.prefs.setBool(UiPrefs::kShowLiveMode, true);
+    root.openLive();
+    press("Edit setlists");
+    auto* fixed = dynamic_cast<SelectField*>(drive::find(root, [](juce::Component& c) {
+      return c.getName() == "MIDI Program Change";
+    }));
+    expect(fixed && fixed->value() == juce::String("library"));
+    if (fixed) {
+      fixed->open();
+      expect(!fixed->isOpen() && !fixed->getWantsKeyboardFocus());
+    }
+    expect(live.backend->liveProgram && !live.backend->liveProgram(0));
+    press("Exit Live");
+    expect(LiveScenario::until([&] { return root.live() == nullptr; }));
+    live.backend->forwardsMidiPrograms = true;
+
     {
       // Reopen the same preferences with a smaller library. The first
       // position must stay a hole, and the next stomp must get past it.

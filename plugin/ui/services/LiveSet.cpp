@@ -25,7 +25,7 @@ LiveSet::LiveSet(Backend& backend, ChainStore& chain, PresetStore& presets, UiPr
   chain_.addListener(this);
   backend_.setLiveStep([this](int delta) { step(delta); });
   backend_.setLiveProgram([this](int program) {
-    if (!lists_[selected_].programByPosition) return false;
+    if (!backend_.receivesMidiPrograms() || !lists_[selected_].programByPosition) return false;
     // Never let an unused position load an unrelated library preset.
     play(program);
     return true;
@@ -124,6 +124,7 @@ void LiveSet::select(int list) {
 }
 
 juce::Result LiveSet::setProgramByPosition(bool enabled) {
+  if (!backend_.receivesMidiPrograms()) return juce::Result::fail("VST3 uses library programs. Map Next and Previous instead.");
   if (selected_ == 0 || lists_[selected_].programByPosition == enabled) return juce::Result::ok();
   lists_[selected_].programByPosition = enabled;
   return save(current_);

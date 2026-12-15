@@ -409,7 +409,12 @@ Hiding the entry preserves your setlists and leaves an open Live view running.
    the louder channel of each signal and latch clipping until **Clear
    clips**. CPU shows audio callback load as a share of the buffer period.
 
-For a controller with numbered switches, choose **Edit setlists** and
+**VST3 uses library programs.** Its wrapper receives host program changes
+instead of raw MIDI programs. Map Next and Previous to notes or CCs for
+setlist navigation. A saved mapping remains available in standalone.
+
+In standalone or a host that passes MIDI Program Change through to the
+plugin, choose **Edit setlists** and
 select **PC uses setlist** on a named list. MIDI Program Change 0 plays
 position 1, 1 plays position 2 and so on through 127. Some pedals show
 these numbers as 1 to 128. Reordering the list changes what those buttons

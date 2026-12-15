@@ -54,8 +54,13 @@ LiveView::LiveView(Services& services)
   name_.setBorder(form::kFieldBorder);
   presets_.setPlaceholder("No saved presets");
   slots_.setPlaceholder("No entries");
-  programs_.setOptions({{"library", "PC uses library", "Preset number"},
-                        {"setlist", "PC uses setlist", "0 = first position"}});
+  if (services_.backend.receivesMidiPrograms()) {
+    programs_.setOptions({{"library", "PC uses library", "Preset number"},
+                          {"setlist", "PC uses setlist", "0 = first position"}});
+  } else {
+    programs_.setOptions({{"library", "VST3 uses library", {}}});
+    programs_.setDescription("Map Next and Previous to step through the setlist in VST3.");
+  }
   programs_.onChange = [this](const juce::String& value) {
     confirmDelete(false);
     error_.clear();
@@ -245,8 +250,9 @@ void LiveView::updateEditor() {
   lists_.setDisabled(lists.size() < 2);
   lists_.setOptions(std::move(lists));
   lists_.setValue(juce::String(set_.selected()));
-  programs_.setDisabled(!custom);
-  programs_.setValue(set_.lists()[set_.selected()].programByPosition ? "setlist" : "library");
+  const bool canRoute = custom && services_.backend.receivesMidiPrograms();
+  programs_.setDisabled(!canRoute);
+  programs_.setValue(canRoute && set_.lists()[set_.selected()].programByPosition ? "setlist" : "library");
   for (int i = 0; i < set_.size(); ++i) {
     // Keep availability in the visible and spoken field value, even
     // with the menu closed or a preset name wider than the field.
