@@ -112,7 +112,10 @@ void RecordingButton::Panel::setEditing(bool enabled) {
     group->setEnabled(enabled);
     group->setAlpha(enabled ? 1.0f : theme::kDisabledOpacity);
   }
-  for (auto* field : {&bars, &tempo, &meter}) field->setEnabled(enabled);
+  for (auto* field : {&bars, &tempo, &meter}) {
+    field->setEnabled(enabled);
+    field->setAlpha(enabled ? 1.0f : theme::kDisabledOpacity);
+  }
   folder.setEnabled(enabled);
   forget.setEnabled(enabled);
 }
@@ -279,10 +282,7 @@ RecordingButton::RecordingButton(Services& services)
     if (self->takePending() || self->services_.backend.recordingMilliseconds() <= 0) return;
     if (self->panel_.timed && self->services_.backend.barPosition().complete) {
       self->completeTake();
-    } else if (self->freeze()) {
-      self->refresh();
-      self->services_.toast.show("Take kept. Open Recorder to save before closing the editor.");
-    }
+    } else if (self->freeze()) self->showKeptTake();
   };
   refresh();
   services_.prefs.addListener(this);
@@ -384,13 +384,15 @@ void RecordingButton::timerCallback() {
   }
 }
 
+void RecordingButton::showKeptTake() {
+  refresh();
+  // The open panel already shows this status and would cover the toast.
+  if (!panel_.isOpen()) services_.toast.show("Take kept. Open Recorder to save before closing the editor.");
+}
+
 void RecordingButton::completeTake() {
   if (!freeze()) return;
-  if (destination_ == juce::File{}) {
-    refresh();
-    services_.toast.show("Take kept. Open Recorder to save before closing the editor.");
-    return;
-  }
+  if (destination_ == juce::File{}) return showKeptTake();
   busy_ = true;
   retry_ = true;
   refresh();
@@ -438,7 +440,10 @@ void RecordingButton::refresh() {
   panel_.save.setName(panel_.save.getButtonText());
   panel_.save.setEnabled(!busy_ && (frozen_ || elapsed_ > 0));
   panel_.save.setLoading(busy_);
-  panel_.fill = juce::jlimit(0.0f, 1.0f, static_cast<float>(elapsed_) / (1000.0f * seconds_));
+  const double durationMs = panel_.timed && hasTake
+      ? plan_.bars * plan_.numerator * 240000.0 / (plan_.denominator * plan_.bpm)
+      : seconds_ * 1000.0;
+  panel_.fill = static_cast<float>(std::clamp(elapsed_ / durationMs, 0.0, 1.0));
   panel_.status = busy_ ? "Saving take"
                   : frozen_ ? "Take kept until you close the editor."
                   : active ? "Recording in memory"
@@ -452,8 +457,6 @@ void RecordingButton::refresh() {
                                      (position_.countInBeats == 1 ? " beat left" : " beats left")
                                : "Bar " + juce::String(position_.bar) + "/" + juce::String(plan_.bars) +
                                      "  Beat " + juce::String(position_.beat);
-    const double durationMs = plan_.bars * plan_.numerator * 240000.0 / (plan_.denominator * plan_.bpm);
-    panel_.fill = static_cast<float>(std::clamp(elapsed_ / durationMs, 0.0, 1.0));
     setTitle(panel_.status + " " + panel_.duration);
   } else if (panel_.timed && !hasTake) {
     panel_.status = destination_ == juce::File{} ? "Stops after the last bar. Save manually."
@@ -493,6 +496,8 @@ bool RecordingButton::start() {
 bool RecordingButton::freeze() {
   stopTimer();
   confirmClear_ = false;
+  // The last UI tick can be a whole beat behind the finished take.
+  elapsed_ = services_.backend.recordingMilliseconds();
   frozen_ = services_.backend.freezeRecording();
   if (!frozen_) {
     finish("No audio to save. Start recording again.", false);
