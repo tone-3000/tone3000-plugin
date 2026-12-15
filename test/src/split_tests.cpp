@@ -455,6 +455,27 @@ TEST(ChainSplitTest, SoloBalanceAndPolarityActPerBand) {
   EXPECT_NEAR(toneDb(flipped, 8000.0), highIn, 0.1);
 }
 
+TEST(ChainSplitTest, MutedSpliceBetweenCallbacksDiscardsInFlightRetune) {
+  ChainTestProcessor proc;
+  prepare(proc);
+  load(proc, branchedRig({}, {}, "crossover", true));
+  setParam(proc, "chainSoloLeft", 1.0f);
+  setDenormalised(proc, "splitFrequency", 6000.0f);
+  const auto tone = makeSine(12 * kBlock, 3000.0, 0.4f);
+  EXPECT_GT(settledPeak(processStereo(proc, tone).first, 8 * kBlock), 0.3f);
+
+  // The host suspends callbacks mid-retune. Two edits land with no audio
+  // block to observe either the mute request or the full-range routing.
+  setDenormalised(proc, "splitFrequency", 1800.0f);
+  processStereo(proc, makeSine(kBlock, 3000.0, 0.4f));
+  letAudioGoIdle();
+  ASSERT_TRUE(proc.setChainSplit("full"));
+  setDenormalised(proc, "splitFrequency", 100.0f);
+  ASSERT_TRUE(proc.setChainSplit("crossover"));
+  const auto resumed = processStereo(proc, tone).first;
+  EXPECT_LT(settledPeak(resumed, kBlock), 0.01f);
+}
+
 TEST(ChainSplitTest, MonoModePlaysTheWholeSignal) {
   // Mono mode plays Head -> Left -> Tail. With the split dormant there, the
   // Left chain gets every frequency, not just the lows: an 8 kHz tone the

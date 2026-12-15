@@ -1991,6 +1991,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     return;
   }
 
+  // Read the mute request before the parameter cache. A splice publishes
+  // the new cutoff and slope before releasing its mute.
+  const bool chainEditPending = chainEditFadePending.load();
   updateCachedParameters();
 
   // Heartbeat for isAudioActive(): fade handshakes skip their bounded waits
@@ -2146,6 +2149,11 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       numChannels >= 2 && stereoOutputDetected.load(std::memory_order_relaxed);
 
   const auto runChainStage = [&] {
+    // Both mute flags can clear between callbacks. On the first block
+    // returning from silence, retire any in-flight crossover fade once,
+    // before the chain is sliced for oversampling or resampling.
+    if (chainEditFadeGain.getCurrentValue() == 0.0f)
+      splitSnapPending = true;
     // Stereo chains follow the mode alone: on a mono rig both lanes still
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.
@@ -2261,7 +2269,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    throughout the hold, so release ramps in an already-centered signal.
   // ##########
   {
-    const bool editPending = chainEditFadePending.load();
+    const bool editPending = chainEditPending;
     const float fadeTarget = editPending ? 0.0f : 1.0f;
     if (fadeTarget != chainEditFadeGain.getTargetValue()) {
       // The fade changes direction: take this session's ramp length (see
