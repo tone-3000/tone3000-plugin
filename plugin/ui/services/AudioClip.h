@@ -57,7 +57,7 @@ struct AudioClip {
 
   // Whether this build can decode MP3.
   static bool readsMp3();
-  // The file picker's filter ("*.wav;*.mp3;…").
+  // The file picker's filter ("*.wav;*.mp3;...").
   static juce::String wildcard();
   // `0:12`.
   static juce::String timeLabel(double seconds);

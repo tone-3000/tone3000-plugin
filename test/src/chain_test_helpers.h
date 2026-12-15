@@ -104,8 +104,8 @@ inline juce::ValueTree makeNamBlockTree(const juce::String& blockId, int toneId,
   return block;
 }
 
-// The { name, data } file entries loadLocalTone takes (the UI ships dropped
-// files this way): one entry per file, base64 payload.
+// The { name, data } file entries loadLocalTone takes: one entry per file,
+// base64 payload.
 inline juce::String base64Of(const juce::File& file) {
   juce::MemoryBlock bytes;
   EXPECT_TRUE(file.loadFileAsData(bytes));

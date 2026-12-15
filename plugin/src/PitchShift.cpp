@@ -39,7 +39,7 @@ constexpr double kCoarseStepRate = 12000.0;
 // A drift splice is predictable (the tap approaches the buffer end at a
 // known rate), so its lag search is spread over the samples of this lead
 // instead of running as one burst: at a 16-sample host buffer the burst
-// alone (400-800 us at 48 kHz) blew the callback budget and clicked.
+// alone (400-800 us at 48 kHz) blows the callback budget and clicks.
 constexpr double kSearchLeadMs = 4.0;
 // An upshift tap gains on the write head, so every fade and every search
 // lead spends buffer at the drift rate (three samples a sample at +24).
@@ -598,7 +598,7 @@ void PitchShift::process(juce::AudioBuffer<float>& buffer) {
     }
     if (s.primeLeft > 0 && --s.primeLeft == 0 && s.enabled) s.wetMix.setTargetValue(1.0f);
     // Power fades the whole engine against the bypassed (zero-latency) input,
-    // so a power-on/off is seamless whatever Mix is set to. Mix is the
+    // so a power-on/off is click-free whatever Mix is set to. Mix is the
     // dry/wet blend inside that: the dry it crossfades against is the input
     // held by the floor, the same alignment the tonality band uses, because
     // attacks re-sync the tap to the floor. Without it the dry would lead

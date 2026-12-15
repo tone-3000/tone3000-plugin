@@ -19,13 +19,13 @@ Implementation:
 
 ## Spread (mono chain mode)
 
-Spread turns one mono signal into a stereo image the way an engineer
-would with automatic double tracking (ADT): one side gets the performance,
-the other gets a slightly late, subtly drifting copy. Which signal it
-doubles is its placement (below): the chain's output, or the instrument
-going in. The drift is the whole
-trick. A static delay reads as one guitar through a comb filter; a delay
-that wanders by a few tenths of a millisecond reads as a second take.
+Spread turns one mono signal into a stereo image the way an engineer would
+with automatic double tracking (ADT): one side gets the performance, the
+other gets a slightly late, subtly drifting copy. Which signal it doubles is
+its placement (below): the chain's output, or the instrument going in. The
+drift is the whole trick. A static delay reads as one guitar through a comb
+filter; a delay that wanders by a few tenths of a millisecond reads as a
+second take.
 
 ```
 mono signal (chain output, or the instrument: see Placement)
@@ -81,9 +81,9 @@ runs at full strength and Offset is the only musical dimension.
 
 ### Placement: Post and Pre
 
-Spread sits in one of two places on a mono chain, picked with the PRE
-button in its advanced panel. The engine and its parameters are the same in both; only its
-position in the signal path differs.
+Spread sits in one of two places on a mono chain, picked with the PRE button
+in its advanced panel. The engine and its parameters are the same in both;
+only its position in the signal path differs.
 
 ```
 Post (default):  in -> gate -> pitch -> chain (1 voice) -> Spread -> balance -> out
@@ -105,10 +105,10 @@ What Pre changes:
 - **The second voice sleeps and wakes.** A voice that sat out holds stale
   model history, so powering Spread on first warms it: it runs on the same
   input as the first voice, unheard, for the model's receptive field (the
-  longest among the chain's amps), after which the two voices are sample-identical and the double
-  fades in. Powering off fades the double out, lets the voices converge on
-  the now identical input, and puts the second one back to sleep. Neither
-  direction mutes or rebuilds anything.
+  longest among the chain's amps), after which the two voices are
+  sample-identical and the double fades in. Powering off fades the double
+  out, lets the voices converge on the now identical input, and puts the
+  second one back to sleep. Neither direction mutes or rebuilds anything.
 - **Mono safety is measured, not guaranteed.** The crossover still feeds
   both voices identical lows, but an amp is nonlinear: what comes out of
   the two voices below the cutoff is close, not identical. The offset's
@@ -264,11 +264,12 @@ removing the merge brings the stereo image back as it was. Pinned by
 
 Both panels carry a correlation LED fed by a ~300 ms running normalized L/R
 cross-correlation (`DeckCorrelation`, published through an atomic for the
-UI). Align's reads its own output: how the two chains relate before
-anything mixes them. Spread's is read by the processor after the chain,
-in the image stage, so in either placement it reports what is heard. Below 0.5 a mono fold-down audibly thins;
-below 0 it actively cancels. The wobble also keeps the mono-sum comb moving,
-so fold-down reads as gentle chorus rather than a stationary notch.
+UI). Align's reads its own output: how the two chains relate before anything
+mixes them. Spread's is read by the processor after the chain, in the image
+stage, so in either placement it reports what is heard. Below 0.5 a mono
+fold-down audibly thins; below 0 it actively cancels. The wobble also keeps
+the mono-sum comb moving, so fold-down reads as gentle chorus rather than a
+stationary notch.
 
 ## Threading
 

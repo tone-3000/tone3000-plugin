@@ -164,7 +164,7 @@ private:
 };
 
 // LearningRow
-// The armed row: a pulsing "● Listening…", a typed-CC field (Enter commits)
+// The armed row: a pulsing "● Listening...", a typed-CC field (Enter commits)
 // and Cancel.
 class MidiMapSection::LearningRow : public Row, private juce::Timer {
 public:

@@ -158,9 +158,8 @@ const std::map<juce::String, Drive>& drives() {
          clickByHelp(root, "'02 Vox AC30/6 Top Boost.", /*right=*/true);
          wait(200);
        }},
-      // The detail card opens from the seeded t3k.detailBlockId; the suite's
-      // tile click (the web dropped the seed before the chain arrived) only
-      // re-opens it, leaving no hover behind once the gallery is gone.
+      // The detail card opens from the seeded t3k.detailBlockId: the
+      // main-detail drives only wait, leaving no hover behind.
       {"main-stereo-routing-menu",
        [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},
@@ -197,6 +196,15 @@ const std::map<juce::String, Drive>& drives() {
          if (auto* trigger = find(root, [](juce::Component& c) { return c.getName() == "model select"; }))
            click(root, *trigger);
          wait(400);
+       }},
+      {"main-detail-model-search",
+       [](PluginRoot& root, MockBackend&) {
+         wait(200);  // the catalog list lands
+         if (auto* trigger = find(root, [](juce::Component& c) { return c.getName() == "model select"; }))
+           click(root, *trigger);
+         wait(400);
+         if (auto* search = inputTitled(root, "Search captures")) search->setText("nrm", true);
+         wait(100);
        }},
       {"main-tuner-idle", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(200); }},
       {"main-tuner-intune", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
@@ -303,6 +311,12 @@ const std::map<juce::String, Drive>& drives() {
                   v->getViewedComponent()->getHeight() > v->getHeight();
          });
          if (auto* v = dynamic_cast<DragScroller*>(scroller)) v->setViewPosition(0, 100);
+         wait(100);
+       }},
+      {"browser-toast",
+       [](PluginRoot& root, MockBackend&) {
+         // The mock backend cannot audition: pin the toast an audition pins.
+         root.services().toast.pin("Auditioning");
          wait(100);
        }},
       {"browser-search-typed",

@@ -9,7 +9,7 @@
 //     and supersedes an armed learn on the same target,
 //   - CC press detection: momentary switches (127 then 0) fire once per
 //     stomp, and switches that only ever send low values still fire on
-//     every press (the regression behind "CC works for notes but not CC"),
+//     every press (the "works for notes but not CC" field report),
 //   - note-ons always toggle,
 //   - CC on a continuous parameter tracks absolutely,
 //   - block-power targets deliver their position and lane (left / right),

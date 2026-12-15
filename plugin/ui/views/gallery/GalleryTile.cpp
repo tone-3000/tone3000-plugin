@@ -13,7 +13,7 @@ GalleryTile::GalleryTile(Services& services, std::string blockId, int size)
   // A quick touch swipe clears this to hand the gesture over (mouseDrag).
   setViewportIgnoreDragFlag(true);
   // Sortable tiles are focusable (keyboard sorting) but draw no focus ring,
-  // as the web didn't.
+  // like the web's.
   setWantsKeyboardFocus(true);
   setMouseClickGrabsKeyboardFocus(false);
 }
@@ -112,8 +112,8 @@ void GalleryTile::mouseDrag(const juce::MouseEvent& e) {
     hold_.cancel();
   if (!e.mods.isLeftButtonDown() && !e.source.isTouch()) return;
   if (e.getDistanceFromDragStart() < gallery::kDragDistance) return;
-  // A quick, mostly sideways touch swipe pans the chain view, as the web
-  // view's scroll did; a slower drag still sorts, and the hold still opens
+  // A quick, mostly sideways touch swipe pans the chain view, like a web
+  // view's scroll; a slower drag still sorts, and the hold still opens
   // the sheet. Clearing the flag hands over: the viewport's drag listener
   // checks it on every move, this one included, and pans from the press with
   // its own inertia. Any touch source: iOS, and a finger on a Windows or

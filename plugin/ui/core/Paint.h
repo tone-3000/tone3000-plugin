@@ -5,6 +5,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <cmath>
+
 #include "Design.h"
 #include "Fonts.h"
 
@@ -122,6 +124,29 @@ inline void edgeFades(juce::Graphics& g, juce::Rectangle<float> area, float widt
   g.fillRect(juce::Rectangle<float>(area.getX() - 1, area.getY(), w, area.getHeight()));
   g.setGradientFill(juce::ColourGradient(colour, area.getRight() + 1, 0, clear, area.getRight() - width, 0, false));
   g.fillRect(juce::Rectangle<float>(area.getRight() - width, area.getY(), w, area.getHeight()));
+}
+
+// Scroll fades over a vertically scrolled list: rows slide under the edge
+// through `colour`, a solid band right at the edge (a fifth of the band),
+// then a fade that starts steep (alpha (1-t)^1.5) so they read as gone
+// before they reach it. `above` / `below`: there is content scrolled past
+// that edge.
+inline void scrollFade(juce::Graphics& g, juce::Rectangle<float> band, bool solidAtTop, juce::Colour colour) {
+  constexpr float kSolid = 0.2f, kPower = 1.5f;
+  const float edge = solidAtTop ? band.getY() : band.getBottom();
+  const float far = solidAtTop ? band.getBottom() : band.getY();
+  auto fade = juce::ColourGradient::vertical(colour, edge, colour.withAlpha(0.0f), far);
+  fade.addColour(kSolid, colour);
+  for (const float t : {0.25f, 0.5f, 0.75f})
+    fade.addColour(kSolid + t * (1 - kSolid), colour.withMultipliedAlpha(std::pow(1 - t, kPower)));
+  g.setGradientFill(fade);
+  g.fillRect(band);
+}
+
+inline void scrollFades(juce::Graphics& g, juce::Rectangle<float> view, float height, bool above, bool below,
+                        juce::Colour colour) {
+  if (above) scrollFade(g, view.withHeight(height), /*solidAtTop=*/true, colour);
+  if (below) scrollFade(g, view.withTop(view.getBottom() - height), /*solidAtTop=*/false, colour);
 }
 
 }  // namespace t3k::ui::paint

@@ -47,8 +47,8 @@ void FitConstrainer::checkBounds(juce::Rectangle<int>& bounds, const juce::Recta
                                  const juce::Rectangle<int>& limits, bool isStretchingTop, bool isStretchingLeft,
                                  bool isStretchingBottom, bool isStretchingRight) {
   // The height range follows the width this drag proposes; with the limits
-  // pointed at it, the base class does the rest as it always has (the size,
-  // which edges stay put, how far off screen a window may go).
+  // pointed at it, the base class does the rest (the size, which edges stay
+  // put, how far off screen a window may go).
   updateLimitsFor(bounds.getWidth());
   ComponentBoundsConstrainer::checkBounds(bounds, previousBounds, limits, isStretchingTop, isStretchingLeft,
                                           isStretchingBottom, isStretchingRight);

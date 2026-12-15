@@ -55,9 +55,9 @@ juce::PropertiesFile::Options userSettingsOptions() {
   return options;
 }
 
-// Save now and say so when it fails: an unwritable app-data folder used to
-// make settings silently vanish on every relaunch, and the log's startup
-// snapshot ("exists=no" forever) was the only trace (github issue #76). The
+// Save now and say so when it fails: with an unwritable app-data folder,
+// settings silently vanish on every relaunch, and the log's startup snapshot
+// ("exists=no" forever) is the only trace (github issue #76). The
 // constructor heals the folder (see ensureWritableDir); this keeps the
 // write itself honest.
 void saveSettingsOrLog(juce::PropertiesFile& settings) {
@@ -252,8 +252,8 @@ void TONE3000Processor::serializeChainToTree(
         // local tones, the rest of their stored model list. Auditioned
         // catalog models accumulate in the in-memory cache (switchModel
         // collapses toneJson to the active model but never evicts the old
-        // bytes); persisting them wrote 50-224 MB states nothing could ever
-        // read again, which hosts then multiplied across autosaves and
+        // bytes); persisting them would write 50-224 MB states nothing can
+        // ever read again, which hosts then multiply across autosaves and
         // backups (issue #127).
         if (!block->referencesModel(modelId))
           continue;
@@ -270,6 +270,17 @@ void TONE3000Processor::serializeChainToTree(
         cacheState.appendChild(cachedModel, nullptr);
       }
       blockState.appendChild(cacheState, nullptr);
+
+      // A local folder's artwork rides along the same way. Reading it is a
+      // use, so the stash GC's liveness stamp is refreshed too.
+      const juce::File artwork = localArtworkFile(block->toneVar["local_image"].toString());
+      juce::MemoryBlock jpeg;
+      if (artwork.loadFileAsData(jpeg)) {
+        artwork.setLastModificationTime(juce::Time::getCurrentTime());
+        juce::ValueTree artworkState("LocalImage");
+        artworkState.setProperty("data", jpeg, nullptr);
+        blockState.appendChild(artworkState, nullptr);
+      }
     }
 
     chainState.appendChild(blockState, nullptr);
@@ -310,9 +321,9 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
     state.appendChild(captureChainSnapshot(true), nullptr);
   }
 
-  // Magic-prefixed binary ValueTree stream. I picked binary over XML so the
-  // embedded model bytes go out verbatim; the old Base64-in-XML path burned
-  // 100+ ms per host save on a heavy rig.
+  // Magic-prefixed binary ValueTree stream. Binary rather than XML so the
+  // embedded model bytes go out verbatim; Base64 in XML costs 100+ ms per
+  // host save on a heavy rig.
   juce::MemoryOutputStream out(destData, false);
   out.write(kStateMagic, sizeof(kStateMagic));
   state.writeToStream(out);

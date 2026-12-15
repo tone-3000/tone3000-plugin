@@ -4,8 +4,8 @@
 //
 // The blur is a downscaled snapshot of what lies beneath the overlay layer
 // (the host provides it), re-taken a few times a second so the meters keep
-// moving softly behind the dialog as they did in the browser. At half
-// resolution with a 2px kernel the refresh costs a couple of milliseconds.
+// moving softly behind the dialog. At half resolution with a 2px kernel
+// the refresh costs a couple of milliseconds.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>

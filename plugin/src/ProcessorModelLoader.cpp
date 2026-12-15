@@ -45,11 +45,11 @@ constexpr int kShortIrMaxBaseSamples = static_cast<int>(kShortIrMaxSeconds * kCh
 // from the tone's catalog gear and the kernel-length fallback. The gear tag
 // wins where it is unambiguous: a "cab" is a cab however much room tail or
 // trailing noise floor the file carries, and a "space" is a reverb however
-// short (github issue #89: a 389 ms chamber, and a cab whose fade-out dipped
-// under the trim floor just inside the cutoff, both used to flip on length
-// alone and land 18 dB and a mix default apart from their siblings). Every
-// other gear ("pedal", "experimental", untagged local files) genuinely mixes
-// both species, so there the length decides, as before.
+// short (github issue #89: on length alone, a 389 ms chamber and a cab whose
+// fade-out dips under the trim floor just inside the cutoff both land 18 dB
+// and a mix default apart from their siblings). Every other gear ("pedal",
+// "experimental", untagged local files) genuinely mixes both species, so
+// there the length decides.
 bool irIsLongFor(const juce::String& gear, bool longByLength) {
   if (gear.equalsIgnoreCase("cab")) return false;
   if (gear.equalsIgnoreCase("space")) return true;
@@ -156,7 +156,8 @@ bool namConfigIsA2(const nlohmann::json& modelJson) {
   return false;
 }
 
-// Stash folder for drop-loaded local models. The block's toneJson persists
+// Stash folder for drop-loaded local models (and a folder's artwork, see
+// stashLocalArtwork). The block's toneJson persists
 // the stash path as its model_url, so a cache-lost reload (undo after
 // remove, undo across a tone swap) re-reads this copy even after the user's
 // original file moved. Content-addressed names dedupe re-drops of the same
@@ -177,6 +178,13 @@ juce::uint64 fnv1a64(const void* data, size_t size) {
     hash *= 1099511628211ULL;
   }
   return hash;
+}
+
+// A stash file's content-addressed name.
+juce::File stashFile(juce::uint64 hash, size_t size, const juce::String& extension) {
+  return localModelsDir().getChildFile(juce::String::toHexString(static_cast<juce::int64>(hash)) +
+                                       "-" + juce::String(static_cast<juce::int64>(size)) + "." +
+                                       extension);
 }
 
 // Caps for local file loads, the same whether the bytes arrive as a
@@ -263,9 +271,7 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
   }
 
   const juce::uint64 hash = fnv1a64(decoded.getData(), decoded.getDataSize());
-  const juce::File stash = localModelsDir().getChildFile(
-      juce::String::toHexString(static_cast<juce::int64>(hash)) + "-" +
-      juce::String(static_cast<juce::int64>(decoded.getDataSize())) + "." + extension);
+  const juce::File stash = stashFile(hash, decoded.getDataSize(), extension);
   if (!stash.existsAsFile()) {
     // The stash folder can exist without being writable (root-owned after a
     // sudo'd install script or a restored backup; github issue #76 saw every
@@ -298,8 +304,7 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
 }
 
 // A file shipped as { name, data } with base64 bytes. The DSP tests feed
-// files this way (it predates the on-disk path below, from when the UI
-// could only hand over bytes); the UI itself always has a path.
+// files this way; the UI itself always has a path.
 juce::var stashLocalFile(const juce::String& filename, const juce::String& base64Data,
                          juce::String& error) {
   juce::MemoryOutputStream decoded;
@@ -348,6 +353,66 @@ juce::var stashLocalFileFromUrl(const juce::URL& url, juce::String& error) {
     return {};
   }
   return stashLocalBytes(filename, bytes, error);
+}
+
+// Folder artwork: the cover image a local folder carries for its tile.
+// Stored as a square JPEG of at most kArtworkSide px (the side the UI caches
+// artwork at, ImageLoader::kArtSide), which is also all that is accepted
+// back from a preset or project (isLocalArtwork).
+constexpr int kArtworkSide = 512;
+constexpr juce::int64 kMaxArtworkSourceBytes = 16 * 1024 * 1024;
+constexpr size_t kMaxArtworkBytes = 512 * 1024;
+
+// The larger side a JPEG's frame header declares, 0 when there is none.
+// Read without decoding, so an oversized image is refused before it costs
+// any memory.
+int jpegSide(const uint8_t* data, size_t size) {
+  if (size < 2 || data[0] != 0xFF || data[1] != 0xD8)
+    return 0;
+  for (size_t i = 2; i + 9 <= size; i += 2 + ((data[i + 2] << 8) | data[i + 3])) {
+    if (data[i] != 0xFF)
+      return 0;
+    // SOF0-SOF15, minus the three table markers that share the range.
+    const uint8_t marker = data[i + 1];
+    if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC)
+      return std::max((data[i + 5] << 8) | data[i + 6], (data[i + 7] << 8) | data[i + 8]);
+  }
+  return 0;
+}
+
+// The folder's cover image as the JPEG the stash keeps, empty when it has
+// none it can read. `folder` or `cover` as .png, .jpg or .jpeg, matched by
+// lowercased name (see loadLocalTonePath); the first of that order wins.
+// Centre-cropped to a square, never upscaled; transparency lands on black.
+std::vector<uint8_t> encodeFolderArtwork(const juce::File& folder) {
+  static const juce::StringArray names{"folder.png", "folder.jpg", "folder.jpeg",
+                                       "cover.png",  "cover.jpg",  "cover.jpeg"};
+  juce::File source;
+  int best = names.size();
+  for (const auto& file : folder.findChildFiles(juce::File::findFiles, false)) {
+    const int rank = names.indexOf(file.getFileName().toLowerCase());
+    if (rank >= 0 && rank < best) {
+      best = rank;
+      source = file;
+    }
+  }
+  if (source == juce::File() || source.getSize() > kMaxArtworkSourceBytes)
+    return {};
+  const juce::Image image = juce::ImageFileFormat::loadFrom(source);
+  if (!image.isValid())
+    return {};
+
+  const int side = std::min({kArtworkSide, image.getWidth(), image.getHeight()});
+  juce::Image square(juce::Image::RGB, side, side, true);
+  juce::Graphics(square).drawImage(image, square.getBounds().toFloat(),
+                                   juce::RectanglePlacement::fillDestination);
+  juce::JPEGImageFormat jpeg;
+  jpeg.setQuality(0.85f);
+  juce::MemoryOutputStream bytes;
+  if (!jpeg.writeImageToStream(square, bytes))
+    return {};
+  const auto* data = static_cast<const uint8_t*>(bytes.getData());
+  return {data, data + bytes.getDataSize()};
 }
 
 // Shared user-facing error result for the local-load entry points.
@@ -446,7 +511,7 @@ juce::var TONE3000Processor::loadLocalTone(const juce::String& title, const juce
 juce::var TONE3000Processor::loadLocalTonePath(const juce::File& source,
                                                const std::string& targetInsertId) {
   if (source.isDirectory()) {
-    // Folder rules mirror the UI's folder drop (useToneLoadFlow.ts): every
+    // Folder rules: every
     // .nam/.wav under the folder (subfolders included), the majority
     // extension decides NAM vs IR, everything else is ignored. Extension
     // matching is by lowercased name, not findChildFiles wildcards, which
@@ -491,7 +556,7 @@ juce::var TONE3000Processor::loadLocalTonePath(const juce::File& source,
       models.add(model);
     }
 
-    return finishLocalToneLoad(title, models, firstError, picked.size(), targetInsertId);
+    return finishLocalToneLoad(title, models, firstError, picked.size(), targetInsertId, source);
   }
 
   const juce::String title = source.getFileNameWithoutExtension();
@@ -560,7 +625,8 @@ juce::var TONE3000Processor::loadLocalToneUrls(const juce::Array<juce::URL>& sou
 juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
                                                  const juce::Array<juce::var>& stashedModels,
                                                  const juce::String& firstError, int fileCount,
-                                                 const std::string& targetInsertId) {
+                                                 const std::string& targetInsertId,
+                                                 const juce::File& folder) {
   // Identical bytes under two names would collide on the content-derived
   // id (cache key, picker selection); the first name wins.
   juce::Array<juce::var> models;
@@ -586,6 +652,14 @@ juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
   tone->setProperty("title", title);
   tone->setProperty("format", isNam ? "nam" : "ir");
   tone->setProperty("models", models);
+
+  // A folder's cover image, as the URL of its stash copy (see
+  // stashLocalArtwork). Kept apart from `images`, which is catalog artwork.
+  if (folder != juce::File()) {
+    const juce::String artwork = stashLocalArtwork(encodeFolderArtwork(folder));
+    if (artwork.isNotEmpty())
+      tone->setProperty("local_image", artwork);
+  }
 
   // Same catalog `gear` field a TONE3000 tone carries, inferred from the
   // first file (see stashLocalBytes); the tile draws that gear's glyph
@@ -707,7 +781,7 @@ bool TONE3000Processor::ensureWritableDir(const juce::File& dir) {
 int TONE3000Processor::sweepLeakedIrTempFiles(const juce::File& tempDir) {
   // Builds through v0.0.2 wrote one "<uuid>_ir.wav" per IR engine build into
   // the OS temp dir and never deleted it (github issue #25: hundreds of MB
-  // after a session of preset browsing). The loader now scopes its temp file
+  // after a session of preset browsing). The loader scopes its temp file
   // to the engine build (see prepareBlockModelOffThread), so anything
   // matching the pattern is that legacy bloat or a crash leftover. Nothing
   // ever reads these files after the build, so deleting them is safe even
@@ -742,17 +816,16 @@ juce::File TONE3000Processor::resolveLocalModelFile(const juce::File& stashRoot,
   // The stored path is gone. On iOS that is the normal case after a
   // reinstall or an app update: the data container's UUID rotates, so every
   // absolute path a preset, an undo snapshot or the saved app state baked in
-  // points at a container that no longer exists, and the block came back as
-  // "Download failed / Retry". Stash names are content hashes in one flat
-  // folder, so re-rooting the name is exact, not a guess. On desktop the
+  // points at a container that no longer exists, and the block would come
+  // back as "Download failed / Retry". Stash names are content hashes in one
+  // flat folder, so re-rooting the name is exact, not a guess. On desktop the
   // root never moves, so a path this machine wrote still exists and comes
-  // back untouched above. The one desktop case this does change is a preset
-  // or saved state carrying a stash URL from another machine or account:
-  // that path is gone here too, and the block now re-roots it into the local
-  // stash (and refreshLocalStashCopy writes the embedded bytes there) instead
-  // of reading from the embedded cache alone. Same bytes, one more file on
-  // disk. Not gated on JUCE_IOS because that case is a repair, not a
-  // regression.
+  // back untouched above. The one desktop case this affects is a preset or
+  // saved state carrying a stash URL from another machine or account: that
+  // path is gone here too, so the block re-roots it into the local stash (and
+  // refreshLocalStashCopy writes the embedded bytes there) instead of reading
+  // from the embedded cache alone. Same bytes, one more file on disk. Not
+  // gated on JUCE_IOS because that case is a repair too.
   const juce::String name = stored.getFileName();
   if (name.isEmpty() || name == "." || name == "..")
     return stored;
@@ -781,6 +854,42 @@ void TONE3000Processor::refreshLocalStashCopy(const juce::String& modelUrl,
     juce::Logger::writeToLog("[LocalLoad] Couldn't restore stash copy " + stash.getFileName());
 }
 
+bool TONE3000Processor::isLocalArtwork(const void* data, size_t size) {
+  const int side = jpegSide(static_cast<const uint8_t*>(data), size);
+  return size <= kMaxArtworkBytes && side > 0 && side <= kArtworkSide;
+}
+
+juce::File TONE3000Processor::localArtworkFile(const juce::String& artworkUrl) {
+  const juce::File stash = resolveLocalModelFile(localModelsDir(), artworkUrl);
+  return stash.isAChildOf(localModelsDir()) ? stash : juce::File();
+}
+
+juce::String TONE3000Processor::stashLocalArtwork(const std::vector<uint8_t>& jpeg) {
+  if (!isLocalArtwork(jpeg.data(), jpeg.size()))
+    return {};
+  const juce::File stash = stashFile(fnv1a64(jpeg.data(), jpeg.size()), jpeg.size(), "jpg");
+  const juce::String url = juce::URL(stash).toString(false);
+  refreshLocalStashCopy(url, jpeg);
+  return stash.existsAsFile() ? url : juce::String();
+}
+
+juce::String TONE3000Processor::authorizationHeaderFor(const juce::String& modelUrl,
+                                                      const juce::String& token,
+                                                      const juce::String& apiOrigin) {
+  // A prefix match on "<origin>/", not juce::URL's host and port parsing,
+  // which reads "https://our.host:443@other.host/" as our host. A www origin
+  // also covers its bare domain, which redirects to it.
+  const juce::String origin = apiOrigin.trimCharactersAtEnd("/");
+  if (token.isEmpty() || !origin.contains("://"))
+    return {};
+  const juce::String scheme = origin.upToFirstOccurrenceOf("://", true, false);
+  const juce::String host = origin.fromFirstOccurrenceOf("://", false, false);
+  const bool onOrigin = modelUrl.startsWithIgnoreCase(origin + "/") ||
+                        (host.startsWithIgnoreCase("www.") &&
+                         modelUrl.startsWithIgnoreCase(scheme + host.substring(4) + "/"));
+  return onOrigin ? "Authorization: Bearer " + token : juce::String();
+}
+
 std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl) {
   juce::URL url(modelUrl);
 
@@ -803,18 +912,24 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     return std::vector<uint8_t>(bytes, bytes + data.getSize());
   }
 
-  // The TONE3000 API requires a Bearer token on `model_url` requests;
-  // attach the latest token the UI handed us, if any. Anonymous fetches still
-  // work for legacy public URLs, so we degrade gracefully when no token is set.
+  // The TONE3000 API requires a Bearer token on `model_url` requests. The URL
+  // comes from a preset or project, so the token goes only to our own API
+  // origin; anything else (legacy public storage URLs) is fetched anonymously.
   // Chain the option builders since `InputStreamOptions` has no copy-assign.
-  const juce::String token = getAccessToken();
-  const juce::String extraHeaders =
-      token.isNotEmpty() ? juce::String("Authorization: Bearer ") + token
-                         : juce::String();
+  juce::String token, apiOrigin;
+  {
+    juce::ScopedLock lock(accessTokenMutex);
+    token = accessToken;
+    apiOrigin = accessTokenOrigin;
+  }
+  const juce::String extraHeaders = authorizationHeaderFor(modelUrl, token, apiOrigin);
   if (token.isEmpty()) {
     // Happens when a restore-time load misses the embedded cache before the
     // UI has pushed the auth token; the API rejects anonymous model fetches.
     juce::Logger::writeToLog("[ModelLoader] Fetching model without auth token (may be rejected)");
+  } else if (extraHeaders.isEmpty()) {
+    juce::Logger::writeToLog("[ModelLoader] Model URL is not on the API origin; fetching without "
+                             "auth token: " + url.getOrigin());
   }
 
   int statusCode = 0;
@@ -1375,8 +1490,8 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // A restore-time prepare can race prepareToPlay: the engine may have been
   // sized off a stale (or defaulted) host config, and prepareChain can't have
   // covered it (the engine wasn't on the block yet). Re-prepare before it
-  // goes live; feeding an engine more frames than it was prepared for is what
-  // used to silently kill blocks on relaunch ("Processing failed").
+  // goes live, so the engine is never fed more frames per call than it was
+  // prepared for.
   const int requiredBlockSize = chainDomainBlockSize();
   if (prepared.namEngine != nullptr && prepared.preparedBlockSize < requiredBlockSize) {
     juce::Logger::writeToLog("[ModelLoader] Chain domain drifted during prepare (block " +
@@ -1501,7 +1616,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // through the wet-only mute gain; the dry share of the user's mix held
   // steady the whole time, so the un-processed input is never exposed. A
   // bypass-shaped entry (fresh block, or the fade never engaged) crossfades
-  // in from dry via wetFadeGain, exactly as before.
+  // in from dry via wetFadeGain.
   block.swapWetMuteGain.reset(chainSampleRate(), kSwitchFadeSeconds);
   if (muteWetSwap) {
     // wetFadeGain stayed at 1 through the whole swap (the audio thread owns

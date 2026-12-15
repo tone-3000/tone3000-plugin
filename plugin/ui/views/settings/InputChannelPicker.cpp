@@ -33,7 +33,7 @@ public:
     if (name.isNotEmpty() && name != number) setDescription(number);
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
     // Keyboard and screen readers only: a click does not move focus (or
-    // scroll the list to the row), so the mouse behaves as before.
+    // scroll the list to the row).
     setWantsKeyboardFocus(true);
     setMouseClickGrabsKeyboardFocus(false);
     meter_.setInterceptsMouseClicks(false, false);

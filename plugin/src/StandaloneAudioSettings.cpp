@@ -190,7 +190,7 @@ juce::var StandaloneAudioSettings::getState() {
   // Use our own tracked request, not dm->getAudioDeviceSetup() or the
   // device's active-channel readback (see explicitInputChannels): on
   // hardware whose channel count floor is above what we asked for, both of
-  // those always report every hardware channel active - the picker would
+  // those always report every hardware channel active, so the picker would
   // show both channels selected right after picking just one.
   juce::Array<juce::var> inputChannels;
   if (device != nullptr) {
@@ -350,7 +350,7 @@ juce::var StandaloneAudioSettings::setDevice(const juce::String& kind,
 // updateCurrentSetup() unconditionally overwrites currentSetup.inputChannels/
 // outputChannels with the device's *active* (post-open) readback after every
 // successful open, and ALSA rounds a request below the hardware's
-// channel-count floor up to that floor (ensureMinimumNumBitsSet) - so on a
+// channel-count floor up to that floor (ensureMinimumNumBitsSet). So on a
 // device fixed at 2 channels, both of those always say "2 active" even when
 // we only ever asked for channel 0, from the moment the previous open
 // returned. explicitInputChannels/explicitOutputChannels are the only
@@ -622,7 +622,7 @@ juce::var StandaloneAudioSettings::getInputLevels() {
 
   // The callback sees our *requested* channels packed in order (ALSAThread
   // builds its callback array from the request, before padding it up to the
-  // hardware's channel-count floor for the actual open - see pinActiveChannels),
+  // hardware's channel-count floor for the actual open; see pinActiveChannels),
   // so fan out against that request, not device->getActiveInputChannels():
   // on hardware whose floor is above what we asked for, the latter always
   // reports every hardware channel active, and a channel we never requested
@@ -854,7 +854,7 @@ void StandaloneAudioSettings::rememberCurrentSetup() {
   // or the device readback. AudioDeviceManager::setAudioDeviceSetup() ends by
   // calling updateCurrentSetup(), which unconditionally overwrites its own
   // currentSetup.inputChannels/outputChannels with the device's *active*
-  // (post-open) readback - on hardware whose channel-count floor is above
+  // (post-open) readback. On hardware whose channel-count floor is above
   // what we asked for (ALSA's ensureMinimumNumBitsSet), that readback is
   // always the padded value, never our request, by the time this function
   // (called right after setAudioDeviceSetup returns) reads it. Remembering
@@ -874,7 +874,7 @@ void StandaloneAudioSettings::rememberCurrentSetup() {
   // Own `entry` through a var immediately and never re-wrap the raw pointer:
   // NamedValueSet::set() skips storing a value that equals what's already
   // there for the key, and a skipped store deletes a sole-owner temporary
-  // (was a live use-after-free when a log line re-wrapped `entry` here).
+  // (re-wrapping `entry` here, as for a log line, is a use-after-free).
   const juce::var entryVar(entry);
 
   auto remembered = getRememberedSetups();
@@ -886,7 +886,7 @@ void StandaloneAudioSettings::rememberCurrentSetup() {
 void StandaloneAudioSettings::applyRawInputMode() {
 #if JUCE_IOS
   // JUCE opens the session with setCategory: and no mode, so it stays in
-  // AVAudioSessionModeDefault - the voice chain. Its AGC levels the guitar
+  // AVAudioSessionModeDefault, the voice chain. Its AGC levels the guitar
   // before the model ever sees it (pick attack and the guitar's volume knob
   // stop coming through), and the processing inflates
   // AVAudioSession.inputLatency, the figure the settings UI reports.
@@ -894,8 +894,8 @@ void StandaloneAudioSettings::applyRawInputMode() {
   //
   // The mode goes in one setCategory:mode:options: call together with the
   // category options, never through setMode: alone: on iPadOS 26 a bare
-  // setMode: from Default mode cleared the category options to MixWithOthers
-  // only, which cost the A2DP, AirPlay and DefaultToSpeaker options JUCE
+  // setMode: from Default mode clears the category options to MixWithOthers
+  // only, which costs the A2DP, AirPlay and DefaultToSpeaker options JUCE
   // asked for. The same call drops AllowBluetoothHFP, the option that lets a
   // headset mic cap the whole session at 16 or 24 kHz (see IosAudioRoute.h).
   //
@@ -951,7 +951,7 @@ juce::var StandaloneAudioSettings::finishApply(const juce::String& error) {
     rememberCurrentSetup();
     applyMonitoringPolicy();
   } else {
-    // Failures are rare and were the hardest thing to diagnose remotely;
+    // Failures are rare and hard to diagnose remotely;
     // one line per failed apply is worth keeping in release logs.
     juce::Logger::writeToLog("[AudioSettings] apply failed: " + error);
   }

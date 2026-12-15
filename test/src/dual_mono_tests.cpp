@@ -286,7 +286,7 @@ TEST(DualMonoTest, BalanceTiltsTheTwoVoices) {
   EXPECT_NEAR(settledPeak(tr) / settledPeak(dr), expectR, 1e-3f);
 
   // Control: on the plain Stereo fold Balance is forced to center (nothing
-  // to balance), as before.
+  // to balance).
   const auto [sl, sr] = runRig(state, InputMode::Stereo, takeL(), takeR());
   auto centered = makeRig(state, InputMode::Stereo);
   centered->parameters.getParameter("outputBalance")->setValueNotifyingHost(1.0f);

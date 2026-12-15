@@ -117,7 +117,7 @@ SelectField::SelectField(const juce::String& name) : dropdown_(std::make_unique<
   setName(name);
   setTitle(name);
   // A Tab stop for the keyboard; a click never focuses it (the host keeps
-  // its keys), as before.
+  // its keys).
   setWantsKeyboardFocus(true);
   setMouseClickGrabsKeyboardFocus(false);
   setMouseCursor(juce::MouseCursor::PointingHandCursor);

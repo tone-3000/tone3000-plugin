@@ -77,14 +77,23 @@ void Tone3000Client::refresh(const juce::String& refreshToken) {
       settleRefresh(Result<juce::String>::ok(result->access));
       return;
     }
-    // Rejected. If another host rotated the pair meanwhile, ours was simply
-    // stale: theirs is the live one. Otherwise the session is gone.
+    // If another host rotated the pair meanwhile, ours was stale: theirs is
+    // the live one.
+    const bool rejected = result.error != "token_refresh_failed";
     prefs_.sync();
     if (const auto theirs = tokens(); theirs && theirs->refresh != refreshToken) {
       if (fresh(*theirs)) settleRefresh(Result<juce::String>::ok(theirs->access));
-      else refresh(theirs->refresh);  // the waiters stay queued
+      else if (rejected) refresh(theirs->refresh);  // the waiters stay queued
+      else settleRefresh(Result<juce::String>::fail("token_refresh_failed"));
       return;
     }
+    // No verdict from the server (offline, 5xx, a proxy page): keep the
+    // session and try again on the next call.
+    if (!rejected) {
+      settleRefresh(Result<juce::String>::fail("token_refresh_failed"));
+      return;
+    }
+    // Rejected: the session is gone.
     clearTokens();
     if (onAuthRequired) onAuthRequired();
     settleRefresh(Result<juce::String>::fail("token_refresh_failed"));
@@ -169,8 +178,16 @@ void Tone3000Client::postTokenForm(const juce::StringPairArray& form, Reply<Toke
                                             HttpResponse response) {
     if (self == nullptr) return;
     if (!response.ok()) {
-      const auto err = response.json()["error"].toString();
-      cb(Result<Tokens>::fail(err.isNotEmpty() ? err : juce::String("token_refresh_failed")));
+      // Only a 4xx with a JSON body is the server's verdict (OAuth `error`,
+      // or Supabase's `error_code`). No response, 5xx, 408, 429 and non-JSON
+      // bodies (a proxy or captive portal) are transport failures.
+      const auto body = response.json();
+      const bool verdict = response.status >= 400 && response.status < 500 && response.status != 408 &&
+                           response.status != 429 && body.isObject();
+      auto err = body["error"].toString();
+      if (err.isEmpty()) err = body["error_code"].toString();
+      if (err.isEmpty()) err = "token_rejected";
+      cb(Result<Tokens>::fail(verdict ? err : juce::String("token_refresh_failed")));
       return;
     }
     if (auto tokens = Tokens::fromTokenResponse(response.json(), self->now()))

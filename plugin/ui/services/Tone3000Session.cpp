@@ -293,7 +293,7 @@ void Tone3000Session::login(LoginIntent intent) {
   lastIntent_ = intent;
   if (config_.signInViaApp) {
     // The app may have signed in since this editor last looked: then the
-    // gated action simply goes ahead. Otherwise there is no browser to
+    // gated action goes ahead. Otherwise there is no browser to
     // send anywhere: the device code is the sign-in, the screen opens on
     // it, and the app's sign-in is watched for alongside.
     if (adoptAppSignIn()) return;

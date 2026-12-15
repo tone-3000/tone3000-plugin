@@ -152,8 +152,8 @@ per DI and interval.
   chord on E2; open E major; a major third E2+G#2; bass dyads E1+B1 and
   E1+A1. Synthetic notes give known harmonics so sidebands and pitch can be
   measured exactly.
-- Real DIs: all 33 files from the
-  [nam-wasm inputs](https://github.com/tone-3000/nam-wasm/tree/main/library/inputs)
+- Real DIs: all 33 files from the [nam-wasm
+  inputs](https://github.com/tone-3000/nam-wasm/tree/main/library/inputs)
   (29 guitar, 4 bass; 48 kHz, 24-bit mono). Summary rows below use the
   subset Mayer, Power, Pluck, Metalcore, Brit, Fast Thrash, Progression,
   Smooth (guitar) and Downtown, Frogger, Smokin', Rollin' (bass).
@@ -550,20 +550,18 @@ dependencies. Where it differs from the bench prototype:
 Unit tests (`test/src/pitch_shift_tests.cpp`): latency figure matches the
 engine at every window and rate; 0 st is a pure delay at the floor at unity
 gain; ±1 and ±2 octaves land on frequency at every window, and so does a
-fractional shift; shifted tones keep unity
-gain at every window (splices land on whole periods); a splice between
-uncorrelated taps (shifted noise, every fade at its 120 ms longest) holds
-the level within 1 dB; the tonality limit passes a 6 kHz partial unshifted
-while shifting a 440 Hz one; a pick attack
-after a drifting sustain arrives within floor + re-sync span + fade
+fractional shift; shifted tones keep unity gain at every window (splices
+land on whole periods); a splice between uncorrelated taps (shifted noise,
+every fade at its 120 ms longest) holds the level within 1 dB; the tonality
+limit passes a 6 kHz partial unshifted while shifting a 440 Hz one; a pick
+attack after a drifting sustain arrives within floor + re-sync span + fade
 (measured 2.6-7 ms); stereo channels stay exactly proportional through every
-splice; +12 st on the 20 ms buffer stays within 3 cents; mono buffers,
-rate / block / window changes and ±24 st stay finite; a smooth sweep
-0 -> +24 -> -24 -> 0 over four seconds (STEP off) passes a 220 Hz tone with
-no step and no hole; power on/off, a
-60 to 20 ms window change and a tonality engage all pass a 220 Hz tone
-with no sample step over twice the tone's own and no hole, and a powered-off
-engine reports itself stopped within 50 ms.
+splice; +12 st on the 20 ms buffer stays within 3 cents; mono buffers, rate
+/ block / window changes and ±24 st stay finite; a smooth sweep 0 -> +24 ->
+-24 -> 0 over four seconds (STEP off) passes a 220 Hz tone with no step and
+no hole; power on/off, a 60 to 20 ms window change and a tonality engage all
+pass a 220 Hz tone with no sample step over twice the tone's own and no
+hole, and a powered-off engine reports itself stopped within 50 ms.
 
 ## Open items
 

@@ -5,8 +5,8 @@
 // active model, plus a local tone's full stored list), and restores seed
 // only those back. Auditioned catalog models stay an in-memory
 // convenience: switchModel collapses toneJson to the active model, so
-// persisting the leftover bytes wrote 50-224 MB states that hosts then
-// multiplied across autosaves/backups, with no way to ever use them again.
+// persisting the leftover bytes would write 50-224 MB states that hosts then
+// multiply across autosaves/backups, with no way to ever use them again.
 //
 // Also pinned: a state whose activeModelId is missing from its own toneJson
 // (older builds could drift the two apart) loads from the embedded bytes

@@ -14,7 +14,7 @@ EditableChip::EditableChip(juce::String label, int valueWidth, help::Key help)
   setViewportIgnoreDragFlag(true);  // a drag on the value selects it; the column around it stays put
   setTitle(label_);
   setWantsKeyboardFocus(true);
-  setMouseClickGrabsKeyboardFocus(false);  // a click opens the editor, as it always has
+  setMouseClickGrabsKeyboardFocus(false);  // a click opens the editor without taking focus
 
   editor_.setMultiLine(false);
   editor_.setReturnKeyStartsNewLine(false);

@@ -401,8 +401,8 @@ jobs:
 
       # PACE AAX signing is deliberately independent of the Authenticode
       # (Azure) gate above: the PACE signature is what Pro Tools checks, so
-      # it should run as soon as the iLok secrets exist — even while Azure
-      # Trusted Signing approval is still pending. When the Azure secrets are
+      # it should run as soon as the iLok secrets exist, even without the Azure
+      # Trusted Signing secrets. When the Azure secrets are
       # also present, the sign script additionally applies Authenticode to
       # the AAX's inner DLL through the signtool shim.
       - name: Check PACE signing config

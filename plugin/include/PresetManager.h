@@ -15,8 +15,8 @@
  *
  * Layout:
  *   <user data dir>/TONE3000/Presets/<Name>.t3kpreset    (user presets)
- *   <user data dir>/TONE3000/Presets/Factory/…           (read-only factory)
- *   <system data dir>/TONE3000/Presets/Factory/…         (installer-shipped)
+ *   <user data dir>/TONE3000/Presets/Factory/...         (read-only factory)
+ *   <system data dir>/TONE3000/Presets/Factory/...       (installer-shipped)
  *
  * The system Factory folder is where installers drop shipped presets
  * (macOS /Library/Application Support, Windows ProgramData); on iOS there is
@@ -27,7 +27,7 @@
  * Identity vs. filename. A preset's identity is the "id" property inside
  * the file (a uuid minted on first save); the filename is a *view* of its
  * display name, sanitized so the same file is valid on macOS, Windows,
- * Linux and iOS (presetfile::sanitizeStem), with " 2", " 3", … appended on
+ * Linux and iOS (presetfile::sanitizeStem), with " 2", " 3", ... appended on
  * a collision. Ids are exposed as "user:<id>" / "factory:<id>" so the two
  * namespaces can never collide and the UI can tell them apart without extra
  * lookups. Because identity lives inside, renames (which rename the file)
@@ -88,7 +88,8 @@ public:
       install; created on first save). Factory presets live elsewhere. */
   juce::File userPresetsDir() const { return userDir; }
 
-  /** All presets, user first then factory, each section sorted by name. */
+  /** All presets, user first then factory, each section in its custom order
+      (see Ordering in the class comment). */
   std::vector<Info> list() const;
 
   /** Full preset tree for an id, or an invalid tree when missing/corrupt. */

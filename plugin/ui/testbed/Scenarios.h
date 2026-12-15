@@ -18,7 +18,7 @@ class MockBackend;
 
 struct Scenario {
   juce::String id;
-  juce::var data;  // the exported scenario entry (chain, device, auth, api, …)
+  juce::var data;  // the scenario's entry (chain, device, auth, api, ...)
   bool hasDrive = false;
 
   bool hints() const { return static_cast<bool>(data.getProperty("hints", true)); }

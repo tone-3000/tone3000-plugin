@@ -27,8 +27,8 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
   //
   // An app extension (the AUv3) may not open a window of its own, so JUCE
   // presents the picker over a parent component there (and refuses, with
-  // nothing shown, without one). The app keeps the parentless, full-screen
-  // presentation it has always had.
+  // nothing shown, without one). The app presents it parentless and full
+  // screen.
   juce::Component* parent = juce::SystemStats::isRunningInAppExtensionSandbox() ? from.getTopLevelComponent() : nullptr;
   chooser_ = std::make_unique<juce::FileChooser>(folder ? "Load Files" : "Load File", juce::File{},
                                                  juce::String("*.nam;*.wav"), true, false, parent);

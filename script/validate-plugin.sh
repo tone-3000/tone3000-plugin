@@ -31,9 +31,9 @@ build_type="${2:-Release}"
 strictness="${STRICTNESS:-10}"
 # Per-test ceiling, not a delay: a healthy run never waits on it, so it costs
 # nothing to be generous and a hang is still caught, just later. Two minutes
-# was enough for auval on macOS but not for pluginval's Parameter thread
-# safety test on Windows, where the stock value fails every build — including
-# an unmodified main — with "Timeout after 2 mins".
+# is enough for auval on macOS but not for pluginval's Parameter thread
+# safety test on Windows, where the stock value fails every build (an
+# unmodified main included) with "Timeout after 2 mins".
 timeout_ms="${TIMEOUT_MS:-600000}"
 
 case "$build_type" in

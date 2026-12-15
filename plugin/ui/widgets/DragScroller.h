@@ -28,9 +28,9 @@
 // A plain (vertical) wheel pans a sideways scroller, as the web's
 // useHorizontalWheelScroll did, by the gesture's dominant axis. JUCE's own
 // remap takes deltaX whenever it is non-zero, and a mostly vertical
-// trackpad gesture jitters a few sideways pixels of either sign, so the pan
-// flip-flopped between those and the real motion until the gesture was big
-// enough to be purely vertical.
+// trackpad gesture jitters a few sideways pixels of either sign, so that
+// remap flip-flops the pan between those and the real motion until the
+// gesture is big enough to be purely vertical.
 //
 // Not a Tab stop itself: the controls inside are.
 #pragma once
@@ -95,7 +95,7 @@ public:
 
 private:
   // Viewport's rate (14 × its 16px single step), so a native sideways
-  // gesture pans as it did.
+  // gesture pans as it does in a plain Viewport.
   static constexpr float kWheelPixelsPerUnit = 14 * 16;
 
   // A gap longer than this starts a new burst. Matches the knob's own gesture

@@ -1,7 +1,7 @@
 // Chain block duplicate tests
 //
-// duplicateChainBlock (the UI's copy/paste and alt-drag duplicate): clones a
-// tone block into a lane index with a fresh id. These pin the contracts:
+// duplicateChainBlock (the UI's alt-drag duplicate): clones a tone block
+// into a lane index with a fresh id. These pin the contracts:
 //
 //   - the clone carries every persisted setting (gains, mix, enabled,
 //     normalize, EQ) plus the tone/model identity, and loads cache-first
@@ -103,7 +103,7 @@ TEST(ChainDuplicateTest, SplicesBeforeToneBlockAndUndoesAsOneStep) {
     EXPECT_EQ(layout[2].second, "blk-b");
   }
 
-  // One undo step removes the clone and only the clone…
+  // One undo step removes the clone and only the clone...
   ASSERT_TRUE(proc.undoChain());
   {
     const auto layout = laneLayout(proc.getChainState(-1), "chain");
@@ -112,7 +112,7 @@ TEST(ChainDuplicateTest, SplicesBeforeToneBlockAndUndoesAsOneStep) {
     EXPECT_EQ(layout[1].second, "blk-b");
   }
 
-  // …and redo brings it back in place (with the same id).
+  // ...and redo brings it back in place (with the same id).
   ASSERT_TRUE(proc.redoChain());
   EXPECT_EQ(laneLayout(proc.getChainState(-1), "chain")[1].second, juce::String(newId));
 }
@@ -142,7 +142,7 @@ TEST(ChainDuplicateTest, CrossLaneWorksInStereoOnlyAndRejectsBadSources) {
   EXPECT_TRUE(proc.duplicateChainBlock("blk-a", "right", 0).empty());
 }
 
-// The flagship guarantee behind copy/paste: a clone is indistinguishable
+// The guarantee behind duplicating a block: a clone is indistinguishable
 // from its source. The same NAM amp (with non-default gains) cloned into the
 // other lane, fed identical input, must produce identical channels.
 TEST(ChainDuplicateTest, CloneSoundsIdenticalToSource) {

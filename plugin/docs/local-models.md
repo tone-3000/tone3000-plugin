@@ -51,12 +51,8 @@ matches, `gear` is simply absent and the tile keeps the generic file glyph
 (`ToneImage`).
 
 The picker isn't sugar: it covers users who never think to drag-drop, works
-signed out, and is the only route on iOS (the Files app has no drag into
-the plugin). Drops work on every desktop platform, Linux included; the old
-web UI never received them there because XDnD died at the embedded
-WebKitGTK view
-([issue #22](https://github.com/tone-3000/tone3000-plugin/issues/22)), one
-of the reasons the UI is native.
+signed out, and is the only route on iOS (the Files app has no drag into the
+plugin). Drops work on every desktop platform, Linux included.
 
 ## TONE3000 identity
 
@@ -126,12 +122,37 @@ the dropped files and stays whole in the stored tone JSON:
 and the tone summary ships each local model's `model_url` so the picker can
 drive switches (which also work signed out; nothing downloads).
 
+## Folder artwork
+
+A folder loaded with **Load Folder** (or dropped) can carry its own tile
+image: a file named `folder` or `cover` with a `.png`, `.jpg` or `.jpeg`
+extension, directly inside it. Names match whatever their case; when there
+are several, `folder` outranks `cover` and the extensions rank in that
+order. A missing, oversized (16 MB) or unreadable image is skipped and the
+load goes on without it. Loading single files never looks for one.
+
+At load time the image is centre-cropped to a square, scaled down to at
+most 512 px (the side the UI caches artwork at) and written to the stash as
+a JPEG. The tone names that copy in `local_image`, a stash URL like a
+`model_url`. It is not in `images`, which only ever holds catalog artwork.
+Presets and DAW state embed the JPEG bytes beside the model bytes
+(`LocalImage`), and a restore writes a missing stash copy back, so the
+image follows the preset to any machine. `isLocalArtwork` gates what the
+stash takes from a preset: a JPEG no larger, in bytes or pixels, than a
+load writes, checked from its header before anything is decoded.
+
+The UI loads the stash copy through `ImageLoader` like any other artwork.
+A block shown as a TONE3000 tone (above) draws that tone's artwork; the
+folder's image is drawn when the block has none (`ToneSummary::artwork`),
+and the gear or file glyph when there is neither.
+
 ## The stash
 
 `<app-data>/TONE3000/LocalModels/<file-hash>-<size>.<ext>` is the local
 equivalent of "the server": the copy that cache-lost reloads (undo after a
 remove, retry) re-fetch from, stable even after the user's original file
-moves. Names are addressed by the file's bytes (an FNV-1a hash, unrelated
+moves. Folder artwork lives here under the same naming and
+lifecycle. Names are addressed by the file's bytes (an FNV-1a hash, unrelated
 to the `content_hash` above: two files with the same weights and different
 metadata are different files here), which dedupes re-drops.
 
@@ -149,7 +170,7 @@ Its lifecycle is self-maintaining:
   name under the *current* stash root when the stored path is gone. A path
   this machine wrote always still exists, so desktop loads are untouched; the
   one desktop case it changes is a preset or state carrying a stash URL from
-  another machine, which now re-stashes locally from the embedded bytes
+  another machine, which re-stashes locally from the embedded bytes
   instead of reading the embedded cache alone. It is what keeps iOS working:
   the app data container's UUID rotates on every reinstall or app update.
 - **Self-healing.** Presets and DAW state embed the model bytes

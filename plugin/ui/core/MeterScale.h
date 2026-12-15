@@ -35,7 +35,7 @@ struct Energy {
   float presence;  // noise-gated intensity 0..1
 };
 
-// NAM captures idle around -50…-40 dB, so the glow fades in across that band
+// NAM captures idle around -50..-40 dB, so the glow fades in across that band
 // while its intensity keeps tracking the full scale up to 0 dBFS.
 inline Energy energy(float db) {
   constexpr float kGateOffDb = -50.0f, kGateOnDb = -40.0f;

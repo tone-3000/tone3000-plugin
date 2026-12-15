@@ -8,6 +8,10 @@
 // The status comes from the chain state (the auditioning block and its
 // load), plus the one thing native cannot know yet: a tone still being
 // resolved with the catalog.
+//
+// While a tone is auditioning or on its way, a pinned "Auditioning" toast
+// says the chain is not the user's own; it comes down when the audition
+// ends (stopped, kept, failed, or restored away).
 #pragma once
 
 #include <juce_events/juce_events.h>
@@ -16,6 +20,7 @@
 #include <string>
 
 #include "ChainStore.h"
+#include "Toast.h"
 #include "ToneSession.h"
 #include "core/AsyncScope.h"
 #include "model/Tone.h"
@@ -32,7 +37,7 @@ public:
 
   enum class Status { off, loading, playing };
 
-  ToneAudition(ChainStore& chain, ToneSession& session);
+  ToneAudition(ChainStore& chain, ToneSession& session, Toast& toast);
   ~ToneAudition() override;
 
   void addListener(Listener* l) { listeners_.add(l); }
@@ -59,12 +64,13 @@ public:
 private:
   void chainChanged(const ChainState& state) override;
   void fail(const juce::String& title);
-  void notify() {
-    listeners_.call([](Listener& l) { l.auditionChanged(); });
-  }
+  void notify();
+  void syncToast();
 
   ChainStore& chain_;
   ToneSession& session_;
+  Toast& toast_;
+  bool toastPinned_ = false;      // "Auditioning" went up for this audition
   AsyncScope scope_;            // the resolve in flight
   std::optional<int> resolving_;  // its tone
   juce::String title_;          // the tone last started, for what is said about it

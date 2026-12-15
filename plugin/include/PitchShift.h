@@ -13,7 +13,7 @@
  *
  * Engine: a correlation-spliced delay line, the Eventide H949 "de-glitch"
  * idea (plugin/docs/pitch-shift.md records the research that chose it over
- * the phase vocoder it replaced). One read tap runs through a ring buffer
+ * a phase vocoder). One read tap runs through a ring buffer
  * at the pitch ratio, so its delay behind the write head drifts between a
  * floor (kMinDelayMs) and the buffer size (the Window). When it reaches the
  * end it has to jump back; the jump lands where the buffer's recent
@@ -25,7 +25,7 @@
  * the worse the match the longer the fade (up to 120 ms), so the partials
  * that don't line up drift across instead of clicking. Time-domain, so bass
  * is no harder than guitar: a 41 Hz E1 shifts as cleanly as an E4, which is
- * where the vocoder fell down.
+ * where a phase vocoder falls down.
  *
  * Onset re-sync: a pick attack (a jump in the high-passed input's energy
  * over its recent floor and ceiling) splices the tap straight to the

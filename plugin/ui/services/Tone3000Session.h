@@ -1,9 +1,9 @@
 // The plugin's ToneSession (port of useToneSession.ts + useT3kSelect.ts on
 // top of Tone3000Client): the signed-in identity, the OAuth login through
 // the system browser with a loopback redirect, and native's copy of the
-// access token. The webview's full-page redirect is gone, so the values the
-// web parked in sessionStorage across it (login intent, PKCE) are plain
-// fields here.
+// access token. The login never leaves this process, so the values the web
+// parked in sessionStorage across its full-page redirect (login intent,
+// PKCE) are plain fields here.
 //
 // Opening the browser is best effort: JUCE's launch reports success once
 // the launcher process forks, so a browser that refuses to start (Chromium
@@ -29,7 +29,7 @@
 // shares the app's preferences file (the App Group container,
 // plugin/include/AppData.h), so a sign-in made in the TONE3000 app is its
 // sign-in too. With Config::signInViaApp, login() first re-reads that file
-// and simply proceeds when the app has already signed in; otherwise it
+// and proceeds when the app has already signed in; otherwise it
 // opens the sign-in screen straight on the device page
 // (AuthFlow::deviceOnly) and, alongside the device poll, re-reads the file
 // until the app's tokens appear. Whichever lands first finishes exactly as

@@ -26,6 +26,9 @@ constexpr int kRowHeight = 32;
 constexpr int kSectionHeaderHeight = 32;  // 14px bold + 8px padding top/bottom
 constexpr int kListMaxHeight = 362;
 constexpr int kListPadTop = 10, kListPadBottom = 12;
+const juce::Colour kRowHighlight = juce::Colours::white.withAlpha(0.10f);  // the model list's row fill
+constexpr float kRowRadius = 6;
+constexpr int kScrollFade = 16;  // rows slide under the list's edges (paint::scrollFades)
 
 // Borderless white icon button with `pad` around an `icon`-px glyph
 // (PresetBar.tsx iconButtonStyle: radius 4).
@@ -207,11 +210,20 @@ public:
 
   explicit BrowsePanel(PresetBar& owner) : owner_(owner) {
     setTitle("Search and load presets");
-    search_.setPlaceholder("Search presets");
+    search_.setPlaceholder("Search");
+    search_.setAccessibleLabel("Search presets");
     search_.onEscape = [this] { dismiss(); };
-    search_.setPadding(8, 32, 12);
+    search_.setPadding(8, 32, 32);  // text clears the magnifier and the ×
     search_.setLeadingIcon(Icon::Search, 14, 12, kMutedText);
+    search_.setClearButton(16, 11);
+    search_.onKey = [this](const juce::KeyPress& key) {
+      if (key != juce::KeyPress::downKey && key != juce::KeyPress::upKey) return false;
+      moveHighlight(key == juce::KeyPress::downKey ? +1 : -1);
+      return true;
+    };
+    search_.onEnter = [this] { loadHighlighted(); };
     search_.onChange = [this](const juce::String&) {
+      highlightId_.clear();  // a new query: back to its first match
       rebuild();
       searchAnnouncement_.start(350, [this] {
         if (!isOpen()) return;
@@ -237,12 +249,16 @@ public:
 
   void show() {
     search_.setText({});
+    highlightId_.clear();
     renamingId_.clear();
     reordering_ = false;
     ordered_.reset();
     rebuild();
+    // The field takes focus only when the keyboard opened the panel: a click
+    // leaves it unfocused, so the host keeps its keys.
+    const bool byKeyboard = owner_.hasKeyboardFocus(true);
     open(owner_, Align::left, kPanelGap, kPanelInset);
-    search_.focus();
+    if (byKeyboard) search_.focus();
   }
 
   // Store refresh: drop the optimistic order unless a drag is in flight.
@@ -255,6 +271,12 @@ public:
     const auto box = getLocalBounds().toFloat();
     paint::fill(g, box, theme::kPanelCorner, theme::kPanelBg);
     paint::border(g, box, theme::kPanelCorner, theme::kBorder);
+  }
+
+  void paintOverChildren(juce::Graphics& g) override {
+    const int viewY = viewport_.getViewPositionY();
+    paint::scrollFades(g, viewport_.getBounds().toFloat(), kScrollFade, viewY > 0,
+                       viewY + viewport_.getViewHeight() < content_.getHeight(), theme::kPanelBg);
   }
 
   void resized() override {
@@ -284,6 +306,13 @@ private:
   void rebuild();
   void layoutRows();
 
+  // The search field's highlight: the row Enter loads from there (the first
+  // match of a query, else the active preset). Up / Down in the field move
+  // it, stopping at the ends, kept in view and spoken.
+  Row* highlighted() const;
+  void moveHighlight(int delta);
+  void loadHighlighted();
+
   // Drag-reorder within a section (grip in reorder mode).
   std::vector<Row*> sectionOf(const Row& row) const;
   void beginDrag(Row& row);
@@ -308,6 +337,7 @@ private:
   void restoreFocus(const FocusMemory& memory);
 
   PresetBar& owner_;
+  juce::String highlightId_;
   TextField search_;
   DelayedCall searchAnnouncement_;
   GlyphButton pcToggle_{Icon::MidiPort, 15, 7, help::Key::presetPcToggle};
@@ -385,6 +415,11 @@ public:
 
   const PresetInfo& preset() const { return preset_; }
   int sectionIndex() const { return sectionIndex_; }
+  void setHighlighted(bool highlighted) {
+    if (highlighted_ == highlighted) return;
+    highlighted_ = highlighted;
+    repaint();
+  }
 
   // The row's controls, for putting focus back after a rebuild.
   enum Part { none = 0, name, rename, grip, pencil, trash };
@@ -416,6 +451,7 @@ public:
   void setDragging(bool dragging) { setAlpha(dragging ? 0.75f : 1.0f); }
 
   void paint(juce::Graphics& g) override {
+    if (highlighted_) paint::fill(g, getLocalBounds().toFloat(), kRowRadius, kRowHighlight);
     // padding 0 4, gap 8: check slot (16) · name · [PC] · actions.
     auto area = getLocalBounds().reduced(4, 0);
     const auto check = area.removeFromLeft(16);
@@ -491,6 +527,7 @@ private:
   PresetInfo preset_;
   int sectionIndex_;
   bool active_, sortable_;
+  bool highlighted_ = false;
   std::optional<int> pc_;
   bool renaming_;
   NameButton name_{preset_.name, active_};
@@ -563,6 +600,11 @@ void PresetBar::BrowsePanel::rebuild() {
         presets.empty() ? "No presets yet. Save one to get started." : "No matches.", Fonts::sans(13),
         kMutedText, juce::BorderSize<int>(12, 4, 12, 4)));
 
+  // The highlight stays on its row while that still matches.
+  if (highlighted() == nullptr)
+    highlightId_ = query.isEmpty() ? activeId : rows_.empty() ? juce::String() : rows_.front()->preset().id;
+  for (auto* row : rows_) row->setHighlighted(row->preset().id == highlightId_);
+
   for (auto& item : items_) content_.addAndMakeVisible(*item);
   layoutRows();
 
@@ -574,6 +616,29 @@ void PresetBar::BrowsePanel::rebuild() {
   for (auto* row : rows_)
     if (row->preset().id == renamingId_) row->focusRename();
   if (focus && !content_.hasKeyboardFocus(true)) restoreFocus(*focus);
+}
+
+PresetBar::BrowsePanel::Row* PresetBar::BrowsePanel::highlighted() const {
+  if (highlightId_.isEmpty()) return nullptr;
+  for (auto* row : rows_)
+    if (row->preset().id == highlightId_) return row;
+  return nullptr;
+}
+
+void PresetBar::BrowsePanel::loadHighlighted() {
+  if (auto* row = highlighted()) owner_.loadAndClose(row->preset().id);
+}
+
+void PresetBar::BrowsePanel::moveHighlight(int delta) {
+  if (rows_.empty()) return;
+  int index = delta > 0 ? -1 : static_cast<int>(rows_.size());
+  for (size_t i = 0; i < rows_.size(); ++i)
+    if (rows_[i]->preset().id == highlightId_) index = static_cast<int>(i);
+  auto* target = rows_[static_cast<size_t>(juce::jlimit(0, static_cast<int>(rows_.size()) - 1, index + delta))];
+  highlightId_ = target->preset().id;
+  for (auto* row : rows_) row->setHighlighted(row == target);
+  viewport_.reveal(*target, kScrollFade);
+  help::announce(target->preset().name);
 }
 
 std::optional<PresetBar::BrowsePanel::FocusMemory> PresetBar::BrowsePanel::rememberFocus() const {
@@ -820,7 +885,7 @@ void PresetBar::loadAndClose(const juce::String& id) {
 }
 
 int PresetBar::pcLabelWidth(int pc) {
-  // Rounded up: a box narrower than the text draws as "PC…".
+  // Rounded up: a box narrower than the text draws as "PC...".
   return static_cast<int>(std::ceil(Fonts::width(Fonts::mono(kPcLabelPx), "PC " + juce::String(pc))));
 }
 

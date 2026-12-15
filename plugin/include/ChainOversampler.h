@@ -27,7 +27,7 @@
 // is a minimum-phase design: zero reported latency (group delay is a fraction
 // of a sample across the audible band), very cheap (24 mul/adds per branch
 // pair), and >90 dB stopband rejection. The phase warp near the base Nyquist
-// is inaudible, so I keep the filter fixed rather than user-selectable; a
+// is inaudible, so the filter is fixed rather than user-selectable; a
 // quality knob here would change nothing anyone can hear.
 //
 // Coefficients adapted from DLC86/NAM-Oversampler's AudioDSPTools fork (MIT),

@@ -133,7 +133,7 @@ std::vector<BannerRule> makeRules() {
        },
        [](const AudioDeviceState& s) -> RichText {
          return {bold("Running at " + kHz(s.sampleRate) + " kHz."),
-                 plain(" TONE3000 runs lightest at 48 kHz. Any rate works fine, this one just uses a bit "
+                 plain(" TONE3000 runs lightest at 48 kHz. Any rate works fine; this one just uses a bit "
                        "more CPU.")};
        },
        "Open Settings", BannerAction::openSettings},

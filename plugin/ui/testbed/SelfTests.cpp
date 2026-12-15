@@ -42,6 +42,7 @@
 #include "services/Pointer.h"
 #include "services/Tone3000Client.h"
 #include "services/Tone3000Session.h"
+#include "services/Toast.h"
 #include "services/ToneAudition.h"
 #include "services/ToneLoadFlow.h"
 #include "services/UiClock.h"
@@ -398,6 +399,12 @@ struct ToneIdentityTests : juce::UnitTest {
     expectEquals(shown.tone.models.front().modelUrl, juce::String("file:///known.nam"));
     expectEquals(shown.activeModelId, 7);
 
+    beginTest("a folder's own artwork is drawn only when the block has no TONE3000 artwork");
+    auto folder = local();
+    folder.tone.localImage = "file:///stash/cover.jpg";
+    expectEquals(folder.tone.artwork(), folder.tone.localImage);
+    expectEquals(identity.shown(folder).tone.artwork(), juce::String("https://img/vox"));
+
     beginTest("a catalog block is never asked about and is shown as itself");
     const auto catalog = *chain.state().findBlock("blk-1");
     expect(identity.find(catalog) == nullptr);
@@ -537,6 +544,21 @@ struct ToneImageTests : juce::UnitTest {
     expect(!showsArt());
     settle(other);
     expect(!showsArt());
+
+    beginTest("a folder's cover image loads from the file URL of its stash copy");
+    loader.localOverride = nullptr;
+    loader.offline = false;
+    juce::TemporaryFile cover(".jpg");
+    {
+      juce::Image red(juce::Image::RGB, 64, 64, true);
+      red.clear(red.getBounds(), juce::Colours::red);
+      juce::FileOutputStream out(cover.getFile());
+      expect(out.openedOk() && juce::JPEGImageFormat().writeImageToStream(red, out));
+    }
+    const juce::String local = juce::URL(cover.getFile()).toString(false);
+    image.setTone(local, "amp", true);
+    settle(local);
+    expect(showsArt());
   }
 };
 static ToneImageTests toneImageTests;
@@ -850,6 +872,37 @@ struct Tone3000ClientTests : juce::UnitTest {
     expectEquals(http.sent[0].authorization, juce::String("Bearer A2"));
     expectEquals(http.sent[2].authorization, juce::String("Bearer A3"));
 
+    beginTest("a refresh with no verdict from the server keeps the session");
+    {
+      bool signedOut = false;
+      client.onAuthRequired = [&] { signedOut = true; };
+      const std::vector<HttpResponse> noVerdict = {
+          jsonResponse(0, ""),                                        // offline
+          jsonResponse(500, R"({"error":"server_error"})"),           // our proxy's 5xx
+          jsonResponse(503, "<html>maintenance</html>"),
+          jsonResponse(429, R"({"error":"too_many_requests"})"),
+          jsonResponse(403, "<html>captive portal</html>"),           // a proxy, not us
+          jsonResponse(200, "<html>captive portal</html>"),
+      };
+      for (const auto& answer : noVerdict) {
+        client.setTokens({"A3", "R3", 0});  // expired
+        http.answer = [answer](const HttpRequest&) { return answer; };
+        juce::String err;
+        client.getAccessToken([&](Result<juce::String> r) { err = r.error; });
+        expectEquals(err, juce::String("token_refresh_failed"));
+        expect(!signedOut && client.authenticated() && client.tokens()->refresh == "R3",
+               "status " + juce::String(answer.status));
+      }
+      beginTest("the next call after reconnecting refreshes normally");
+      http.answer = [](const HttpRequest&) {
+        return jsonResponse(200, R"({"access_token":"A9","refresh_token":"R9","expires_in":3600})");
+      };
+      juce::String token;
+      client.getAccessToken([&](Result<juce::String> r) { token = r ? *r : juce::String(); });
+      expectEquals(token, juce::String("A9"));
+      expect(!signedOut);
+    }
+
     beginTest("a rejected refresh signs out and reports auth_required");
     bool authRequired = false;
     client.onAuthRequired = [&] { authRequired = true; };
@@ -861,6 +914,13 @@ struct Tone3000ClientTests : juce::UnitTest {
     expect(!client.authenticated());
     expectEquals(error, juce::String("token_refresh_failed"));
     expect(!Tokens::fromVar(prefs.getJson(UiPrefs::kTokens)).has_value());
+    authRequired = false;
+    client.setTokens({"A3", "R3", 0});
+    http.answer = [](const HttpRequest&) {
+      return jsonResponse(400, R"({"code":400,"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token"})");
+    };
+    client.getAccessToken([&](Result<juce::String> r) { error = r.error; });
+    expect(authRequired && !client.authenticated(), "Supabase-style rejection signs out");
 
     beginTest("a rejected refresh adopts the pair another host rotated meanwhile");
     authRequired = false;
@@ -1376,8 +1436,6 @@ struct KnobWheelTests : juce::UnitTest {
   // through the 0.5/256 page scaling, so 0.234375 pages. Positive deltaY is
   // what JUCE sends for a forward turn (away from the user), which is what
   // raises a value, so kNotch is a forward click and -kNotch a backward one.
-  // The earlier version used -0.04f: a trackpad fraction, five times too fine,
-  // and with the sign read as "forward".
   static constexpr float kNotch = 0.5f * 120.0f / 256.0f;
 
   static Knob::Options options(int steps = 0) {
@@ -1412,7 +1470,7 @@ struct KnobWheelTests : juce::UnitTest {
     beginTest("one click moves one arrow-key step, forward raises, Shift divides by 8");
     {
       // One click is one arrow press (kKeyStep = 1 % of the range), and a
-      // forward turn raises the value -- the same direction as the knob's own
+      // forward turn raises the value, the same direction as the knob's own
       // drag and arrow keys, and as the EQ curve and faders one screen away.
       Knob k(options());
       k.setValue(0.5f);
@@ -3112,9 +3170,38 @@ struct SwapBrowserViewTests : juce::UnitTest {
     ChainStore chain(backend, clock);
     chain.refresh(true);
     ConnectionGate connection(session);
-    ToneAudition audition(chain, session);
+    Toast toast;
+    ToneAudition audition(chain, session, toast);
     BrowserState browser;
     ToneLoadFlow flow(chain, connection, session, audition, browser);
+
+    beginTest("an audition pins the Auditioning toast until it stops");
+    {
+      Tone tone;
+      tone.id = 104;
+      tone.title = "Muff";
+      audition.start(tone, "ins-1");
+      expectEquals(toast.message(), juce::String("Auditioning"));
+      audition.stop();
+      expect(toast.message().isEmpty());
+      toast.pin("Listening");
+      audition.start(tone, "ins-1");
+      toast.pin("Listening");  // another pin replaces it mid-audition
+      audition.stop();
+      expectEquals(toast.message(), juce::String("Listening"), "a toast that replaced it stays");
+      toast.clear();
+    }
+
+    beginTest("a failed audition says so in readable text and takes the toast down");
+    {
+      Tone tone;
+      tone.id = 104;
+      tone.title = "Muff";
+      audition.start(tone, "ins-1");  // the mock backend cannot audition
+      for (int waited = 0; audition.active() && waited < 3000; waited += 10) pump(10);
+      expectEquals(audition.error(), juce::String::fromUTF8("Couldn\xe2\x80\x99t audition Muff. Please try again."));
+      expect(toast.message().isEmpty());
+    }
 
     BrowserView fender;
     fender.query.text = "Fender";
@@ -3339,13 +3426,17 @@ struct PresetAccessibilityTests : juce::UnitTest {
     auto& root = live.root();
     beginTest("search narrows named preset buttons and Enter loads the selected chain");
     drive::clickByHelp(root, "Presets:");
-    drive::fill(root, "Search presets", "Church");
+    auto* presetSearch = drive::inputTitled(root, "Search presets");
+    expect(presetSearch != nullptr);
+    if (presetSearch == nullptr) return;
+    expect(!presetSearch->hasKeyboardFocus(true), "opening the browser leaves the field unfocused");
+    presetSearch->setText("Church", true);
     drive::wait(400);
     auto* result = drive::buttonNamed(root, "Church Sunday");
     expect(result != nullptr);
     expect(drive::buttonNamed(root, "My Lead Tone") == nullptr);
     if (result != nullptr) {
-      LiveScenario::focus(*result);
+      LiveScenario::focus(*presetSearch);  // Enter in the field loads the highlighted first match
       live.key(juce::KeyPress::returnKey);
       drive::wait(200);
       const auto& active = root.services().chain.state().preset;
@@ -3678,7 +3769,7 @@ struct AudioSettingsAccessibilityTests : juce::UnitTest {
 
 // The Settings page from the keyboard, in a real window. Issue #203: a
 // pointer with no wheel (a wheel-less mouse; a touchscreen the OS presents
-// as a mouse) had no way to reach the device picker below the fold. With
+// as a mouse) has no other way to reach the device picker below the fold. With
 // nothing focused the scroll keys move the page and Space / Enter still go
 // to the host; the Tab walk stays on the page and lands every control in
 // view; a focused control passes the keys it does not take on to the page.
@@ -3744,7 +3835,7 @@ struct SettingsKeyboardTests : juce::UnitTest {
     }
     expect(wrapped, "the cycle came back to its first stop without leaving the page");
     expect(stops > 3 && followed, "the walk reached controls below the fold and the page followed");
-    // Clear focus without Escape (Escape now closes Settings).
+    // Clear focus without Escape (Escape closes Settings).
     juce::Component::unfocusAllComponents();
     live.pump(30);
     expect(live.focused() == nullptr);
@@ -4026,8 +4117,8 @@ struct ScrollSurfacesTests : juce::UnitTest {
 // A press on the tone browser's results that pans the list, through the
 // peer and JUCE's own drag-to-scroll: a tap picks, a scroll gesture pans and
 // does not pick the card it started on. Any pointer pans (DragScroller), so
-// the mouse source stands in for a finger here; the Button state the fix
-// corrects is the same either way (the card stays under the pointer while
+// the mouse source stands in for a finger here; the Button state under
+// test is the same either way (the card stays under the pointer while
 // the content pans).
 struct TouchScrollTests : juce::UnitTest {
   TouchScrollTests() : juce::UnitTest("Touch scroll", "ui") {}
@@ -4280,7 +4371,7 @@ struct GlowCornerTests : juce::UnitTest {
     const auto rounded = composite(16.0f);
     expectEquals(red(rounded, 6, 6), red(rounded, 2, 32));
     expect(red(rounded, 6, 6) > red(square, 6, 6));
-    // The straight runs and the interior are as before.
+    // The straight runs and the interior match the square glow.
     expectEquals(red(rounded, 6, 32), red(square, 6, 32));
     expectEquals(red(rounded, 32, 6), red(square, 32, 6));
     expectEquals(red(rounded, 32, 32), 0);
@@ -4479,7 +4570,7 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
 
     beginTest("the gallery shows the store's new lanes");
     const auto& state = root.services().chain.state();
-    // Each chain keeps its baseline of free slots, as native shapes them.
+    // Each chain keeps its baseline of free slots, as the processor shapes them.
     expectEquals(static_cast<int>(state.chain.size()), 5);
     expect(!state.chain.empty() && state.chain.front().blockId == "blk-l2");
     expect(state.chainRight.has_value() && state.chainRight->size() == 5
@@ -5000,7 +5091,7 @@ struct TunerMuteTests : juce::UnitTest {
 };
 
 // The preset browser's "PC n" label gets a box at least as wide as its text;
-// a narrower one draws as "PC…" (issue #257).
+// a narrower one draws as "PC..." (issue #257).
 struct PresetPcLabelTests : juce::UnitTest {
   PresetPcLabelTests() : juce::UnitTest("Preset PC label", "ui") {}
 
@@ -6242,7 +6333,7 @@ struct AccessibilitySettingsTests : juce::UnitTest {
     auto* group = a11y::enclosingGroup(LiveScenario::focused(), &scope);
     return group != nullptr ? group->getTitle() : juce::String("(none)");
   }
-  // Nothing focused, without Escape: Escape is the screen's Back now and
+  // Nothing focused, without Escape: Escape is the screen's Back and
   // would close Settings.
   static void clearFocus() {
     juce::Component::unfocusAllComponents();
@@ -6621,6 +6712,74 @@ struct KeyboardPathsTests : juce::UnitTest {
         if (trigger != nullptr)
           expectEquals(trigger->createAccessibilityHandler()->getValueInterface()->getCurrentValueAsString(),
                        juce::String("Crunch, 2 of 3"));
+      }
+    }
+
+    beginTest("ModelSelect filters captures and keeps their IDs");
+    {
+      LiveScenario live(*this, "main-mono");
+      if (live.ok) {
+        auto& root = live.root();
+        ModelSelect select;
+        select.setBounds(100, 200, 300, ModelSelect::kHeight);
+        auto searchField = [&] { return drive::inputTitled(root, "Search captures"); };
+        auto search = [&](const juce::String& text) {
+          if (auto* field = searchField()) field->setText(text, true);
+          drive::wait(50);
+        };
+        // The named captures, filled out to `count`.
+        auto options = [](std::vector<ModelSelect::Option> named, size_t count) {
+          for (int i = 1; named.size() < count; ++i) named.push_back({"f" + juce::String(i), "Fuzz " + juce::String(i)});
+          return named;
+        };
+        const std::vector<ModelSelect::Option> crunches{{"a", "Clean"}, {"b", "Crunch G7"}, {"c", "CRUNCH G8"}};
+        select.setOptions(options({{"a", "Clean"}}, 1));
+        select.setValue("a");
+        juce::String picked;
+        select.onChange = [&](const juce::String& id) { picked = id; };
+        root.addAndMakeVisible(select);
+        auto* trigger = drive::find(select, [](juce::Component& c) { return c.getName() == "model select"; });
+        if (trigger != nullptr) drive::click(root, *trigger);
+        expect(searchField() == nullptr, "a single capture: no search field");
+        select.setOptions(options(crunches, 10));
+        auto* input = searchField();
+        expect(input != nullptr, "more than one capture: the search field shows");
+        if (input != nullptr) {
+          expect(!input->hasKeyboardFocus(true), "opening the list leaves the field unfocused");
+          search("crunch");
+          auto row = [&](const juce::String& name) {
+            return dynamic_cast<Clickable*>(drive::find(root, [&](juce::Component& c) {
+              auto* button = dynamic_cast<Clickable*>(&c);
+              return button != nullptr && button->accessibleName() == name;
+            }));
+          };
+          expect(row("Clean") == nullptr);
+          expect(row("Crunch G7") != nullptr);
+          expect(row("CRUNCH G8") != nullptr);
+          auto grown = crunches;
+          grown.push_back({"d", "Crunch G9"});
+          select.setOptions(options(grown, 11));
+          expect(row("Crunch G9") != nullptr, "new catalog results respect the query");
+          expect(row("Fuzz 1") == nullptr, "and the rest stay filtered out");
+          search("no match");
+          expect(row("Crunch G7") == nullptr);
+          select.setOptions(options({{"a", "Clean"}}, 1));
+          expect(searchField() == nullptr, "down to one capture: the field goes");
+          expect(row("Clean") != nullptr, "and takes its query with it");
+          select.setOptions(options(crunches, 10));
+          // From the field: the first match is highlighted, Down moves on,
+          // Enter loads the highlighted capture.
+          if (auto* field = searchField()) {
+            LiveScenario::focus(*field);
+            search("crunch");
+            live.key(juce::KeyPress::downKey);
+            live.key(juce::KeyPress::returnKey);
+            drive::wait(50);  // the editor posts Return to itself
+          }
+          expectEquals(picked, juce::String("c"), "Down then Enter loads the second match");
+          expect(searchField() == nullptr, "and the list closes");
+        }
+        root.removeChildComponent(&select);
       }
     }
 

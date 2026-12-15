@@ -96,7 +96,7 @@ void ToneIdentity::ask(const juce::String& contentHash) {
     // Its pack answered first: the file stays with the tone it was loaded beside.
     if (answer.tone) return;
     if (!found) {
-      // Quiet by design: the block simply stays the file it is.
+      // Quiet by design: the block stays the file it is.
       juce::Logger::writeToLog("Tone lookup skipped: " + found.error);
       answer.state = Answer::State::failed;
       answer.failedAtMs = now();

@@ -1,6 +1,6 @@
 // Text pill buttons (theme.ts pillButtonStyle / filledPillButtonStyle): the
 // outline pill is the house secondary action, the filled white pill the one
-// primary action of a panel (Retry, Save, Try again…). Sizes itself from its
+// primary action of a panel (Retry, Save, Try again...). Sizes itself from its
 // label; callers may override the padding and font for the compact variants.
 #pragma once
 

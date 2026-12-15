@@ -347,7 +347,7 @@ void FilterBar::openFormatMenu(FilterChip& chip) {
 void FilterBar::openProfileMenu(FilterChip& chip) {
   std::vector<FilterMenu::Option> options;
   for (const auto profile : kProfiles) {
-    // Favorites carries the bookmark it is kept with (the old tabs' icon).
+    // Favorites carries the bookmark it is kept with.
     const auto icon = profile == Profile::favorited ? std::optional(Icon::Bookmark) : std::nullopt;
     options.push_back({profileEndpoint(profile), profileLabel(profile), {}, icon});
   }
