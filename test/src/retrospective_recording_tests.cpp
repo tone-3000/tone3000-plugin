@@ -1,5 +1,6 @@
 #include "chain_test_helpers.h"
 
+#include <chrono>
 #include <limits>
 #include <thread>
 
@@ -245,15 +246,20 @@ TEST(RetrospectiveRecording, ConcurrentFreezeAlwaysReturnsCompletedBlocks) {
   ChainTestProcessor proc;
   proc.setPlayConfigDetails(2, 2, kFs, 128);
   proc.prepareToPlay(kFs, 128);
-  std::jthread render([&](std::stop_token stop) {
+  std::atomic<bool> stop{false};
+  std::thread render([&] {
     juce::AudioBuffer<float> audio(2, 128);
     juce::MidiBuffer midi;
-    while (!stop.stop_requested()) {
+    while (!stop.load()) {
       audio.clear();
       audio.setSample(0, 0, 0.125f);
       proc.processBlock(audio, midi);
     }
   });
+  const juce::ScopeGuard finish{[&] {
+    stop.store(true);
+    render.join();
+  }};
   for (int i = 0; i < 8; ++i) {
     ASSERT_TRUE(proc.recorder.start(15).wasOk());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
