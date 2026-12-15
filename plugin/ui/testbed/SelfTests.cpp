@@ -3400,6 +3400,28 @@ struct SceneAccessibilityTests : juce::UnitTest {
     expectEquals(chain.state().activeScene, 0);
     expect(drive::buttonNamed(root, "Recall scene A, Verse, active") != nullptr);
 
+    beginTest("scene actions have distinct pointer targets, spoken names and keyboard stops");
+    auto* slot = drive::buttonNamed(root, "Recall scene A, Verse, active");
+    auto* empty = drive::buttonNamed(root, "Store scene D");
+    if (slot == nullptr || empty == nullptr) {
+      expect(false, "Missing scene row");
+      return;
+    }
+    LiveScenario::focus(*slot);
+    for (const auto* title : {"Update scene A", "Clear scene A"}) {
+      auto* action = drive::buttonNamed(root, title);
+      expect(action != nullptr, title);
+      if (action == nullptr) return;
+      auto* handler = action->getAccessibilityHandler();
+      expect(handler != nullptr && handler->getTitle() == title && handler->getHelp().isNotEmpty());
+      const auto centre = root.getLocalPoint(action, action->getLocalBounds().getCentre());
+      expect(root.getComponentAt(centre) == action);
+      live.key(juce::KeyPress::tabKey);
+      expect(LiveScenario::until([&] { return action->hasKeyboardFocus(false); }));
+      const auto emptyCentre = root.getLocalPoint(empty, empty->getLocalBounds().getCentre());
+      expect(root.getComponentAt(centre.withY(emptyCentre.y)) == empty, "Empty scene accepts the whole row");
+    }
+
     beginTest("Enter stores a named scene, replacing and clearing require confirmation");
     press("Store scene D");
     auto* field = drive::inputTitled(root, "Scene name");
@@ -3422,6 +3444,7 @@ struct SceneAccessibilityTests : juce::UnitTest {
     expectEquals(chain.state().sceneNames[3], juce::String("Encore"));
     press("Clear scene D");
     expectEquals(chain.state().sceneNames[3], juce::String("Encore"));
+    expect(LiveScenario::focused() == drive::buttonNamed(root, "Cancel scene edit"));
     press("Clear scene D");
     expectEquals(chain.state().activeScene, -1);
     expect(chain.state().sceneNames[3].isEmpty());

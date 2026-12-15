@@ -27,7 +27,7 @@ enum class Key {
   // Presets
   presetPrev, presetNext, presetBrowse, presetSave, presetNew, presetRename, presetDelete,
   presetReorder, presetDrag, presetPcToggle, presetPc,
-  scenes, sceneRecall, sceneStore, sceneClear,
+  scenes, sceneRecall, sceneStore, sceneUpdate, sceneClear, sceneCancel,
   // Tone browser
   browserSearch, browserSearchProfile, browserMoreFilters, browserFewerFilters, browserVerified, browserProfile, browserGear,
   browserSort, browserFormat, browserTags, browserMakes, browserCreators, browserCalibrated,

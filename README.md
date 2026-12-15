@@ -385,12 +385,13 @@ LEDs), and after output gain (output meters).
 
 ### Preset scenes
 
-Build the rig for a song, open **Scenes** in the top bar and choose **Store**
-beside A. Give the sound a name such as *Verse*. Change the amp drive, bring
-in a reverb or move the branch point and store B as *Chorus*. Press a scene
-name to recall it. The yellow letter shows the last slot you stored or
-recalled. Edits leave that slot untouched until you choose **Update** and
-confirm **Replace**. **Clear** removes a slot and leaves the sound alone.
+Build the rig for a song, open **Scenes** in the top bar and select the empty
+row A. Give the sound a name such as *Verse* and choose **Store**. Change
+the amp drive, bring in a reverb or move the branch point and store B as
+*Chorus*. Press a scene name to recall it. The yellow letter shows the
+last slot you stored or recalled. To update a scene, choose the save icon
+on its row and confirm **Replace**. The trash icon opens **Clear**, which
+empties the slot and leaves the sound alone.
 If the rig changes while you confirm an edit, choose the slot again. This
 protects the new preset even when both songs use the same scene names.
 Undo and redo work on all four actions, including recall. Undoing a recall
