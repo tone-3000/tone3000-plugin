@@ -408,7 +408,8 @@ void LiveView::paintEditor(juce::Graphics& g, const juce::String& title) const {
 
   auto status = box.reduced(kFormInset, 0).withY(box.getY() + check_.getY()).withHeight(check_.getHeight());
   const int divider = box.getY() + (slots_.getBottom() + check_.getY()) / 2;
-  paint::hairlineH(g, status.getX(), status.getRight(), divider, theme::kBorder);
+  paint::hairlineH(g, status.toFloat().getX(), status.toFloat().getRight(), static_cast<float>(divider),
+                   theme::kBorder);
   status.removeFromRight(check_.getWidth() + form::kControlGap);
   const bool warning = error_.isNotEmpty() || set_.missed() || (!set_.checking() && set_.failed() > 0);
   const bool checked = !set_.checking() && !set_.switching() && set_.size() && set_.checked() == set_.size();
@@ -454,7 +455,7 @@ void LiveView::paint(juce::Graphics& g) {
   const auto footer = getLocalBounds().removeFromBottom(kMonitorHeight);
   g.setColour(theme::kSurfaceRaised);
   g.fillRect(footer);
-  paint::hairlineH(g, 0, getWidth(), footer.getY(), theme::kBorder);
+  paint::hairlineH(g, 0, footer.toFloat().getRight(), footer.toFloat().getY(), theme::kBorder);
   if (g.clipRegionIntersects(monitors_)) paintMonitors(g);
   if (g.getClipBounds().getY() >= footer.getY()) return;
 
@@ -464,7 +465,7 @@ void LiveView::paint(juce::Graphics& g) {
   paint::text(g, "LIVE", header.removeFromLeft(72), Fonts::mono(18, true), theme::kBrandYellow);
   paint::text(g, set_.lists()[set_.selected()].name, header.withRight(edit_.getX() - 20),
               Fonts::sans(20, true), theme::kWhite);
-  paint::hairlineH(g, 0, getWidth(), design::kHeaderHeight - 1, theme::kBorder);
+  paint::hairlineH(g, 0, static_cast<float>(getWidth()), design::kHeaderHeight - 1, theme::kBorder);
 
   const auto& current = services_.chain.state().preset;
   const auto title = current ? current->name : juce::String("Current rig");
