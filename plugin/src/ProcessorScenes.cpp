@@ -211,6 +211,13 @@ struct PresetScene {
   }
 };
 
+bool SceneBank::hasMonoPre() const {
+  for (const auto& scene : slots)
+    if (scene && !scene->stereo && scene->spreadPre)
+      return true;
+  return false;
+}
+
 juce::String TONE3000Processor::sceneName(size_t index) const {
   return scenes.slots[index] ? scenes.slots[index]->name : juce::String();
 }
@@ -227,16 +234,16 @@ void TONE3000Processor::appendScenes(juce::ValueTree& snapshot) const {
   }
 }
 
-void TONE3000Processor::restoreScenes(const juce::ValueTree& snapshot) {
-  scenes = {};
+SceneBank TONE3000Processor::readScenes(const juce::ValueTree& snapshot) const {
+  SceneBank result;
   const auto bank = snapshot.getChildWithName("Scenes");
   if (!bank.isValid())
-    return;
+    return result;
   const auto version = bank.getProperty("version", 1);
   if (!version.isInt() || static_cast<int>(version) != t3k::scenes::kSceneBankVersion ||
-      bank.getNumChildren() > static_cast<int>(scenes.slots.size())) {
+      bank.getNumChildren() > static_cast<int>(result.slots.size())) {
     juce::Logger::writeToLog("[Scenes] Ignoring unsupported or oversized scene bank");
-    return;
+    return result;
   }
   std::array<bool, 4> seen{};
   for (const auto& child : bank) {
@@ -245,26 +252,28 @@ void TONE3000Processor::restoreScenes(const juce::ValueTree& snapshot) {
       continue;
     }
     const auto i = static_cast<size_t>(static_cast<int>(child["index"]));
-    if (i >= scenes.slots.size()) {
+    if (i >= result.slots.size()) {
       juce::Logger::writeToLog("[Scenes] Skipping scene outside the slot range");
       continue;
     }
     auto scene = std::make_shared<PresetScene>();
     if (!seen[i] && scene->read(child, parameters, presetParameterIds()))
-      scenes.slots[i] = std::move(scene);
+      result.slots[i] = std::move(scene);
     else {
-      scenes.slots[i].reset();
+      result.slots[i].reset();
       juce::Logger::writeToLog("[Scenes] Skipping invalid or duplicate slot " +
                                juce::String(static_cast<int>(i + 1)));
     }
     seen[i] = true;
   }
   const auto active = static_cast<size_t>(static_cast<int>(bank["active"]));
-  if (bank["active"].isInt() && active < scenes.slots.size() && scenes.slots[active])
-    scenes.active = static_cast<int>(active);
+  if (bank["active"].isInt() && active < result.slots.size() && result.slots[active])
+    result.active = static_cast<int>(active);
+  return result;
 }
 
-bool TONE3000Processor::storeScene(int index, const juce::String& rawName) {
+bool TONE3000Processor::storeScene(int index, const juce::String& rawName,
+                                   std::optional<juce::uint32> expectedRevision) {
   const auto i = static_cast<size_t>(index);
   const auto name = rawName.trim();
   if (i >= scenes.slots.size() || !validName(name))
@@ -274,7 +283,8 @@ bool TONE3000Processor::storeScene(int index, const juce::String& rawName) {
   scene->params = capturePresetParameters();
   {
     juce::ScopedLock lock(chainMutex);
-    if (pendingPresetId.isNotEmpty() || audition)
+    if ((expectedRevision && *expectedRevision != chainRevision.load()) ||
+        pendingPresetId.isNotEmpty() || audition)
       return false;
     scene->stereo = stereoEnabled.load();
     scene->spreadPre = isSpreadPre();
@@ -311,11 +321,12 @@ bool TONE3000Processor::storeScene(int index, const juce::String& rawName) {
   return true;
 }
 
-bool TONE3000Processor::clearScene(int index) {
+bool TONE3000Processor::clearScene(int index, std::optional<juce::uint32> expectedRevision) {
   const auto i = static_cast<size_t>(index);
   {
     juce::ScopedLock lock(chainMutex);
-    if (i >= scenes.slots.size() || !scenes.slots[i] || pendingPresetId.isNotEmpty() || audition)
+    if ((expectedRevision && *expectedRevision != chainRevision.load()) ||
+        i >= scenes.slots.size() || !scenes.slots[i] || pendingPresetId.isNotEmpty() || audition)
       return false;
     pushChainHistory();
     deferredMidiScene = -1;
@@ -351,6 +362,7 @@ bool TONE3000Processor::recallScene(int index) {
   const auto i = static_cast<size_t>(index);
   std::shared_ptr<const PresetScene> scene;
   bool moveSlots = false, rebuild = false, prepareRight = false, resetImage = false;
+  int voices = 1;
   bool routeChanged = false;
   struct Source {
     size_t lane, position;
@@ -365,12 +377,16 @@ bool TONE3000Processor::recallScene(int index) {
         audition)
       return false;
     scene = scenes.slots[i];
+    // A mono Spread placement change keeps voice 0 running. On the way
+    // back to Pre, resolvePreVoices warms voice 1 before it reaches the
+    // bus. Dual Mono needs real L/R immediately, so never reuse it there.
+    const bool dual = getInputMode() == InputMode::DualMono;
+    const bool canParkVoice = !stereoEnabled.load() && !scene->stereo && !dual;
+    voices = !scene->stereo && (dual || scene->spreadPre) ? 2 : 1;
     routeChanged = scene->stereo != stereoEnabled.load() ||
-                   scene->spreadPre != isSpreadPre() ||
+                   (canParkVoice && stereoOutputDetected.load() && scene->spreadPre != isSpreadPre()) ||
                    scene->merge.has_value() != chainMerge.active ||
                    scene->branch.has_value() != chainBranch.active;
-    const int voices = !scene->stereo && (getInputMode() == InputMode::DualMono || scene->spreadPre)
-                           ? 2 : 1;
     size_t tones = 0, matches = 0;
     for (size_t n = 0; n < lanes.size(); ++n) {
       const auto& target = scene->lanes[n];
@@ -408,7 +424,8 @@ bool TONE3000Processor::recallScene(int index) {
         if (!b || b->type != slot.type || !b->loaded || b->modelLoading || b->swapFadePending.load())
           return false;
         moveSlots |= source.lane != n || source.position != j;
-        rebuild |= b->namEngine && b->namEngine->getVoiceCount() != voices;
+        if (b->namEngine && b->namEngine->getVoiceCount() != voices)
+          rebuild |= !canParkVoice || b->namEngine->getVoiceCapacity() < voices;
         const auto from = kChainSides[source.lane];
         const auto to = kChainSides[n];
         prepareRight |= !stereoEnabled.load() && from == ChainSide::Right &&
@@ -488,6 +505,8 @@ bool TONE3000Processor::recallScene(int index) {
         if (slot.id.empty())
           continue;
         auto& b = *lanes[n][j];
+        if (!rebuild && b.namEngine && b.namEngine->getVoiceCount() != voices)
+          b.namEngine->selectVoices(voices);
         if (!b.eq.sameSettings(slot.eq)) {
           discontinuity |= (b.enabled || b.sceneTailFrames > 0) &&
                            (b.eq.isActive() || slot.eq.isActive());

@@ -191,7 +191,8 @@ void MockBackend::setSpreadPre(bool pre) {
   bumpChain();
 }
 
-bool MockBackend::storeScene(int index, const juce::String& name) {
+bool MockBackend::storeScene(int index, const juce::String& name, int revision) {
+  if (revision != static_cast<int>(chain_["revision"])) return false;
   if (!juce::isPositiveAndBelow(index, 4) || name.trim().isEmpty()) return false;
   juce::Array<juce::var> names;
   const auto* existing = chain_["sceneNames"].getArray();
@@ -209,7 +210,8 @@ bool MockBackend::recallScene(int index) {
   return true;
 }
 
-bool MockBackend::clearScene(int index) {
+bool MockBackend::clearScene(int index, int revision) {
+  if (revision != static_cast<int>(chain_["revision"])) return false;
   auto* names = chain_["sceneNames"].getArray();
   if (!names || !juce::isPositiveAndBelow(index, names->size()) || (*names)[index].toString().isEmpty()) return false;
   names->set(index, "");

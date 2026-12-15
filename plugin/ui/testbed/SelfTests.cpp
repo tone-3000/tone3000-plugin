@@ -3405,6 +3405,13 @@ struct SceneAccessibilityTests : juce::UnitTest {
     auto* field = drive::inputTitled(root, "Scene name");
     expect(field != nullptr);
     if (field == nullptr) return;
+    field->setText("En\tcore", true);
+    expect(LiveScenario::until([&] {
+      auto* confirm = drive::buttonNamed(root, "Store scene D");
+      return confirm != nullptr && !confirm->isEnabled();
+    }));
+    live.key(juce::KeyPress::returnKey);
+    expect(chain.state().sceneNames[3].isEmpty());
     field->setText("Encore", true);
     LiveScenario::focus(*field);
     live.key(juce::KeyPress::returnKey);
@@ -3418,6 +3425,24 @@ struct SceneAccessibilityTests : juce::UnitTest {
     press("Clear scene D");
     expectEquals(chain.state().activeScene, -1);
     expect(chain.state().sceneNames[3].isEmpty());
+
+    beginTest("a preset change just before confirmation cancels both writes and clears");
+    for (const bool clear : {false, true}) {
+      press(clear ? "Clear scene A" : "Store scene D");
+      auto* confirm = drive::buttonNamed(root, clear ? "Clear scene A" : "Store scene D");
+      expect(confirm != nullptr && confirm->isEnabled() && confirm->onClick);
+      if (confirm == nullptr || !confirm->onClick) return;
+      const auto revision = chain.state().revision;
+      live.backend->savePreset(clear ? "New song" : "Next song");
+      // Dispatch immediately, before the next UiClock tick. The two
+      // presets have identical scene names, just like copied setlist rigs.
+      confirm->onClick();
+      expect(chain.state().revision != revision);
+      expectEquals(chain.state().sceneNames[0], juce::String("Verse"));
+      expect(chain.state().sceneNames[3].isEmpty());
+      expect(drive::buttonNamed(root, "Cancel scene edit") == nullptr);
+      expect(LiveScenario::focused() == drive::buttonNamed(root, clear ? "Update scene A" : "Store scene D"));
+    }
     live.key(juce::KeyPress::escapeKey);
     expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Store scene D") == nullptr; }));
   }

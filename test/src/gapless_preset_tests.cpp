@@ -232,6 +232,51 @@ bool pumpUntilSceneReady(const auto& ready) {
   return true;
 }
 
+TEST(SceneTest, StagedPostPresetKeepsAudioRunningAcrossSpreadSceneChanges) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto plain = saveRigAsPreset(proc, "Plain", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  proc.parameters.getParameter("spreadEnabled")->setValueNotifyingHost(1.0f);
+  proc.parameters.getParameter("spreadOffset")->setValueNotifyingHost(1.0f);
+  proc.parameters.getParameter("spreadWobbleEnabled")->setValueNotifyingHost(0.0f);
+  ASSERT_TRUE(proc.storeScene(0, "Post"));
+  proc.setSpreadPre(true);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.storeScene(1, "Pre"));
+  ASSERT_TRUE(proc.recallScene(0));
+  const auto song = proc.savePreset("Song")["id"].toString();
+  ASSERT_TRUE(song.isNotEmpty());
+
+  // The new preset uses the very same amp. Its previous one-voice engine
+  // cannot cover the new bank, so this must go through the stage worker.
+  proc.restoreFromTree(juce::ValueTree("ChainSnapshot"));
+  ASSERT_TRUE(proc.loadPreset(plain));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  AudioRunner audio(proc);
+  ASSERT_TRUE(pumpUntilSceneReady([&] { return audio.blockCount() >= 20; }));
+  ASSERT_TRUE(proc.loadPreset(song));
+  EXPECT_EQ(activePresetId(proc), plain);
+  ASSERT_TRUE(pumpUntilActive(proc, song));
+  const auto settle = audio.blockCount() + 40;
+  ASSERT_TRUE(pumpUntilSceneReady([&] { return audio.blockCount() >= settle; }));
+  const auto start = audio.blockCount();
+  const auto baseline = audio.peaksFrom(start - 10);
+  const float steady = *std::min_element(baseline.begin(), baseline.end());
+  ASSERT_GT(steady, 1e-3f);
+  for (const int index : {1, 0, 1, 0}) {
+    ASSERT_TRUE(proc.recallScene(index));
+    EXPECT_FALSE(proc.isChainEditFadeHeld());
+    EXPECT_EQ(proc.namEngineVoiceCount("amp-Plain"), index == 1 ? 2 : 1);
+    const auto next = audio.blockCount() + 40;
+    ASSERT_TRUE(pumpUntilSceneReady([&] { return audio.blockCount() >= next; }));
+  }
+  const auto peaks = audio.peaksFrom(start);
+  EXPECT_GT(*std::min_element(peaks.begin(), peaks.end()), 0.05f * steady);
+}
+
 TEST(SceneTest, ProgramAndSceneOnOnePedalRecallTheDestinationAndCancelStaleRequests) {
   TempPresetDir tmp;
   ChainTestProcessor proc;

@@ -187,8 +187,11 @@ bool TONE3000Processor::loadPreset(const juce::String& presetId) {
   const bool rigIsPlaying = isAudioActive() && !isNonRealtime() &&
                             juce::MessageManager::getInstanceWithoutCreating() != nullptr;
   if (rigIsPlaying) {
+    // Validate the destination once, before taking the render lock. A
+    // preset may open in Post even though a footswitch needs Pre next.
+    staged->scenes = readScenes(snapshot);
     juce::ScopedLock lock(chainMutex);
-    staged->engines = planStagedEngines(snapshot);
+    staged->engines = planStagedEngines(snapshot, staged->scenes.hasMonoPre());
     if (!staged->engines.empty())
       pendingPresetId = presetId;
   }
@@ -201,7 +204,7 @@ bool TONE3000Processor::loadPreset(const juce::String& presetId) {
 }
 
 std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planStagedEngines(
-    const juce::ValueTree& stored) const {
+    const juce::ValueTree& stored, bool reserveSceneVoice) const {
   std::map<std::string, StagedEngine> engines;
   const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
 
@@ -234,7 +237,8 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
-      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
+      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId &&
+          !(reserveSceneVoice && kept->namEngine && kept->namEngine->getVoiceCapacity() < 2))
         continue;
 
       // Bytes in hand: embedded in the preset, else cached on the kept block.
@@ -264,8 +268,8 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
       return;  // superseded
     const juce::String filename = "model " + juce::String(engine.modelId) +
                                   (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
-    engine.prepared =
-        prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize);
+    engine.prepared = prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize,
+                                                 staged->scenes.hasMonoPre());
     std::vector<uint8_t>().swap(engine.bytes);
   }
   staged->buildMs =
@@ -320,7 +324,8 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     juce::ScopedLock lock(chainMutex);
     pushChainHistory();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
-    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
+    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"),
+                                   staged ? &staged->scenes : nullptr);
     stagedEngines = nullptr;
     activePresetId = presetId;
     activePresetName = preset.getProperty("name").toString();

@@ -12,6 +12,7 @@ struct PresetScene;
 struct SceneBank {
   std::array<std::shared_ptr<const PresetScene>, 4> slots;
   int active = -1;
+  bool hasMonoPre() const;
 };
 
 /**

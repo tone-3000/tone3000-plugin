@@ -991,6 +991,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
       modelName + (type == ChainBlockType::NAM ? ".nam" : ".wav");
 
   double namSlimSize = 0.0;
+  bool reserveSceneVoice = false;
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
@@ -1002,9 +1003,11 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
 
     block->modelCache[firstModelId] = modelData;
     namSlimSize = block->namSlimSize;
+    reserveSceneVoice = scenes.hasMonoPre();
   }
 
-  PreparedBlockModel prepared = prepareBlockModelOffThread(type, modelData, filename, namSlimSize);
+  PreparedBlockModel prepared =
+      prepareBlockModelOffThread(type, modelData, filename, namSlimSize, reserveSceneVoice);
   const bool applied = prepared.success;
 
   // A swapped tone's previous engine may still be audibly processing; let
@@ -1053,6 +1056,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
   bool needsFetch = false;
   ChainBlockType blockTypeForPrepare = ChainBlockType::NAM;
   double namSlimSize = 0.0;
+  bool reserveSceneVoice = false;
 
   {
     juce::ScopedLock lock(chainMutex);
@@ -1074,6 +1078,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     // still processing) while this job builds the new tone's engine.
     blockTypeForPrepare = toneEngineType(block->toneVar, block->type);
     namSlimSize = block->namSlimSize;
+    reserveSceneVoice = scenes.hasMonoPre();
     auto cacheIt = block->modelCache.find(modelId);
 
     if (cacheIt != block->modelCache.end()) {
@@ -1103,7 +1108,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
       modelName + (blockTypeForPrepare == ChainBlockType::NAM ? ".nam" : ".wav");
 
   PreparedBlockModel prepared =
-      prepareBlockModelOffThread(blockTypeForPrepare, modelData, filename, namSlimSize);
+      prepareBlockModelOffThread(blockTypeForPrepare, modelData, filename, namSlimSize, reserveSceneVoice);
   const bool applied = prepared.success;
 
   // The outgoing model keeps processing until this moment; fade it out on

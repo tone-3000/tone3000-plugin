@@ -200,7 +200,8 @@ public:
 
   void sync() {
     const auto& state = owner_.services_.chain.state();
-    if (editing_ && (editPreset_ != presetId() || editNames_ != state.sceneNames)) editing_.reset();
+    const auto cancelled = editing_ && editRevision_ != state.revision ? editing_ : std::nullopt;
+    if (cancelled) editing_.reset();
     for (size_t i = 0; i < rows_.size(); ++i) {
       auto& row = rows_[i];
       const auto& name = state.sceneNames[i];
@@ -221,6 +222,10 @@ public:
     name_.setVisible(editing_ && !clearing_);
     cancel_.setVisible(editing_.has_value());
     confirm_.setVisible(editing_.has_value());
+    if (cancelled) {
+      rows_[*cancelled].store.grabKeyboardFocus();
+      owner_.services_.toast.show("Rig changed. Choose a scene again.");
+    }
     repaint();
   }
 
@@ -233,12 +238,10 @@ public:
                                     letter(*editing_) : juce::String("Preset scenes");
     paint::text(g, title, area.removeFromTop(22), Fonts::sans(14, true), theme::kWhite);
     if (editing_ && clearing_)
-      paint::text(g, editNames_[*editing_], name_.getBounds(), Fonts::sans(14), theme::kWhite);
+      paint::text(g, editName_, name_.getBounds(), Fonts::sans(14), theme::kWhite);
     auto footer = area.removeFromBottom(38);
-    const bool tooLong = editing_ && !clearing_ && name_.text().trim().length() > 32;
-    paint::text(g, tooLong ? "Use a name with up to 32 characters." : "Save the preset to keep these scenes.",
-                footer.removeFromTop(19),
-                Fonts::sans(13), theme::kMuted);
+    paint::text(g, nameError_.isEmpty() || !editing_ ? "Save the preset to keep these scenes." : nameError_,
+                footer.removeFromTop(19), Fonts::sans(13), theme::kMuted);
     paint::text(g, "Map pedals in Plugin Settings > MIDI Mapping.", footer, Fonts::sans(13),
                 theme::kMuted);
   }
@@ -268,21 +271,24 @@ public:
   }
 
 private:
-  juce::String presetId() const { return owner_.active() ? owner_.active()->id : juce::String(); }
-
   void validate() {
     const auto name = name_.text().trim();
-    confirm_.setEnabled(clearing_ || (name.isNotEmpty() && name.length() <= 32));
+    nameError_.clear();
+    if (!clearing_) {
+      if (name.containsAnyOf("\r\n\t")) nameError_ = "Remove tabs and line breaks from the name.";
+      else if (name.isEmpty() || name.length() > 32) nameError_ = "Use a name with 1 to 32 characters.";
+    }
+    confirm_.setEnabled(nameError_.isEmpty());
     repaint();
   }
 
   void edit(size_t i, bool clear) {
     editing_ = i;
     clearing_ = clear;
-    editPreset_ = presetId();
-    editNames_ = owner_.services_.chain.state().sceneNames;
-    const bool fresh = editNames_[i].isEmpty();
-    name_.setText(fresh ? "Scene " + letter(i) : editNames_[i]);
+    editRevision_ = owner_.services_.chain.state().revision;
+    editName_ = owner_.services_.chain.state().sceneNames[i];
+    const bool fresh = editName_.isEmpty();
+    name_.setText(fresh ? "Scene " + letter(i) : editName_);
     const juce::String action = clear ? "Clear" : fresh ? "Store" : "Replace";
     confirm_.set(action, action + " scene " + letter(i), clear ? help::Key::sceneClear : help::Key::sceneStore,
                  !clear);
@@ -290,7 +296,7 @@ private:
     sync();
     if (clear) cancel_.grabKeyboardFocus();
     else name_.focus();
-    help::announce(action + " scene " + letter(i) + (fresh ? "" : ", " + editNames_[i]));
+    help::announce(action + " scene " + letter(i) + (fresh ? "" : ", " + editName_));
   }
 
   void cancel() {
@@ -301,16 +307,25 @@ private:
   }
 
   void confirm() {
-    if (!editing_ || !confirm_.isEnabled()) return;
+    if (!editing_) return;
+    validate();  // Return can arrive before the text editor's posted change.
+    if (!confirm_.isEnabled()) {
+      help::announce(nameError_);
+      return;
+    }
     const auto i = *editing_;
     const int index = static_cast<int>(i);
+    // The store refreshes synchronously. A successful write changes the
+    // revision too, so only check for cancellation if the write failed.
+    editing_.reset();
     const bool ok = clearing_ ? owner_.services_.chain.clearScene(index)
                               : owner_.services_.chain.storeScene(index, name_.text().trim());
     if (!ok) {
-      owner_.services_.toast.show(ChainStore::sceneFailure(owner_.services_.chain.state()));
+      editing_ = i;
+      sync();
+      if (editing_) owner_.services_.toast.show(ChainStore::sceneFailure(owner_.services_.chain.state()));
       return;
     }
-    editing_.reset();
     sync();
     rows_[i].store.grabKeyboardFocus();
     help::announce("Scene " + letter(i) + (clearing_ ? " cleared" : " stored"));
@@ -321,8 +336,8 @@ private:
   std::array<Row, 4> rows_;
   std::optional<size_t> editing_;
   bool clearing_ = false;
-  juce::String editPreset_;
-  std::array<juce::String, 4> editNames_;
+  int editRevision_ = 0;
+  juce::String editName_, nameError_;
   TextField name_;
   SceneButton cancel_, confirm_;
 };

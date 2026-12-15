@@ -1015,7 +1015,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize,
+    bool reserveSceneVoice) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1046,7 +1047,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // read once here and baked into the engine; the apply path re-queues
       // the build if either requirement moved while it was in flight.
       const int oversampleFactor = chainOversampleFactor.load();
-      const int voices = wantedNamVoices();
+      const int voices = reserveSceneVoice ? 2 : wantedNamVoices();
       const bool phaseSafe = oversampleFactor > 1 && namConfigIsPhaseSafe(config);
       const int phaseCount = phaseSafe ? oversampleFactor : 1;
       const int instanceCount = phaseCount * voices;
@@ -1480,18 +1481,22 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   if (newType == ChainBlockType::NAM && prepared.namEngine != nullptr) {
     const int liveFactor = chainOversampleFactor.load();
     const int liveVoices = wantedNamVoices();
+    const int capacity = scenes.hasMonoPre() ? 2 : liveVoices;
     if (prepared.namEngine->getOversampleFactor() != liveFactor ||
-        prepared.namEngine->getVoiceCount() != liveVoices) {
+        prepared.namEngine->getVoiceCapacity() != capacity) {
       juce::Logger::writeToLog(
           "[ModelLoader] Chain requirements changed during prepare (×" +
           juce::String(prepared.namEngine->getOversampleFactor()) + " -> ×" +
-          juce::String(liveFactor) + ", " + juce::String(prepared.namEngine->getVoiceCount()) +
-          " -> " + juce::String(liveVoices) + " voices); re-queuing block " +
+          juce::String(liveFactor) + ", " + juce::String(prepared.namEngine->getVoiceCapacity()) +
+          " -> " + juce::String(capacity) + " voices); re-queuing block " +
           juce::String(block.id));
       block.modelLoading = true;
       queueActiveModelLoad(block);
       return;
     }
+    // Freshly prepared voices have no live history. The standby voice
+    // stays out of the callback until a mono Pre scene warms it.
+    prepared.namEngine->selectVoices(liveVoices);
   }
 
   // A restore-time prepare can race prepareToPlay: the engine may have been

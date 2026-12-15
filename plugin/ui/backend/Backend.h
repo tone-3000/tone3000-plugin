@@ -41,9 +41,9 @@ public:
   virtual bool undoChain() = 0;
   virtual bool redoChain() = 0;
   virtual bool resetToDefault() = 0;
-  virtual bool storeScene(int index, const juce::String& name) = 0;
+  virtual bool storeScene(int index, const juce::String& name, int revision) = 0;
   virtual bool recallScene(int index) = 0;
-  virtual bool clearScene(int index) = 0;
+  virtual bool clearScene(int index, int revision) = 0;
 
   // Chain mutations
   // Returns the new block id, "" on failure.

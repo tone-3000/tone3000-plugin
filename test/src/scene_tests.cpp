@@ -36,13 +36,18 @@ TEST(SceneTest, BoundsOverwriteUndoAndOldProject) {
   EXPECT_FALSE(proc.storeScene(-1, "Negative"));
   EXPECT_FALSE(proc.storeScene(4, "Outside"));
   EXPECT_FALSE(proc.storeScene(0, "   "));
+  EXPECT_FALSE(proc.storeScene(0, "A\tB"));
   EXPECT_FALSE(proc.storeScene(0, juce::String::repeatedString("x", 33)));
   EXPECT_FALSE(proc.recallScene(0));
   EXPECT_FALSE(proc.clearScene(0));
   ASSERT_TRUE(proc.storeScene(3, "  Clean  "));
+  const auto cleanRevision = proc.getCurrentChainRevision();
   EXPECT_FALSE(static_cast<bool>(proc.getChainState(-1)["atDefault"]));
   EXPECT_EQ(proc.getChainState(-1)["sceneNames"][3].toString(), "Clean");
-  ASSERT_TRUE(proc.storeScene(3, "Lead"));
+  ASSERT_TRUE(proc.storeScene(3, "Lead", cleanRevision));
+  EXPECT_FALSE(proc.storeScene(3, "Stale", cleanRevision));
+  EXPECT_FALSE(proc.clearScene(3, cleanRevision));
+  EXPECT_EQ(proc.getChainState(-1)["sceneNames"][3].toString(), "Lead");
   ASSERT_TRUE(proc.undoChain());
   EXPECT_EQ(proc.getChainState(-1)["sceneNames"][3].toString(), "Clean");
   ASSERT_TRUE(proc.redoChain());
@@ -236,7 +241,7 @@ TEST(SceneTest, ProjectAndPresetShareEnginesButKeepSeparateSettings) {
   }
 }
 
-TEST(SceneTest, OnlyAChangeOfNamVoiceCountNeedsANewEngine) {
+TEST(SceneTest, SpreadPlacementReusesThePreparedVoiceEvenAfterProjectRestore) {
   ChainTestProcessor proc;
   proc.setPlayConfigDetails(2, 2, kFs, 128);
   proc.prepareToPlay(kFs, 128);
@@ -254,11 +259,50 @@ TEST(SceneTest, OnlyAChangeOfNamVoiceCountNeedsANewEngine) {
   ASSERT_TRUE(proc.recallScene(1));
   EXPECT_FALSE(proc.isChainEditFadeHeld());
   ASSERT_TRUE(proc.recallScene(0));
-  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_FALSE(proc.isChainEditFadeHeld());
   EXPECT_EQ(proc.namEngineVoiceCount("amp"), 1);
+  const auto saved = project(proc).getChildWithName("ChainSnapshot");
   ASSERT_TRUE(proc.recallScene(1));
-  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_FALSE(proc.isChainEditFadeHeld());
   EXPECT_EQ(proc.namEngineVoiceCount("amp"), 2);
+
+  // Cold start on Post. Pre must already be prepared on the first stomp.
+  ChainTestProcessor restored;
+  restored.setPlayConfigDetails(2, 2, kFs, 128);
+  restored.prepareToPlay(kFs, 128);
+  restored.restoreFromTree(saved);
+  ASSERT_TRUE(waitForChainLoaded(restored));
+  ASSERT_EQ(restored.namEngineVoiceCount("amp"), 1);
+  ASSERT_TRUE(restored.recallScene(1));
+  EXPECT_EQ(restored.namEngineVoiceCount("amp"), 2);
+  EXPECT_FALSE(restored.isChainEditFadeHeld());
+  ASSERT_TRUE(restored.recallScene(0));
+  EXPECT_EQ(restored.namEngineVoiceCount("amp"), 1);
+
+  // A parked voice must never replace a fresh, independent right input.
+  restored.setInputMode(TONE3000Processor::InputMode::DualMono);
+  ASSERT_TRUE(waitForChainLoaded(restored));
+  restored.prepareToPlay(kFs, 128);
+  ASSERT_TRUE(restored.dualMonoEngaged());
+  const auto left = makeNoise(8192, 71, 0.1f), right = makeNoise(8192, 73, 0.1f);
+  ChainTestProcessor reference;
+  reference.setPlayConfigDetails(2, 2, kFs, 128);
+  reference.prepareToPlay(kFs, 128);
+  reference.restoreFromTree(snapshot, "dual");
+  ASSERT_TRUE(waitForChainLoaded(reference));
+  reference.prepareToPlay(kFs, 128);
+  ASSERT_TRUE(reference.dualMonoEngaged());
+  processStereoLR(restored, left, right, 128);
+  processStereoLR(reference, left, right, 128);
+  for (const int index : {1, 0, 1}) {
+    ASSERT_TRUE(restored.recallScene(index));
+    ASSERT_EQ(restored.namEngineVoiceCount("amp"), 2);
+    const auto actual = processStereoLR(restored, left, right, 128);
+    const auto expected = processStereoLR(reference, left, right, 128);
+    EXPECT_GT(settledMaxChannelDiff(actual.first, actual.second, 0), 1e-3f);
+    EXPECT_EQ(settledMaxChannelDiff(actual.first, expected.first, 0), 0.0f);
+    EXPECT_EQ(settledMaxChannelDiff(actual.second, expected.second, 0), 0.0f);
+  }
 }
 
 TEST(SceneTest, BranchMergeAndBlockIdentitySurviveReordering) {

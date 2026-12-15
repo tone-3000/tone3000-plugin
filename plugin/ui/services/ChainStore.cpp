@@ -260,7 +260,7 @@ juce::String ChainStore::sceneFailure(const ChainState& state) {
 }
 
 bool ChainStore::storeScene(int index, const juce::String& name) {
-  return run([&] { return backend_.storeScene(index, name); });
+  return run([&] { return backend_.storeScene(index, name, state_.revision); });
 }
 
 bool ChainStore::recallScene(int index) {
@@ -268,7 +268,7 @@ bool ChainStore::recallScene(int index) {
 }
 
 bool ChainStore::clearScene(int index) {
-  return run([&] { return backend_.clearScene(index); });
+  return run([&] { return backend_.clearScene(index, state_.revision); });
 }
 
 }  // namespace t3k::ui

@@ -802,8 +802,8 @@ int TONE3000Processor::preVoiceWarmupSamples() const {
 void TONE3000Processor::resolvePreVoices() {
   const bool want = rtSpreadPre && cacheSpreadEnabled;
   if (!rtSpreadPre) {
-    // Placement, chain mode and rig changes all land on a muted or freshly
-    // prepared chain, so the voice can simply be dropped.
+    // A scene can park the second voice without muting voice 0. Returning
+    // to Pre must still warm it even when the same engine is retained.
     preVoices = PreVoices::Asleep;
   } else if (preVoices == PreVoices::Asleep) {
     if (want) {
@@ -1801,9 +1801,8 @@ ImageGains TONE3000Processor::imageStageGains(BusImage image, bool stereoRig) co
 //    transitions glide through identity; fully skipped once idle. It runs
 //    on any rig: on a mono rig it shapes the sum below (aligning two chains
 //    matters most when they are about to be summed).
-//  - The opposite mode's engine is force-idled (no fade needed): mode
-//    switches always ride the chain-edit fade, so the hard stop lands on
-//    silence.
+//  - The opposite mode's engine is force-idled. The chain-edit fade or
+//    the scene transition below covers the hand-off.
 //  - Balance + pan (one 2×2 matrix, see imageMatrixGains): the balance trim
 //    scales each *chain*, then the constant-power pan blend mixes them
 //    across the output bus. The centered/hard-panned default is the
@@ -2144,7 +2143,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // same signal on both channels; Spread turns it into the dry and the
     // lagged take, and the chain below runs one voice on each. It engages
     // only once the second voice is awake (resolvePreVoices). A placement
-    // flip hands the engine from one stage to the other, on a muted chain.
+    // flip resets the deck to dry under the edit fade or scene transition.
     const bool spreadPreNow = stereoRig && !rtDualMono && !rtStereoChains && isSpreadPre();
     if (spreadPreNow != rtSpreadPre)
       spread.forceIdle();
