@@ -420,6 +420,7 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
   // Focus resting on the window itself (a standalone DocumentWindow takes
   // it when the OS activates it) is nothing focused as far as the UI goes.
   auto* focused = juce::Component::getCurrentlyFocusedComponent();
+  const bool windowKey = focused == nullptr || focused == root_.keyWindow_.getComponent();
   if (focused != nullptr && !root_.isParentOf(focused)) focused = nullptr;
 
   // A dialog is the whole UI while it is up: Tab and Escape are its own
@@ -443,6 +444,7 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
     return false;
   }
   if (focused != nullptr) return false;
+  if (windowKey && root_.liveShortcut(key)) return true;
   // A screen opened with the mouse leaves nothing focused, so its Escape
   // arrives here rather than through PluginRoot::keyPressed.
   if (key == juce::KeyPress::escapeKey) return root_.closeFrontScreen();
@@ -465,7 +467,8 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
   return scroller != nullptr && scroller->scrollByKey(key);
 }
 
-bool PluginRoot::FocusPolicy::keyStateChanged(bool, juce::Component*) {
+bool PluginRoot::FocusPolicy::keyStateChanged(bool isKeyDown, juce::Component*) {
+  if (!isKeyDown && root_.live_) root_.live_->releaseStepKeys();
 #if JUCE_WINDOWS
   // JUCE reports VK_APPS through key-state callbacks rather than keyPressed.
   const bool down = juce::KeyPress::isKeyCurrentlyDown(a11y::kApplicationsKey);
@@ -507,6 +510,14 @@ bool PluginRoot::keysBelongElsewhere(const juce::Component& focused) const {
   return false;
 }
 
+bool PluginRoot::liveShortcut(const juce::KeyPress& key) {
+  if (!live_ || settings_ || !live_->isShowing() || isCurrentlyBlockedByAnotherModalComponent() ||
+      getPeer() == nullptr || !getPeer()->isFocused()) return false;
+  for (auto* child : overlay_.getChildren())
+    if (child->isVisible() && dynamic_cast<Popover*>(child) != nullptr) return false;
+  return live_->handleShortcut(key);
+}
+
 bool PluginRoot::moveToGroup(bool forward) {
   auto* settings = settingsInFront();
   auto* group = a11y::moveToGroup(settings != nullptr ? static_cast<juce::Component&>(*settings) : *this, forward);
@@ -526,6 +537,7 @@ bool PluginRoot::keyPressed(const juce::KeyPress& key) {
   auto* focused = getCurrentlyFocusedComponent();
   if (focused == nullptr || !isParentOf(focused)) return false;
   const bool screenKeys = !keysBelongElsewhere(*focused);
+  if (screenKeys && live_ && live_->isParentOf(focused) && liveShortcut(key)) return true;
   bool forward = true;
   if (a11y::isGroupKey(key, forward)) return screenKeys && moveToGroup(forward);
   if (key != juce::KeyPress::escapeKey) return false;

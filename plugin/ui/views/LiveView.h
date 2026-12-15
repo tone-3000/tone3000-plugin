@@ -11,13 +11,15 @@
 
 namespace t3k::ui {
 
-class LiveView : public juce::Component, private MeterStore::Listener {
+class LiveView : public juce::Component, private MeterStore::Listener, private juce::FocusChangeListener {
 public:
   explicit LiveView(Services&);
   ~LiveView() override;
 
   std::function<void()> onTuner, onClose;
   bool finishEditing();
+  bool handleShortcut(const juce::KeyPress&);
+  void releaseStepKeys();
   void focusTuner() { tuner_.grabKeyboardFocus(); }
   void resized() override;
   void paint(juce::Graphics&) override;
@@ -26,6 +28,7 @@ public:
   }
 
 private:
+  void globalFocusChanged(juce::Component*) override;
   void meterChanged(const juce::String& id) override;
   void cpuChanged() override { updateMonitors(); }
   void updateMonitors();
@@ -53,7 +56,7 @@ private:
   a11y::AccessibleGroup editor_{"Edit setlists"};
   SelectField lists_{"Setlist"}, slots_{"Setlist position"}, presets_{"Preset to add"};
   TextField name_;
-  PillButton create_{"Create", Style::filled}, erase_{"Delete list", Style::outline};
+  PillButton create_{"Create", Style::outline}, erase_{"Delete list", Style::outline};
   PillButton add_{"Add preset", Style::outline}, remove_{"Remove", Style::outline};
   PillButton up_{"Move up", Style::outline}, down_{"Move down", Style::outline};
   PillButton play_{"Play", Style::filled}, check_{"Check offline", Style::outline};
@@ -62,6 +65,7 @@ private:
   juce::String error_, spoken_;
   int slot_ = 0;
   bool editing_ = false, confirming_ = false;
+  bool previousHeld_ = false, nextHeld_ = false;
   bool inputClipped_ = false, outputClipped_ = false;
 };
 

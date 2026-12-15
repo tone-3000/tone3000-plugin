@@ -408,7 +408,14 @@ Hiding the entry preserves your setlists and leaves an open Live view running.
    stay open for setlist navigation.
 4. **Tuner** opens the normal tuner with its mute control. The meters show
    the louder channel of each signal and latch clipping until **Clear
-   clips**. DSP shows audio callback load as a share of the buffer period.
+   clips**. CPU shows audio callback load as a share of the buffer period.
+
+With the performance view in front, press **Left Arrow** for the previous
+preset or **Right Arrow** for the next. Each press moves one position.
+Press **T** with a Live control focused to open the tuner, then **Escape**
+to return. If you opened Live with the mouse, press **Tab** before **T**.
+These shortcuts pause while you edit setlists. In a DAW they work only
+when the host sends the keys to the plugin.
 
 Live holds one upcoming rig in memory. An **Offline ready** cue can play
 even if its file subsequently moves. Selecting a different rig while it

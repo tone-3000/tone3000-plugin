@@ -3460,6 +3460,7 @@ struct LivePerformanceTests : juce::UnitTest {
     expect(live.key(juce::KeyPress::escapeKey));
     expect(LiveScenario::until([&] { return !root.live() && LiveScenario::focused() == account; }));
     expect(!live.backend->liveStep);
+    expect(!live.key('T'));
 
     beginTest("Footswitch bursts advance from the pending slot and the tuner returns to Live");
     root.openLive();
@@ -3481,6 +3482,55 @@ struct LivePerformanceTests : juce::UnitTest {
     expect(live.key(juce::KeyPress::escapeKey));
     expect(!root.tunerShown() && root.live() && root.live()->isShowing());
 
+    beginTest("Live takes one step per arrow press, including before Tab, and leaves host keys alone");
+    using KP = juce::KeyPress;
+    root.live()->giveAwayKeyboardFocus();
+    expect(!root.hasKeyboardFocus(true));
+    expect(!live.key('T'));
+    expect(!live.key(KP::spaceKey));
+    expect(!live.key(KP::returnKey));
+    expect(!live.key(KP::rightKey, juce::ModifierKeys::shiftModifier));
+    live.peer->handleKeyUpOrDown(true);
+    expect(live.key(KP::rightKey));
+    live.peer->handleKeyUpOrDown(true);
+    expect(live.key(KP::rightKey));  // held through another key-down
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] {
+      return playing("factory-1") && root.live()->getDescription().contains("Offline ready");
+    }), "Holding Right wrapped from the last entry to the first only");
+    expect(!root.hasKeyboardFocus(true));
+    expect(live.key(KP::tabKey));
+    expect(live.key(KP::rightKey));
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] { return playing("factory-2"); }));
+    expect(live.key(KP::leftKey));
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] { return playing("factory-1"); }));
+
+    beginTest("T opens the tuner from a Live control. Screens over Live keep their own keys");
+    expect(!live.key('T', juce::ModifierKeys::ctrlModifier));
+    expect(live.peer->handleKeyPress(KP('T', {}, 't')));
+    expect(root.tunerShown());
+    if (!root.tunerShown()) return;
+    expect(!live.key(KP::leftKey));
+    expect(live.key(KP::escapeKey));
+    expect(!root.tunerShown() && LiveScenario::focused() == drive::buttonNamed(root, "Tuner"));
+    {
+      Popover menu;
+      menu.setSize(140, 80);
+      menu.openAt(*root.live(), {20, 20});
+      expect(!live.key('T'));
+      menu.giveAwayKeyboardFocus();
+      expect(!live.key(KP::rightKey), "An open menu still covers Live when focus returns to the window");
+      menu.close();
+    }
+    root.live()->giveAwayKeyboardFocus();
+    root.openSettings(SettingsScreen::Tab::plugin);
+    expect(!live.key(KP::rightKey));
+    expect(live.key(KP::escapeKey));
+    expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+    expect(playing("factory-1"));
+
     beginTest("The accessible meter follows level changes at a constant DSP load");
     if (auto* clear = drive::buttonNamed(root, "Clear clips")) {
       auto levels = live.backend->getMeterLevels();
@@ -3493,6 +3543,17 @@ struct LivePerformanceTests : juce::UnitTest {
     beginTest("Create and lock a setlist. Its selection and entries survive closing Live");
     press("Edit setlists");
     expect(drive::unnamedFocusables(root).isEmpty());
+    expect(!live.key(KP::rightKey));
+    auto* name = drive::inputWithPlaceholder(root, "New setlist name");
+    expect(name != nullptr);
+    if (name) {
+      LiveScenario::focus(*name);
+      expect(live.peer->handleKeyPress(KP('T', {}, 't')));
+      expect(live.key(KP::leftKey));
+      expectEquals(name->getText(), juce::String("t"));
+      expectEquals(name->getCaretPosition(), 0);
+      expect(!root.tunerShown() && playing("factory-1"));
+    }
     drive::fill(root, "New setlist name", "Sunday night");
     press("Create");
     press("Add preset");

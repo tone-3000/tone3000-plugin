@@ -135,8 +135,18 @@ std::map<Key, String> buildTable() {
   t[Key::settings] = U("Settings: plugin and audio options.");
   t[Key::account] = U("Account: settings and TONE3000 sign-in or sign-out.");
   t[Key::accountWithLive] = U("Account: settings, Live mode and TONE3000 sign-in or sign-out.");
+  if (!kTouch)
+    t[Key::accountWithLive] += U(" In Live, Left and Right switch presets. Tab then T opens the tuner.");
   t[Key::monoMode] = U("Mono: one chain, both outputs.");
   t[Key::stereoMode] = U("Stereo: Left and Right chains, side by side.");
+
+  // Live performance
+  t[Key::livePrevious] = kTouch ? U("Previous: play the previous preset.")
+                               : U("Previous: press Left Arrow to play the previous preset.");
+  t[Key::liveNext] = kTouch ? U("Next: play the next preset.")
+                           : U("Next: press Right Arrow to play the next preset.");
+  t[Key::liveTuner] = kTouch ? U("Tuner: open the chromatic tuner.")
+                            : U("Tuner: press T to open the tuner. Escape returns to Live.");
 
   // Presets
   t[Key::presetPrev] = U("Previous Preset: step back through the list.");
