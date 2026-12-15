@@ -258,8 +258,8 @@ void RecordingButton::pick(const juce::File& suggested) {
     if (!url.isEmpty() && url.isLocalFile()) self->write(url.getLocalFile());
   };
   chooser_ = std::make_unique<juce::FileChooser>("Choose a folder for the new take", suggested);
-  const int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
-  chooser_->launchAsync(flags, picked);
+  const int mode = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
+  chooser_->launchAsync(mode, picked);
 #endif
 }
 
