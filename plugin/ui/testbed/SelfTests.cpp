@@ -26,6 +26,7 @@
 #include "core/Pitch.h"
 #include "core/RichText.h"
 #include "core/TextFlow.h"
+#include "core/Theme.h"
 #include "core/WindowFit.h"
 #include "model/AudioSearch.h"
 #include "model/ChainState.h"
@@ -48,6 +49,8 @@
 #include "services/UpdateCheck.h"
 #include "views/Faceplate.h"
 #include "views/HintBar.h"
+#include "views/MatchDeckPanel.h"
+#include "views/MatchGroup.h"
 #include "views/PluginHeader.h"
 #include "views/PresetBar.h"
 #include "views/block/BlockCard.h"
@@ -5921,6 +5924,400 @@ juce::Component* titled(juce::Component& root, const juce::String& title) {
 
 }  // namespace speech
 
+// The loudness match group (views/MatchGroup) and its deck: hidden until
+// the view setting or a powered trim brings it out; Auto Match's two
+// measurements and every way one can end, each said in the toast; the
+// deck's REF, reference reading and A | B cells; the right-click that
+// still reaches the deck over a dimmed knob; the keyboard's way in and out;
+// and how each control reads to a screen reader. Defined after the speech
+// rules so it can hold its controls to them, and registered ahead of the
+// speech suite so its toasts are among the status messages that one checks.
+struct LoudnessMatchUiTests : juce::UnitTest {
+  LoudnessMatchUiTests() : juce::UnitTest("Loudness match", "ui") {}
+
+  static juce::String text(const char* utf8) { return juce::String::fromUTF8(utf8); }
+
+  static Knob* knob(PluginRoot& root, const juce::String& title) {
+    return dynamic_cast<Knob*>(drive::find(root, [&](juce::Component& c) {
+      return dynamic_cast<Knob*>(&c) != nullptr && c.getTitle() == title && c.isShowing();
+    }));
+  }
+  // The shown control whose hint starts with `prefix`, or nullptr (a miss is
+  // an answer here, not an error).
+  static juce::Component* hinted(juce::Component& scope, const juce::String& prefix) {
+    return drive::find(scope, [&](juce::Component& c) {
+      return c.isShowing() && dynamic_cast<DimGroup*>(&c) == nullptr && c.getHelpText().startsWith(prefix);
+    });
+  }
+  static MatchDeckPanel* deck(PluginRoot& root) {
+    return dynamic_cast<MatchDeckPanel*>(drive::find(root, [](juce::Component& c) {
+      return dynamic_cast<MatchDeckPanel*>(&c) != nullptr && c.isShowing();
+    }));
+  }
+  static bool checked(juce::Component* c) {
+    auto* h = c != nullptr ? c->getAccessibilityHandler() : nullptr;
+    return h != nullptr && h->getCurrentState().isChecked();
+  }
+  static float param(PluginRoot& root, const char* id) {
+    auto* p = root.services().backend.parameter(id);
+    return p != nullptr ? p->getValue() : -1.0f;
+  }
+  static void setParam(PluginRoot& root, const char* id, float value) {
+    if (auto* p = root.services().backend.parameter(id)) p->setValueNotifyingHost(value);
+    LiveScenario::pump(50);
+  }
+  // A secondary press through the peer, as the OS delivers one: the route
+  // that reaches a control's mouse listeners too (a direct mouseDown call
+  // does not).
+  static void rightClick(LiveScenario& live, juce::Component& target) {
+    using Type = juce::MouseInputSource::InputSourceType;
+    const auto pos = live.centre(target);
+    const auto now = juce::Time::currentTimeMillis();
+    live.peer->handleMouseEvent(Type::mouse, pos, juce::ModifierKeys::rightButtonModifier, 0.0f, 0.0f, now);
+    live.peer->handleMouseEvent(Type::mouse, pos, juce::ModifierKeys(), 0.0f, 0.0f, now + 1);
+    LiveScenario::pump(50);
+  }
+  // The measurement's poll runs on a timer: wait for the toast it ends on.
+  bool toastReads(PluginRoot& root, const juce::String& wanted) {
+    const bool reads = LiveScenario::until([&] { return root.services().toast.message() == wanted; });
+    expect(reads, "toast reads \"" + root.services().toast.message() + "\", wanted \"" + wanted + "\"");
+    return reads;
+  }
+  static juce::String readingOf(juce::Component& panel) {
+    auto* reading = drive::find(panel, [](juce::Component& c) { return c.getTitle() == "Reference"; });
+    auto* h = reading != nullptr ? reading->getAccessibilityHandler() : nullptr;
+    auto* value = h != nullptr ? h->getValueInterface() : nullptr;
+    return value != nullptr ? value->getCurrentValueAsString() : juce::String("(no reading)");
+  }
+
+  void logic() {
+    using Kind = AutoMeasure::Kind;
+
+    beginTest("result lines say what was set, and what held a match back");
+    AutoMeasureResult r;
+    r.loudness = -18.44;
+    expectEquals(AutoMeasure::doneMessage(Kind::matchReference, r), text("Reference set \xc2\xb7 -18.4 LUFS"));
+    r = {};
+    r.trimDb = 3.2;
+    expectEquals(AutoMeasure::doneMessage(Kind::matchLevel, r), text("Matched \xc2\xb7 +3.2 dB"));
+    r.trimDb = -6.04;
+    expectEquals(AutoMeasure::doneMessage(Kind::matchLevel, r), text("Matched \xc2\xb7 -6.0 dB"));
+    r.trimDb = 3.2;
+    r.shortDb = 1.5;
+    expectEquals(AutoMeasure::doneMessage(Kind::matchLevel, r),
+                 text("Limited \xc2\xb7 +3.2 dB \xc2\xb7 1.5 dB under reference"));
+    r.trimDb = -24.0;
+    r.shortDb = -2.0;
+    expectEquals(AutoMeasure::doneMessage(Kind::matchLevel, r),
+                 text("Limited \xc2\xb7 -24.0 dB \xc2\xb7 2.0 dB over reference"));
+    r.clips = true;
+    expectEquals(AutoMeasure::doneMessage(Kind::matchLevel, r),
+                 text("Limited \xc2\xb7 -24.0 dB \xc2\xb7 2.0 dB over reference \xc2\xb7 clipping"));
+    r = {};
+    r.loudness = -0.2;
+    r.clips = true;
+    expectEquals(AutoMeasure::doneMessage(Kind::matchReference, r),
+                 text("Reference set \xc2\xb7 -0.2 LUFS \xc2\xb7 clipping"));
+
+    beginTest("the reference reads in LUFS, or as not set");
+    expectEquals(MatchDeckPanel::referenceText(std::nullopt), juce::String("Not set"));
+    expectEquals(MatchDeckPanel::referenceText(-18.44), juce::String("-18.4 LUFS"));
+
+    beginTest("the chain state carries the reference and the compare slot");
+    {
+      const auto bare = ChainState::parse(juce::JSON::parse(R"({"revision":1,"chain":[]})"));
+      expect(!bare.matchReference.has_value());
+      expectEquals(bare.compareSlot, 0);
+      expect(!bare.comparePending);
+      const auto set = ChainState::parse(juce::JSON::parse(
+          R"({"revision":2,"chain":[],"matchReference":-18.4,"compareSlot":"b","comparePending":true})"));
+      expect(set.matchReference.has_value() && std::abs(*set.matchReference + 18.4) < 1e-9);
+      expectEquals(set.compareSlot, 1);
+      expect(set.comparePending);
+    }
+
+    beginTest("a poll says when the rig moved, and when the result still clips");
+    {
+      const auto moved = AutoMeasureResult::parse(juce::JSON::parse(R"({"state":"changed","kind":"match"})"));
+      expect(moved.state == AutoMeasureResult::State::changed);
+      const auto hot = AutoMeasureResult::parse(
+          juce::JSON::parse(R"({"state":"done","kind":"match","trimDb":-24,"shortDb":-2,"clips":true})"));
+      expect(hot.state == AutoMeasureResult::State::done && hot.clips);
+      expect(hot.trimDb.has_value() && hot.shortDb.has_value() && *hot.shortDb < 0);
+    }
+
+    beginTest("the trim and its power are MIDI mappable");
+    {
+      const auto* power = midi::targetById("matchEnabled");
+      const auto* trim = midi::targetById("matchTrim");
+      expect(power != nullptr && power->kind == midi::TargetKind::toggle);
+      expect(trim != nullptr && trim->kind == midi::TargetKind::continuous);
+    }
+  }
+
+  void crowdedPlate() {
+    beginTest("the deck clears the faceplate and fits with stereo input, Gate and Pitch");
+    LiveScenario live(*this, "main-stereo");
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto& prefs = root.services().prefs;
+    prefs.setBool(UiPrefs::kShowPitchControl, true);
+    prefs.setBool(UiPrefs::kShowMatchControl, true);
+    expect(LiveScenario::until([&] {
+      return root.services().chain.state().stereoInput && knob(root, "Gate") != nullptr &&
+             knob(root, "Pitch") != nullptr && knob(root, "Match") != nullptr;
+    }));
+    auto* match = knob(root, "Match");
+    auto* output = knob(root, "Output");
+    expect(match != nullptr && output != nullptr);
+    if (match == nullptr || output == nullptr) return;
+    rightClick(live, *match);
+    expect(LiveScenario::until([&] { return deck(root) != nullptr; }));
+    if (auto* panel = deck(root)) {
+      const auto bounds = root.getLocalArea(panel, panel->getLocalBounds());
+      expect(root.getLocalBounds().contains(bounds));
+      expect(bounds.getBottom() < root.getLocalArea(output, output->getLocalBounds()).getY());
+    }
+  }
+
+  void runTest() override {
+    logic();
+    crowdedPlate();
+
+    LiveScenario live(*this, "main-mono");
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto& services = root.services();
+    auto& backend = *live.backend;
+    const auto centreX = [&](juce::Component& c) { return root.getLocalArea(&c, c.getLocalBounds()).getCentreX(); };
+
+    beginTest("the group is hidden until it is asked for");
+    expect(knob(root, "Match") == nullptr);
+    expect(hinted(root, "Auto Match:") == nullptr);
+
+    beginTest("the view setting brings it out between the image slot and the output");
+    services.prefs.setBool(UiPrefs::kShowMatchControl, true);
+    LiveScenario::pump(50);
+    auto* match = knob(root, "Match");
+    {
+      auto* output = knob(root, "Output");
+      auto* treble = knob(root, "Treble");
+      expect(match != nullptr && output != nullptr && treble != nullptr);
+      if (match == nullptr || output == nullptr || treble == nullptr) return;
+      expect(centreX(*treble) < centreX(*match) && centreX(*match) < centreX(*output),
+             "the trim sits ahead of the output it trims");
+      auto* group = a11y::enclosingGroup(match, &root);
+      expect(group != nullptr && group->getTitle() == "Loudness match");
+    }
+
+    beginTest("off again hides it, unless the trim is in the signal");
+    services.prefs.setBool(UiPrefs::kShowMatchControl, false);
+    LiveScenario::pump(50);
+    expect(knob(root, "Match") == nullptr);
+    setParam(root, "matchEnabled", 1.0f);
+    expect(knob(root, "Match") != nullptr, "a powered match shows regardless of the view setting");
+    setParam(root, "matchEnabled", 0.0f);
+    expect(knob(root, "Match") == nullptr, "switching it off lets the setting hide it again");
+    services.prefs.setBool(UiPrefs::kShowMatchControl, true);
+    LiveScenario::pump(50);
+
+    auto* autoButton = dynamic_cast<Clickable*>(hinted(root, "Auto Match:"));
+    auto* power = dynamic_cast<Clickable*>(hinted(root, "Match Power:"));
+    match = knob(root, "Match");
+    expect(autoButton != nullptr && power != nullptr && match != nullptr);
+    if (autoButton == nullptr || power == nullptr || match == nullptr) return;
+
+    beginTest("with no reference, Auto Match takes this tone as the reference");
+    expect(!services.chain.state().matchReference.has_value());
+    expect(!checked(autoButton));
+    drive::click(root, *autoButton);
+    expect(services.matchReference.listening() && !services.matchLevel.listening());
+    expectEquals(services.toast.message(), juce::String("Listening"));
+    expect(checked(autoButton), "armed while it listens");
+    backend.finishMatchMeasure(-18.4);
+    toastReads(root, text("Reference set \xc2\xb7 -18.4 LUFS"));
+    expect(!checked(autoButton));
+    expect(LiveScenario::until([&] { return services.chain.state().matchReference.has_value(); }));
+    expectWithinAbsoluteError(services.chain.state().matchReference.value_or(0.0), -18.4, 1e-9);
+    expectWithinAbsoluteError(param(root, "matchEnabled"), 0.0f, 1e-6f);
+
+    beginTest("with one, it levels the tone and switches the stage on");
+    drive::click(root, *autoButton);
+    expect(services.matchLevel.listening() && !services.matchReference.listening());
+    backend.finishMatchMeasure(3.2);
+    toastReads(root, text("Matched \xc2\xb7 +3.2 dB"));
+    expectWithinAbsoluteError(param(root, "matchEnabled"), 1.0f, 1e-6f);
+    expectWithinAbsoluteError(param(root, "matchTrim"), static_cast<float>((3.2 + 24.0) / 48.0), 1e-4f);
+    expect(LiveScenario::until([&] { return std::abs(match->value() - param(root, "matchTrim")) < 1e-4f; }),
+           "the knob follows the trim a match set");
+    expect(checked(power), "the power button reads on");
+
+    beginTest("a match held back by headroom says how far, and a hot one that it clips");
+    drive::click(root, *autoButton);
+    backend.finishMatchMeasure(3.2, 1.5);
+    toastReads(root, text("Limited \xc2\xb7 +3.2 dB \xc2\xb7 1.5 dB under reference"));
+    drive::click(root, *autoButton);
+    backend.finishMatchMeasure(-24.0, 0.0, /*clips=*/true);
+    toastReads(root, text("Matched \xc2\xb7 -24.0 dB \xc2\xb7 clipping"));
+
+    beginTest("why nothing was set is always said");
+    drive::click(root, *autoButton);
+    backend.timeOutMatchMeasure();
+    toastReads(root, "No playing heard");
+    drive::click(root, *autoButton);
+    backend.disturbMatchMeasure();
+    toastReads(root, "Changed while listening");
+    expect(!services.matchLevel.listening() && !checked(autoButton));
+    backend.setMatchReady(false);
+    drive::click(root, *autoButton);
+    expect(!services.matchLevel.listening() && !services.matchReference.listening());
+    expectEquals(services.toast.message(), juce::String("Not ready to listen yet"));
+    backend.setMatchReady(true);
+
+    beginTest("a second press cancels");
+    drive::click(root, *autoButton);
+    expect(services.matchLevel.listening() && checked(autoButton));
+    drive::click(root, *autoButton);
+    expect(!services.matchLevel.listening() && !checked(autoButton));
+    expect(services.toast.message().isEmpty());
+
+    beginTest("right-click on the knob opens the deck: REF, the reference, A | B");
+    rightClick(live, *match);
+    expect(LiveScenario::until([&] { return deck(root) != nullptr; }), "the deck opens");
+    auto* panel = deck(root);
+    if (panel == nullptr) return;
+    auto* ref = dynamic_cast<ChromeTextButton*>(hinted(*panel, "REF:"));
+    auto* a = dynamic_cast<Clickable*>(drive::buttonNamed(*panel, "A"));
+    auto* b = dynamic_cast<Clickable*>(drive::buttonNamed(*panel, "B"));
+    expect(ref != nullptr && a != nullptr && b != nullptr);
+    if (ref == nullptr || a == nullptr || b == nullptr) return;
+    expect(!ref->isArmed());
+    for (auto* target : std::initializer_list<Clickable*>{ref, a, b})
+      expect(target->getHeight() >= theme::kKnobSizeSecondary && target->getWidth() >= target->getHeight());
+    expectEquals(readingOf(*panel), juce::String("-18.4 LUFS"));
+    expect(checked(a) && !checked(b), "rig A is the one playing");
+
+    beginTest("REF takes the tone playing as the reference, one measurement at a time");
+    drive::click(root, *autoButton);
+    expect(services.matchLevel.listening());
+    drive::click(root, *ref);
+    expect(services.matchReference.listening() && !services.matchLevel.listening(),
+           "arming one stands the other down");
+    expect(ref->isArmed() && checked(ref));
+    expectEquals(readingOf(*panel), juce::String("Listening"));
+    expectEquals(speech::describe(*ref).name, juce::String("Cancel reference measurement"));
+    drive::click(root, *ref);
+    expect(!ref->isArmed() && !services.matchReference.listening());
+    expectEquals(readingOf(*panel), juce::String("-18.4 LUFS"), "cancel keeps the previous reference");
+    drive::click(root, *ref);
+    expect(ref->isArmed() && checked(ref));
+    backend.finishMatchMeasure(-12.0);
+    toastReads(root, text("Reference set \xc2\xb7 -12.0 LUFS"));
+    expect(!ref->isArmed());
+    expect(LiveScenario::until([&] { return readingOf(*panel) == "-12.0 LUFS"; }), "the reading follows");
+
+    beginTest("A | B: the cell showing is the rig playing, and only the other flips");
+    drive::click(root, *b);
+    expectEquals(backend.compareToggles(), 1);
+    expect(LiveScenario::until([&] { return checked(b) && !checked(a); }));
+    expectEquals(backend.getChainState(-1)["compareSlot"].toString(), juce::String("b"));
+    drive::click(root, *b);
+    expectEquals(backend.compareToggles(), 1, "the cell already showing does nothing");
+    drive::click(root, *a);
+    expectEquals(backend.compareToggles(), 2);
+    expect(LiveScenario::until([&] { return checked(a) && !checked(b); }));
+
+    beginTest("a staged switch says what is loading and how to cancel until the rig lands");
+    const auto& notices = announcementLog();
+    const int firstNotice = notices.size();
+    auto incoming = backend.getChainState(-1).clone();
+    incoming.getDynamicObject()->setProperty("compareSlot", "b");
+    incoming.getDynamicObject()->setProperty("comparePending", true);
+    backend.setChain(incoming);
+    services.chain.refresh();
+    expect(checked(b) && a->getHelpText().containsIgnoreCase("cancel"));
+    expectEquals(notices[firstNotice], juce::String("Loading rig B. Select A to cancel."));
+    incoming.getDynamicObject()->removeProperty("comparePending");
+    backend.setChain(incoming);
+    services.chain.refresh();
+    expect(checked(b) && !a->getHelpText().containsIgnoreCase("cancel"));
+    expectEquals(notices[firstNotice + 1], juce::String("Rig B selected"));
+
+    beginTest("every control reads clearly to a screen reader");
+    for (juce::Component* c : std::initializer_list<juce::Component*>{autoButton, match, power, ref, a, b}) {
+      const auto stop = speech::describe(*c);
+      const auto issues = speech::problems(stop);
+      expect(issues.isEmpty(), "\"" + stop.line() + "\" " + issues.joinIntoString("; "));
+    }
+    expectEquals(speech::describe(*autoButton).name, juce::String("Auto Match"));
+    expectEquals(speech::describe(*power).name, juce::String("Match Power"));
+    expectEquals(speech::describe(*ref).name, juce::String("Set reference"));
+    expectEquals(speech::describe(*a).name, juce::String("Rig A"));
+    expectEquals(speech::describe(*b).name, juce::String("Rig B"));
+
+    beginTest("the deck still opens from the knob while the trim is off and dimmed");
+    panel->close();
+    LiveScenario::pump(50);
+    expect(deck(root) == nullptr);
+    LiveScenario::focus(*match);
+    setParam(root, "matchEnabled", 0.0f);
+    expect(knob(root, "Match") != nullptr, "the view setting keeps the group out");
+    expect(power->hasKeyboardFocus(false), "host bypass hands focus to Power");
+    LiveScenario::focus(*autoButton);
+    live.key(juce::KeyPress::tabKey);
+    expect(power->hasKeyboardFocus(false), "Tab skips the bypassed trim");
+    if (auto* handler = match->getAccessibilityHandler()) {
+      auto* value = handler->getValueInterface();
+      expect(value != nullptr && value->isReadOnly());
+      if (value != nullptr) {
+        const auto before = param(root, "matchTrim");
+        value->setValue(12.0);
+        expectWithinAbsoluteError(param(root, "matchTrim"), before, 1e-6f);
+      }
+    }
+    expect(live.key(juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier));
+    expect(deck(root) != nullptr, "Shift+F10 still works from Power while bypassed");
+    expect(live.key(juce::KeyPress::escapeKey));
+    expect(power->hasKeyboardFocus(false));
+    rightClick(live, *match);
+    expect(LiveScenario::until([&] { return deck(root) != nullptr; }),
+           "the dimmed knob's right-click reaches the deck");
+    rightClick(live, *match);
+    expect(LiveScenario::until([&] { return deck(root) == nullptr; }), "and closes it again");
+    if (auto finger = live.finger()) {
+      const auto pos = live.at(*match, match->faceBounds().getCentre().toFloat());
+      finger->at(pos, true);
+      const bool opened = LiveScenario::until([&] { return deck(root) != nullptr; });
+      finger->at(pos, false);
+      expect(opened, "a touch hold reaches the deck without enabling an old trim");
+      expectWithinAbsoluteError(param(root, "matchEnabled"), 0.0f, 1e-6f);
+      if (auto* touchPanel = deck(root)) touchPanel->close();
+    } else {
+      logMessage("no touch input source on this platform; the dimmed hold is not exercised");
+    }
+    setParam(root, "matchEnabled", 1.0f);
+
+    beginTest("Shift+F10 opens the deck from the keyboard; Tab walks REF, A, B; Escape hands focus back");
+    for (juce::Component* opener : std::initializer_list<juce::Component*>{power, autoButton, match}) {
+      LiveScenario::focus(*opener);
+      expect(live.key(juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier));
+      expect(dynamic_cast<MatchDeckPanel*>(LiveScenario::focused()) != nullptr, "the deck takes focus");
+      juce::StringArray walked;
+      for (int i = 0; i < 3; ++i) {
+        expect(live.key(juce::KeyPress::tabKey));
+        LiveScenario::pump(20);
+        if (auto* f = LiveScenario::focused()) walked.add(speech::describe(*f).name);
+      }
+      expectEquals(walked.joinIntoString(", "), juce::String("Set reference, Rig A, Rig B"));
+      expect(live.key(juce::KeyPress::escapeKey));
+      expect(opener->hasKeyboardFocus(false), "focus is back on the control that opened it");
+      expect(deck(root) == nullptr);
+    }
+    juce::Component::unfocusAllComponents();
+    LiveScenario::pump(30);
+  }
+};
+
 struct SpeechTests : juce::UnitTest {
   SpeechTests() : juce::UnitTest("Speech", "ui") {}
 
@@ -6597,6 +6994,7 @@ struct KeyboardPathsTests : juce::UnitTest {
 };
 
 // Last, so the speech checks see every status message the suites above spoke.
+LoudnessMatchUiTests loudnessMatchUiTests;
 AccessibilitySettingsTests accessibilitySettingsTests;
 ToggleClickTests toggleClickTests;
 KeyboardPathsTests keyboardPathsTests;

@@ -381,6 +381,26 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Loudness match
+
+Enable **Show Loudness Match** in Plugin Settings. Pick a sound at a
+comfortable level, press **Auto Match** beside the Match knob and play
+for about three seconds. The first take sets a reference. Switch the NAM,
+IR or preset, press the same button and play the same phrase again. Match
+adjusts one output trim, leaving the amp drive and playing dynamics intact.
+Use the knob to fine-tune by ear and the power button to hear the original
+level. Save the preset to keep its trim.
+
+Right-click the group or press Shift+F10 to set a new reference with
+**REF** or compare two rigs with **A | B**. B initially copies A. Change B,
+match it, then switch between them. The slots last until project reload or
+the end of the session. Save sounds you want to keep.
+
+Play your hardest notes during the measurement. Match allows 1 dB of
+headroom above the loudest sample it heard. Later peaks, manual changes
+and swapping models can still clip. Turn down Output before trying a
+louder model and measure again. See [Loudness match](plugin/docs/loudness-match.md).
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what
@@ -395,16 +415,16 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   parameter (faceplate knobs and power switches, calibration, oversampling),
   the chain (blocks, per-block EQ / gains / normalization / NAM size, with
   the model bytes embedded so the project reopens offline), the active
-  preset, the MIDI map, input mode and the window size. The standalone app
+  preset, the loudness reference, the MIDI map, input mode and the window size. The standalone app
   saves this same blob on quit and restores it on launch, which is why it
   remembers the whole session and a DAW instance remembers nothing on its own.
 - **Presets** (files in the user presets folder; `plugin/src/ProcessorPresets.cpp`).
   The chain plus the faceplate parameters that are *tone*: levels, tone
-  stack, gate, pitch shift, spread, align, pan, polarity. Deliberately not in
+  stack, gate, pitch shift, spread, align, pan, polarity, Match trim and power. Deliberately not in
   a preset: calibration (your interface, not the capture), oversampling,
   solo, input mode, MIDI map, window size.
 - **Machine-wide processor settings** (`preferences.settings`). Read by every
-  new instance in every format and the standalone: multi-core processing,
+  new instance in every format and the standalone: the loudness reference, multi-core processing,
   the default NAM A2 size for new blocks, and the machine defaults for
   calibration (on/off, dBu level) and oversampling (on/off, factor). The
   last two are still host parameters, so a project reopens exactly as saved

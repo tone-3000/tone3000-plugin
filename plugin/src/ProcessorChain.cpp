@@ -1188,6 +1188,8 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   bool stereo = false, canUndo = false, canRedo = false, branched = false, merged = false,
        mergeMono = false;
   bool canPaste = false, atDefault = false, stereoIr = false;
+  int compareSlot = 0;
+  bool preparingCompare = false;
   std::string auditionBlockId;
   juce::String presetId, presetName, activeSide;
 
@@ -1306,6 +1308,8 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     if (merged)
       mergeMono = !stereo || !stereoOut || mergeTailHasNam();
     activeSide = chainSideName(activeEditSide());
+    compareSlot = compareSlotShown();
+    preparingCompare = comparePending >= 0;
   }
 
   // Lock released; build the payload.
@@ -1443,6 +1447,15 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   // True while an enabled IR block runs in true stereo, so a mono chain puts
   // two different channels out. The UI shows stereo output meters.
   state->setProperty("stereoIrActive", stereoIr);
+  // Loudness match: the reference in LUFS, absent until the player sets one
+  // (the parameters carry the trim and the power; see startMatchMeasure).
+  if (const auto reference = getMatchReference())
+    state->setProperty("matchReference", *reference);
+  // A/B compare: the slot the rig is, or is switching to ("a" / "b"; see
+  // toggleCompareSlot).
+  state->setProperty("compareSlot", compareSlot == 0 ? "a" : "b");
+  if (preparingCompare)
+    state->setProperty("comparePending", true);
   // Machine-wide settings ride this payload because they change together
   // with a revision bump, like everything else Settings displays.
   state->setProperty("namSlimSizeDefault", namSlimSizeDefault.load());

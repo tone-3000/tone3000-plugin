@@ -89,15 +89,12 @@ TONE3000Processor::TONE3000Processor()
   cleanLocalModelStash();
   cleanLeakedIrTempFiles();
 
-  // Oversampling settings apply through a message-thread bounce (see
-  // applyOversamplingSettings); the relays can fire from any thread.
-  parameters.addParameterListener("osEnabled", this);
-  parameters.addParameterListener("osFactor", this);
-
-  // The preset-managed faceplate params feed getChainState's atDefault flag,
-  // so their changes must reach pollers (see parameterChanged).
-  for (const auto& paramId : presetParameterIds())
-    parameters.addParameterListener(paramId, this);
+  // Match needs to see every move, even automation that returns to the
+  // original value between polls. Solo and calibration affect the measured
+  // sound too, even though presets don't carry them.
+  for (auto* p : juce::AudioProcessor::getParameters())
+    if (auto* control = dynamic_cast<juce::RangedAudioParameter*>(p))
+      parameters.addParameterListener(control->paramID, this);
 
   // MIDI performance events (delivered on the message thread, see
   // MidiMapper): program changes and prev/next steps walk the preset list,
@@ -176,6 +173,8 @@ void TONE3000Processor::resolveParamRefs() {
   paramRefs.pitchTonality = get("pitchTonality");
   paramRefs.pitchWindow = get("pitchWindow");
   paramRefs.pitchMix = get("pitchMix");
+  paramRefs.matchEnabled = get("matchEnabled");
+  paramRefs.matchTrim = get("matchTrim");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createParameterLayout() {
@@ -382,6 +381,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createPar
   // pure shift, the default), so the dry signal can be mixed back in.
   layout.add(normParam("pitchMix", 44, 1.0f));
 
+  // Loudness match (LoudnessMatch.h; plugin/docs/loudness-match.md): the
+  // output stage's measured level trim. Off by default, so a state or a
+  // preset saved before it existed plays exactly as it did. The trim is in
+  // dB, like the gate threshold, so hosts and preset files read the gain
+  // itself. Match sets it from a measurement; it stays a plain parameter
+  // the player can nudge by hand or automate.
+  layout.add(std::make_unique<juce::AudioParameterBool>(
+      juce::ParameterID{"matchEnabled", 47}, "matchEnabled", false));
+  juce::NormalisableRange<float> trimRange{
+      -LoudnessMatch::kTrimRangeDb, LoudnessMatch::kTrimRangeDb, nullptr, nullptr,
+      [](float, float, float db) { return LoudnessMatch::snapTrim(db); }};
+  trimRange.interval = 1.0f / LoudnessMatch::kTrimStepsPerDb;
+  layout.add(std::make_unique<juce::AudioParameterFloat>(
+      juce::ParameterID{"matchTrim", 48}, "matchTrim", trimRange, 0.0f));
+
   return layout;
 }
 
@@ -396,6 +410,9 @@ int TONE3000Processor::resolvedOversampleFactor() const {
 
 void TONE3000Processor::parameterChanged(const juce::String& parameterID, float newValue) {
   juce::ignoreUnused(newValue);
+  // Match sees the pending edit immediately. Chain pollers (including the
+  // preset's atDefault flag) still resync just once when the gesture ends.
+  deferredRevisionBump();
   if (parameterID == "osEnabled" || parameterID == "osFactor") {
     // Defer to the message thread: this can fire from the UI relays or host
     // restore, and the apply is heavy.
@@ -409,10 +426,6 @@ void TONE3000Processor::parameterChanged(const juce::String& parameterID, float 
     // idempotent, so a spurious run costs nothing.
     triggerAsyncUpdate();
   }
-  // A preset-managed faceplate param moved, so getChainState's atDefault may
-  // have flipped. Deferred like block-param drags: a real bump per change
-  // would re-ship the whole chain state at knob-drag/automation rates.
-  deferredRevisionBump();
 }
 
 void TONE3000Processor::handleAsyncUpdate() {
@@ -551,10 +564,9 @@ int TONE3000Processor::namEngineVoiceCount(const std::string& blockId) const {
 }
 
 TONE3000Processor::~TONE3000Processor() {
-  parameters.removeParameterListener("osEnabled", this);
-  parameters.removeParameterListener("osFactor", this);
-  for (const auto& paramId : presetParameterIds())
-    parameters.removeParameterListener(paramId, this);
+  for (auto* p : juce::AudioProcessor::getParameters())
+    if (auto* control = dynamic_cast<juce::RangedAudioParameter*>(p))
+      parameters.removeParameterListener(control->paramID, this);
   // Stage jobs read the processor and re-arm the async update cancelled
   // below, so they stop first.
   supersedeStagedPreset();
@@ -1005,7 +1017,12 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   // a re-prepare while muted (rate / buffer change, device switch) doesn't
   // blast the output for the glide down.
   outputGainSmoother.reset(sampleRate, 0.02);
-  outputGainSmoother.setCurrentAndTargetValue(tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel));
+  outputGainSmoother.setCurrentAndTargetValue(
+      tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel) * cacheMatchGain);
+
+  // Loudness match: the meter's filters and window at the host rate. (Its
+  // trim is part of the output gain primed above.)
+  loudnessMatch.prepare(sampleRate);
 
   // Post-chain image matrix (balance × pan, or the mono fold): 20 ms ramps,
   // primed from the current parameters and rig so a restored session doesn't
@@ -1216,6 +1233,16 @@ void TONE3000Processor::updateCachedParameters() {
   cachePitch.window =
       PitchShift::windowFromIndex(static_cast<int>(std::lround(paramRefs.pitchWindow->load())));
   cachePitch.mix = paramRefs.pitchMix->load();
+
+  // Loudness match trim, as the gain the output stage multiplies in. The
+  // dB-to-gain conversion only runs when the trim or its power moved.
+  const bool matchEnabled = loadBool(paramRefs.matchEnabled);
+  const float matchTrim = paramRefs.matchTrim->load();
+  if (matchEnabled != cacheMatchEnabled || std::abs(matchTrim - cacheMatchTrim) > epsilon) {
+    cacheMatchEnabled = matchEnabled;
+    cacheMatchTrim = matchTrim;
+    cacheMatchGain = LoudnessMatch::trimGain(matchEnabled, matchTrim);
+  }
 }
 
 // ##########################
@@ -1917,6 +1944,12 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     return;
   }
 
+  // The chain-edit mute request, read ahead of the parameters on purpose
+  // (see the output stage below). A splice sets its parameters first and
+  // lifts the mute after, so a callback that sees the mute lifted here has
+  // read every parameter of the new rig in the refresh that follows.
+  const bool chainEditPending = chainEditFadePending.load();
+
   updateCachedParameters();
 
   // Heartbeat for isAudioActive(): fade handshakes skip their bounded waits
@@ -2000,6 +2033,17 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // channels risks phase cancellation.
   if (tuner.isEnabled())
     tuner.pushSamples(buffer.getReadPointer(0), numSamples);
+
+  // Loudness match: the raw instrument tells a listening window which
+  // stretches were played (see LoudnessMatch.h). One atomic load unless a
+  // measurement is running.
+  // An entire offline render can fit between two UI polls.
+  if (isNonRealtime()) {
+    if (loudnessMatch.phase() != LoudnessMatch::Phase::Idle)
+      loudnessMatch.cancel();
+  } else {
+    loudnessMatch.noteInput(buffer);
+  }
 
   // Apply the input gain (vectorized).
   for (int ch = 0; ch < numChannels; ++ch)
@@ -2186,8 +2230,12 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    blocker, the blocker tracks the live chain (including its DC)
   //    throughout the hold, so release ramps in an already-centered signal.
   // ##########
+  // The mute holds the output at silence as this callback starts: either it
+  // is held, or it lifts in this callback and the glide back starts from
+  // zero. The output stage below jumps its gain to the new rig's on that.
+  const bool outputHeldSilent = chainEditFadeGain.getCurrentValue() <= 0.001f;
   {
-    const bool editPending = chainEditFadePending.load();
+    const bool editPending = chainEditPending;
     const float fadeTarget = editPending ? 0.0f : 1.0f;
     if (fadeTarget != chainEditFadeGain.getTargetValue()) {
       // The fade changes direction: take this session's ramp length (see
@@ -2233,10 +2281,32 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // lives in the post-chain image matrix above, pre-pan). Smoothed so knob
   // moves glide instead of stepping once per block. Per-channel output
   // meters ride the same pass.
+  //
+  // The loudness match trim (LoudnessMatch.h) is part of this gain, not a
+  // stage of its own: a constant factor behind every nonlinear stage, so it
+  // moves the level and nothing else, and at unity (off, or 0 dB) the
+  // product is the Output gain bit for bit. One smoothed gain for the two
+  // is what keeps a change that trades one for the other honest: a preset
+  // with Output at -24 dB and the trim at +24 dB handing over to one with
+  // both at 0 dB is unity before and after, and two gains gliding at their
+  // own rates would swing through +20 dB in between.
+  //
+  // One gain is not enough at a splice, where a preset's parameters land
+  // one after the other while the chain-edit mute holds the output silent
+  // (a callback between two of them sees Output already up and the trim not
+  // yet down, and starts gliding toward that). So while the mute holds, the
+  // gain jumps to its target instead of gliding, and the rig comes back up
+  // on the level it was saved at.
   // ###########
   {
     // The tuner mute rides the same glide: only honoured while the tuner is open.
-    outputGainSmoother.setTargetValue(tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel));
+    const float outputTarget =
+        tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel) * cacheMatchGain;
+    if (outputHeldSilent)
+      outputGainSmoother.setCurrentAndTargetValue(outputTarget);
+    else
+      outputGainSmoother.setTargetValue(outputTarget);
+    const bool outputGainMoving = outputGainSmoother.isSmoothing();
 
     float peakL = 0.0f, peakR = 0.0f;
     auto* l = buffer.getWritePointer(0);
@@ -2250,10 +2320,19 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         peakR = std::max(peakR, std::abs(r[i]));
       }
     }
-    if (numChannels < 2) 
+    if (numChannels < 2)
       peakR = peakL;
     outputMeterLevelL.store(peakToDb(peakL));
     outputMeterLevelR.store(peakToDb(peakR));
+
+    // The loudness match's tap: the output as it leaves, Output level and
+    // all, with the trim in it taken back out by the meter. A window is one
+    // steady output setting, so it waits while the gain is still gliding.
+    // One atomic load unless a measurement is running.
+    if (outputGainMoving)
+      loudnessMatch.holdOff();
+    else
+      loudnessMatch.measure(buffer, cacheMatchGain);
   }
 }
 
