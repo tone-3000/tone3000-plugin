@@ -489,6 +489,8 @@ void RecordingButton::refresh() {
                                : "Bar " + juce::String(position_.bar) + "/" + juce::String(plan_.bars) +
                                      "  Beat " + juce::String(position_.beat);
     setTitle(panel_.status + " " + panel_.duration);
+  } else if (panel_.timed && frozen_ && position_.interrupted && !busy_) {
+    panel_.status = "Check timing. Save before closing.";
   } else if (panel_.timed && !hasTake) {
     panel_.status = destination_ == juce::File{} ? "Stops after the last bar. Save manually."
                                                 : "Saves automatically after the last bar.";
@@ -533,6 +535,7 @@ bool RecordingButton::freeze() {
   confirmClear_ = false;
   // The last UI tick can be a whole beat behind the finished take.
   elapsed_ = services_.backend.recordingMilliseconds();
+  if (panel_.timed) position_ = services_.backend.barPosition();
   frozen_ = services_.backend.freezeRecording();
   if (!frozen_) {
     finish("No audio to save. Start recording again.", false);
