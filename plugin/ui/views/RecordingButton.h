@@ -56,7 +56,7 @@ private:
     PillButton forget{"Off", PillButton::Style::outline};
     ArmButton arm{"Start recording", PillButton::Style::outline};
     PillButton save{"Save take", PillButton::Style::filled};
-    juce::String status, duration;
+    juce::String status, duration, notice;
     juce::String destination;
     bool timed = false;
     float fill = 0;
@@ -66,6 +66,7 @@ private:
   void timerCallback() override;
   void completeTake();
   void showKeptTake();
+  void report(const juce::String& message);
   bool takePending();
   void refresh();
   void syncVisibility();

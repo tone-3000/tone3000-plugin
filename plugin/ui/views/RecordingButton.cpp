@@ -110,7 +110,9 @@ void RecordingButton::Panel::setEditing(bool enabled) {
   for (auto* group : {&mode, &window, &countIn, &click}) {
     group->setInteractive(enabled);
     group->setEnabled(enabled);
-    group->setAlpha(enabled ? 1.0f : theme::kDisabledOpacity);
+    // The selected cell still tells the player which click and count-in
+    // are running. Keep it legible while the control is locked.
+    group->setAlpha(enabled ? 1.0f : theme::kMuted.getFloatAlpha());
   }
   for (auto* field : {&bars, &tempo, &meter}) {
     field->setEnabled(enabled);
@@ -206,9 +208,10 @@ void RecordingButton::Panel::paint(juce::Graphics& g) {
   if (fill > 0) paint::fill(g, track.withWidth(juce::jmax(track.getHeight(), fill * track.getWidth())),
                             2, theme::kBrandYellow);
   area.removeFromTop(9);
-  paint::text(g, timed ? "Click goes to the output, never to the saved WAVs."
-                       : "Includes DI, processed audio and the current preset.",
-              area.removeFromTop(18), Fonts::sans(13), theme::kMuted);
+  const auto hint = timed ? "Click goes to the output, never to the saved WAVs."
+                          : "Includes DI, processed audio and the current preset.";
+  paint::text(g, notice.isEmpty() ? juce::String(hint) : notice, area.removeFromTop(18), Fonts::sans(13),
+              notice.isEmpty() ? theme::kMuted : theme::kBrandYellow);
 }
 
 RecordingButton::RecordingButton(Services& services)
@@ -224,6 +227,7 @@ RecordingButton::RecordingButton(Services& services)
     }
   };
   panel_.mode.onCellClick = [this](int index) {
+    panel_.notice.clear();
     panel_.setBars(index == 1);
     refresh();
   };
@@ -231,7 +235,16 @@ RecordingButton::RecordingButton(Services& services)
     seconds_ = kLengths[index];
     refresh();
   };
-  panel_.onDismiss = [this] { confirmClear_ = false; };
+  panel_.onDismiss = [this] {
+    confirmClear_ = false;
+    panel_.notice.clear();
+  };
+  for (auto* field : {&panel_.bars, &panel_.tempo, &panel_.meter})
+    field->onChange = [this](const juce::String&) {
+      if (panel_.notice.isEmpty()) return;
+      panel_.notice.clear();
+      refresh();
+    };
   panel_.folder.onClick = [this] {
     if (busy_ || frozen_ || elapsed_ >= 0) return;
 #if JUCE_IOS
@@ -264,6 +277,7 @@ RecordingButton::RecordingButton(Services& services)
       stopTimer();
       services_.backend.clearRecording();
       frozen_ = {};
+      panel_.notice.clear();
       help::announce("Recording cleared.");
       refresh();
     } else {
@@ -281,7 +295,7 @@ RecordingButton::RecordingButton(Services& services)
     if (self == nullptr || !self->isShowing()) return;
     if (self->takePending()) return;
     if (self->services_.backend.recordingMilliseconds() <= 0) {
-      self->services_.toast.show("No audio to keep yet.");
+      self->report("No audio to keep yet.");
       return;
     }
     if (self->panel_.timed && self->services_.backend.barPosition().complete) {
@@ -338,9 +352,9 @@ void RecordingButton::tick() {
       choosingFolder_ = false;
       busy_ = false;
       if (!url.isEmpty() && url.isLocalFile()) destination_ = url.getLocalFile();
-      else if (!url.isEmpty()) services_.toast.show("Choose a local folder for automatic saving.");
       refresh();
       if (isShowing()) panel_.open(*this, Popover::Align::right, 8);
+      if (!url.isEmpty() && !url.isLocalFile()) report("Choose a local folder for automatic saving.");
       return;
     }
     if (url.isEmpty())
@@ -366,7 +380,7 @@ void RecordingButton::tick() {
   }
   if (elapsed_ < 0 || frozen_ || panel_.timed) return;
   const auto ms = services_.backend.recordingMilliseconds();
-  if (ms < 0) services_.toast.show("Audio restarted. Recording stopped and history cleared.");
+  if (ms < 0) report("Audio restarted. Recording history cleared.");
   if (ms < 0 || (elapsed_ == 0 && ms > 0) || ms / 1000 != elapsed_ / 1000) refresh();
 }
 
@@ -376,18 +390,25 @@ void RecordingButton::timerCallback() {
   const auto pos = services_.backend.barPosition();
   const auto ms = services_.backend.recordingMilliseconds();
   if (ms >= 0 && pos.interrupted && !position_.interrupted)
-    services_.toast.show("Audio paused. Check the timing of this take.");
+    report("Audio paused. Check the timing of this take.");
   if (ms < 0) {
     stopTimer();
-    services_.toast.show("Audio restarted. The unfinished take was discarded.");
+    report("Audio restarted. Unfinished take discarded.");
     refresh();
   } else if (pos.complete) {
     completeTake();
   } else if (pos != position_ || (ms > 0 && elapsed_ == 0)) {
     if (ms < elapsed_ || pos.countInBeats > position_.countInBeats)
-      services_.toast.show("Channel count changed. Restarting the take.");
+      report("Channel count changed. Restarting the take.");
     refresh();
   }
+}
+
+void RecordingButton::report(const juce::String& message) {
+  if (!panel_.isOpen()) return services_.toast.show(message);
+  panel_.notice = message;
+  refresh();
+  help::announce(message);
 }
 
 void RecordingButton::showKeptTake() {
@@ -473,6 +494,7 @@ void RecordingButton::refresh() {
   panel_.setDescription(active && !panel_.timed
       ? panel_.status + ", " + juce::String(elapsed_ / 1000) + " of " + juce::String(seconds_) + " seconds"
       : (panel_.status + " " + panel_.duration).trim());
+  if (panel_.notice.isNotEmpty()) panel_.setDescription(panel_.getDescription() + ". " + panel_.notice);
   panel_.resized();  // PillButton re-fits itself when the label changes
   panel_.repaint();
   syncVisibility();
@@ -481,18 +503,19 @@ void RecordingButton::refresh() {
 bool RecordingButton::takePending() {
   if (!busy_ && !frozen_) return false;
   if (busy_) services_.toast.show(choosingFolder_ ? "Choose a destination first." : "Saving take...");
-  else services_.toast.show("Take kept. Open Recorder to save or discard it.");
+  else if (!panel_.isOpen()) services_.toast.show("Take kept. Open Recorder to save or discard it.");
   return true;
 }
 
 bool RecordingButton::start() {
   if (!isVisible() || !isEnabled()) return false;
   if (takePending()) return true;
-  if (!services_.prefs.getBool(UiPrefs::kShowRecorderControl, false) ||
-      services_.backend.recordingMilliseconds() >= 0) return false;
+  if (services_.backend.recordingMilliseconds() >= 0) return true;
+  if (!services_.prefs.getBool(UiPrefs::kShowRecorderControl, false)) return false;
+  panel_.notice.clear();
   auto result = panel_.timed ? panel_.readPlan(plan_) : services_.backend.startRecording(seconds_);
   if (panel_.timed && result.wasOk()) result = services_.backend.startBarRecording(plan_);
-  if (result.failed()) services_.toast.show(result.getErrorMessage());
+  if (result.failed()) report(result.getErrorMessage());
   else if (panel_.timed) {
     startTimerHz(30);
     help::announce(plan_.countIn ? "Counting in." : "Recording started.");
@@ -517,10 +540,16 @@ bool RecordingButton::freeze() {
 }
 
 bool RecordingButton::save() {
-  if (!isShowing() || !isEnabled() || busy_) return false;
+  if (!isShowing() || !isEnabled()) return false;
+  if (busy_) return takePending();
   if (!frozen_) {
     // Audio may have arrived (or restarted) since the last UI tick.
-    if (services_.backend.recordingMilliseconds() <= 0) return false;
+    const auto ms = services_.backend.recordingMilliseconds();
+    if (ms < 0) return false;
+    if (ms == 0) {
+      report("No audio to save yet.");
+      return true;
+    }
     if (!freeze()) return true;  // already reported the failed save
   }
   retry_ = true;
@@ -536,7 +565,8 @@ bool RecordingButton::save() {
   archive_ = std::make_shared<juce::TemporaryFile>(file, file);
   write(file);
 #else
-  pick(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+  pick(panel_.timed && destination_.isDirectory() ? destination_
+      : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
 #endif
   return true;
 }
@@ -567,7 +597,8 @@ void RecordingButton::pick(const juce::File& suggested) {
     // before the next UI tick.
     if (!self->choosingFolder_ && !url.isEmpty() && url.isLocalFile()) self->write(url.getLocalFile());
   };
-  chooser_ = std::make_unique<juce::FileChooser>("Choose a folder for the new take", suggested);
+  const auto title = choosingFolder_ ? "Choose an auto-save folder" : "Choose a folder for the new take";
+  chooser_ = std::make_unique<juce::FileChooser>(title, suggested);
   const int mode = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
   chooser_->launchAsync(mode, picked);
 #endif
@@ -584,7 +615,7 @@ void RecordingButton::finish(const juce::String& message, bool saved) {
   archive_.reset();
   if (saved) frozen_ = {};
   refresh();
-  services_.toast.show(message);
+  report(message);
 }
 
 }  // namespace t3k::ui

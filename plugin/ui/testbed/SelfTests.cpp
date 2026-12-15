@@ -2623,9 +2623,11 @@ struct RecordingButtonTests : juce::UnitTest {
     expect(live.key('R', mods), "window focus uses FocusPolicy");
     expectEquals(live.backend->recordingWindow, 15);
     live.peer->handleKeyUpOrDown(false);
-    expect(!live.key('S', mods), "no samples yet");
+    expect(live.key('S', mods), "consume Save while armed even before the first sample");
+    expect(root.services().toast.message().contains("No audio to save yet"));
     live.backend->recordedMs = 50;
-    expect(!live.key('S', mods), "held Save cannot freeze the first audio");
+    expect(live.key('S', mods), "held Save cannot freeze the first audio");
+    expectEquals(live.backend->recordingMilliseconds(), 50);
     live.peer->handleKeyUpOrDown(false);
     live.key('R', mods);
     expectEquals(live.backend->recordingMilliseconds(), 50);
@@ -2673,7 +2675,11 @@ struct RecordingButtonTests : juce::UnitTest {
     live.backend->recordedMs = 10;
     expect(LiveScenario::until([&] { return save->isEnabled(); }));
     live.backend->position.complete = true;
-    expect(LiveScenario::until([&] { return root.services().toast.message().contains("No audio to save"); }));
+    expect(LiveScenario::until([&] {
+      return drive::find(root, [](juce::Component& c) {
+        return c.isShowing() && c.getDescription().contains("No audio to save");
+      }) != nullptr;
+    }), "Failed capture stays readable in the open panel");
     expect(juce::Component::getCurrentlyModalComponent() == nullptr);
     expect(timed->isEnabled());
   }

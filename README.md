@@ -439,7 +439,8 @@ when the host stops supplying audio. A same-rate host restart joins the
 audio on either side of the pause without inserting silence. Check the
 timing against your backing track. For a host deactivation during a timed
 take, `Take.json` marks `interrupted` even if `complete` confirms all bars
-were captured. A channel-count change restarts a
+were captured. A pause without deactivation, such as a host suspending a
+track or a call interrupting iPad audio, can go undetected. A channel-count change restarts a
 timed take with its count-in. A sample-rate change stops an unfinished take.
 The memory limit below also applies to long or slow takes. Capture ends on
 the bar boundary. Leave room for hardware latency and effect tails in the
