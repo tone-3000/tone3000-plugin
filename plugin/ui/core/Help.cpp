@@ -223,9 +223,23 @@ std::map<Key, String> buildTable() {
   t[Key::mergedSum] =
       U("Merged: an amp follows the merge, so the chains are summed to mono for it. Bal/S/Ø still shape the blend; pans are off.");
   t[Key::alignDeckMerged] =
-      U("Wobble, Crossover, Diffuse: off while the chains are merged. Only the Align delay acts at the merge.");
+      U("Wobble, Crossover, Diffuse: off while the chains are merged or split into bands. Only the Align delay acts where they meet.");
   t[Key::panMerged] =
       U("Pan: unavailable, the amp after the merge sums the chains to mono (see MONO).");
+  t[Key::splitButton] =
+      U("Frequency Split: send the lows to the Left chain and the highs to the Right; they sum back where the chains meet. Click: settings.");
+  t[Key::splitPower] =
+      U("Split: on, a crossover sends the lows to the Left chain and the highs to the Right. Off: both chains get the whole signal.");
+  t[Key::splitFrequency] = knobDesktop("Frequency", "where the lows (Left chain) part from the highs (Right chain), 40 Hz–8 kHz.");
+  t[Key::splitSlope12] = U("12 dB/oct: the gentlest split, the bands overlap the most.");
+  t[Key::splitSlope24] = U("24 dB/oct: the standard split.");
+  t[Key::splitSlope48] = U("48 dB/oct: the steepest split, the bands overlap the least.");
+  t[Key::splitResponse] =
+      U("Response: the Left chain’s low band and the Right chain’s high band. Together they sum flat.");
+  t[Key::bandsSum] =
+      U("Bands: the low and high bands sum back to one signal where the chains meet. Bal tilts lows against highs; S/Ø act per band; pans are off.");
+  t[Key::panBands] =
+      U("Pan: unavailable, the frequency split sums its two bands back to one signal (see MONO).");
 
   // Block card
   t[Key::blockIn] = knobDesktop("In", "block input gain, ±24 dB.");

@@ -1,9 +1,12 @@
 # Chain routing: branch and merge
 
-How the two chains of a stereo rig share blocks. Code: `Processor.h`
-(routing API and state), `ProcessorChain.cpp` (gestures, lane shaping),
-`Processor.cpp` (`processChainStage`), `MergeMixer.h`,
-`ChainSnapshotMigration.h`, `plugin/ui/views/gallery/ChainView.*`.
+How the two chains of a stereo rig share blocks, and how a branch can
+split the signal into two frequency bands. Code: `Processor.h` (routing
+API and state), `ProcessorChain.cpp` (gestures, lane shaping),
+`Processor.cpp` (`processChainStage`), `MergeMixer.h`, `SplitCrossover.h`,
+`ChainSnapshotMigration.h`, `plugin/ui/views/gallery/ChainView.*`,
+`plugin/ui/views/gallery/SplitPanel.*`. The frequency split has a section
+of its own (§9).
 
 ## 1. Model
 
@@ -33,6 +36,7 @@ State (`chainMutex`):
 struct SharedLane {
   bool active{false};
   ChainSide home{ChainSide::Left};  // the chain its blocks came from and return to
+  BranchSplit split{BranchSplit::Full};  // the branch's split (§9); the merge keeps Full
 };
 SharedLane chainBranch;  // lane(Head)
 SharedLane chainMerge;   // lane(Tail)
@@ -53,6 +57,9 @@ SharedLane chainMerge;   // lane(Tail)
    offered.
 6. `swapChains` swaps Left and Right. The shared lanes stay; their `home`
    flips with the chains.
+7. A branch can split the signal into two bands (§9): the lows feed the
+   Left chain, the highs the Right, and the bands sum back where the chains
+   meet. Not branched ⇒ no split.
 
 ### Lane shape
 
@@ -75,6 +82,7 @@ bool setChainBranch(const juce::String& side, const std::string& afterBlockId);
 bool clearChainBranch();
 bool setChainMerge(const juce::String& side, const std::string& afterBlockId);
 bool clearChainMerge();
+bool setChainSplit(const juce::String& mode);  // "full" | "crossover"
 bool moveBlockToChain(const std::string& blockId, const juce::String& side, int index);
 ```
 
@@ -82,7 +90,8 @@ bool moveBlockToChain(const std::string& blockId, const juce::String& side, int 
 |---|---|---|
 | `setChainBranch` | The blocks of chain `side` up to and including the slot become the Head. | mono mode, already branched, not a slot of the Left or Right chain |
 | `setChainMerge` | The blocks of chain `side` after the slot become the Tail. Both chains drop their trailing empty slots. | mono mode, already merged, not a slot of the Left or Right chain |
-| `clearChainBranch` / `clearChainMerge` | The shared blocks return to `home`. | mono mode, not set |
+| `clearChainBranch` / `clearChainMerge` | The shared blocks return to `home`. Clearing the branch puts its split back to `full`. | mono mode, not set |
+| `setChainSplit` | The branch feeds the chains the whole signal (`full`) or two bands (`crossover`, §9). | mono mode, not branched, an unknown mode, the mode already in force |
 | `moveBlockToChain` | Moves a block into `"left"`, `"right"`, `"head"` or `"tail"` at `index`. Works in mono mode between the lanes it plays. | source or target lane not live; an empty slot on an unrouted rig |
 
 Each is a `ChainEditFade` mute-splice and one undo step.
@@ -93,9 +102,9 @@ Each is a `ChainEditFade` mute-splice and one undo step.
 
 | Step | Stereo mode | Mono mode |
 |---|---|---|
-| Head | on channel 0, then copied to channel 1 | on the whole buffer |
+| Head | on channel 0, then copied to channel 1, or split into bands (§9): lows on channel 0, highs on channel 1 | on the whole buffer |
 | Chains | Left on channel 0 ∥ Right on channel 1 (`processChainPair`, forked across cores when both have work) | Left on the whole buffer |
-| Merge | `MergeMixer` mixes both chains onto the bus | none |
+| Merge | `MergeMixer` mixes both chains onto the bus (a split rig always, merged or not: `chainsMixed`) | none |
 | Tail | on the bus (`rtChainChannels` wide) | on the whole buffer |
 
 An empty or inactive lane is a no-op, so every topology is this one
@@ -125,6 +134,7 @@ mapping from the same path (`ChainState::pathBlocks`).
 |---|---|---|
 | Stereo | stereo rig and no loaded, enabled NAM in the Tail | balance × constant-power pan; solo and polarity per chain |
 | Mono | a NAM in the Tail, or a mono rig | `½ · balance · solo · polarity` per chain on both channels; pans inert |
+| Band sum | a split rig (§9), whatever the bus would be | `1 · balance · solo · polarity` per band on both channels; pans inert |
 
 The merge joins the chains, not the channels: the bus stays as wide as what
 follows can use. A NAM is mono by nature, so it gets the sum of both
@@ -154,6 +164,7 @@ A routing adds no latency.
 ```
 ChainSnapshot  stereoEnabled
                branched, branchSide   only when branched
+               branchSplit            only on a split branch ("crossover")
                merged,   mergeSide    only when merged
   HeadChainBlocks                     only when branched
   ChainBlocks                         the Left chain
@@ -165,10 +176,14 @@ ChainSnapshot  stereoEnabled
 
 ```
 chain, chainRight          the chains (chainRight in stereo mode)
-chainHead, branch: {}      only when branched
+chainHead, branch: {split} only when branched; split = "full" | "crossover"
 chainTail, merge: {mono}   only when merged; mono = the bus is summed
 activeSide                 "left" | "right" | "head" | "tail"
 ```
+
+The split's frequency and slope are host parameters (`splitFrequency`,
+`splitSlope`): the plugin state's parameter tree and every preset's
+parameter list carry them, like the pans.
 
 ### Migration
 
@@ -194,6 +209,14 @@ the same conversion; `factory_preset_tests.cpp` pins it.
 A migrated rig plays what the legacy build played, with one exception: a NAM
 in the Head takes the calibrated hand-off when a NAM follows in *either*
 chain, where the legacy build looked only at the tapped chain.
+
+The split needs no migration: a snapshot without `branchSplit` (every one
+written before it existed, and every plain branch since) is the plain
+branch, and so is a value this build does not know. DAW state uses schema
+2 only for a crossover, so older plugins ignore these sessions instead
+of unexpectedly driving both chains with the entire signal. Standalone
+preset files use the existing format. Opening a split preset on an older
+build plays it as a plain branch.
 
 ## 5. UI
 
@@ -226,6 +249,8 @@ lane a drag has emptied shows one bare slot, so it keeps its place.
   keyboard focus survive them.
 - **Junction dots.** The dot on the branch point removes the branch, the
   dot on the merge point removes the merge. One click.
+- **Split button.** The crossover glyph on the branch point's vertical
+  rail, between the top row and the dot, opens the split panel (§9).
 - **Drag.** The target lane is picked by the dragged tile's centre: ahead of
   the branch point the Head, past the merge point the Tail, between them
   the chain whose row it is in.
@@ -234,25 +259,29 @@ lane a drag has emptied shows one bare slot, so it keeps its place.
   up in (the Left chain for a block picked up in a shared lane). Up and Down
   cross between the chains, and leave a shared lane for the Left or the
   Right chain.
-- **Focus.** Tab walks the rig in signal order: Head, branch point, Left,
-  Right, merge point, Tail. A routing made from the keyboard leaves the
+- **Focus.** Tab walks the rig in signal order: Head, branch point, split
+  button, Left, Right, merge point, Tail. A routing made from the keyboard leaves the
   focus on the dot that removes it; removing it leaves the focus on the
   routing dot of the gap it was at.
 
-Routing dots are hidden while a drag is in flight and in mono mode.
+Routing dots and the split button are hidden while a drag is in flight and
+in mono mode.
 
 ### The rest of the plate
 
-| Control | Merged, stereo bus | Merged, mono bus |
-|---|---|---|
-| Pans | live | dimmed behind the MONO chip |
-| Solo, Ø, Balance | live, act at the merge | live, act at the merge |
-| Align | delay and auto-align live; deck sections dimmed | same |
-| Output meter | two bars | one bar, unless a stereo IR in the Tail widens it again |
+| Control | Merged, stereo bus | Merged, mono bus | Split (merged or not) |
+|---|---|---|---|
+| Pans | live | dimmed behind the MONO chip | dimmed behind the MONO chip ("Bands") |
+| Solo, Ø, Balance | live, act at the merge | live, act at the merge | live, per band, at the merge point |
+| Auto balance | shown | shown | hidden (it would tilt the bands) |
+| Align | delay and auto-align live; deck sections dimmed | same | same |
+| Output meter | two bars | one bar, unless a stereo IR in the Tail widens it again | one bar, likewise |
 
 Accessible names (`laneName`): lanes "Left chain", "Right chain" ("Chain"
-in mono mode), "Shared chain before the branch", "Shared chain after the
-merge"; dots "Routing after <title>", "Remove branch", "Remove merge".
+in mono mode; "Left chain, low band" and "Right chain, high band" on a
+split rig), "Shared chain before the branch", "Shared chain after the
+merge"; dots "Routing after <title>", "Remove branch", "Remove merge"; the
+split button "Frequency split", described by what the split does now.
 Announcements name the lane whenever more than one is live, mono mode
 included.
 
@@ -269,6 +298,9 @@ included.
 | Chains swapped | The chains trade places; shared lanes and routing stay. |
 | Stereo mode off | Head → Left → Tail keeps playing; routing dots are hidden. |
 | Mono host bus or mono output device | Merge bus is mono. |
+| Split, stereo mode off | The Left path plays the whole signal; the split waits for stereo mode. |
+| Split, chains swapped | The Left chain still carries the lows, so the blocks trade bands. |
+| Split, branch removed | The split goes with it; a new branch starts plain. Undo brings both back. |
 
 ## 7. Extending
 
@@ -280,7 +312,8 @@ included.
   else.
 - **Routing parameters** (a split mode, a merge level) belong on
   `SharedLane` and in the `branch` / `merge` objects of the chain state,
-  which are objects for that reason.
+  which are objects for that reason. The split is the first (§9): its mode
+  is a `BranchSplit` there; what a host should automate is a parameter.
 - **A snapshot format change** adds a case to `chain_snapshot::migrated`
   and a test in `chain_snapshot_migration_tests.cpp`.
 
@@ -294,3 +327,113 @@ included.
   click-free edits.
 - `RoutingTests` in the UI testbed self-tests: the menu, both points, focus,
   keyboard moves across lanes, and the mock backend against the rules above.
+- The split: `test/src/split_crossover_tests.cpp` (the crossover alone),
+  `test/src/split_tests.cpp` (through the processor), the band sum in
+  `merge_mixer_tests.cpp`, and `SplitTests` in the UI self-tests.
+
+## 9. Frequency split
+
+A branch can feed the two chains the whole signal (`full`, the default) or
+two frequency bands (`crossover`): a two-band Linkwitz-Riley crossover
+between the Head and the chains sends the lows to the Left chain and the
+highs to the Right. Each chain's blocks then work on their band alone (a
+clean amp on the lows, fuzz on the highs), and the bands sum back to one
+signal where the chains meet. Still one branch, the same two chains and at
+most one merge: the split is a parameter of the branch, not a routing of
+its own.
+
+```
+Head ──┬── LP ── Left  (lows)  ──┬── Tail
+       └── HP ── Right (highs) ──┘
+```
+
+### Controls
+
+| What | Where | Range | Saved in |
+|---|---|---|---|
+| On / off | `SharedLane::split` (`BranchSplit::Full` / `Crossover`), `setChainSplit` | | chain snapshot: undo, presets, DAW state |
+| Frequency | `splitFrequency` parameter (AU hint 45) | 40 Hz – 8 kHz, log; 250 Hz | parameter tree, presets |
+| Slope | `splitSlope` parameter (AU hint 46) | 12 / 24 / 48 dB/oct; 24 | parameter tree, presets |
+
+The mode is routing, like the branch: a `ChainEditFade` mute-splice and one
+undo step, and not automatable (it changes how the chains meet). Frequency
+and slope are what a host or a MIDI controller moves: both are automatable
+and in the MIDI map's catalog. They act only while the split is on.
+
+### Audio
+
+`SplitCrossover.h`, at the chain rate, on the Head's one signal:
+
+- **Linkwitz-Riley.** Each band is a Butterworth filter squared: both are
+  -6 dB at the crossover frequency and their sum is an allpass, so the
+  bands sum back flat at every frequency. 12 dB/oct is LR2, whose high band
+  leaves inverted (the bands are 180° apart; the usual LR2 convention keeps
+  the plain sum flat); 24 (LR4) and 48 (LR8) leave in phase. The high band
+  is computed as `allpass − low` from TPT state-variable sections, the
+  bilinear image of the analog identity, so `low + high` is the allpass by
+  construction.
+- **Automation.** The frequency glides (50 ms, multiplicative) per sample;
+  a slope change crossfades the old slope's bands into the new one's over
+  30 ms; a change arriving mid-fade waits for it. Neither clicks. While a
+  splice holds the output silent (a preset, undo or state restore, any
+  routing edit) the split jumps to its parameters instead, so a recalled
+  frequency does not sweep across the fade-in, and the merge point snaps
+  to its new law when the split turns on or off.
+- **Recombination.** The bands are parts of one signal, so they sum at
+  unity (`MergeMixer`, `bands`): `balL·L + balR·R` on both channels, not the
+  ½ of two chains fed one signal, and on a stereo bus too: the pans are
+  inert. A split rig always mixes at the merge point (`chainsMixed`):
+  merged, the Tail runs on the sum; unmerged, the Tail is empty and the
+  sum is the output. Balance tilts one band against the other, solo
+  isolates a band, Ø flips one, Align delays one.
+- **Disabled.** A plain branch, an unbranched rig and mono mode never run
+  the crossover and take the code paths they took before the split
+  existed. Mono mode plays the Left path with the whole signal.
+- **Auto-align** holds the split open for the probe: both chains get the
+  whole sweep, so it measures the chains (their delay and polarity), not
+  the bands, and Align then corrects the chains' offset before the sum.
+  Auto balance is not offered on a split rig: matching the two bands'
+  levels would tilt the tone.
+- **CPU.** Only the active slope runs (LR2: two one-pole sections; LR4:
+  two state-variable sections; LR8: five), on one channel, and only on a
+  split rig. During a slope fade the outgoing slope runs too. There is no
+  added lookahead or change in the latency reported to the host.
+
+### Phase and timing
+
+At a fixed setting the summed signal has a flat magnitude response and
+the phase rotation of an allpass. Group delay varies with frequency and
+slope. It peaks at DC for LR2. This can change the shape of transients
+and matters when blending with a dry signal outside the plugin.
+
+What the chains do to their band is another matter. The bands only sum
+back flat if both chains keep them in time and in phase around the
+crossover frequency, where both carry the signal:
+
+- A chain that delays its band (an IR with pre-delay, a capture with
+  baked-in latency) combs the overlap region. Align (merged or not, it
+  acts at the merge point) delays the other chain to match; auto-align
+  measures the offset with the split held open.
+- A chain that flips polarity notches the crossover frequency. Ø on that
+  chain puts it back; auto-align detects it.
+- Amps and cabs shift phase on their own, so a rig whose two chains hold
+  different gear does not sum flat around the crossover frequency. That is
+  the sound of the rig, not an error: move the frequency, or pick a
+  steeper slope to narrow the region where the bands overlap.
+
+### UI
+
+`SplitButton` sits on the branch point's vertical rail, between the top
+row and the junction dot; it shows with the dot (stereo mode, no drag in
+flight), is filled while the split is on, and opens `SplitPanel` below it.
+On a split rig the branch point labels its rows LO and HI.
+
+The panel follows the image decks: a power button (the mode), the
+response preview (both bands' analog prototype on a log axis, the crossover frequency
+marked, the 0 dB line their sum lands on), the Frequency knob and the slope
+selector. While the split is off the controls behind the power dim and go
+inert. The panel is its own focus container: Tab walks power, knob and the
+three slope cells; the arrows adjust the knob; Escape closes and hands the
+focus back to the button. The button's description and the response's
+value say in words what the split does ("Lows below 250 hertz to the Left
+chain, highs above to the Right chain, 24 decibels per octave").

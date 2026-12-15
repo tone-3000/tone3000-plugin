@@ -51,11 +51,13 @@ private:
 // The lanes column inside the scroller: the lanes, and the rails that meet
 // at the branch and merge points, drawn with the same lines as the lane
 // rails. On a single row (mono) the rows coincide and a point is a straight
-// rail.
+// rail. On a frequency split the branch point names the band each row's
+// rail carries off it: LO into the Left chain, HI into the Right.
 class ChainView::Column : public juce::Component {
 public:
   std::array<const Junction*, 2> points{};
   float topRow = 0, bottomRow = 0;  // the rows' centre y
+  bool bands = false;
 
   void paint(juce::Graphics& g) override {
     const float w = gallery::kLineWidth;
@@ -72,7 +74,22 @@ public:
       rail(x, point->rightEdge, bottomRow);
       g.fillRect(juce::Rectangle<float>(x - w / 2, topRow - w / 2, w, bottomRow - topRow + w));
     }
+    const auto* branch = points[0];
+    if (bands && branch != nullptr && branch->x) {
+      const auto font = Fonts::mono(kBandCaptionSize);
+      const int x = *branch->x + kBandCaptionInset;
+      const auto caption = [&](const char* text, float row, int edge) {
+        paint::text(g, text, {x, juce::roundToInt(row) - kBandCaptionSize - 3, edge - x, kBandCaptionSize + 2}, font,
+                    theme::kMuted);
+      };
+      caption("LO", topRow, branch->leftEdge);
+      caption("HI", bottomRow, branch->rightEdge);
+    }
   }
+
+private:
+  static constexpr int kBandCaptionSize = 10;
+  static constexpr int kBandCaptionInset = 4;
 };
 
 ChainView::ChainView(Services& services)
@@ -123,11 +140,18 @@ ChainView::ChainView(Services& services)
   column_->addChildComponent(*branchPoint_.dot);
   column_->addChildComponent(*mergePoint_.dot);
   column_->points = {&branchPoint_, &mergePoint_};
+  // The split button rides the branch point, above its dot (and on top of
+  // the dot's tall hit zone, so it takes its own clicks).
+  splitButton_ = std::make_unique<SplitButton>(services_);
+  splitPanel_ = std::make_unique<SplitPanel>(services_);
+  splitButton_->onClick = [this] { toggleSplitPanel(); };
+  splitPanel_->onDismiss = [this] { splitButton_->setOpen(false); };
+  column_->addChildComponent(*splitButton_);
   // Tab walks the column in signal order.
   int order = 0;
   for (juce::Component* c : std::initializer_list<juce::Component*>{
-           &lane(ChainSide::head), branchPoint_.dot.get(), &lane(ChainSide::left), &lane(ChainSide::right),
-           mergePoint_.dot.get(), &lane(ChainSide::tail)})
+           &lane(ChainSide::head), branchPoint_.dot.get(), splitButton_.get(), &lane(ChainSide::left),
+           &lane(ChainSide::right), mergePoint_.dot.get(), &lane(ChainSide::tail)})
     c->setExplicitFocusOrder(++order);
 
   services_.chain.addListener(this);
@@ -151,11 +175,20 @@ void ChainView::syncFromNative() {
     rail_.setVisible(stereo());
     resized();
   }
-  // The chains reach the output as one mono signal: a mono rig, or a merge
-  // an amp follows. Any other merge keeps the pans: they place the chains
-  // on the bus the shared blocks process.
-  const bool mergedMono = state.stereoEnabled && state.stereoOutput && state.merge && state.merge->mono;
-  rail_.setMonoSum(state.stereoEnabled && (!state.stereoOutput || mergedMono), mergedMono);
+  // The chains reach the output as one mono signal: a mono rig, a merge an
+  // amp follows, or a frequency split's two bands summing back. Any other
+  // merge keeps the pans: they place the chains on the bus the shared
+  // blocks process.
+  const bool bands = state.stereoOutput && state.splitBands();
+  const bool mergedMono = state.stereoEnabled && state.stereoOutput && state.merge && state.merge->mono && !bands;
+  rail_.setMonoSum(state.stereoEnabled && (!state.stereoOutput || mergedMono || bands),
+                   mergedMono ? StereoPanRail::SumReason::merge
+                   : bands    ? StereoPanRail::SumReason::bands
+                              : StereoPanRail::SumReason::monoRig);
+  if (column_->bands != state.splitBands()) {
+    column_->bands = state.splitBands();
+    column_->repaint();
+  }
   if (!dragging_) {
     lanes_ = native_;
     applyLanes();
@@ -214,9 +247,31 @@ std::optional<ChainSide> ChainView::laneAfter(ChainSide side, ChainSide home) co
 void ChainView::applyRouting(bool interactive) {
   const bool on = stereo() && interactive;
   const bool branched = live(ChainSide::head), merged = live(ChainSide::tail);
-  for (const auto side : kChainSides) lane(side).setRouting(stereo(), on && !branched, on && !merged);
+  const bool bands = services_.chain.state().splitBands();
+  for (const auto side : kChainSides) lane(side).setRouting(stereo(), on && !branched, on && !merged, bands);
   branchPoint_.dot->setVisible(on && branched);
   mergePoint_.dot->setVisible(on && merged);
+  // The split belongs to the branch: its button shows with the branch
+  // point's dot (stereo mode, no drag in flight), and its panel goes with it.
+  const auto& branch = services_.chain.state().branch;
+  splitButton_->setCrossover(branch.has_value() && branch->crossover);
+  splitButton_->setVisible(on && branched);
+  // dismiss(), not close(): its onDismiss lets the button go back to idle,
+  // so a branch shown again later doesn't come back with it lit.
+  if (!splitButton_->isVisible() && splitPanel_->isOpen()) splitPanel_->dismiss();
+}
+
+void ChainView::toggleSplitPanel() {
+  if (splitPanel_->isOpen()) {
+    splitPanel_->dismiss();
+    return;
+  }
+  // Below the button, growing right; flush-right to it instead where the
+  // branch point sits too far right for the panel to fit the view.
+  const int buttonX = getLocalPoint(splitButton_.get(), juce::Point<int>()).x;
+  const bool fitsRight = buttonX + splitPanel_->getWidth() <= getWidth();
+  splitPanel_->open(*splitButton_, fitsRight ? Popover::Align::left : Popover::Align::right, SplitPanel::kGap);
+  splitButton_->setOpen(splitPanel_->isOpen());
 }
 
 bool ChainView::routingFocused() const {
@@ -332,6 +387,10 @@ void ChainView::layoutColumn() {
     head.setTopLeftPosition(x, middle);
     x += head.getWidth();
     place(branchPoint_, x + junction / 2, x, x + junction, x + junction);
+    // The split button sits on the branch point's vertical rail, halfway
+    // between the top row and the dot on the middle line.
+    splitButton_->setCentrePosition(x + junction / 2,
+                                    juce::roundToInt((column_->topRow + middle + tile / 2.0f) / 2.0f));
     x += junction;
   }
   left.setTopLeftPosition(x, top);

@@ -51,10 +51,16 @@ inline float balanceChainGain(float balance, int chain) {
 // stereo to a mono track doesn't jump, and one chain duplicated into both
 // lanes sums back to its mono-mode level. Balance/solo/invert shape the
 // blend as usual; the pans are inert (the UI dims them).
+//
+// `foldGain` is the share each chain gets in that sum. ½ suits two chains
+// fed the same signal. The two bands of a frequency split (SplitCrossover.h)
+// are complementary parts of one signal, so they fold at 1: L + R is the
+// split's input again, magnitude-flat.
 struct ImageGains { float lToL, lToR, rToL, rToR; };
 inline ImageGains imageMatrixGains(bool panActive, bool foldToMono, float balance,
                                    float panLeft, float panRight, bool soloLeft,
-                                   bool soloRight, bool invertLeft, bool invertRight) {
+                                   bool soloRight, bool invertLeft, bool invertRight,
+                                   float foldGain = 0.5f) {
   float balL = soloRight && !soloLeft ? 0.0f : balanceChainGain(balance, 0);
   float balR = soloLeft && !soloRight ? 0.0f : balanceChainGain(balance, 1);
   if (invertLeft)
@@ -62,7 +68,7 @@ inline ImageGains imageMatrixGains(bool panActive, bool foldToMono, float balanc
   if (invertRight)
     balR = -balR;
   if (foldToMono)
-    return {0.5f * balL, 0.5f * balL, 0.5f * balR, 0.5f * balR};
+    return {foldGain * balL, foldGain * balL, foldGain * balR, foldGain * balR};
   float pLtoL = 1.0f, pLtoR = 0.0f, pRtoL = 0.0f, pRtoR = 1.0f;
   if (panActive) {
     std::tie(pLtoL, pLtoR) = constantPowerPanGains(panLeft);

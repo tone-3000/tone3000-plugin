@@ -26,6 +26,11 @@ juce::ValueTree TONE3000Processor::captureChainSnapshot(bool includeModelData) c
   if (chainBranch.active) {
     snapshot.setProperty("branched", true, nullptr);
     snapshot.setProperty("branchSide", chainSideName(chainBranch.home), nullptr);
+    // The split only when it is not the plain one, so a rig without a split
+    // saves exactly as before (and an older build, which ignores the
+    // property, restores it as the plain branch it then is).
+    if (chainBranch.split != BranchSplit::Full)
+      snapshot.setProperty("branchSplit", branchSplitToString(chainBranch.split), nullptr);
   }
   if (chainMerge.active) {
     snapshot.setProperty("merged", true, nullptr);
@@ -241,7 +246,13 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
     return snapshot.getProperty(property).toString() == "right" ? ChainSide::Right
                                                                 : ChainSide::Left;
   };
-  chainBranch = {static_cast<bool>(snapshot.getProperty("branched", false)), homeOf("branchSide")};
+  const bool branched = static_cast<bool>(snapshot.getProperty("branched", false));
+  // No split property (every snapshot before the split existed, and every
+  // plain branch since) or one this build does not know: the plain branch.
+  // An unbranched rig has no split.
+  const auto split = branchSplitFromString(snapshot.getProperty("branchSplit").toString());
+  chainBranch = {branched, homeOf("branchSide"),
+                 branched ? split.value_or(BranchSplit::Full) : BranchSplit::Full};
   chainMerge = {static_cast<bool>(snapshot.getProperty("merged", false)), homeOf("mergeSide")};
   // Before any block loads: the placement sets the voice count they build.
   spreadPre.store(static_cast<bool>(snapshot.getProperty("spreadPre", false)));

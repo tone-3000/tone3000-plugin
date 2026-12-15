@@ -10,6 +10,8 @@
 //     on both channels,
 //   - the stereo bus places the lanes with the image stage's balance ×
 //     constant-power pan law: untouched at the default hard pans,
+//   - a frequency split's bands sum at unity on both channels, whatever the
+//     bus, with solo and polarity per band,
 //   - gain moves and the bus changing width glide (20 ms) and snapTo lands
 //     without a ramp,
 //   - Align delays the chosen lane before the mix, at any chain rate.
@@ -224,6 +226,28 @@ TEST(MergeMixerTest, StereoBusSoloAndPolarityActPerChain) {
   for (size_t i = 0; i < a.size(); ++i) {
     ASSERT_EQ(l[i], -a[i]) << "sample " << i;
     ASSERT_EQ(r[i], 0.0f) << "sample " << i;
+  }
+}
+
+TEST(MergeMixerTest, BandsSumAtUnityOnBothChannelsWhateverTheBus) {
+  // A frequency split's bands are two parts of one signal: they sum back at
+  // 1, not ½, on both channels even where the bus would be stereo (the pans
+  // are inert), with solo and polarity acting per band before the sum.
+  const auto low = makeNoise(16 * kBlock, 61, 0.25f);
+  const auto high = makeNoise(16 * kBlock, 62, 0.25f);
+  for (const bool stereoBus : {false, true}) {
+    SCOPED_TRACE(stereoBus ? "stereo bus" : "mono bus");
+    const auto sum = runMerge(
+        low, high, {.panLeft = 0.3f, .panRight = 0.9f, .stereoBus = stereoBus, .bands = true});
+    const auto lowOnly =
+        runMerge(low, high, {.soloLeft = true, .stereoBus = stereoBus, .bands = true});
+    const auto flipped =
+        runMerge(low, high, {.invertRight = true, .stereoBus = stereoBus, .bands = true});
+    for (size_t i = 0; i < low.size(); ++i) {
+      ASSERT_EQ(sum[i], low[i] + high[i]) << "sample " << i;
+      ASSERT_EQ(lowOnly[i], low[i]) << "sample " << i;
+      ASSERT_EQ(flipped[i], low[i] - high[i]) << "sample " << i;
+    }
   }
 }
 

@@ -147,10 +147,10 @@ void GalleryLane::setItems(const std::vector<ChainItem>& items, int tileSize) {
   repaint();
 }
 
-void GalleryLane::setRouting(bool stereo, bool canBranch, bool canMerge) {
+void GalleryLane::setRouting(bool stereo, bool canBranch, bool canMerge, bool bands) {
   canBranch_ = canBranch && isChain(side_);
   canMerge_ = canMerge && isChain(side_);
-  const auto title = laneName(side_, stereo);
+  const auto title = laneName(side_, stereo, bands);
   if (getTitle() != title) setTitle(title);
   syncRoutingGaps();
 }

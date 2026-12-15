@@ -330,6 +330,21 @@ flowchart LR
   the pans go inert behind the MONO chip. Mono mode plays the shared lanes
   around the Left chain. Reference:
   [`plugin/docs/chain-merge-spec.md`](plugin/docs/chain-merge-spec.md).
+- **Frequency split**. In a branched stereo rig, click the crossover
+  button at the branch point and turn on the split. Try a clean amp on
+  the Left chain (LO) and fuzz on the Right (HI). Set the frequency
+  (40 Hz to 8 kHz, default 250 Hz) and Linkwitz-Riley slope (12, 24 or
+  48 dB/oct, default 24). Both are saved with presets and support host
+  automation and MIDI mapping.
+  The bands sum at the merge or at the end of the chains. Balance tilts
+  lows against highs, solo and Ø work per band, and the pans are inactive.
+  Toggling the split is one undo step. Removing the branch removes the
+  split. Mono mode plays the full signal through the Left chain.
+  With no other processing the sum has flat magnitude and rotates phase.
+  Different amps and cabs can change the response around the crossover.
+  Use Align to compensate for a timing offset or Ø for reversed polarity.
+  See the split section of
+  [`plugin/docs/chain-merge-spec.md`](plugin/docs/chain-merge-spec.md).
 - **Tone stack**: one global Bass/Middle/Treble EQ after the DC blocker,
   voiced to match the reference
   [NeuralAmpModelerPlugin](https://github.com/sdatkinson/NeuralAmpModelerPlugin)
@@ -447,6 +462,12 @@ IR assets in `test/files`:
   `merge_tests.cpp`, `merge_mixer_tests.cpp`, and friends cover the doubler,
   engine-swap fades, and chain routing (a branched-and-merged rig built from
   identical blocks is bit-identical to the mono chain).
+- `split_crossover_tests.cpp` and `split_tests.cpp`: the frequency split's
+  crossover (the bands sum flat at every slope and chain rate, -6 dB at the
+  crossover, click-free frequency and slope moves) and its contracts through
+  the processor (routing rules, undo, state and presets, unity sum merged or
+  not and on a mono rig, per-band solo/balance/polarity, mono mode,
+  auto-align with the split held open, multi-core exactness).
 - `chain_snapshot_migration_tests.cpp`: chain snapshots from builds that
   stored a branch as a tap on one chain restore into the current lanes, and
   save back in the current shape.

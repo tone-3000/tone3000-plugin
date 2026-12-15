@@ -1187,6 +1187,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   std::vector<BlockRow> left, right, head, tail;
   bool stereo = false, canUndo = false, canRedo = false, branched = false, merged = false,
        mergeMono = false;
+  BranchSplit split = BranchSplit::Full;
   bool canPaste = false, atDefault = false, stereoIr = false;
   std::string auditionBlockId;
   juce::String presetId, presetName, activeSide;
@@ -1286,6 +1287,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     };
 
     branched = chainBranch.active;
+    split = chainBranch.split;
     merged = chainMerge.active;
     if (branched)
       copyLane(ChainSide::Head, head);
@@ -1303,8 +1305,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     atDefault = isChainAtDefault();
     presetId = activePresetId;
     presetName = activePresetName;
+    // A split's bands always sum to one signal (MergeMixer's band sum).
     if (merged)
-      mergeMono = !stereo || !stereoOut || mergeTailHasNam();
+      mergeMono = !stereo || !stereoOut || mergeTailHasNam() || branchSplitsBands();
     activeSide = chainSideName(activeEditSide());
   }
 
@@ -1409,12 +1412,18 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   if (!auditionBlockId.empty())
     state->setProperty("auditionBlockId", juce::String(auditionBlockId));
   // Routing. `branch`: `chainHead` holds the blocks ahead of the branch
-  // point, which feed both chains. `merge`: `chainTail` holds the blocks
-  // after the merge point; `mono` says the chains are summed to one signal
-  // there (a NAM in the tail, or a mono rig) instead of placed on a stereo
-  // bus by the pans. Both are objects so they can grow fields.
-  if (branched)
-    state->setProperty("branch", juce::var(new juce::DynamicObject()));
+  // point, which feed both chains; `split` is how ("full": the whole
+  // signal to both; "crossover": the lows to the Left chain and the highs to
+  // the Right, summed back to one signal where the chains meet, so the pans
+  // are inert). `merge`: `chainTail` holds the blocks after the merge point;
+  // `mono` says the chains are summed to one signal there (a NAM in the
+  // tail, a mono rig, or a split's bands) instead of placed on a stereo bus
+  // by the pans. Both are objects so they can grow fields.
+  if (branched) {
+    juce::DynamicObject::Ptr branch = new juce::DynamicObject();
+    branch->setProperty("split", branchSplitToString(split));
+    state->setProperty("branch", juce::var(branch.get()));
+  }
   if (merged) {
     juce::DynamicObject::Ptr merge = new juce::DynamicObject();
     merge->setProperty("mono", mergeMono);
@@ -1679,6 +1688,9 @@ bool TONE3000Processor::clearSharedLane(SharedLane& shared, ChainSide laneSide) 
 
   pushChainHistory();
   shared.active = false;
+  // A routing that is not set has no parameters: a branch made again later
+  // starts as a plain one. (Undo brings the split back with the branch.)
+  shared.split = BranchSplit::Full;
   if (pendingAddSide == laneSide)
     pendingAddSide = shared.home;
   alignLaneLengths();
@@ -1692,6 +1704,33 @@ bool TONE3000Processor::clearChainBranch() {
 
 bool TONE3000Processor::clearChainMerge() {
   return clearSharedLane(chainMerge, ChainSide::Tail);
+}
+
+// Change how the branch feeds the chains. The bus the chains meet on
+// changes with it (the bands sum at unity, the pans go inert), so it is
+// mute-spliced like any routing edit, and it is one undo step.
+bool TONE3000Processor::setChainSplit(const juce::String& mode) {
+  const auto split = branchSplitFromString(mode);
+  const auto applies = [&] {
+    return split.has_value() && chainBranch.active && stereoEnabled.load() &&
+           chainBranch.split != *split;
+  };
+  {
+    juce::ScopedLock lock(chainMutex);
+    if (!applies())
+      return false;  // nothing to change: no fade, no history entry
+  }
+
+  ChainEditFade editFade(*this);
+  juce::ScopedLock lock(chainMutex);
+  if (!applies())
+    return false;
+
+  pushChainHistory();
+  chainBranch.split = *split;
+  bumpChainRevision();
+  DBG("Branch split: " << mode);
+  return true;
 }
 
 void TONE3000Processor::setActiveEditChain(const juce::String& side) {
@@ -1715,7 +1754,9 @@ bool TONE3000Processor::swapChains() {
   // wholesale with its blocks.
   std::swap(lane(ChainSide::Left), lane(ChainSide::Right));
 
-  // The shared lanes stay where they are; only their home chains moved.
+  // The shared lanes stay where they are; only their home chains moved. So
+  // does a split: the Left chain carries the lows, whichever blocks it now
+  // holds, so a swap trades which blocks play which band.
   chainBranch.home = otherSide(chainBranch.home);
   chainMerge.home = otherSide(chainMerge.home);
   alignLaneLengths();

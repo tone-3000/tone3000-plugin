@@ -43,7 +43,9 @@ public:
   // The routings this lane's gaps offer: none on a shared lane, in mono
   // mode, while a drag is in flight (gap hit targets would fight drops), or
   // once the rig has that routing (there is one branch and one merge).
-  void setRouting(bool stereo, bool canBranch, bool canMerge);
+  // `bands`: the chains carry a frequency split's bands (the lane's name
+  // says which).
+  void setRouting(bool stereo, bool canBranch, bool canMerge, bool bands);
   // The dot on a branch or merge point: a click removes that routing. The
   // chain view places it where the lanes meet.
   static std::unique_ptr<juce::Component> makeJunction(Services& services, help::Key hint, const juce::String& title,

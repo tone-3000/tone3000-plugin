@@ -60,6 +60,7 @@
 #include "views/gallery/GalleryGeometry.h"
 #include "views/gallery/GalleryLane.h"
 #include "views/gallery/GalleryTile.h"
+#include "views/gallery/SplitPanel.h"
 #include "views/gallery/AddTile.h"
 #include "views/gallery/ToneTile.h"
 #include "views/gallery/GalleryLane.h"
@@ -2803,6 +2804,206 @@ struct RoutingTests : juce::UnitTest {
   }
 };
 RoutingTests routingTests;
+
+// The branch's frequency split: the band math the response draws, the
+// button on the branch point, the panel it opens, what the rest of the
+// screen does with a split's bands, and the mock against native's rules.
+struct SplitTests : juce::UnitTest {
+  SplitTests() : juce::UnitTest("Frequency split", "ui") {}
+
+  template <typename T>
+  static T* shownOf(PluginRoot& root) {
+    return dynamic_cast<T*>(drive::find(root, [](juce::Component& c) { return dynamic_cast<T*>(&c) != nullptr && c.isShowing(); }));
+  }
+  static juce::Component* shownWithHint(PluginRoot& root, const juce::String& prefix) {
+    return drive::find(root, [&](juce::Component& c) { return c.isShowing() && c.getHelpText().startsWith(prefix); });
+  }
+  static void press(juce::Component& c) {
+    LiveScenario::focus(c);
+    if (auto* handler = c.getAccessibilityHandler()) handler->getActions().invoke(juce::AccessibilityActionType::press);
+  }
+  static juce::String accessibleValue(juce::Component& c) {
+    auto* handler = c.getAccessibilityHandler();
+    return handler != nullptr && handler->getValueInterface() != nullptr ? handler->getValueInterface()->getCurrentValueAsString()
+                                                                         : juce::String();
+  }
+
+  void runTest() override {
+    beginTest("the band math: each band is -6 dB at the crossover, falls at its slope, and the two sum to one");
+    for (int slope = 0; slope < split::kNumSlopes; ++slope) {
+      for (const double hz : {20.0, 90.0, 250.0, 1000.0, 7000.0, 20000.0})
+        expectWithinAbsoluteError(split::bandGain(hz, 250.0, slope, false) + split::bandGain(hz, 250.0, slope, true), 1.0,
+                                  1.0e-12);
+      expectWithinAbsoluteError(split::bandGain(250.0, 250.0, slope, false), 0.5, 1.0e-12);
+      expectWithinAbsoluteError(split::bandGain(250.0, 250.0, slope, true), 0.5, 1.0e-12);
+      // Two octaves out, each band is down by about twice its slope.
+      const double lowDb = 20.0 * std::log10(split::bandGain(1000.0, 250.0, slope, false));
+      const double highDb = 20.0 * std::log10(split::bandGain(62.5, 250.0, slope, true));
+      expectWithinAbsoluteError(lowDb, -2.0 * split::kSlopeDb[slope], 1.0);
+      expectWithinAbsoluteError(highDb, -2.0 * split::kSlopeDb[slope], 1.0);
+    }
+    expectEquals(split::slopeIndex(0.0f), 0);
+    expectEquals(split::slopeIndex(0.5f), 1);
+    expectEquals(split::slopeIndex(1.0f), 2);
+    expectEquals(scales::splitHz().format(scales::splitHz().fromDisplay(250.0)), juce::String("250 Hz"));
+    expectEquals(scales::splitHz().format(scales::splitHz().fromDisplay(1200.0)), juce::String("1.2 kHz"));
+    expectWithinAbsoluteError(scales::splitHz().toDisplay(0.0), 40.0, 1.0e-9);
+    expectWithinAbsoluteError(scales::splitHz().toDisplay(1.0), 8000.0, 1.0e-6);
+    // A typed 0 or negative lands on the floor, not on a NaN.
+    expectEquals(scales::splitHz().fromDisplay(0.0), 0.0);
+    expectEquals(scales::splitHz().fromDisplay(-50.0), 0.0);
+
+    beginTest("no branch, no split button");
+    {
+      LiveScenario live(*this, "main-stereo");
+      expect(live.ok);
+      if (!live.ok) return;
+      expect(shownOf<SplitButton>(live.root()) == nullptr, "the split belongs to a branch");
+    }
+
+    beginTest("the split button opens the panel; its power splits the chains into bands and back");
+    {
+      LiveScenario live(*this, "main-stereo-branch-merge");  // head: amp / L: cab / R: r1 / tail: neve
+      expect(live.ok);
+      if (!live.ok) return;
+      const auto& chain = live.root().services().chain;
+      auto* button = shownOf<SplitButton>(live.root());
+      expect(button != nullptr, "a branched stereo rig shows the split button");
+      if (button == nullptr) return;
+      expectEquals(button->getTitle(), juce::String("Frequency split"));
+      expect(button->getDescription().startsWith("Off"));
+      expect(!button->crossover());
+      // On the branch point: between the shared lane and the chains.
+      auto* head = RoutingTests::laneOf(live.root(), ChainSide::head);
+      auto* left = RoutingTests::laneOf(live.root(), ChainSide::left);
+      expect(head != nullptr && left != nullptr);
+      if (head == nullptr || left == nullptr) return;
+      expect(button->getScreenX() >= head->getScreenX() + head->getWidth());
+      expect(button->getScreenX() + button->getWidth() <= left->getScreenX());
+      expect(shownWithHint(live.root(), "Auto Balance:") != nullptr, "two plain chains can be auto-balanced");
+
+      // A real click: the button sits in the branch dot's tall hit zone and
+      // must take its own clicks.
+      auto mouse = live.mouse();
+      mouse.click(live.centre(*button));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) != nullptr; }), "the panel opens");
+      auto* panel = shownOf<SplitPanel>(live.root());
+      auto* power = dynamic_cast<ChromeIconButton*>(shownWithHint(live.root(), "Split:"));
+      expect(panel != nullptr && power != nullptr);
+      if (panel == nullptr || power == nullptr) return;
+      expect(!power->isOn());
+      expect(drive::unnamedFocusables(live.root()).isEmpty(), "every control in the panel has a name: " +
+                                                                  drive::unnamedFocusables(live.root()).joinIntoString("; "));
+      // While the split is off the controls behind the power are dimmed and
+      // shielded; the power itself stays in front of the shield.
+      expect(panel->getComponentAt(power->getBounds().getCentre()) == power,
+             "the power button is the hit target at its own centre");
+
+      mouse.click(live.centre(*power));
+      expect(LiveScenario::until([&] { return chain.state().branch && chain.state().branch->crossover; }));
+      expect(LiveScenario::until([&] { return button->crossover(); }));
+      expect(power->isOn());
+      expect(button->getDescription().startsWith("Lows below 250 hertz"));
+      // The bands sum back to one signal: the rail's pans rest behind MONO,
+      // with the reason named; auto balance would only tilt the bands.
+      expect(LiveScenario::until([&] { return shownWithHint(live.root(), "Bands:") != nullptr; }));
+      expect(shownWithHint(live.root(), "Auto Balance:") == nullptr);
+      expect(chain.state().merge && chain.state().merge->mono);
+      expectEquals(left->getTitle(), juce::String("Left chain, low band"));
+      expectEquals(RoutingTests::laneOf(live.root(), ChainSide::right)->getTitle(), juce::String("Right chain, high band"));
+
+      // The slope and the frequency are parameters the panel binds.
+      auto* slope48 = drive::buttonNamed(live.root(), "48");
+      expect(slope48 != nullptr);
+      if (slope48 == nullptr) return;
+      expectEquals(slope48->getTitle(), juce::String("48 dB per octave"));
+      press(*slope48);
+      expect(LiveScenario::until([&] { return live.backend->parameter("splitSlope")->getValue() > 0.99f; }));
+      auto* response = drive::find(live.root(), [](juce::Component& c) { return c.isShowing() && c.getTitle() == "Crossover response"; });
+      expect(response != nullptr);
+      if (response != nullptr) expect(accessibleValue(*response).contains("48 decibels per octave"));
+      auto* frequency = dynamic_cast<Knob*>(shownWithHint(live.root(), "Frequency:"));
+      expect(frequency != nullptr);
+      if (frequency == nullptr) return;
+      const float before = live.backend->parameter("splitFrequency")->getValue();
+      LiveScenario::focus(*frequency);
+      expect(live.key(juce::KeyPress::rightKey));
+      expect(LiveScenario::until([&] { return live.backend->parameter("splitFrequency")->getValue() > before; }));
+
+      // Escape closes the panel and hands the focus back to the button.
+      expect(live.key(juce::KeyPress::escapeKey));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) == nullptr; }));
+      expect(LiveScenario::until([&] { return button->hasKeyboardFocus(false); }), "focus returns to the split button");
+
+      // And off again, from the keyboard: Enter on the focused button opens
+      // the panel, the power turns the split off (the plain branch, pans and
+      // auto balance back), and with the shield up again the pointer still
+      // reaches the power.
+      LiveScenario::focus(*button);
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) != nullptr; }));
+      panel = shownOf<SplitPanel>(live.root());
+      power = dynamic_cast<ChromeIconButton*>(shownWithHint(live.root(), "Split:"));
+      expect(panel != nullptr && power != nullptr);
+      if (panel == nullptr || power == nullptr) return;
+      press(*power);
+      expect(LiveScenario::until([&] { return chain.state().branch && !chain.state().branch->crossover; }));
+      expect(LiveScenario::until([&] { return shownWithHint(live.root(), "Auto Balance:") != nullptr; }));
+      expect(shownWithHint(live.root(), "Bands:") == nullptr);
+      expectEquals(left->getTitle(), juce::String("Left chain"));
+      expect(panel->getComponentAt(power->getBounds().getCentre()) == power);
+      mouse.click(live.centre(*power));
+      expect(LiveScenario::until([&] { return chain.state().branch && chain.state().branch->crossover; }),
+             "a click on the power while the split is off turns it on");
+      expect(live.key(juce::KeyPress::escapeKey));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) == nullptr; }));
+    }
+
+    beginTest("removing the branch takes the split button and its panel with it");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto* button = shownOf<SplitButton>(live.root());
+      expect(button != nullptr && button->crossover(), "the fixture's branch is split");
+      if (button == nullptr) return;
+      press(*button);
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) != nullptr; }));
+      auto* junction = shownWithHint(live.root(), "Branch Point:");
+      expect(junction != nullptr);
+      if (junction == nullptr) return;
+      press(*junction);
+      expect(LiveScenario::until([&] { return !live.root().services().chain.state().branch.has_value(); }));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) == nullptr; }), "the panel closes");
+      expect(shownOf<SplitButton>(live.root()) == nullptr);
+    }
+
+    beginTest("the mock backend refuses a split native refuses");
+    {
+      const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+      const auto* unrouted = fixtures.find("main-stereo");
+      const auto* routed = fixtures.find("main-stereo-branch-merge");
+      expect(unrouted != nullptr && routed != nullptr);
+      if (unrouted == nullptr || routed == nullptr) return;
+      MockBackend plain(unrouted->data);
+      expect(!plain.setChainSplit("crossover"), "no branch to split");
+
+      MockBackend backend(routed->data);
+      const auto state = [&] { return ChainState::parse(backend.getChainState(-1)); };
+      expect(!backend.setChainSplit("full"), "already the plain branch");
+      expect(!backend.setChainSplit("bands"), "an unknown mode");
+      expect(backend.setChainSplit("crossover"));
+      expect(state().branch && state().branch->crossover && state().splitBands());
+      expect(state().merge && state().merge->mono, "the bands sum to one signal at the merge");
+      expect(!backend.setChainSplit("crossover"), "already split");
+      expect(backend.clearChainBranch());
+      expect(!state().branch.has_value());
+      expect(!backend.setChainSplit("crossover"), "no branch any more");
+      expect(state().merge && !state().merge->mono, "the merge's bus is stereo again");
+    }
+  }
+};
+SplitTests splitTests;
 
 struct GroupNavigationTests : juce::UnitTest {
   GroupNavigationTests() : juce::UnitTest("Group navigation", "ui") {}

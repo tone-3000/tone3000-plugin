@@ -21,6 +21,7 @@
 
 #include "GalleryLane.h"
 #include "GalleryTile.h"
+#include "SplitPanel.h"
 #include "StereoPanRail.h"
 #include "services/ChainStore.h"
 #include "services/Services.h"
@@ -104,6 +105,8 @@ private:
   // The keyboard focus is on a routing dot.
   bool routingFocused() const;
   void focusRouting(const Junction& point, const std::vector<std::string>& ahead);
+  // The branch's frequency split panel, opened from the split button.
+  void toggleSplitPanel();
   bool stereo() const { return live(ChainSide::right); }
   int tileSize() const;
 
@@ -134,6 +137,10 @@ private:
   bool restorePending_ = true;
   std::array<std::unique_ptr<GalleryLane>, kNumLanes> laneViews_;  // by ChainSide
   Junction branchPoint_, mergePoint_;
+  // On the branch point, between the top row and its dot: the frequency
+  // split's button and the panel it opens.
+  std::unique_ptr<SplitButton> splitButton_;
+  std::unique_ptr<SplitPanel> splitPanel_;
   std::unique_ptr<Ghost> ghost_;
   juce::Point<int> grabOffset_;
 };
