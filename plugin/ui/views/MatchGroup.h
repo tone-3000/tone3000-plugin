@@ -22,6 +22,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "MatchDeckPanel.h"
+#include "core/DelayedCall.h"
 #include "services/AutoMeasure.h"
 #include "services/Services.h"
 #include "widgets/AccessibleGroup.h"
@@ -55,7 +56,7 @@ public:
   void keyboardContextMenu() override { toggleDeck(); }
 
 private:
-  // The knob's right-click while it is dimmed. Powered off, the wrapper's
+  // The knob's right-click or touch hold while dimmed. Powered off, the wrapper's
   // shield takes the pointer in the knob's place and forwards nothing, and
   // the deck (REF, A | B) is what a player needs before the first match has
   // switched the stage on. A listener of its own, not the group: a
@@ -64,9 +65,13 @@ private:
   struct OffPress : juce::MouseListener {
     explicit OffPress(MatchGroup& g) : group(g) {}
     void mouseDown(const juce::MouseEvent& e) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent&) override { hold.cancel(); }
     MatchGroup& group;
+    DelayedCall hold;
   };
 
+  void setPowered(bool on, bool animate);
   void autoMeasureChanged() override;
   // The (=) press: cancel whichever measurement is listening, else start
   // the one the state calls for.

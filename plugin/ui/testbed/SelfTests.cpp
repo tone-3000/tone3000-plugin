@@ -6052,8 +6052,34 @@ struct LoudnessMatchUiTests : juce::UnitTest {
     }
   }
 
+  void crowdedPlate() {
+    beginTest("the deck clears the faceplate and fits with stereo input, Gate and Pitch");
+    LiveScenario live(*this, "main-stereo");
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto& prefs = root.services().prefs;
+    prefs.setBool(UiPrefs::kShowPitchControl, true);
+    prefs.setBool(UiPrefs::kShowMatchControl, true);
+    expect(LiveScenario::until([&] {
+      return root.services().chain.state().stereoInput && knob(root, "Gate") != nullptr &&
+             knob(root, "Pitch") != nullptr && knob(root, "Match") != nullptr;
+    }));
+    auto* match = knob(root, "Match");
+    auto* output = knob(root, "Output");
+    expect(match != nullptr && output != nullptr);
+    if (match == nullptr || output == nullptr) return;
+    rightClick(live, *match);
+    expect(LiveScenario::until([&] { return deck(root) != nullptr; }));
+    if (auto* panel = deck(root)) {
+      const auto bounds = root.getLocalArea(panel, panel->getLocalBounds());
+      expect(root.getLocalBounds().contains(bounds));
+      expect(bounds.getBottom() < root.getLocalArea(output, output->getLocalBounds()).getY());
+    }
+  }
+
   void runTest() override {
     logic();
+    crowdedPlate();
 
     LiveScenario live(*this, "main-mono");
     if (!live.ok) return;
@@ -6205,13 +6231,42 @@ struct LoudnessMatchUiTests : juce::UnitTest {
     panel->close();
     LiveScenario::pump(50);
     expect(deck(root) == nullptr);
+    LiveScenario::focus(*match);
     setParam(root, "matchEnabled", 0.0f);
     expect(knob(root, "Match") != nullptr, "the view setting keeps the group out");
+    expect(power->hasKeyboardFocus(false), "host bypass hands focus to Power");
+    LiveScenario::focus(*autoButton);
+    live.key(juce::KeyPress::tabKey);
+    expect(power->hasKeyboardFocus(false), "Tab skips the bypassed trim");
+    if (auto* handler = match->getAccessibilityHandler()) {
+      auto* value = handler->getValueInterface();
+      expect(value != nullptr && value->isReadOnly());
+      if (value != nullptr) {
+        const auto before = param(root, "matchTrim");
+        value->setValue(12.0);
+        expectWithinAbsoluteError(param(root, "matchTrim"), before, 1e-6f);
+      }
+    }
+    expect(live.key(juce::KeyPress::F10Key, juce::ModifierKeys::shiftModifier));
+    expect(deck(root) != nullptr, "Shift+F10 still works from Power while bypassed");
+    expect(live.key(juce::KeyPress::escapeKey));
+    expect(power->hasKeyboardFocus(false));
     rightClick(live, *match);
     expect(LiveScenario::until([&] { return deck(root) != nullptr; }),
            "the dimmed knob's right-click reaches the deck");
     rightClick(live, *match);
     expect(LiveScenario::until([&] { return deck(root) == nullptr; }), "and closes it again");
+    if (auto finger = live.finger()) {
+      const auto pos = live.at(*match, match->faceBounds().getCentre().toFloat());
+      finger->at(pos, true);
+      const bool opened = LiveScenario::until([&] { return deck(root) != nullptr; });
+      finger->at(pos, false);
+      expect(opened, "a touch hold reaches the deck without enabling an old trim");
+      expectWithinAbsoluteError(param(root, "matchEnabled"), 0.0f, 1e-6f);
+      if (auto* touchPanel = deck(root)) touchPanel->close();
+    } else {
+      logMessage("no touch input source on this platform; the dimmed hold is not exercised");
+    }
     setParam(root, "matchEnabled", 1.0f);
 
     beginTest("Shift+F10 opens the deck from the keyboard; Tab walks REF, A, B; Escape hands focus back");

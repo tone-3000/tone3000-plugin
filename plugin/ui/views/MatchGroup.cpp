@@ -40,11 +40,11 @@ MatchGroup::MatchGroup(Services& services)
   addAndMakeVisible(auto_);
 
   dim_.addAndMakeVisible(trim_);
-  dim_.setOff(!power_.value(), false);
-  power_.onValueChange = [this](bool on) { dim_.setOff(!on); };
+  setPowered(power_.value(), false);
+  power_.onValueChange = [this](bool on) { setPowered(on, true); };
   // Powered off, the wrapper's shield takes the pointer in the knob's place:
   // the knob's hint still resolves (to the wrapper's copy of it), and its
-  // right-click still reaches the deck (see mouseDown). The deck holds REF
+  // right-click or hold still reaches the deck. The deck holds REF
   // and A | B, which matter most before the first match switches the stage
   // on, so it must not hide behind a dimmed knob.
   dim_.setHelpText(help::text(help::Key::matchTrim));
@@ -53,7 +53,9 @@ MatchGroup::MatchGroup(Services& services)
   addAndMakeVisible(power_);
 
   // Touch-and-hold on the knob is the right-click of the platform.
-  trim_.onLongPress = [this] { toggleDeck(); };
+  trim_.onLongPress = [this] {
+    if (isShowing() && trim_.isEnabled()) toggleDeck();
+  };
 
   // Left to right as the group reads.
   auto_.setExplicitFocusOrder(1);
@@ -93,7 +95,19 @@ void MatchGroup::toggleMeasure() {
 }
 
 void MatchGroup::visibilityChanged() {
-  if (!isVisible()) deck_.close();
+  if (!isVisible()) {
+    offPress_.hold.cancel();
+    deck_.close();
+  }
+}
+
+void MatchGroup::setPowered(bool on, bool animate) {
+  // The shield only gates the pointer. Tab should skip a bypassed trim,
+  // and a host bypass while adjusting it should leave a usable focus.
+  if (!on && trim_.hasKeyboardFocus(true) && power_.isShowing()) power_.grabKeyboardFocus();
+  if (on) offPress_.hold.cancel();
+  trim_.setEnabled(on);
+  dim_.setOff(!on, animate);
 }
 
 void MatchGroup::mouseDown(const juce::MouseEvent& e) {
@@ -104,7 +118,20 @@ void MatchGroup::mouseDown(const juce::MouseEvent& e) {
 // while the wrapper is off, and its shield is what the pointer lands on, is
 // the press this listener's to answer.
 void MatchGroup::OffPress::mouseDown(const juce::MouseEvent& e) {
-  if (group.dim_.isOff() && isSecondaryPress(e)) group.toggleDeck();
+  hold.cancel();
+  if (!group.dim_.isOff()) return;
+  if (isSecondaryPress(e)) {
+    group.toggleDeck();
+  } else if (e.source.isTouch() &&
+             group.trim_.faceBounds().contains(e.getEventRelativeTo(&group.trim_).getPosition())) {
+    hold.start(Knob::kHoldMs, [this] {
+      if (group.isShowing() && group.dim_.isOff()) group.toggleDeck();
+    });
+  }
+}
+
+void MatchGroup::OffPress::mouseDrag(const juce::MouseEvent& e) {
+  if (e.position.getDistanceFrom(e.getMouseDownPosition().toFloat()) > Knob::kHoldSlop) hold.cancel();
 }
 
 void MatchGroup::toggleDeck() {
@@ -112,8 +139,10 @@ void MatchGroup::toggleDeck() {
     deck_.close();
     return;
   }
-  // Anchored to the knob: the panel's left edge tracks the knob's.
-  deck_.open(trim_, Popover::Align::left, MatchDeckPanel::kGap, 0, Popover::Placement::above);
+  // Open toward the centre of the plate, clear of the taller tone knobs.
+  // The Match group sits near the right edge when both effects are shown.
+  const int gap = MatchDeckPanel::kGap + theme::kKnobSizePrimary - theme::kKnobSizeSecondary;
+  deck_.open(*this, Popover::Align::right, gap, 0, Popover::Placement::above);
 }
 
 void MatchGroup::resized() {

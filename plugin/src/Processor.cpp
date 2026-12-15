@@ -89,15 +89,12 @@ TONE3000Processor::TONE3000Processor()
   cleanLocalModelStash();
   cleanLeakedIrTempFiles();
 
-  // Oversampling settings apply through a message-thread bounce (see
-  // applyOversamplingSettings); the relays can fire from any thread.
-  parameters.addParameterListener("osEnabled", this);
-  parameters.addParameterListener("osFactor", this);
-
-  // The preset-managed faceplate params feed getChainState's atDefault flag,
-  // so their changes must reach pollers (see parameterChanged).
-  for (const auto& paramId : presetParameterIds())
-    parameters.addParameterListener(paramId, this);
+  // Match needs to see every move, even automation that returns to the
+  // original value between polls. Solo and calibration affect the measured
+  // sound too, even though presets don't carry them.
+  for (auto* p : juce::AudioProcessor::getParameters())
+    if (auto* control = dynamic_cast<juce::RangedAudioParameter*>(p))
+      parameters.addParameterListener(control->paramID, this);
 
   // MIDI performance events (delivered on the message thread, see
   // MidiMapper): program changes and prev/next steps walk the preset list,
@@ -410,6 +407,9 @@ int TONE3000Processor::resolvedOversampleFactor() const {
 
 void TONE3000Processor::parameterChanged(const juce::String& parameterID, float newValue) {
   juce::ignoreUnused(newValue);
+  // Match sees the pending edit immediately. Chain pollers (including the
+  // preset's atDefault flag) still resync just once when the gesture ends.
+  deferredRevisionBump();
   if (parameterID == "osEnabled" || parameterID == "osFactor") {
     // Defer to the message thread: this can fire from the UI relays or host
     // restore, and the apply is heavy.
@@ -423,10 +423,6 @@ void TONE3000Processor::parameterChanged(const juce::String& parameterID, float 
     // idempotent, so a spurious run costs nothing.
     triggerAsyncUpdate();
   }
-  // A preset-managed faceplate param moved, so getChainState's atDefault may
-  // have flipped. Deferred like block-param drags: a real bump per change
-  // would re-ship the whole chain state at knob-drag/automation rates.
-  deferredRevisionBump();
 }
 
 void TONE3000Processor::handleAsyncUpdate() {
@@ -565,10 +561,9 @@ int TONE3000Processor::namEngineVoiceCount(const std::string& blockId) const {
 }
 
 TONE3000Processor::~TONE3000Processor() {
-  parameters.removeParameterListener("osEnabled", this);
-  parameters.removeParameterListener("osFactor", this);
-  for (const auto& paramId : presetParameterIds())
-    parameters.removeParameterListener(paramId, this);
+  for (auto* p : juce::AudioProcessor::getParameters())
+    if (auto* control = dynamic_cast<juce::RangedAudioParameter*>(p))
+      parameters.removeParameterListener(control->paramID, this);
   // Stage jobs read the processor and re-arm the async update cancelled
   // below, so they stop first.
   supersedeStagedPreset();

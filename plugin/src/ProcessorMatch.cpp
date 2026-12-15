@@ -61,10 +61,11 @@ std::vector<float> TONE3000Processor::allParameterValues() const {
 }
 
 bool TONE3000Processor::matchMeasureDisturbed() const {
-  // A parameter moved (its deferred revision bump may still be pending, so
-  // the values are compared themselves), or anything the chain state
-  // reports did: a tone, a model, a block's settings, a load landing.
-  return chainRevision.load() != matchMeasureRevision || allParameterValues() != matchMeasureParams;
+  // Block gain, mix and EQ drags aren't host parameters. Their chain
+  // revision only advances once the gesture settles. The pending edit also
+  // catches automation that moved away and back between two polls.
+  return pendingParamBumpAt.load() != 0 || chainRevision.load() != matchMeasureRevision ||
+         allParameterValues() != matchMeasureParams;
 }
 
 bool TONE3000Processor::startMatchMeasure(MatchMeasure kind) {

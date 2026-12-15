@@ -728,6 +728,33 @@ TEST(LoudnessMatchProcessorTest, ARigThatMovedBeforeTheResultIsCollectedKeepsIts
     EXPECT_EQ(field(rig.proc.pollMatchMeasure(), "state"), "idle") << "said once";
   }
   {
+    // A block's own Out is not a host parameter. Don't wait for the UI's
+    // gesture-settle timer before dropping a reading from the previous rig.
+    MatchRig rig;
+    restoreOneBlockRig(rig.proc, makeIrBlockTree("cab", 1, 100));
+    ASSERT_TRUE(waitForChainLoaded(rig.proc));
+    rig.proc.setMatchReference(-10.0, false);
+    ASSERT_TRUE(rig.proc.startMatchMeasure(Measure::Match));
+    rig.play(4.5, 0.05f);
+    ASSERT_TRUE(rig.proc.setBlockParam("cab", "outputGain", 1.0));
+    EXPECT_EQ(field(rig.proc.pollMatchMeasure(), "state"), "changed");
+    EXPECT_FLOAT_EQ(denormalised(rig.proc, "matchTrim"), 0.0f);
+    EXPECT_FALSE(matchEnabled(rig.proc));
+  }
+  {
+    // Even non-preset automation can affect the window without leaving a
+    // different value behind for the next poll.
+    MatchRig rig;
+    auto* solo = rig.proc.parameters.getParameter("chainSoloLeft");
+    ASSERT_NE(solo, nullptr);
+    ASSERT_TRUE(rig.proc.startMatchMeasure(Measure::Reference));
+    solo->setValueNotifyingHost(1.0f);
+    rig.play(0.25, 0.1f);
+    solo->setValueNotifyingHost(0.0f);
+    EXPECT_EQ(field(rig.proc.pollMatchMeasure(), "state"), "changed");
+    EXPECT_FALSE(rig.proc.getMatchReference().has_value());
+  }
+  {
     // The chain's side of it: anything the chain state reports. Here the
     // input routing, mid-window.
     MatchRig rig;
