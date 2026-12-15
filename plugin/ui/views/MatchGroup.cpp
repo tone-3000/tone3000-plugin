@@ -37,6 +37,7 @@ MatchGroup::MatchGroup(Services& services)
       deck_(services) {
   a11y::makeGroup(*this, "Loudness match");
   auto_.onClick = [this] { toggleMeasure(); };
+  deck_.onDismiss = [this] { auto_.setOpen(false); };
   addAndMakeVisible(auto_);
 
   dim_.addAndMakeVisible(trim_);
@@ -77,7 +78,10 @@ MatchGroup::~MatchGroup() {
 }
 
 void MatchGroup::autoMeasureChanged() {
-  auto_.setOn(services_.matchReference.listening() || services_.matchLevel.listening());
+  const bool listening = services_.matchReference.listening() || services_.matchLevel.listening();
+  auto_.setOn(listening);
+  // Keep the yellow listening cue visible even while the deck is open.
+  auto_.setOpen(deck_.isOpen() && !listening);
 }
 
 void MatchGroup::toggleMeasure() {
@@ -97,7 +101,7 @@ void MatchGroup::toggleMeasure() {
 void MatchGroup::visibilityChanged() {
   if (!isVisible()) {
     offPress_.hold.cancel();
-    deck_.close();
+    deck_.dismiss();
   }
 }
 
@@ -136,13 +140,14 @@ void MatchGroup::OffPress::mouseDrag(const juce::MouseEvent& e) {
 
 void MatchGroup::toggleDeck() {
   if (deck_.isOpen()) {
-    deck_.close();
+    deck_.dismiss();
     return;
   }
   // Open toward the centre of the plate, clear of the taller tone knobs.
   // The Match group sits near the right edge when both effects are shown.
   const int gap = MatchDeckPanel::kGap + theme::kKnobSizePrimary - theme::kKnobSizeSecondary;
   deck_.open(*this, Popover::Align::right, gap, 0, Popover::Placement::above);
+  autoMeasureChanged();
 }
 
 void MatchGroup::resized() {
