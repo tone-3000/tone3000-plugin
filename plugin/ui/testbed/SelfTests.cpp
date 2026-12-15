@@ -3725,6 +3725,7 @@ struct InputProfileTests : juce::UnitTest {
   InputProfileTests() : juce::UnitTest("Input profiles", "ui") {}
 
   void runTest() override {
+    using KP = juce::KeyPress;
     LiveScenario live(*this, "settings-plugin");
     if (!live.ok) return;
     live.drive();
@@ -3735,6 +3736,13 @@ struct InputProfileTests : juce::UnitTest {
       auto* button = drive::buttonNamed(root, name);
       expect(button != nullptr && button->isEnabled(), name);
       if (button != nullptr) drive::click(root, *button);
+    };
+    const auto mouseClick = [&](const char* name) {
+      auto* button = drive::buttonNamed(root, name);
+      expect(button != nullptr && button->isEnabled(), name);
+      if (button == nullptr) return;
+      drive::scrollIntoView(*button);
+      live.mouse().click(live.centre(*button));
     };
     const auto applyVisible = [&] { return drive::buttonNamed(root, "Apply") != nullptr; };
     const auto done = [&] { return live.until([&] { return backend.inputProbe.isVoid(); }); };
@@ -3761,23 +3769,30 @@ struct InputProfileTests : juce::UnitTest {
     expectEquals(value("inputLevel"), baseline);
     click("Cancel setup");
 
-    beginTest("a playing estimate changes Input only");
-    click("Input profiles");
-    click("Measure for 3 seconds");
+    beginTest("applying a playing estimate by mouse changes Input only and leaves Space to the host");
+    mouseClick("Input profiles");
+    expect(live.focused() == nullptr && !live.key(KP::spaceKey));
+    mouseClick("Measure for 3 seconds");
     backend.inputProbe = juce::JSON::parse(R"({"peakDb":-18})");
     expect(done());
-    click("Apply");
+    mouseClick("Apply");
+    expect(live.focused() == nullptr && !live.key(KP::spaceKey));
     expectWithinAbsoluteError(value("inputLevel"), 0.625f, 0.0001f);
     expectEquals(value("inputCalibrationLevel"), dbu);
     expect(backend.machineDefaults().empty());
 
     beginTest("known full scale validates the complete entry and applies calibration at unity");
-    click("Input profiles");
+    auto* toggle = drive::buttonNamed(root, "Input profiles");
+    expect(toggle != nullptr);
+    if (toggle == nullptr) return;
+    live.focus(*toggle);
+    expect(live.key(KP::returnKey));
     auto* options = dynamic_cast<SelectField*>(drive::find(root, [](juce::Component& c) {
       return c.getName() == "Input setup or saved profile";
     }));
     expect(options != nullptr);
     if (options == nullptr) return;
+    expect(live.until([&] { return live.focused() == options; }));
     options->onChange("known");
     drive::fill(root, "Full scale in dBu", "12+4");
     click("Preview calibration");
@@ -3823,8 +3838,22 @@ struct InputProfileTests : juce::UnitTest {
     click("Measure for 3 seconds");
     backend.inputProbe = juce::JSON::parse(R"({"peakDb":-18,"sineDb":-18})");
     expect(done() && applyVisible());
+    beginTest("applying unnamed calibration remembers machine defaults and returns keyboard focus");
     backend.parameter("inputCalibrationLevel")->setValueNotifyingHost(0.5f);
-    click("Apply");
+    const auto& defaults = backend.machineDefaults();
+    const auto before = defaults.size();
+    auto* apply = drive::buttonNamed(root, "Apply");
+    expect(apply != nullptr);
+    if (apply == nullptr) return;
+    live.focus(*apply);
+    expect(live.key(KP::returnKey));
+    expect(live.until([&] { return !applyVisible() && live.focused() == toggle; }));
+    expect(defaults.size() == before + 2);
+    if (defaults.size() == before + 2) {
+      expectEquals(defaults[before], juce::String("inputCalibrationLevel"));
+      expectEquals(defaults[before + 1], juce::String("calibrateInput"));
+    }
+    expect(juce::JSON::parse(root.services().prefs.get("t3k.inputProfiles")).size() == 0);
     expectWithinAbsoluteError(value("inputCalibrationLevel"), 0.6f, 0.0001f);
 
     beginTest("deleting a known profile preserves an unrecognized entry");
@@ -4324,6 +4353,27 @@ struct PopoverFollowTests : juce::UnitTest {
     pump(50);
     expect(!panel.isOpen() && !menu.isOpen());
     expectEquals(dismissed, 1);
+
+    beginTest("the profile picker fits above a low field and returns below as the page scrolls");
+    SelectField field("Input profile");
+    field.setBounds(50, 845, 280, 40);
+    content.addAndMakeVisible(field);
+    std::vector<SelectField::Option> choices = {{"estimate", "Estimate from playing", {}}};
+    field.setOptions(choices);
+    field.open();
+    auto* list = root.overlay.getChildComponent(0);
+    expect(list != nullptr);
+    if (list == nullptr) return;
+    const auto box = [&] { return root.overlay.getLocalArea(&field, field.getLocalBounds()); };
+    expectEquals(list->getY(), box().getBottom() + SelectField::kListGap);
+    for (int i = 0; i < 8; ++i)
+      choices.push_back({juce::String(i), "Bass " + juce::String(i), "Specified full scale 12 dBu"});
+    field.setOptions(choices);
+    expectEquals(list->getBottom(), box().getY() - SelectField::kListGap);
+    expect(root.overlay.getLocalBounds().contains(list->getBounds()));
+    viewport.setViewPosition(0, 840);
+    expectEquals(list->getY(), box().getBottom() + SelectField::kListGap);
+    expect(root.overlay.getLocalBounds().contains(list->getBounds()));
   }
 };
 

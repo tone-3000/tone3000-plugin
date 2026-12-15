@@ -413,15 +413,17 @@ Choose the method that fits your setup.
   See the [NAM calibration guide](https://neural-amp-modeler.readthedocs.io/en/latest/tutorials/calibration.html).
 
 Review the result before applying it. Stop the tone and turn monitoring
-down before changing gain. Either full-scale method resets Input to
-0 dB and enables Calibration. The existing processor uses the difference
+down before changing gain. Applying either full-scale method resets Input
+to 0 dB and enables Calibration. New instances on this machine also start
+with Calibration enabled at that dBu level, even if you leave the profile
+name blank. The existing processor uses the difference
 between the interface and each NAM's `input_level_dbu` to set its drive.
 Models without that metadata skip the input correction. Existing
 calibrated handoffs and final output normalization still apply.
 
-Provide a name such as **Jazz Bass / DI 1 / gain minimum** to save and
-apply a profile, or leave it blank for a one-time application. Up to 32
-profiles are stored locally. Restore the same instrument, input routing
+Provide a name such as **Jazz Bass / DI 1 / gain minimum** to save a
+profile. Leave it blank to apply the settings without adding a profile.
+Up to 32 profiles are stored locally. Restore the same instrument, input routing
 and hardware settings before recalling a profile. A routing mismatch
 prevents recall. In a DAW include the physical input in the name.
 Cancel discards the pending measurement. Deleting a profile requires

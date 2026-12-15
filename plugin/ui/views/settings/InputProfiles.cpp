@@ -92,19 +92,23 @@ InputProfiles::~InputProfiles() {
 }
 
 void InputProfiles::open(bool show) {
+  // Keep a keyboard user inside the form as controls appear or disappear.
+  // A pointer-only workflow leaves transport keys with the host.
+  const bool keyboard = hasKeyboardFocus(true);
   label(toggle_, show ? "Cancel setup" : "Input profiles");
   setShown(options_, show);
   setShown(instructions_, show);
   if (show) {
     load();
     choose("estimate");
-    options_.grabKeyboardFocus();
+    if (keyboard) options_.grabKeyboardFocus();
   } else {
     stop();
     setShown(dbuBox_, false);
     setShown(measureBox_, false);
     setShown(deleteBox_, false);
     status({});
+    if (keyboard) toggle_.grabKeyboardFocus();
   }
 }
 
@@ -261,7 +265,7 @@ void InputProfiles::preview(double level, const juce::String& detail) {
   auto summary = detail + describe(method_, level);
   if (method_ == "tone" && selected_ < 0) summary += ". Stop the tone";
   status(summary + (estimate ? ". Calibrated NAMs still apply their level correction."
-                             : ". Enables Calibration at 0 dB Input."));
+                             : ". Input 0 dB. Enables Calibration here and by default."));
   level_ = level;
   setShown(metadata_, !estimate);
   setShown(nameBox_, selected_ < 0);
@@ -294,7 +298,6 @@ void InputProfiles::apply() {
     onCalibration(static_cast<float>(*level_));
   }
   open(false);
-  toggle_.grabKeyboardFocus();
   status(name.isNotEmpty() ? "Profile saved and applied." : "Input settings applied.");
 }
 
