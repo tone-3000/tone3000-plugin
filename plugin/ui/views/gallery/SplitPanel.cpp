@@ -42,7 +42,7 @@ constexpr int kSlopeCellWidth = theme::kIconBoxSize + 4;
 // (top) down to the floor.
 constexpr double kPlotLowHz = 20.0, kPlotHighHz = 20000.0;
 constexpr float kFloorDb = -30.0f;
-constexpr int kLabelRow = 12;  // the band captions above the plot
+constexpr int kLabelRow = 16;  // the band captions above the plot
 constexpr float kCurveWidth = 1.5f;
 
 Knob::Options frequencyKnob() {
@@ -106,18 +106,19 @@ public:
 
   void paint(juce::Graphics& g) override {
     const auto box = getLocalBounds().toFloat();
-    paint::border(g, box, 6.0f, theme::kBorder);
+    paint::fill(g, box, 8.0f, theme::kBlack);
+    paint::border(g, box, 8.0f, theme::kBorder);
 
     auto inner = getLocalBounds().reduced(8, 4);
     const auto captions = inner.removeFromTop(kLabelRow);
     // Keep the cutoff visible even when the knob goes back to its label.
-    const auto font = Fonts::mono(10);
+    const auto font = Fonts::mono(11);
     const auto cutoff = frequency_.normalised();
-    paint::text(g, juce::String::fromUTF8("LOW \xc2\xb7 L"), captions, font, theme::kWhite,
+    paint::text(g, "LO", captions, font, theme::kWhite,
                 juce::Justification::centredLeft);
-    paint::text(g, scales::splitHz().format(cutoff), captions, font, theme::kWhite,
+    paint::text(g, scales::splitHz().format(cutoff), captions, font, theme::kBrandYellow,
                 juce::Justification::centred);
-    paint::text(g, juce::String::fromUTF8("HIGH \xc2\xb7 R"), captions, font, theme::kMuted,
+    paint::text(g, "HI", captions, font, theme::kMuted,
                 juce::Justification::centredRight);
 
     const auto plot = inner.reduced(0, 2).toFloat();
@@ -151,10 +152,21 @@ public:
         if (i == 0) path.startNewSubPath(point);
         else path.lineTo(point);
       }
-      g.setColour(high ? theme::kMuted : theme::kWhite);
+      // Use the same light area fill as the block EQ response.
+      const auto colour = high ? theme::kMuted : theme::kWhite;
+      auto area = path;
+      area.lineTo(plot.getBottomRight());
+      area.lineTo(plot.getBottomLeft());
+      area.closeSubPath();
+      g.setColour(colour.withMultipliedAlpha(0.1f));
+      g.fillPath(area);
+      g.setColour(colour);
       g.strokePath(path, juce::PathStrokeType(kCurveWidth, juce::PathStrokeType::curved,
                                               juce::PathStrokeType::rounded));
     }
+    // Both Linkwitz-Riley bands meet at half amplitude.
+    g.setColour(theme::kBrandYellow);
+    g.fillEllipse(marker - 2.0f, yFor(0.5) - 2.0f, 4.0f, 4.0f);
   }
 
   // Read-only text for screen readers: what the split does with these
