@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "services/Services.h"
 #include "widgets/IconButton.h"
 #include "widgets/PillButton.h"
@@ -40,7 +42,10 @@ private:
   int elapsed_ = -1;
   bool busy_ = false;
   Backend::TakeWriter frozen_;
+  Backend::TakeExport export_;
   std::unique_ptr<juce::FileChooser> chooser_;
+  std::optional<juce::URL> picked_;
+  bool returnFocus_ = false;
   std::shared_ptr<juce::TemporaryFile> archive_;  // iOS Files exports one document
 };
 

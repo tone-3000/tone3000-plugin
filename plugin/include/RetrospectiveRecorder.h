@@ -5,12 +5,16 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <atomic>
+#include <future>
 #include <memory>
+#include <thread>
 
 namespace t3k {
 
 class RetrospectiveRecorder {
 public:
+  ~RetrospectiveRecorder();
+
   class Take {
   public:
     // Worker only. The destination must be a new directory.
@@ -38,6 +42,12 @@ public:
   int milliseconds() const noexcept { return elapsed.load(); }
   std::unique_ptr<Take> stop();
 
+  // The editor can go away while we write. The processor joins the writer
+  // before unloading, and no completion callback is posted into the host.
+  using Export = std::pair<juce::File, juce::Result>;
+  std::future<Export> exportTake(std::shared_ptr<const Take> take, const juce::File& directory,
+                                 std::shared_ptr<juce::TemporaryFile> archive = {});
+
   // The selected DI goes in on entry and the final output on exit. The
   // audio thread never waits for a control operation or frees a take.
   class Block {
@@ -59,6 +69,8 @@ private:
   int rate = 0;
   std::atomic<bool> armed{false};
   std::atomic<int> elapsed{0};
+  std::thread writer;
+  std::atomic<bool> writing{false};
 };
 
 }  // namespace t3k

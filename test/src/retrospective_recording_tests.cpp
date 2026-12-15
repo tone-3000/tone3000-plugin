@@ -202,6 +202,54 @@ TEST(RetrospectiveRecording, PortablePresetIsDetachedAndRetryNeverOverwritesAnEx
   EXPECT_EQ(zip.getNumEntries(), 4);
   for (const auto* name : {"DI.wav", "Processed.wav", "At save.t3kpreset", "Take.json"})
     EXPECT_GE(zip.getIndexOfFileName(name), 0);
+
+  // The Files picker must be able to keep the ZIP past the export job.
+  const auto source = exported.dir.getChildFile("Files.zip");
+  auto document = std::make_shared<juce::TemporaryFile>(source, source);
+  {
+    t3k::RetrospectiveRecorder recorder;
+    auto saving = recorder.exportTake(std::move(take), {}, document);
+    ASSERT_TRUE(saving.valid());
+    const auto [target, result] = saving.get();
+    ASSERT_TRUE(result.wasOk());
+    EXPECT_EQ(target, source);
+  }
+  EXPECT_EQ(juce::ZipFile(source).getNumEntries(), 4);
+  document.reset();
+  EXPECT_FALSE(source.exists());
+}
+
+TEST(RetrospectiveRecording, ExportCanRetryAndProcessorTeardownDrainsTheWriter) {
+  TakeDirectory exported;
+  ASSERT_TRUE(exported.dir.createDirectory().wasOk());
+  std::future<t3k::RetrospectiveRecorder::Export> saving;
+  juce::AudioBuffer<float> dry(2, 256);
+  for (int c = 0; c < 2; ++c) {
+    const auto input = makeNoise(256, 91 + c);
+    dry.copyFrom(c, 0, input.data(), 256);
+  }
+  auto wet = dry;
+  {
+    ChainTestProcessor proc;
+    proc.setPlayConfigDetails(2, 2, kFs, 256);
+    proc.setStereoMode(true);
+    proc.prepareToPlay(kFs, 256);
+    ASSERT_TRUE(proc.recorder.start(15).wasOk());
+    juce::MidiBuffer midi;
+    proc.processBlock(wet, midi);
+    std::shared_ptr<const t3k::RetrospectiveRecorder::Take> take = proc.freezeRecording();
+    ASSERT_NE(take, nullptr);
+    auto failed = proc.recorder.exportTake(take, exported.dir.getChildFile("No parent"));
+    ASSERT_TRUE(failed.valid());
+    EXPECT_TRUE(failed.get().second.failed());
+    saving = proc.recorder.exportTake(std::move(take), exported.dir);
+    ASSERT_TRUE(saving.valid());
+  }
+  ASSERT_EQ(saving.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+  const auto [folder, result] = saving.get();
+  ASSERT_TRUE(result.wasOk()) << result.getErrorMessage().toStdString();
+  checkWave(folder.getChildFile("DI.wav"), static_cast<int>(kFs), dry);
+  checkWave(folder.getChildFile("Processed.wav"), static_cast<int>(kFs), wet);
 }
 
 TEST(RetrospectiveRecording, PausingKeepsHistoryUnlessTheSampleRateChanges) {

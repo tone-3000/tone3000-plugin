@@ -274,6 +274,20 @@ TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
       const auto centre = image.getPixelAt(256, 256);
       EXPECT_GT(centre.getRed(), 200);
       EXPECT_LT(centre.getBlue(), 60);
+      // Take snapshots embed the same cover outside the audio chain lock.
+      proc.setPlayConfigDetails(2, 2, kFs, 256);
+      proc.prepareToPlay(kFs, 256);
+      ASSERT_TRUE(proc.recorder.start(15).wasOk());
+      processStereo(proc, makeNoise(256, 28), 256);
+      auto take = proc.freezeRecording();
+      ASSERT_NE(take, nullptr);
+      const auto blocks = take->preset.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks");
+      const auto block = blocks.getChildWithProperty("id", firstToneBlock(proc)["blockId"]);
+      const auto embedded = block.getChildWithName("LocalImage").getProperty("data");
+      ASSERT_NE(embedded.getBinaryData(), nullptr);
+      juce::MemoryBlock expected;
+      ASSERT_TRUE(stash.loadFileAsData(expected));
+      EXPECT_TRUE(*embedded.getBinaryData() == expected);
       presetId = proc.savePreset("Folder cover")["id"].toString();
       ASSERT_TRUE(presetId.isNotEmpty());
     }

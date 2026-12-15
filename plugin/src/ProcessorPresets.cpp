@@ -85,9 +85,10 @@ juce::ValueTree TONE3000Processor::capturePreset() {
   juce::ValueTree preset(PresetManager::kPresetTag);
   preset.setProperty("schemaVersion", 1, nullptr);
 
+  PendingArtwork artwork;
   {
     juce::ScopedLock lock(chainMutex);
-    preset.appendChild(captureChainSnapshot(true), nullptr);
+    preset.appendChild(captureChainSnapshot(&artwork), nullptr);
   }
 
   // Values are stored denormalized (real dB/ratio units), so preset files
@@ -103,6 +104,7 @@ juce::ValueTree TONE3000Processor::capturePreset() {
     }
   }
   preset.appendChild(params, nullptr);
+  embedArtwork(artwork);
   return preset;
 }
 

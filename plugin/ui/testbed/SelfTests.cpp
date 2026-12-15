@@ -2398,6 +2398,8 @@ struct RecordingButtonTests : juce::UnitTest {
     live.mouse().click(live.centre(*arm));
     expectEquals(live.backend->recordingWindow, 15);
     expect(!shorter->isEnabled());
+    expect(shorter->getMouseCursor() == juce::MouseCursor::NormalCursor);
+    expect(shorter->getParentComponent()->getAlpha() < 1.0f);
     expect(!save->isEnabled());
     expect(button->getTitle().contains("on"));
 
@@ -2408,6 +2410,8 @@ struct RecordingButtonTests : juce::UnitTest {
     live.mouse().click(live.centre(*arm));
     expectEquals(live.backend->recordingWindow, 0);
     expect(shorter->isEnabled());
+    expect(shorter->getMouseCursor() == juce::MouseCursor::PointingHandCursor);
+    expect(juce::exactlyEqual(shorter->getParentComponent()->getAlpha(), 1.0f));
     expect(!save->isEnabled());
   }
 };

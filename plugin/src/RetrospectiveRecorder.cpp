@@ -32,6 +32,36 @@ void removeTakeFiles(const juce::File& dir) {
 }
 }  // namespace
 
+RetrospectiveRecorder::~RetrospectiveRecorder() {
+  if (writer.joinable()) writer.join();
+}
+
+std::future<RetrospectiveRecorder::Export> RetrospectiveRecorder::exportTake(
+    std::shared_ptr<const Take> take, const juce::File& directory,
+    std::shared_ptr<juce::TemporaryFile> archive) {
+  const juce::ScopedLock lock(controls);
+  if (!take || writing.load()) return {};
+  if (writer.joinable()) writer.join();
+  std::packaged_task<Export()> job([this, take = std::move(take), directory, archive = std::move(archive)] {
+    // Drop the busy flag before the future becomes ready, including on an
+    // exception, so a failed write can be retried immediately.
+    const juce::ScopeGuard done{[this] { writing.store(false); }};
+    if (archive) return Export{archive->getFile(), take->writeZip(archive->getFile())};
+    const auto name = "TONE3000-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S");
+    const auto target = directory.getNonexistentChildFile(name, {});
+    return Export{target, take->writeFolder(target)};
+  });
+  auto result = job.get_future();
+  writing.store(true);
+  try {
+    writer = std::thread(std::move(job));
+  } catch (const std::system_error&) {
+    writing.store(false);
+    return {};
+  }
+  return result;
+}
+
 void RetrospectiveRecorder::prepare(double sampleRate) {
   const juce::ScopedLock lock(controls);
   // WAV stores an integer sample rate. Refuse an unusable host format
@@ -51,6 +81,7 @@ void RetrospectiveRecorder::suspend() {
 
 juce::Result RetrospectiveRecorder::start(int seconds) {
   const juce::ScopedLock lock(controls);
+  if (writing.load()) return juce::Result::fail("Wait for the previous take to finish saving.");
   if (ring) return juce::Result::fail("Stop and clear the current recording first.");
   if (rate == 0) return juce::Result::fail("Start audio at a supported sample rate first.");
   if (seconds < 15 || seconds > 180)

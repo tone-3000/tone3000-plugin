@@ -1,5 +1,7 @@
 #include "RecordingButton.h"
 
+#include <chrono>
+
 #include "core/Help.h"
 #include "core/Paint.h"
 
@@ -79,9 +81,11 @@ RecordingButton::RecordingButton(Services& services)
     if (elapsed_ >= 0 || frozen_) {
       services_.backend.clearRecording();
       frozen_ = {};
+      help::announce("Recording cleared.");
     } else {
       const auto result = services_.backend.startRecording(seconds_);
       if (result.failed()) services_.toast.show(result.getErrorMessage());
+      else help::announce("Recording started. Keeping the last " + juce::String(seconds_) + " seconds.");
     }
     refresh();
   };
@@ -96,6 +100,35 @@ RecordingButton::~RecordingButton() {
 }
 
 void RecordingButton::tick() {
+  // Release the native picker after its callback unwinds, without posting
+  // a cleanup task that could outlive the plugin.
+  if (picked_) {
+    const auto url = std::move(*picked_);
+    picked_.reset();
+    chooser_.reset();
+    if (returnFocus_ && isShowing()) grabKeyboardFocus();
+    if (url.isEmpty())
+      finish("Save cancelled. Take kept until you close the editor.", false);
+    else if (archive_)
+      finish("Take exported", true);
+    else if (!url.isLocalFile())
+      finish("Choose a local folder and try again.", false);
+    return;
+  }
+  if (export_.valid() && export_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    try {
+      const auto [target, result] = export_.get();
+      if (result.failed())
+        finish(result.getErrorMessage(), false);
+      else if (archive_)
+        pick(target);
+      else
+        finish("Saved " + target.getFileName(), true);
+    } catch (const std::exception&) {
+      finish("Could not save the take. Check free space and try again.", false);
+    }
+    return;
+  }
   if (elapsed_ < 0 || frozen_) return;
   const auto ms = services_.backend.recordingMilliseconds();
   if (ms < 0) services_.toast.show("Audio restarted. Recording stopped and history cleared.");
@@ -113,6 +146,8 @@ void RecordingButton::refresh() {
   for (int i = 0; i < static_cast<int>(std::size(kLengths)); ++i)
     if (seconds_ == kLengths[i]) panel_.window.select(i);
   panel_.window.setEnabled(!hasTake);
+  panel_.window.setInteractive(!hasTake);
+  panel_.window.setAlpha(hasTake ? theme::kDisabledOpacity : 1.0f);
   panel_.arm.setLabel(active ? "Stop and clear" : frozen_ ? "Discard take" : "Start recording");
   panel_.arm.setHelpText(help::text(hasTake ? help::Key::recordingClear : help::Key::recordingStart));
   panel_.arm.setEnabled(!busy_);
@@ -138,8 +173,8 @@ void RecordingButton::save() {
     return;
   }
   busy_ = true;
-  refresh();
   panel_.close();
+  refresh();
 #if JUCE_IOS
   // Files exports a copy of an existing document, so prepare that document
   // first and keep it alive through the callback, even on editor teardown.
@@ -154,57 +189,39 @@ void RecordingButton::save() {
 }
 
 void RecordingButton::pick(const juce::File& suggested) {
+  juce::Component::SafePointer<RecordingButton> self(this);
+  returnFocus_ = hasKeyboardFocus(false);
+  const auto picked = [self](const juce::FileChooser& chooser) {
+    if (self == nullptr) return;
+    const auto url = chooser.getURLResult();
+    self->picked_ = url;
+    // A confirmed desktop save must survive closing or hiding the editor
+    // before the next UI tick.
+    if (!self->archive_ && !url.isEmpty() && url.isLocalFile()) self->write(url.getLocalFile());
+  };
 #if JUCE_IOS
   auto* parent = juce::SystemStats::isRunningInAppExtensionSandbox() ? getTopLevelComponent() : nullptr;
-  chooser_ = std::make_unique<juce::FileChooser>("Export take", suggested, "*.zip", true, false, parent);
+  auto picker = std::make_shared<juce::FileChooser>("Export take", suggested, "*.zip", true, false, parent);
   const int flags = juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                     juce::FileBrowserComponent::warnAboutOverwriting;
+  // iOS retains its native picker during asynchronous file coordination.
+  // Keep the JUCE owner and source ZIP until FileChooser::finished takes
+  // the callback, even if the host closes the editor before then.
+  picker->launchAsync(flags, [picked, picker, archive = archive_](const juce::FileChooser& chooser) {
+    juce::ignoreUnused(picker, archive);
+    picked(chooser);
+  });
 #else
   chooser_ = std::make_unique<juce::FileChooser>("Choose a folder for the new take", suggested);
   const int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
+  chooser_->launchAsync(flags, picked);
 #endif
-  juce::Component::SafePointer<RecordingButton> self(this);
-  chooser_->launchAsync(flags, [self](const juce::FileChooser& chooser) {
-    const auto url = chooser.getURLResult();
-    // Let the picker unwind before destroying it.
-    juce::MessageManager::callAsync([self, url] {
-      if (self == nullptr) return;
-      self->chooser_.reset();
-      if (url.isEmpty()) {
-        self->finish("Save cancelled. Take kept until you close the editor.", false);
-        return;
-      }
-#if JUCE_IOS
-      self->finish("Take exported", true);
-#else
-      if (!url.isLocalFile()) {
-        self->finish("Choose a local folder and try again.", false);
-        return;
-      }
-      self->write(url.getLocalFile());
-#endif
-    });
-  });
 }
 
 void RecordingButton::write(const juce::File& destination) {
   services_.toast.show("Saving take...");
-  juce::Component::SafePointer<RecordingButton> self(this);
-  const bool launched = juce::Thread::launch([self, destination, writer = frozen_, archive = archive_] {
-    const auto name = "TONE3000-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S");
-    const auto target = archive ? archive->getFile() : destination.getNonexistentChildFile(name, {});
-    const auto result = writer(target);
-    juce::MessageManager::callAsync([self, target, result] {
-      if (self == nullptr) return;
-      if (result.failed())
-        self->finish(result.getErrorMessage(), false);
-      else if (self->archive_)
-        self->pick(target);
-      else
-        self->finish("Saved " + target.getFileName(), true);
-    });
-  });
-  if (!launched) finish("Could not start saving. Try again.", false);
+  export_ = frozen_(destination, archive_);
+  if (!export_.valid()) finish("Could not start saving. Try again.", false);
 }
 
 void RecordingButton::finish(const juce::String& message, bool saved) {

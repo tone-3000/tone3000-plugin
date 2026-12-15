@@ -191,12 +191,8 @@ void ProcessorBackend::clearRecording() {
 Backend::TakeWriter ProcessorBackend::freezeRecording() {
   std::shared_ptr<t3k::RetrospectiveRecorder::Take> take = processor_.freezeRecording();
   if (!take) return {};
-  return [take = std::move(take)](const juce::File& destination) {
-#if JUCE_IOS
-    return take->writeZip(destination);
-#else
-    return take->writeFolder(destination);
-#endif
+  return [this, take = std::move(take)](const juce::File& directory, std::shared_ptr<juce::TemporaryFile> archive) {
+    return processor_.recorder.exportTake(take, directory, std::move(archive));
   };
 }
 
