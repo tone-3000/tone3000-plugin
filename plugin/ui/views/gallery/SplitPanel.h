@@ -49,6 +49,7 @@ juce::String describe(bool crossover, double crossoverHz, int slope);
 class SplitButton : public ChromeIconButton {
 public:
   explicit SplitButton(Services& services);
+  void paintButton(juce::Graphics&, bool, bool) override;
 
   // The branch splits into bands (the crossover) or not.
   void setCrossover(bool crossover);

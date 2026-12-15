@@ -509,7 +509,8 @@ TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
   ASSERT_TRUE(tmp.createDirectory().wasOk());
   const juce::ScopeGuard cleanup{[&] { tmp.deleteRecursively(); }};
   enum class Change { Button, Preset, Stereo, SameSplit };
-  const auto check = [&](Change change, const juce::ValueTree& rig, bool keepTail) {
+  enum class Echo { Cleared, BeforeSplit, AfterMerge };
+  const auto check = [&](Change change, const juce::ValueTree& rig, Echo echo) {
     ChainTestProcessor proc;
     proc.setPresetStoreForTesting(tmp);
     prepare(proc);
@@ -554,8 +555,11 @@ TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
     processStereo(proc, impulse);
     const float fresh = settledPeak(processStereo(proc, silence).first, delay / 2);
     EXPECT_GT(fresh, 0.5f * reference);
+    // History retained after the merge already passed through the old
+    // routing. Only a reflection in the head sees the new allpass.
+    const float expected = echo == Echo::Cleared ? 0.0f : echo == Echo::AfterMerge ? reference : fresh;
     for (const auto* channel : {&after.first, &after.second})
-      EXPECT_NEAR(settledPeak(*channel, delay / 2), keepTail ? fresh : 0.0f, 0.01f * reference);
+      EXPECT_NEAR(settledPeak(*channel, delay / 2), expected, 0.01f * reference);
   };
   for (const char* gear : {"cab", "space"}) {
     SCOPED_TRACE(gear);
@@ -563,15 +567,15 @@ TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
                                    "crossover", true);
     for (auto change : {Change::Button, Change::Preset, Change::Stereo, Change::SameSplit}) {
       SCOPED_TRACE(static_cast<int>(change));
-      check(change, bands, change == Change::SameSplit);
+      check(change, bands, change == Change::SameSplit ? Echo::AfterMerge : Echo::Cleared);
     }
   }
   // Shared reverbs are never doubled and must keep ringing.
   auto head = branchedRig({}, {}, "crossover", true);
   head.getChildWithName("HeadChainBlocks").appendChild(reflection("head", 3, "space"), nullptr);
-  check(Change::Button, head, true);
+  check(Change::Button, head, Echo::BeforeSplit);
   check(Change::Button, branchedRig({}, {}, "crossover", true, {reflection("tail", 3, "space")}),
-        true);
+        Echo::AfterMerge);
 }
 
 TEST(ChainSplitTest, MutedSpliceBetweenCallbacksDiscardsInFlightRetune) {

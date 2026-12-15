@@ -69,6 +69,13 @@ SplitButton::SplitButton(Services& services)
   describeState();
 }
 
+void SplitButton::paintButton(juce::Graphics& g, bool hover, bool down) {
+  // The branch wire runs under this button. Keep it out of the glyph
+  // even when the standard chrome fill is transparent.
+  paint::fill(g, getLocalBounds().toFloat(), theme::kIconBoxRadius, theme::kBlack);
+  ChromeIconButton::paintButton(g, hover, down);
+}
+
 void SplitButton::setCrossover(bool crossover) {
   if (crossover_ == crossover) return;
   crossover_ = crossover;
