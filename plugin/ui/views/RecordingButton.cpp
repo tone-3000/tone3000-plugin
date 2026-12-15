@@ -152,7 +152,10 @@ void RecordingButton::refresh() {
   panel_.arm.setHelpText(help::text(hasTake ? help::Key::recordingClear : help::Key::recordingStart));
   panel_.arm.setEnabled(!busy_);
   panel_.save.setLabel(busy_ ? juce::String("Saving") : frozen_ ? juce::String("Retry save")
+                              : elapsed_ < seconds_ * 1000 ? juce::String("Save take")
                               : "Save last " + juce::String(seconds_) + " seconds");
+  panel_.arm.setName(panel_.arm.getButtonText());
+  panel_.save.setName(panel_.save.getButtonText());
   panel_.save.setEnabled(!busy_ && (frozen_ || elapsed_ > 0));
   panel_.save.setLoading(busy_);
   panel_.fill = juce::jlimit(0.0f, 1.0f, static_cast<float>(elapsed_) / (1000.0f * seconds_));

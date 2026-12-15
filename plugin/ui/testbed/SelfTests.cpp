@@ -2403,6 +2403,13 @@ struct RecordingButtonTests : juce::UnitTest {
     expect(!save->isEnabled());
     expect(button->getTitle().contains("on"));
 
+    beginTest("Only a full history promises the selected duration");
+    live.backend->recordedMs = 14999;
+    expect(LiveScenario::until([&] { return save->isEnabled(); }));
+    expect(drive::buttonNamed(root, "Save take") == save);
+    live.backend->recordedMs = 15000;
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Save last 15 seconds") == save; }));
+
     beginTest("The indicator survives dismissal and Stop and clear releases history");
     live.mouse().click(live.centre(*button));
     expectEquals(live.backend->recordingWindow, 15);

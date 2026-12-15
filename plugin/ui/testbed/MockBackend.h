@@ -102,12 +102,14 @@ public:
   // dismissal without opening a native picker or touching the filesystem.
   juce::Result startRecording(int seconds) override {
     recordingWindow = seconds;
+    recordedMs = 0;
     return juce::Result::ok();
   }
-  int recordingMilliseconds() const override { return recordingWindow > 0 ? 0 : -1; }
+  int recordingMilliseconds() const override { return recordingWindow > 0 ? recordedMs : -1; }
   void clearRecording() override { recordingWindow = 0; }
   TakeWriter freezeRecording() override { return {}; }
   int recordingWindow = 0;
+  int recordedMs = 0;
   struct Move {
     juce::String id;
     int delta{0};

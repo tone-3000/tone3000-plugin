@@ -389,9 +389,9 @@ LEDs), and after output gain (output meters).
 1. Open the circle beside the tuner, pick **15**, **30**, **60**, **120** or
    **180** seconds of history and press **Start recording**. The red waveform
    stays in the header while recording, even with the panel closed.
-2. Play as usual. **Save last 60 seconds** (or the chosen length) stops
-   capture immediately. If you have only played for ten seconds, you get
-   those ten seconds. Older audio rolls out as new audio arrives.
+2. Play as usual. **Save take** stops capture and keeps what you have played
+   so far. Once the history fills, the button shows the duration, for example
+   **Save last 60 seconds**. Older audio rolls out as new audio arrives.
 3. Choose a destination. On desktop each save creates a new dated folder.
    On iPad export a ZIP to Files and unzip it. If you cancel or the write
    fails, the yellow save icon offers **Retry save** or **Discard take**.
