@@ -103,9 +103,14 @@ TEST(RetrospectiveRecording, WrapKeepsLastFramesChronologicallyAcrossOddBlocks) 
   wet.clear();
   wet.copyFrom(1, 0, dry, 1, 0, frames);
   juce::MidiBuffer midi;
-  for (int offset = 0; offset < frames; offset += block) {
-    juce::AudioBuffer<float> slice(wet.getArrayOfWritePointers(), 2, offset, std::min(frames - offset, block));
+  constexpr int beforeFull = 15 * rate - 1;
+  for (int offset = 0; offset < frames;) {
+    const int boundary = offset < beforeFull ? beforeFull : frames;
+    const int length = std::min(boundary - offset, block);
+    juce::AudioBuffer<float> slice(wet.getArrayOfWritePointers(), 2, offset, length);
     proc.processBlock(slice, midi);
+    offset += length;
+    if (offset == beforeFull) EXPECT_EQ(proc.recorder.milliseconds(), 14999);
   }
   ASSERT_EQ(proc.recorder.milliseconds(), 15000);
   auto take = proc.freezeRecording();

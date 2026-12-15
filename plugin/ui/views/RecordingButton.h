@@ -25,7 +25,7 @@ private:
     SegmentedText window;
     PillButton arm{"Start recording", PillButton::Style::outline};
     PillButton save{"Save take", PillButton::Style::filled};
-    juce::String status;
+    juce::String status, duration;
     float fill = 0;
   };
 

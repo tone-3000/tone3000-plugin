@@ -158,7 +158,9 @@ RetrospectiveRecorder::Block::~Block() noexcept {
   const int length = std::min(buffer.getNumSamples(), take->capacity);
   take->next = (take->next + length) % take->capacity;
   take->count = std::min(take->count + length, take->capacity);
-  owner.elapsed.store(static_cast<int>((1000LL * take->count + take->rate - 1) / take->rate));
+  // A nonempty sub-millisecond take is saveable. Only show the full
+  // duration after the last sample of the window has arrived.
+  owner.elapsed.store(std::max(1, static_cast<int>(1000LL * take->count / take->rate)));
   owner.boundary.exit();
 }
 

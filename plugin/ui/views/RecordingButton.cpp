@@ -19,9 +19,14 @@ std::vector<SegmentedText::Cell> lengths() {
 }
 
 SegmentedText::Style lengthStyle() {
-  auto style = SegmentedText::armed();
+  auto style = SegmentedText::selection();
+  style.onBg = theme::kHighlight;
   style.minCellWidth = kCellWidth;
   return style;
+}
+
+juce::String clockTime(int seconds) {
+  return juce::String(seconds / 60) + ":" + juce::String(seconds % 60).paddedLeft('0', 2);
 }
 }  // namespace
 
@@ -51,13 +56,22 @@ void RecordingButton::Panel::paint(juce::Graphics& g) {
   area.removeFromTop(14);
   paint::text(g, "History", area.removeFromTop(30), Fonts::sans(14), theme::kWhite);
   area.removeFromTop(12);
-  paint::text(g, status, area.removeFromTop(18), Fonts::sans(14), theme::kWhite);
+  auto line = area.removeFromTop(18);
+  if (duration.isNotEmpty()) {
+    g.setColour(theme::kBrandRed);
+    g.fillEllipse(line.removeFromLeft(8).withSizeKeepingCentre(8, 8).toFloat());
+    line.removeFromLeft(8);
+    paint::text(g, duration, line.removeFromRight(112), Fonts::mono(13), theme::kWhite,
+                juce::Justification::centredRight);
+  }
+  paint::text(g, status, line, Fonts::sans(14), theme::kWhite);
   area.removeFromTop(6);
   const auto track = area.removeFromTop(4).toFloat();
   paint::fill(g, track, 2, theme::kSegmentedTrack);
-  if (fill > 0) paint::fill(g, track.withWidth(fill * track.getWidth()), 2, theme::kBrandYellow);
+  if (fill > 0) paint::fill(g, track.withWidth(juce::jmax(track.getHeight(), fill * track.getWidth())),
+                            2, theme::kBrandYellow);
   area.removeFromTop(9);
-  paint::text(g, "Saves DI, processed audio and the preset at save time.",
+  paint::text(g, "Includes DI, processed audio and the current preset.",
               area.removeFromTop(18), Fonts::sans(13), theme::kMuted);
 }
 
@@ -159,11 +173,14 @@ void RecordingButton::refresh() {
   panel_.save.setEnabled(!busy_ && (frozen_ || elapsed_ > 0));
   panel_.save.setLoading(busy_);
   panel_.fill = juce::jlimit(0.0f, 1.0f, static_cast<float>(elapsed_) / (1000.0f * seconds_));
-  panel_.status = busy_ ? juce::String("Saving take")
-                  : frozen_ ? juce::String("Take kept until you close the editor.")
-                  : active ? "Recording in memory " + juce::String(elapsed_ / 1000) + " / " + juce::String(seconds_) + " s"
-                           : juce::String("Off. History clears when the editor closes.");
-  panel_.setDescription(panel_.status);
+  panel_.status = busy_ ? "Saving take"
+                  : frozen_ ? "Take kept until you close the editor."
+                  : active ? "Recording in memory"
+                           : "Off. History clears when the editor closes.";
+  panel_.duration = active ? clockTime(elapsed_ / 1000) + " / " + clockTime(seconds_) : juce::String();
+  panel_.setDescription(active ? panel_.status + ", " + juce::String(elapsed_ / 1000) + " of " +
+                                     juce::String(seconds_) + " seconds"
+                               : panel_.status);
   panel_.resized();  // PillButton re-fits itself when the label changes
   panel_.repaint();
 }
