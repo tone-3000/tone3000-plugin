@@ -156,7 +156,8 @@ for format in "${formats[@]}"; do
         continue
       fi
       banner "lv2lint: LV2 ($build_type)"
-      if ! LV2_PATH="$artefacts/LV2" lv2lint "https://www.tone3000.com/plugin"; then
+      # Lilv converts discovery paths to file URIs and rejects relative roots.
+      if ! LV2_PATH="$PWD/$artefacts/LV2" lv2lint "https://www.tone3000.com/plugin"; then
         failures+=(LV2)
       fi
       ;;
