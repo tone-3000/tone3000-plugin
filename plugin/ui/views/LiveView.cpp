@@ -222,7 +222,9 @@ void LiveView::sync() {
   next_.setEnabled(set_.size() > 0);
   const auto& active = services_.chain.state().preset;
   const auto now = active ? active->name : juce::String("Current rig");
-  const auto summary = now + ". " + (editing_ ? checkLabel() : cueLabel());
+  // The wide gaps and slash separate fields visually. Speak pauses instead.
+  const auto status = (editing_ ? checkLabel() : cueLabel()).replace("   /   ", ". ").replace("   ", " ");
+  const auto summary = now + ". " + status;
   setDescription(summary);
   if (!set_.checking() && summary != spoken_) {
     spoken_ = summary;
