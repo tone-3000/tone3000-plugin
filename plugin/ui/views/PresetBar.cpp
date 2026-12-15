@@ -389,7 +389,7 @@ private:
   }
 
   void confirm() {
-    if (!editing_) return;
+    if (!editing_ || !isOpen()) return;
     validate();  // Return can arrive before the text editor's posted change.
     if (!confirm_.isEnabled()) {
       help::announce(nameError_);
@@ -403,13 +403,20 @@ private:
     const bool ok = clearing_ ? owner_.services_.chain.clearScene(index)
                               : owner_.services_.chain.storeScene(index, name_.text().trim());
     if (!ok) {
+      if (!isOpen()) {
+        owner_.services_.toast.show("Rig changed. Choose a scene again.");
+        return;
+      }
       editing_ = i;
       sync();
       if (editing_) owner_.services_.toast.show(ChainStore::sceneFailure(owner_.services_.chain.state()));
       return;
     }
-    sync();
-    rows_[i].focusStore();
+    // Clearing the last scene can close the panel during the store refresh.
+    if (isOpen()) {
+      sync();
+      rows_[i].focusStore();
+    }
     help::announce("Scene " + letter(i) + (clearing_ ? " cleared" : " stored"));
   }
 
@@ -1130,9 +1137,9 @@ PresetBar::PresetBar(Services& services)
   sceneButton_->onClick = [this] {
     const bool showing = scenePanel_->isOpen();
     closePanels();
-    if (!showing) scenePanel_->show();
+    if (!showing && sceneButton_->isVisible()) scenePanel_->show();
   };
-  addAndMakeVisible(*sceneButton_);
+  addChildComponent(*sceneButton_);
 
   services_.presets.addListener(this);
   services_.chain.addListener(this);
@@ -1160,6 +1167,7 @@ void PresetBar::chainChanged(const ChainState&) {
 
 void PresetBar::prefChanged(const juce::String& key) {
   if (key == UiPrefs::kShowPresetPcNumbers) browsePanel_->presetsChanged();
+  if (key == UiPrefs::kShowScenes) refreshChrome();
 }
 
 void PresetBar::refreshChrome() {
@@ -1169,6 +1177,19 @@ void PresetBar::refreshChrome() {
   name_->set(active() ? active()->name : juce::String("Presets"), active().has_value());
   newButton_.setEnabled(!services_.chain.state().atDefault);
   const auto& state = services_.chain.state();
+  const bool showScenes = services_.prefs.getBool(UiPrefs::kShowScenes, false) ||
+      std::any_of(state.sceneNames.begin(), state.sceneNames.end(), [](const auto& s) { return s.isNotEmpty(); });
+  if (showScenes != sceneButton_->isVisible()) {
+    if (!showScenes) {
+      scenePanel_->close();
+      if (sceneButton_->hasKeyboardFocus(false) && name_->isShowing()) name_->grabKeyboardFocus();
+    }
+    sceneButton_->setVisible(showScenes);
+    // PluginHeader lays the bar out from the right, next to the stereo toggle.
+    const int width = kWidth + (showScenes ? 8 + kSceneWidth : 0);
+    setBounds(getRight() - width, getY(), width, getHeight());
+  }
+  if (!showScenes) return;
   const auto slot = static_cast<size_t>(state.activeScene);
   const bool selected = slot < state.sceneNames.size();
   const auto label = selected ? "Scene " + ScenePanel::letter(slot) : juce::String("Scenes");
@@ -1250,7 +1271,7 @@ void PresetBar::resized() {
   name_->setBounds(pill);
   save_.setBounds(kPillWidth + 8, (kHeight - 28) / 2, 28, 28);
   newButton_.setBounds(kPillWidth + 8 + 28 + 8, (kHeight - 28) / 2, 28, 28);
-  sceneButton_->setBounds(getLocalBounds().removeFromRight(kSceneWidth));
+  if (sceneButton_->isVisible()) sceneButton_->setBounds(getLocalBounds().removeFromRight(kSceneWidth));
 }
 
 }  // namespace t3k::ui

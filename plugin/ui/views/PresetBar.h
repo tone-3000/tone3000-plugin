@@ -1,5 +1,5 @@
 // Top-bar preset controls (port of PresetBar.tsx): ‹ name › pill, save and
-// New and Scenes buttons, with anchored panels for scenes, saving and
+// New and optional Scenes buttons, with anchored panels for scenes, saving and
 // the preset browser (search, user section with inline rename/delete,
 // TONE3000 factory section, and a reorder mode that swaps the row actions
 // for a grip and drag-and-drop; rows fade out under the list's edges).
@@ -26,7 +26,7 @@ public:
   static constexpr int kHeight = 36;
   static constexpr int kPillWidth = 202;
   static constexpr int kSceneWidth = 72;
-  static constexpr int kWidth = kPillWidth + 8 + 28 + 8 + 28 + 8 + kSceneWidth;
+  static constexpr int kWidth = kPillWidth + 8 + 28 + 8 + 28;
 
   explicit PresetBar(Services& services);
   ~PresetBar() override;

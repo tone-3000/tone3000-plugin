@@ -30015,7 +30015,7 @@
    "id": "settings-plugin",
    "section": "settings",
    "title": "Plugin Settings (in a DAW)",
-   "description": "Hosted builds get a single page: Show Info Bar, Show Gate and Show Pitch Shift view toggles (gate on, pitch off by default; a powered effect shows regardless), MIDI Mapping and Advanced entry points, the update row when a newer version exists, and the running version in the footer.",
+   "description": "Hosted builds get one page. Show Gate defaults on, Show Pitch Shift and Show Scenes default off. Powered effects and stored scenes remain visible. MIDI Mapping, diagnostics and the version footer follow.",
    "chain": {
     "revision": 1,
     "canUndo": true,
@@ -34350,10 +34350,21 @@
    "hasDrive": true
   },
   {
+   "id": "chrome-scenes-empty",
+   "section": "chrome",
+   "title": "First scene",
+   "description": "Show Scenes is on. Each empty slot offers to store the current sound.",
+   "localStorage": { "t3k.showScenes": "true" },
+   "auth": true,
+   "hints": true,
+   "banner": false,
+   "hasDrive": true
+  },
+  {
    "id": "chrome-scenes",
    "section": "chrome",
    "title": "Preset scenes",
-   "description": "Scene B is selected, two other slots are assigned and D is available.",
+   "description": "Stored scenes show the button by default. Scene B is selected, two other slots are assigned and D is available.",
    "chain": {
     "revision": 1,
     "canUndo": true,

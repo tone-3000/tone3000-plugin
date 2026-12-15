@@ -805,6 +805,16 @@ struct UiPrefsTests : juce::UnitTest {
     a.prefs.set(UiPrefs::kTokens, "B");
     expect(a.heard.isEmpty());
 
+    beginTest("Show Scenes follows the saved display preference across host sessions");
+    a.prefs.setBool(UiPrefs::kShowScenes, true);
+    {
+      Host reopened(file, lock);
+      expect(reopened.prefs.getBool(UiPrefs::kShowScenes, false));
+      reopened.prefs.setBool(UiPrefs::kShowScenes, false);
+    }
+    a.prefs.sync();
+    expect(!a.prefs.getBool(UiPrefs::kShowScenes, true));
+
     file.deleteFile();
   }
 };
@@ -3365,7 +3375,79 @@ BrowseInfoTests browseInfoTests;
 
 struct SceneAccessibilityTests : juce::UnitTest {
   SceneAccessibilityTests() : juce::UnitTest("Preset scenes", "ui") {}
+
+  void checkVisibility() {
+    beginTest("the default header keeps the original preset controls and spacing");
+    LiveScenario live(*this, "main-mono");
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto& services = root.services();
+    auto* presets = drive::byHelpPrefix(root, "Presets:");
+    auto* bar = presets != nullptr ? presets->findParentComponentOfClass<PresetBar>() : nullptr;
+    expect(bar != nullptr);
+    if (bar == nullptr) return;
+    const auto compact = bar->getBounds();
+    expectEquals(compact.getWidth(), 274);
+    expectEquals(compact.getHeight(), 36);
+    expect(drive::buttonNamed(root, "Scenes") == nullptr);
+
+    beginTest("Show Scenes works from the keyboard and only changes the display");
+    const int revision = services.chain.state().revision;
+    root.openSettings(SettingsScreen::Tab::plugin);
+    auto* toggle = drive::buttonNamed(root, "Show Scenes");
+    expect(toggle != nullptr && !toggle->getToggleState());
+    if (toggle == nullptr) return;
+    LiveScenario::focus(*toggle);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return toggle->getToggleState(); }));
+    expect(services.prefs.getBool(UiPrefs::kShowScenes, false));
+    root.closeSettings();
+    expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+    expectEquals(services.chain.state().revision, revision);
+    expectEquals(bar->getRight(), compact.getRight());
+    expectEquals(bar->getWidth(), compact.getWidth() + 8 + PresetBar::kSceneWidth);
+    expect(drive::buttonNamed(root, "Scenes") != nullptr);
+
+    beginTest("a stored scene stays accessible with the preference off and no active slot");
+    expect(services.chain.storeScene(3, "Solo"));
+    services.prefs.setBool(UiPrefs::kShowScenes, false);
+    expect(drive::buttonNamed(root, "Scene D, Solo") != nullptr);
+    expectEquals(services.chain.state().sceneNames[3], juce::String("Solo"));
+    auto bank = live.backend->getChainState(-1).clone();
+    bank.getDynamicObject()->setProperty("activeScene", -1);
+    live.backend->setChain(bank.clone());
+    expect(LiveScenario::until([&] { return services.chain.state().activeScene == -1; }));
+    auto* button = drive::buttonNamed(root, "Scenes");
+    expect(button != nullptr);
+    if (button == nullptr) return;
+    LiveScenario::focus(*button);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Recall scene D, Solo") != nullptr; }));
+
+    beginTest("clearing the last slot closes the panel and moves focus to the preset name");
+    auto* clear = drive::buttonNamed(root, "Clear scene D");
+    expect(clear != nullptr);
+    if (clear == nullptr) return;
+    LiveScenario::focus(*clear);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Cancel scene edit") != nullptr; }));
+    live.key(juce::KeyPress::tabKey);
+    expect(LiveScenario::focused() == drive::buttonNamed(root, "Clear scene D"));
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return services.chain.state().sceneNames[3].isEmpty(); }));
+    expect(bar->getBounds() == compact);
+    expect(!button->isVisible() && drive::buttonNamed(root, "Store scene D") == nullptr);
+    expect(LiveScenario::focused() == presets);
+
+    beginTest("loading a populated preset shows Scenes again without changing the preference");
+    live.backend->setChain(bank);
+    expect(LiveScenario::until([&] { return button->isVisible(); }));
+    expectEquals(services.chain.state().sceneNames[3], juce::String("Solo"));
+    expect(!services.prefs.getBool(UiPrefs::kShowScenes, true));
+  }
+
   void runTest() override {
+    checkVisibility();
     beginTest("failed tones offer retry instructions, including a dormant right lane");
     ChainState failed;
     auto& block = failed.chain.emplace_back();
