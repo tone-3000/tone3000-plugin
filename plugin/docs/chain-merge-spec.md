@@ -372,9 +372,10 @@ and in the MIDI map's catalog. They act only while the split is on.
   is computed as `allpass − low` from TPT state-variable sections, the
   bilinear image of the analog identity, so `low + high` is the allpass by
   construction.
-- **Automation.** The frequency glides (50 ms, multiplicative) per sample;
-  a slope change crossfades the old slope's bands into the new one's over
-  30 ms; a change arriving mid-fade waits for it. Neither clicks. While a
+- **Automation.** The frequency glides per sample (50 ms, multiplicative).
+  Jumps over an octave crossfade two fixed cutoffs for 50 ms to avoid
+  sweeping the phase through downstream resonances. Slope changes crossfade
+  for 30 ms. The latest request is picked up after the fade. While a
   splice holds the output silent (a preset, undo or state restore, any
   routing edit) the split jumps to its parameters instead, so a recalled
   frequency does not sweep across the fade-in, and the merge point snaps

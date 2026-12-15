@@ -156,6 +156,21 @@ TEST(SplitCrossoverTest, FrequencyIsClampedToItsRange) {
   EXPECT_FLOAT_EQ(xo.currentFrequency(), SplitCrossover::kDefaultHz);
 }
 
+TEST(SplitCrossoverTest, SmallMovesGlideAndALargeRetuneKeepsTheLatestRequest) {
+  SplitCrossover xo;
+  xo.prepare(48000.0);
+  xo.snapTo({250.0f, SplitSlope::db24});
+  const std::vector<float> block(kBlock);
+  split(xo, block, {400.0f, SplitSlope::db24});
+  EXPECT_GT(xo.currentFrequency(), 250.0f);
+  EXPECT_LT(xo.currentFrequency(), 400.0f);
+  split(xo, block, {4000.0f, SplitSlope::db24});
+  split(xo, block, {80.0f, SplitSlope::db12});
+  split(xo, std::vector<float>(12 * kBlock), {120.0f, SplitSlope::db48});
+  EXPECT_NEAR(xo.currentFrequency(), 120.0f, 0.01f);
+  EXPECT_FALSE(xo.slopeFading());
+}
+
 TEST(SplitCrossoverTest, FrequencyMovesGlideWithoutAStep) {
   // A steady tone while the frequency jumps a decade each way: the bands
   // reshape over the glide, but no sample steps further than the tone's own

@@ -28,11 +28,11 @@
  * AP − LP_LR = HP_LR, so low + high is the allpass by construction (to float
  * rounding), and the sections stay well behaved under a moving cutoff.
  *
- * The frequency glides (multiplicative, kGlideSeconds): automation and knob
- * drags sweep it per sample without zipper noise. A slope change crossfades
- * the old slope's bands into the new one's over kSlopeFadeSeconds (the
- * incoming filter starts from rest; its warm-up is hidden under the fade).
- * Another change arriving mid-fade waits for that fade to end.
+ * The cutoff glides per sample. A jump over an octave can sweep the
+ * allpass phase fast enough to excite a downstream cab resonance. For a
+ * jump or a slope change, crossfade the bands of two stationary filters.
+ * During that fade the most recent request wins at the next block boundary
+ * after the fade. No allocation or unbounded bank of retiring filters.
  *
  * Audio thread only; no allocation, no locks.
  */
@@ -75,54 +75,56 @@ public:
     return r / (1.0 + r);
   }
 
-  SplitCrossover() { setCutoff(kDefaultHz); }
+  SplitCrossover() { setCutoff(current, kDefaultHz); }
 
   void prepare(double sampleRate) {
     rate = sampleRate > 0.0 ? sampleRate : 48000.0;
     frequency.reset(rate, kGlideSeconds);
-    fadeLength = std::max(1, static_cast<int>(std::lround(kSlopeFadeSeconds * rate)));
-    snapTo({frequency.getTargetValue(), slope});
+    snapTo({frequency.getTargetValue(), current.slope});
   }
 
-  /** Jump straight to `params` from rest: no glide, no slope fade, filter
-      state cleared. Only while the split is out of the signal path or the
-      chain output is silent (the chain stage snaps it whenever the split
-      comes into use, which always happens under the chain-edit mute). */
+  /** Initialise the incoming filter from rest. Callers outside this class
+      snap only during a chain-edit mute or while the split is inactive. */
   void snapTo(const SplitCrossoverParams& params) {
     const float hz = clampHz(params.frequencyHz);
     frequency.setCurrentAndTargetValue(hz);
-    setCutoff(hz);
-    slope = params.slope;
-    fadeFrom = slope;
+    current = {};
+    current.slope = params.slope;
+    setCutoff(current, hz);
     fadeRemaining = 0;
-    states.fill({});
   }
 
   /** Splits `lowInOut` in place: on return it holds the low band, and
       `high` (a separate buffer of `numSamples`) the high band. */
   void process(float* lowInOut, float* high, int numSamples, const SplitCrossoverParams& params) {
-    frequency.setTargetValue(clampHz(params.frequencyHz));
-    if (params.slope != slope && fadeRemaining == 0) {
-      fadeFrom = slope;
-      slope = params.slope;
-      states[slot(slope)] = {};
-      fadeRemaining = fadeLength;
+    if (fadeRemaining == 0) {
+      const auto target = clampHz(params.frequencyHz);
+      const auto hz = frequency.getCurrentValue();
+      const bool jump = target > 2.0f * hz || hz > 2.0f * target;
+      if (jump || current.slope != params.slope) {
+        outgoing = current;
+        snapTo({target, params.slope});
+        const auto seconds = jump ? kGlideSeconds : kSlopeFadeSeconds;
+        fadeRemaining = fadeLength = std::max(1, static_cast<int>(std::lround(seconds * rate)));
+      } else {
+        frequency.setTargetValue(target);
+      }
     }
     for (int i = 0; i < numSamples; ++i) {
       if (frequency.isSmoothing())
-        setCutoff(frequency.getNextValue());
+        setCutoff(current, frequency.getNextValue());
       const float x = lowInOut[i];
-      Bands bands = tick(slope, x);
+      Bands bands = tick(current, x);
       if (fadeRemaining > 0) {
-        const Bands old = tick(fadeFrom, x);
+        const Bands old = tick(outgoing, x);
         const float t =
             1.0f - static_cast<float>(fadeRemaining) / static_cast<float>(fadeLength);
         bands.low = old.low + t * (bands.low - old.low);
         bands.high = old.high + t * (bands.high - old.high);
         --fadeRemaining;
       }
-      lowInOut[i] = bands.low;
-      high[i] = bands.high;
+      lowInOut[i] = static_cast<float>(bands.low);
+      high[i] = static_cast<float>(bands.high);
     }
   }
 
@@ -133,25 +135,27 @@ public:
 
 private:
   struct Bands {
-    float low, high;
+    double low, high;
   };
   // One TPT state-variable section (Zavalishin / Simper form) at damping
   // k = 1/Q: low-pass out, band-pass on the side for the allpass term
   // x − 2k·band.
   struct Section {
-    float ic1 = 0.0f, ic2 = 0.0f;
+    double ic1 = 0.0, ic2 = 0.0;
   };
   struct SectionCoeffs {
-    float k = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    double k = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
   };
   // One TPT one-pole low-pass.
   struct OnePole {
-    float s = 0.0f;
+    double s = 0.0;
   };
-  // Every slope's filter memory, so the outgoing slope keeps running warm
-  // through a crossfade. Each slope uses its share: LR2 two one-poles, LR4
-  // two sections, LR8 five.
+  // Keep the allpass minus low subtraction in double precision. LR8's
+  // high band is already down 96 dB two octaves below the cutoff.
   struct State {
+    SplitSlope slope = kDefaultSlope;
+    double poleG = 0.0;
+    SectionCoeffs butter2, butter4a, butter4b;
     std::array<OnePole, 2> pole;
     std::array<Section, 5> svf;
   };
@@ -161,8 +165,6 @@ private:
     return std::pow(w, 2 * butterworthOrder(which));
   }
 
-  static size_t slot(SplitSlope which) { return static_cast<size_t>(which); }
-
   float clampHz(float hz) const {
     const float top = std::min(kMaxHz, static_cast<float>(rate * 0.45));
     return juce::jlimit(kMinHz, top, std::isfinite(hz) ? hz : kDefaultHz);
@@ -171,61 +173,59 @@ private:
   static SectionCoeffs sectionCoeffs(double g, double k) {
     const double a1 = 1.0 / (1.0 + g * (g + k));
     const double a2 = g * a1;
-    return {static_cast<float>(k), static_cast<float>(a1), static_cast<float>(a2),
-            static_cast<float>(g * a2)};
+    return {k, a1, a2, g * a2};
   }
 
-  void setCutoff(float hz) {
+  void setCutoff(State& st, float hz) const {
     const double g = std::tan(juce::MathConstants<double>::pi * static_cast<double>(hz) / rate);
-    poleG = static_cast<float>(g / (1.0 + g));
+    st.poleG = g / (1.0 + g);
     // Butterworth damping: 2nd order √2; 4th order 2cos(π/8) and 2cos(3π/8).
-    butter2 = sectionCoeffs(g, juce::MathConstants<double>::sqrt2);
-    butter4a = sectionCoeffs(g, 2.0 * std::cos(juce::MathConstants<double>::pi / 8.0));
-    butter4b = sectionCoeffs(g, 2.0 * std::cos(3.0 * juce::MathConstants<double>::pi / 8.0));
+    st.butter2 = sectionCoeffs(g, juce::MathConstants<double>::sqrt2);
+    st.butter4a = sectionCoeffs(g, 2.0 * std::cos(juce::MathConstants<double>::pi / 8.0));
+    st.butter4b = sectionCoeffs(g, 2.0 * std::cos(3.0 * juce::MathConstants<double>::pi / 8.0));
   }
 
-  static float lowpass(Section& s, const SectionCoeffs& c, float x, float& band) {
-    const float v3 = x - s.ic2;
-    const float v1 = c.a1 * s.ic1 + c.a2 * v3;
-    const float v2 = s.ic2 + c.a2 * s.ic1 + c.a3 * v3;
+  static double lowpass(Section& s, const SectionCoeffs& c, double x, double& band) {
+    const double v3 = x - s.ic2;
+    const double v1 = c.a1 * s.ic1 + c.a2 * v3;
+    const double v2 = s.ic2 + c.a2 * s.ic1 + c.a3 * v3;
     s.ic1 = 2.0f * v1 - s.ic1;
     s.ic2 = 2.0f * v2 - s.ic2;
     band = v1;
     return v2;
   }
-  static float lowpass(OnePole& p, float g, float x) {
-    const float v = (x - p.s) * g;
-    const float y = v + p.s;
+  static double lowpass(OnePole& p, double g, double x) {
+    const double v = (x - p.s) * g;
+    const double y = v + p.s;
     p.s = y + v;
     return y;
   }
 
-  Bands tick(SplitSlope which, float x) {
-    State& st = states[slot(which)];
-    float band = 0.0f, unused = 0.0f;
-    switch (which) {
+  static Bands tick(State& st, double x) {
+    double band = 0.0, unused = 0.0;
+    switch (st.slope) {
       case SplitSlope::db12: {
         // Allpass of the 1st-order Butterworth: 2·LP1 − x.
-        const float lp1 = lowpass(st.pole[0], poleG, x);
-        const float low = lowpass(st.pole[1], poleG, lp1);
+        const auto lp1 = lowpass(st.pole[0], st.poleG, x);
+        const auto low = lowpass(st.pole[1], st.poleG, lp1);
         return {low, (2.0f * lp1 - x) - low};
       }
       case SplitSlope::db24: {
-        const float lp = lowpass(st.svf[0], butter2, x, band);
-        const float allpass = x - 2.0f * butter2.k * band;
-        const float low = lowpass(st.svf[1], butter2, lp, unused);
+        const auto lp = lowpass(st.svf[0], st.butter2, x, band);
+        const auto allpass = x - 2.0 * st.butter2.k * band;
+        const auto low = lowpass(st.svf[1], st.butter2, lp, unused);
         return {low, allpass - low};
       }
       case SplitSlope::db48: {
         // The 4th-order Butterworth is two sections (a, b): low runs
         // a·b·a·b, the allpass a then b.
-        const float lpA = lowpass(st.svf[0], butter4a, x, band);
-        const float allpassA = x - 2.0f * butter4a.k * band;
-        const float lp4 = lowpass(st.svf[1], butter4b, lpA, unused);
-        const float lp6 = lowpass(st.svf[2], butter4a, lp4, unused);
-        const float low = lowpass(st.svf[3], butter4b, lp6, unused);
-        lowpass(st.svf[4], butter4b, allpassA, band);
-        const float allpass = allpassA - 2.0f * butter4b.k * band;
+        const auto lpA = lowpass(st.svf[0], st.butter4a, x, band);
+        const auto allpassA = x - 2.0 * st.butter4a.k * band;
+        const auto lp4 = lowpass(st.svf[1], st.butter4b, lpA, unused);
+        const auto lp6 = lowpass(st.svf[2], st.butter4a, lp4, unused);
+        const auto low = lowpass(st.svf[3], st.butter4b, lp6, unused);
+        lowpass(st.svf[4], st.butter4b, allpassA, band);
+        const auto allpass = allpassA - 2.0 * st.butter4b.k * band;
         return {low, allpass - low};
       }
     }
@@ -234,11 +234,7 @@ private:
 
   double rate = 48000.0;
   juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> frequency{kDefaultHz};
-  float poleG = 0.0f;
-  SectionCoeffs butter2, butter4a, butter4b;
-  SplitSlope slope = kDefaultSlope;
-  SplitSlope fadeFrom = kDefaultSlope;
+  State current{}, outgoing{};
   int fadeLength = 1;
   int fadeRemaining = 0;
-  std::array<State, kNumSlopes> states{};
 };
