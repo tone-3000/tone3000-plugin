@@ -258,9 +258,10 @@ void InputProfiles::feedback(const juce::String& message) {
 void InputProfiles::preview(double level, const juce::String& detail) {
   const bool estimate = method_ == "estimate";
   if (!validLevel(level, estimate)) return status("Level outside range. Check the reference and measure again.");
-  status(detail + describe(method_, level) +
-         (estimate ? ". Calibrated NAMs still apply their level correction."
-                   : ". Stop the tone before applying. Enables Calibration and resets Input to 0 dB."));
+  auto summary = detail + describe(method_, level);
+  if (method_ == "tone" && selected_ < 0) summary += ". Stop the tone";
+  status(summary + (estimate ? ". Calibrated NAMs still apply their level correction."
+                             : ". Enables Calibration at 0 dB Input."));
   level_ = level;
   setShown(metadata_, !estimate);
   setShown(nameBox_, selected_ < 0);
