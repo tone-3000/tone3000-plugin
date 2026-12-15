@@ -2671,9 +2671,17 @@ struct RecordingButtonTests : juce::UnitTest {
     expectEquals(live.backend->barTake.bars, 4);
     expectEquals(live.backend->position.countInBeats, 4);
     expect(!timed->isEnabled() && !save->isEnabled());
+    live.backend->onRecorderSave();
+    const auto waitingForAudio = [&] {
+      return drive::find(root, [](juce::Component& c) {
+        return c.isShowing() && c.getDescription().contains("No audio to keep yet");
+      }) != nullptr;
+    };
+    expect(waitingForAudio());
     live.backend->position = {0, 1, 1, false};
     live.backend->recordedMs = 10;
     expect(LiveScenario::until([&] { return save->isEnabled(); }));
+    expect(!waitingForAudio(), "The count-in notice expires on the first recorded beat");
     live.backend->position.complete = true;
     expect(LiveScenario::until([&] {
       return drive::find(root, [](juce::Component& c) {
