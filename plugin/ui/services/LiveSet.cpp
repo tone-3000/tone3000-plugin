@@ -20,25 +20,42 @@ LiveSet::LiveSet(Backend& backend, ChainStore& chain, PresetStore& presets, UiPr
     : backend_(backend), chain_(chain), prefs_(prefs) {
   prefs.sync();
   presets.refresh();
-  std::map<juce::String, juce::String> names;
-  for (const auto& p : presets.presets()) {
-    lists_.front().slots.push_back({p.id, p.name});
-    names.emplace(p.id, p.name);
-  }
+  for (const auto& p : presets.presets()) lists_.front().slots.push_back({p.id, p.name});
+  load();
+  chain_.addListener(this);
+  backend_.setLiveStep([this](int delta) { step(delta); });
+  reset();
+}
 
-  const auto data = prefs.getJson(kSets);
-  const auto selected = prefs.get(kSelected);
+void LiveSet::load() {
+  lists_.resize(1);
+  selected_ = 0;
+  std::map<juce::String, juce::String> names;
+  for (const auto& p : lists_.front().slots) names.emplace(p.id, p.name);
+  snapshot_ = prefs_.get(kSets);
+  const auto data = juce::JSON::parse(snapshot_);
+  const auto selected = prefs_.get(kSelected);
+  // Don't replace a collection we could only read in part.
+  writable_ = snapshot_.isEmpty();
   if (const auto* sets = data.getArray()) {
+    writable_ = sets->size() <= kMaxSets;
     for (const auto& set : *sets) {
       if (lists_.size() > kMaxSets) break;
       const auto* slots = set["slots"].getArray();
       const auto name = set["name"].toString().trim();
-      if (!slots || name.isEmpty() || name.length() > kMaxName) continue;
+      if (!slots || name.isEmpty() || name.length() > kMaxName || !set["name"].isString()) {
+        writable_ = false;
+        continue;
+      }
+      if (slots->size() > kMaxSlots) writable_ = false;
       List list{name, {}};
       for (const auto& slot : *slots) {
         if (list.slots.size() >= kMaxSlots) break;
         const auto id = slot["id"].toString();
-        if (id.isEmpty()) continue;
+        if (id.isEmpty() || !slot["id"].isString() || !slot["name"].isString()) {
+          writable_ = false;
+          continue;
+        }
         // A missing file keeps its place and its last known name.
         const auto it = names.find(id);
         list.slots.push_back({id, it == names.end() ? slot["name"].toString() : it->second});
@@ -47,10 +64,6 @@ LiveSet::LiveSet(Backend& backend, ChainStore& chain, PresetStore& presets, UiPr
       lists_.push_back(std::move(list));
     }
   }
-
-  chain_.addListener(this);
-  backend_.setLiveStep([this](int delta) { step(delta); });
-  reset();
 }
 
 LiveSet::~LiveSet() {
@@ -59,7 +72,7 @@ LiveSet::~LiveSet() {
   backend_.prepareLivePreset({}, {});
 }
 
-void LiveSet::save() {
+juce::Result LiveSet::save(int occurrence) {
   juce::Array<juce::var> sets;
   for (size_t i = 1; i < lists_.size(); ++i) {
     const auto& list = lists_[i];
@@ -75,12 +88,23 @@ void LiveSet::save() {
     set->setProperty("slots", slots);
     sets.add(juce::var(set));
   }
-  prefs_.setJson(kSets, sets);
-  select(selected_);
+  const auto next = juce::JSON::toString(juce::var(sets), true);
+  if (!writable_ || !prefs_.replaceIfCurrent(kSets, snapshot_, next)) {
+    // Discard the attempted edit. The winning list may have different
+    // positions, so no cue or offline result from the old copy is valid.
+    load();
+    reset();
+    return juce::Result::fail(writable_ ? "Setlists changed or could not be saved. Check the list and try again."
+                                       : "Cannot edit these setlists. Check the app version and local settings.");
+  }
+  snapshot_ = next;
+  prefs_.set(kSelected, lists_[selected_].name);
+  reset(occurrence);
+  return juce::Result::ok();
 }
 
 void LiveSet::select(int list) {
-  if (list < 0 || list >= static_cast<int>(lists_.size())) return;
+  if (list == selected_ || list < 0 || list >= static_cast<int>(lists_.size())) return;
   selected_ = list;
   prefs_.set(kSelected, lists_[list].name);
   reset();
@@ -96,53 +120,59 @@ juce::Result LiveSet::create(const juce::String& name) {
     if (list.name.equalsIgnoreCase(title)) return juce::Result::fail("Choose a different name.");
   selected_ = static_cast<int>(lists_.size());
   lists_.push_back({title, {}});
-  save();
-  return juce::Result::ok();
+  return save();
 }
 
-void LiveSet::erase() {
-  if (!selected_) return;
+juce::Result LiveSet::erase() {
+  if (!selected_) return juce::Result::fail("Choose a setlist to delete.");
   lists_.erase(lists_.begin() + selected_);
   selected_ = 0;
-  save();
+  return save();
 }
 
-bool LiveSet::append(const juce::String& id) {
-  if (!selected_ || size() >= kMaxSlots) return false;
+juce::Result LiveSet::append(const juce::String& id) {
+  if (!selected_) return juce::Result::fail("Choose a setlist to edit.");
+  if (size() >= kMaxSlots) return juce::Result::fail("This setlist is full. Create another to add more presets.");
   for (const auto& p : lists_.front().slots)
     if (p.id == id) {
       lists_[selected_].slots.push_back(p);
-      save();
-      return true;
+      return save(current_);
     }
-  return false;
+  return juce::Result::fail("Choose a saved preset to add.");
 }
 
-void LiveSet::remove(int index) {
-  if (!selected_ || !juce::isPositiveAndBelow(index, size())) return;
+juce::Result LiveSet::remove(int index) {
+  if (!selected_ || !juce::isPositiveAndBelow(index, size()))
+    return juce::Result::fail("Choose a setlist position to remove.");
   auto& entries = lists_[selected_].slots;
   entries.erase(entries.begin() + index);
-  save();
+  return save(current_ == index ? -1 : current_ > index ? current_ - 1 : current_);
 }
 
-void LiveSet::move(int index, int delta) {
+juce::Result LiveSet::move(int index, int delta) {
   if (!selected_ || !juce::isPositiveAndBelow(index, size()) ||
-      !juce::isPositiveAndBelow(index + delta, size())) return;
+      !juce::isPositiveAndBelow(index + delta, size()))
+    return juce::Result::fail("Choose a setlist position that can move.");
   auto& entries = lists_[selected_].slots;
   std::swap(entries[index], entries[index + delta]);
-  save();
+  return save(current_ == index ? index + delta : current_ == index + delta ? index : current_);
 }
 
-void LiveSet::reset() {
+void LiveSet::reset(int occurrence) {
   errors_.assign(slots().size(), {});
   checked_ = 0;
   activeId_ = activeId(chain_);
-  current_ = -1;
-  for (int i = 0; i < size(); ++i)
-    if (slots()[i].id == activeId_) {
-      current_ = i;
-      break;
-    }
+  // Editing a running set must follow the playing occurrence, even when
+  // several songs share a preset. A new list has only the preset id.
+  current_ = occurrence;
+  if (!juce::isPositiveAndBelow(current_, size()) || slots()[current_].id != activeId_) {
+    current_ = -1;
+    for (int i = 0; i < size(); ++i)
+      if (slots()[i].id == activeId_) {
+        current_ = i;
+        break;
+      }
+  }
   cueNext();
 }
 
@@ -187,8 +217,7 @@ void LiveSet::prepare(int index, bool playOnReady) {
   cue_ = index;
   ready_ = missed_ = false;
   switching_ = playOnReady;
-  // A background reload after a check cannot vouch for a failed entry.
-  if (playOnReady) errors_[index].clear();
+  // Keep the last offline result until the retry actually completes.
   backend_.prepareLivePreset(slots()[index].id, [this, index](juce::Result result) {
     errors_[index] = result.getErrorMessage();
     ready_ = result.wasOk();

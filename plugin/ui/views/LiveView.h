@@ -27,7 +27,8 @@ public:
 
 private:
   void meterChanged(const juce::String& id) override;
-  void cpuChanged() override;
+  void cpuChanged() override { updateMonitors(); }
+  void updateMonitors();
   void setEditing(bool);
   void createList();
   void sync();

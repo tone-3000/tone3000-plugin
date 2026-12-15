@@ -35,10 +35,10 @@ public:
 
   void select(int list);
   juce::Result create(const juce::String& name);
-  void erase();
-  bool append(const juce::String& presetId);
-  void remove(int index);
-  void move(int index, int delta);
+  juce::Result erase();
+  juce::Result append(const juce::String& presetId);
+  juce::Result remove(int index);
+  juce::Result move(int index, int delta);
   void checkAll();
   void cancelCheck();
   void play(int index);
@@ -48,8 +48,9 @@ public:
 
 private:
   void chainChanged(const ChainState&) override;
-  void save();
-  void reset();
+  void load();
+  juce::Result save(int occurrence = -1);
+  void reset(int occurrence = -1);
   void cueNext();
   void prepare(int index, bool playOnReady);
   void commit();
@@ -60,7 +61,8 @@ private:
   UiPrefs& prefs_;
   std::vector<List> lists_{{"All presets", {}}};
   std::vector<juce::String> errors_;
-  juce::String activeId_;
+  juce::String activeId_, snapshot_;
+  bool writable_ = false;
   int selected_ = 0, current_ = -1, cue_ = -1, checked_ = 0;
   bool ready_ = false, switching_ = false, checking_ = false, missed_ = false;
 };

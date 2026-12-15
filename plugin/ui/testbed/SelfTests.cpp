@@ -3367,6 +3367,33 @@ struct LivePerformanceTests : juce::UnitTest {
   LivePerformanceTests() : juce::UnitTest("Live performance", "ui") {}
   void runTest() override {
     LiveScenario live(*this, "live-performance");
+    if (!live.scenario) return;
+    beginTest("Two hosts editing setlists see a conflict and can retry without losing either list");
+    {
+      juce::TemporaryFile file(".xml");
+      juce::InterProcessLock lock("TONE3000.live-preferences.test");
+      UiPrefsTests::Host first(file.getFile(), lock), second(file.getFile(), lock);
+      MockBackend a(live.scenario->data.clone()), b(live.scenario->data.clone());
+      UiClock clock;
+      ChainStore chainA(a, clock), chainB(b, clock);
+      PresetStore presetsA(a, chainA), presetsB(b, chainB);
+      LiveSet left(a, chainA, presetsA, first.prefs), right(b, chainB, presetsB, second.prefs);
+      expect(left.create("Acoustic").wasOk());
+      expect(left.append("factory-1").wasOk());
+      expect(right.create("Encore").failed());
+      expectEquals(right.lists()[right.selected()].name, juce::String("Acoustic"));
+      expectEquals(right.size(), 1);
+      expect(right.create("Encore").wasOk());
+      expect(left.erase().failed());
+      expectEquals(static_cast<int>(left.lists().size()), 3);
+      left.select(1);
+      expectEquals(left.lists()[left.selected()].name, juce::String("Acoustic"));
+      expectEquals(left.size(), 1);
+      if (left.size() == 1) expectEquals(left.slots()[0].id, juce::String("factory-1"));
+      left.select(2);
+      expectEquals(left.lists()[left.selected()].name, juce::String("Encore"));
+    }
+
     if (!live.ok) return;
     auto& root = live.root();
     auto& services = root.services();
@@ -3420,6 +3447,15 @@ struct LivePerformanceTests : juce::UnitTest {
     expect(live.key(juce::KeyPress::escapeKey));
     expect(!root.tunerShown() && root.live() && root.live()->isShowing());
 
+    beginTest("The accessible meter follows level changes at a constant DSP load");
+    if (auto* clear = drive::buttonNamed(root, "Clear clips")) {
+      auto levels = live.backend->getMeterLevels();
+      levels.getDynamicObject()->setProperty("input", juce::Array<juce::var>{-9, -11});
+      expect(LiveScenario::until([&] { return clear->getDescription().contains("Input -9.0 dB"); }));
+    } else {
+      expect(false, "Clear clips available");
+    }
+
     beginTest("Create and lock a setlist. Its selection and entries survive closing Live");
     press("Edit setlists");
     expect(drive::unnamedFocusables(root).isEmpty());
@@ -3427,6 +3463,16 @@ struct LivePerformanceTests : juce::UnitTest {
     press("Create");
     press("Add preset");
     press("Add preset");
+    if (auto* up = drive::buttonNamed(root, "Move up")) {
+      LiveScenario::focus(*up);
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] {
+        const auto* focus = LiveScenario::focused();
+        return !up->isEnabled() && focus != nullptr && focus->getTitle() == "Setlist position";
+      }), "Moving to the first position keeps keyboard focus on the position picker");
+    } else {
+      expect(false, "Move up available");
+    }
     press("Check offline");
     expect(LiveScenario::until([&] { return root.live()->getDescription().contains("All entries available"); }));
     press("Done");
@@ -3446,9 +3492,16 @@ struct LivePerformanceTests : juce::UnitTest {
       PresetStore presets(offline, chain);
       LiveSet set(offline, chain, presets, services.prefs);
       expectEquals(set.size(), 2);
-      expect(set.append("user-1"));
+      expect(set.append("user-1").wasOk());
       set.move(2, -1);
+      set.checkAll();
+      expect(LiveScenario::until([&] { return !set.checking() && set.checked() == set.size(); }));
+      expectEquals(set.failed(), 2);
       set.step(1);
+      // The failed slot stays unavailable until a new preparation
+      // completes. The async reply has not run at this point.
+      expect(set.switching() && set.error(0).isNotEmpty());
+      expectEquals(set.failed(), 2);
       expect(LiveScenario::until([&] { return set.missed(); }));
       expectEquals(set.current(), -1);
       set.step(1);
@@ -3461,7 +3514,7 @@ struct LivePerformanceTests : juce::UnitTest {
     expectEquals(saved.size(), 2);
     expect(saved.create(" sunday NIGHT ").failed());
     expect(saved.create("   ").failed());
-    expect(saved.append("user-1"));
+    expect(saved.append("user-1").wasOk());
     saved.move(2, -1);
     saved.remove(0);
     if (saved.size() == 2) {
@@ -3472,6 +3525,26 @@ struct LivePerformanceTests : juce::UnitTest {
     expectEquals(saved.selected(), 0);
     expectEquals(saved.size(), 3);
     expectEquals(static_cast<int>(services.presets.presets().size()), 3);
+
+    beginTest("Setlist edits follow the playing occurrence, including a preset used twice");
+    expect(saved.create("Reprise").wasOk());
+    for (const auto* id : {"factory-1", "user-1", "factory-1", "factory-2"})
+      expect(saved.append(id).wasOk());
+    saved.play(2);
+    expect(LiveScenario::until([&] { return saved.current() == 2; }));
+    expect(saved.append("user-1").wasOk());
+    expectEquals(saved.current(), 2);
+    saved.step(1);
+    expect(LiveScenario::until([&] { return saved.current() == 3 && playing("factory-2"); }));
+    saved.step(-1);
+    expect(LiveScenario::until([&] { return saved.current() == 2; }));
+    expect(saved.move(2, 1).wasOk());
+    expectEquals(saved.current(), 3);
+    expect(saved.move(2, 1).wasOk());
+    expectEquals(saved.current(), 2);
+    expect(saved.remove(1).wasOk());
+    expectEquals(saved.current(), 1);
+    expectEquals(saved.cue(), 2);
   }
 };
 LivePerformanceTests livePerformanceTests;

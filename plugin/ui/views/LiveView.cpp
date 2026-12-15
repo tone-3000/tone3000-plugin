@@ -44,6 +44,7 @@ LiveView::LiveView(Services& services)
   };
 
   lists_.onChange = [this](const juce::String& value) {
+    if (value.getIntValue() == set_.selected()) return;
     confirmDelete(false);
     error_.clear();
     slot_ = 0;
@@ -68,26 +69,31 @@ LiveView::LiveView(Services& services)
     } else {
       confirmDelete(false);
       slot_ = 0;
-      set_.erase();
+      const auto result = set_.erase();
+      if (result.failed()) message(result.getErrorMessage());
     }
   };
   add_.onClick = [this] {
     confirmDelete(false);
     error_.clear();
-    if (set_.append(presets_.value().value_or(juce::String{}))) {
-      slot_ = set_.size() - 1;
-      sync();
-    } else message("This setlist is full. Create another to add more presets.");
+    const auto result = set_.append(presets_.value().value_or(juce::String{}));
+    if (result.failed()) return message(result.getErrorMessage());
+    slot_ = set_.size() - 1;
+    sync();
   };
   remove_.onClick = [this] {
     confirmDelete(false);
-    set_.remove(slot_);
+    error_.clear();
+    const auto result = set_.remove(slot_);
+    if (result.failed()) message(result.getErrorMessage());
   };
   const auto move = [this](int delta) {
     confirmDelete(false);
+    error_.clear();
     const int from = slot_;
     slot_ += delta;
-    set_.move(from, delta);
+    const auto result = set_.move(from, delta);
+    if (result.failed()) message(result.getErrorMessage());
   };
   up_.onClick = [move] { move(-1); };
   down_.onClick = [move] { move(1); };
@@ -111,7 +117,7 @@ LiveView::LiveView(Services& services)
   services_.meters.addListener(this);
   inputClipped_ = services_.meters.clipped("input");
   outputClipped_ = services_.meters.clipped("output");
-  cpuChanged();
+  updateMonitors();
   sync();
 }
 
@@ -119,9 +125,7 @@ LiveView::~LiveView() { services_.meters.removeListener(this); }
 
 void LiveView::message(const juce::String& text) {
   error_ = text;
-  help::announce(text);
-  resized();
-  repaint();
+  sync();
 }
 
 void LiveView::confirmDelete(bool confirm) {
@@ -166,6 +170,7 @@ void LiveView::setEditing(bool edit) {
 }
 
 void LiveView::updateEditor() {
+  const bool hadFocus = editor_.hasKeyboardFocus(true);
   const bool custom = set_.selected() > 0;
   const bool entries = set_.size() > 0;
   slot_ = juce::jlimit(0, juce::jmax(0, set_.size() - 1), slot_);
@@ -176,8 +181,12 @@ void LiveView::updateEditor() {
   lists_.setOptions(std::move(lists));
   lists_.setValue(juce::String(set_.selected()));
   for (int i = 0; i < set_.size(); ++i) {
-    const auto status = set_.error(i).isNotEmpty() ? "Unavailable" : i < set_.checked() ? "Offline OK" : "";
-    slots.push_back({juce::String(i), position(i) + "   " + set_.slots()[i].name, status});
+    // Keep availability in the visible and spoken field value, even
+    // with the menu closed or a preset name wider than the field.
+    const auto status = set_.switching() && i == set_.cue() ? "Loading   "
+                      : set_.error(i).isNotEmpty() ? "Unavailable   "
+                      : i < set_.checked() ? "Offline OK   " : "";
+    slots.push_back({juce::String(i), position(i) + "   " + status + set_.slots()[i].name, {}});
   }
   slots_.setDisabled(set_.size() < 2);
   slots_.setOptions(std::move(slots));
@@ -192,6 +201,13 @@ void LiveView::updateEditor() {
   play_.setEnabled(entries);
   check_.setEnabled(entries);
   label(check_, set_.checking() ? "Stop check" : "Check offline");
+  // JUCE drops focus when a move reaches either end or the focused
+  // control becomes disabled after a removal. Stay in the editor.
+  if (hadFocus && !editor_.hasKeyboardFocus(true)) {
+    if (slots_.getWantsKeyboardFocus()) slots_.grabKeyboardFocus();
+    else if (add_.isEnabled()) add_.grabKeyboardFocus();
+    else edit_.grabKeyboardFocus();
+  }
 }
 
 juce::String LiveView::cueLabel() const {
@@ -199,6 +215,7 @@ juce::String LiveView::cueLabel() const {
   const auto i = set_.cue();
   const auto prefix = set_.missed() ? "Skipped   " : set_.switching() ? "Loading   " : "Next   ";
   const auto prompt = prefix + position(i) + "   " + set_.slots()[i].name;
+  if (set_.switching()) return prompt;
   if (set_.error(i).isNotEmpty()) return prompt + "   /   " + set_.error(i);
   return prompt + (set_.ready() ? "   /   Offline ready" : "   /   Preparing");
 }
@@ -207,7 +224,7 @@ juce::String LiveView::checkLabel() const {
   if (error_.isNotEmpty()) return error_;
   if (set_.checking())
     return "Checking offline   " + juce::String(set_.checked() + 1) + " / " + juce::String(set_.size());
-  if (set_.missed()) return cueLabel();
+  if (set_.switching() || set_.missed()) return cueLabel();
   if (set_.size() && set_.error(slot_).isNotEmpty()) return set_.error(slot_);
   if (set_.size() && set_.checked() == set_.size())
     return set_.failed() ? juce::String(set_.failed()) + " unavailable. See setlist positions."
@@ -224,9 +241,11 @@ void LiveView::sync() {
   const auto now = active ? active->name : juce::String("Current rig");
   // The wide gaps and slash separate fields visually. Speak pauses instead.
   const auto status = (editing_ ? checkLabel() : cueLabel()).replace("   /   ", ". ").replace("   ", " ");
-  const auto summary = now + ". " + status;
+  const auto location = set_.current() >= 0 ? juce::String(set_.current() + 1) + " of " + juce::String(set_.size()) + ". "
+                                            : juce::String();
+  const auto summary = set_.lists()[set_.selected()].name + ". " + location + now + ". " + status;
   setDescription(summary);
-  if (!set_.checking() && summary != spoken_) {
+  if ((!set_.checking() || error_.isNotEmpty()) && summary != spoken_) {
     spoken_ = summary;
     help::announce(summary);
   }
@@ -241,12 +260,11 @@ void LiveView::meterChanged(const juce::String& id) {
   if (clipped != previous) {
     previous = clipped;
     if (clipped && isShowing()) help::announce(id == "input" ? "Input clipping" : "Output clipping");
-    cpuChanged();
   }
-  repaint(monitors_);
+  updateMonitors();
 }
 
-void LiveView::cpuChanged() {
+void LiveView::updateMonitors() {
   const auto& meters = services_.meters;
   const auto signal = [&](const char* id) {
     return meters.clipped(id) ? juce::String("clipped") : juce::String(meters.level(id), 1) + " dB";
