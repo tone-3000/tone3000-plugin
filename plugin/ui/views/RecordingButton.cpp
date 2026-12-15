@@ -275,8 +275,8 @@ RecordingButton::RecordingButton(Services& services)
   // A pedal can fire over Settings, a dialog or a DAW that owns focus.
   // Protect the audio immediately without opening a chooser or moving focus.
   services_.backend.onRecorderSave = [self] {
-    if (self == nullptr || !self->isShowing() || self->busy_ || self->frozen_ ||
-        self->services_.backend.recordingMilliseconds() <= 0) return;
+    if (self == nullptr || !self->isShowing()) return;
+    if (self->takePending() || self->services_.backend.recordingMilliseconds() <= 0) return;
     if (self->panel_.timed && self->services_.backend.barPosition().complete) {
       self->completeTake();
     } else if (self->freeze()) {
@@ -373,11 +373,13 @@ void RecordingButton::timerCallback() {
   const auto ms = services_.backend.recordingMilliseconds();
   if (ms < 0) {
     stopTimer();
-    services_.toast.show("Audio restarted. Recording stopped.");
+    services_.toast.show("Audio restarted. The unfinished take was discarded.");
     refresh();
   } else if (pos.complete) {
     completeTake();
   } else if (pos != position_ || (ms > 0 && elapsed_ == 0)) {
+    if (ms < elapsed_ || pos.countInBeats > position_.countInBeats)
+      services_.toast.show("Channel count changed. Restarting the take.");
     refresh();
   }
 }
@@ -456,14 +458,23 @@ void RecordingButton::refresh() {
     panel_.status = destination_ == juce::File{} ? "Stops after the last bar. Save manually."
                                                 : "Saves automatically after the last bar.";
   }
-  panel_.setDescription(panel_.status + " " + panel_.duration);
+  panel_.setDescription(active && !panel_.timed
+      ? panel_.status + ", " + juce::String(elapsed_ / 1000) + " of " + juce::String(seconds_) + " seconds"
+      : (panel_.status + " " + panel_.duration).trim());
   panel_.resized();  // PillButton re-fits itself when the label changes
   panel_.repaint();
   syncVisibility();
 }
 
+bool RecordingButton::takePending() {
+  if (!busy_ && !frozen_) return false;
+  if (busy_) services_.toast.show(choosingFolder_ ? "Choose a destination first." : "Saving take...");
+  else services_.toast.show("Take kept. Open Recorder to save or discard it.");
+  return true;
+}
+
 bool RecordingButton::start() {
-  if (!isVisible() || !isEnabled() || busy_ || frozen_ ||
+  if (!isVisible() || !isEnabled() || takePending() ||
       !services_.prefs.getBool(UiPrefs::kShowRecorderControl, false) ||
       services_.backend.recordingMilliseconds() >= 0) return false;
   auto result = panel_.timed ? panel_.readPlan(plan_) : services_.backend.startRecording(seconds_);

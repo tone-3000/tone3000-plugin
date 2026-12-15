@@ -437,7 +437,9 @@ away, choose **Stop and clear** or **Discard take**, then **Confirm discard**.
 The recorder starts at the next audio callback after arming. It pauses
 when the host stops supplying audio. A channel-count change restarts a
 timed take with its count-in. A sample-rate change stops an unfinished take.
-The memory limit below also applies to long or slow takes.
+The memory limit below also applies to long or slow takes. Capture ends on
+the bar boundary. Leave room for hardware latency and effect tails in the
+last bar if you want to keep the whole decay.
 
 Both WAVs are 32-bit float at the host rate, with the same frame count.
 `DI.wav` follows the selected input mode, before gain and gate. For example,

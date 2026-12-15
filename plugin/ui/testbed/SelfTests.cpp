@@ -2442,6 +2442,7 @@ struct RecordingButtonTests : juce::UnitTest {
       backend.onRecorderSave();
       prefs.setBool(UiPrefs::kShowRecorderControl, true);
       backend.onRecorderStart();
+      expect(root.services().toast.message().contains("save or discard"));
       expectEquals(backend.recordingWindow, 0);
       expectEquals(backend.freezes, 1);
       expectEquals(backend.writes, 0);

@@ -22,6 +22,7 @@ class RetrospectiveRecorder {
     int frameAt(int beat, int rate) const noexcept;
   };
 
+public:
   // Publish one consistent transport position to the editor at a block boundary.
   struct Position {
     bool complete = false;
@@ -29,7 +30,6 @@ class RetrospectiveRecorder {
   };
   static_assert(std::atomic<Position>::is_always_lock_free);
 
-public:
   ~RetrospectiveRecorder();
 
   class Take {
@@ -69,9 +69,7 @@ public:
   bool recording() const noexcept { return armed.load(); }
   int milliseconds() const noexcept { return elapsed.load(); }
   bool complete() const noexcept { return position.load().complete; }
-  int countInBeatsLeft() const noexcept { return position.load().countIn; }
-  int currentBeat() const noexcept { return position.load().beat; }
-  int currentBar() const noexcept { return position.load().bar; }
+  Position transport() const noexcept { return position.load(); }
   std::unique_ptr<Take> stop();
 
   // The editor can go away while we write. The processor joins the writer

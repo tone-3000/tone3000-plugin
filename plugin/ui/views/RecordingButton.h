@@ -65,6 +65,7 @@ private:
   void tick() override;
   void timerCallback() override;
   void completeTake();
+  bool takePending();
   void refresh();
   void syncVisibility();
   void prefChanged(const juce::String& key) override;

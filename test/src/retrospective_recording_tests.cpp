@@ -119,8 +119,8 @@ TEST(RetrospectiveRecording, WrapKeepsLastFramesChronologicallyAcrossOddBlocks) 
   }
   ASSERT_EQ(proc.recorder.milliseconds(), 15000);
   EXPECT_FALSE(proc.recorder.complete());
-  EXPECT_EQ(proc.recorder.currentBar(), 0);
-  EXPECT_EQ(proc.recorder.currentBeat(), 0);
+  EXPECT_EQ(proc.recorder.transport().bar, 0);
+  EXPECT_EQ(proc.recorder.transport().beat, 0);
   auto take = proc.freezeRecording();
   ASSERT_NE(take, nullptr);
   TakeDirectory exported;
@@ -371,9 +371,10 @@ TEST(RetrospectiveRecording, FractionalTempoKeepsBothTracksOnTheDownbeatAndClick
     proc.setPlayHead(&transport);
     auto& recorder = proc.recorder;
     ASSERT_TRUE(recorder.startBars(bars, bpm, beats, 8, countIn, true).wasOk());
-    EXPECT_EQ(recorder.countInBeatsLeft(), countIn * beats);
-    EXPECT_EQ(recorder.currentBar(), 0);
-    EXPECT_EQ(recorder.currentBeat(), 1);
+    const auto initial = recorder.transport();
+    EXPECT_EQ(initial.countIn, countIn * beats);
+    EXPECT_EQ(initial.bar, 0);
+    EXPECT_EQ(initial.beat, 1);
     juce::AudioBuffer<float> plain(channels, total), dry(channels, frames);
     plain.clear();
     const auto signal = makeNoise(total, 501, 0.25f);
@@ -400,9 +401,10 @@ TEST(RetrospectiveRecording, FractionalTempoKeepsBothTracksOnTheDownbeatAndClick
       EXPECT_TRUE(std::equal(plain.getReadPointer(c, lead + frames), plain.getReadPointer(c) + total,
                              monitor.getReadPointer(c, lead + frames)));
     EXPECT_TRUE(recorder.recording());
-    EXPECT_EQ(recorder.currentBar(), 0);
-    EXPECT_EQ(recorder.currentBeat(), 0);
-    EXPECT_EQ(recorder.countInBeatsLeft(), 0);
+    const auto finished = recorder.transport();
+    EXPECT_EQ(finished.bar, 0);
+    EXPECT_EQ(finished.beat, 0);
+    EXPECT_EQ(finished.countIn, 0);
     EXPECT_EQ(recorder.milliseconds(), frames * 1000 / rate);
     EXPECT_TRUE(recorder.start(15).failed());
     recorder.suspend();
@@ -441,9 +443,10 @@ TEST(RetrospectiveRecording, CountInClicksWithoutMetronomeAndOneBlockCanCrossBot
   const float accent = count.getMagnitude(0, beat);
   EXPECT_GT(accent, 0.0f);
   EXPECT_EQ(recorder.milliseconds(), 0);
-  EXPECT_EQ(recorder.countInBeatsLeft(), 2);
-  EXPECT_EQ(recorder.currentBeat(), 2);
-  EXPECT_EQ(recorder.currentBar(), 0);
+  const auto position = recorder.transport();
+  EXPECT_EQ(position.countIn, 2);
+  EXPECT_EQ(position.beat, 2);
+  EXPECT_EQ(position.bar, 0);
   juce::AudioBuffer<float> block(2, beat * 5 + 91), expected(2, beat * 3);
   block.clear();
   for (int c = 0; c < 2; ++c) {
@@ -490,7 +493,7 @@ TEST(RetrospectiveRecording, MeteredTransportSkipsInvalidCallbacksAndSavesOnlyPl
   EXPECT_EQ(render(2, beat), 0);
   recorder.prepare(rate);
   EXPECT_EQ(render(3, beat), 0);
-  EXPECT_EQ(recorder.countInBeatsLeft(), 1);
+  EXPECT_EQ(recorder.transport().countIn, 1);
   proc.setTunerEnabled(true);
   proc.setTunerMuted(true);
   juce::AudioBuffer<float> muted(2, beat);
@@ -499,20 +502,20 @@ TEST(RetrospectiveRecording, MeteredTransportSkipsInvalidCallbacksAndSavesOnlyPl
   proc.processBlock(muted, midi);
   EXPECT_EQ(muted.getMagnitude(0, beat), 0);
   proc.setTunerEnabled(false);
-  EXPECT_EQ(recorder.currentBar(), 1);
+  EXPECT_EQ(recorder.transport().bar, 1);
   EXPECT_EQ(recorder.milliseconds(), 0);
   EXPECT_EQ(proc.freezeRecording(), nullptr);
   ASSERT_TRUE(recorder.startBars(3, 300, 1, 8, 1, true).wasOk());
   EXPECT_GT(render(2, beat * 2), 0);
-  EXPECT_EQ(recorder.currentBar(), 2);
+  EXPECT_EQ(recorder.transport().bar, 2);
   EXPECT_GT(render(1, beat - 1), 0);
-  EXPECT_EQ(recorder.countInBeatsLeft(), 1);
+  EXPECT_EQ(recorder.transport().countIn, 1);
   EXPECT_EQ(recorder.milliseconds(), 0);
   recorder.suspend();
   recorder.prepare(rate);
   EXPECT_EQ(render(1, 2), 0);
   EXPECT_EQ(recorder.milliseconds(), 1);
-  EXPECT_EQ(recorder.currentBar(), 1);
+  EXPECT_EQ(recorder.transport().bar, 1);
   EXPECT_FALSE(recorder.complete());
   auto take = proc.freezeRecording();
   ASSERT_NE(take, nullptr);
@@ -572,7 +575,7 @@ TEST(RetrospectiveRecording, RejectsInvalidMeterTempoCountInAndOversizedTakes) {
     EXPECT_TRUE(recorder.startBars(1, 120, 4, 4, countIn, false).failed());
   EXPECT_FALSE(recorder.recording());
   ASSERT_TRUE(recorder.startBars(64, 300, 12, 8, 2, true).wasOk());
-  EXPECT_EQ(recorder.countInBeatsLeft(), 24);
+  EXPECT_EQ(recorder.transport().countIn, 24);
   EXPECT_TRUE(recorder.startBars(1, 20, 1, 4, 0, false).failed());
   EXPECT_EQ(recorder.stop(), nullptr);
   ASSERT_TRUE(recorder.startBars(1, 20, 1, 4, 0, false).wasOk());
