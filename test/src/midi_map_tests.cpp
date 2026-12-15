@@ -297,6 +297,7 @@ TEST(MidiMapperTest, SceneAndProgramStayPairedAcrossOverlappingPedalPresses) {
     current = program;
     if (program == 1)
       press(2, 32);  // the next buffer arrives while the first program loads
+    return true;
   };
   mapper.onSceneRecall = [&](int index) { recalls.emplace_back(current, index); };
   press(1, 31);
@@ -321,7 +322,10 @@ TEST(MidiMapperTest, ProgramChangeDeliversProgramNumber) {
   // PresetManager tests pin that user presets lead that list).
   TONE3000Processor proc;
   std::vector<int> programs;
-  proc.midiMapper.onProgramChange = [&programs](int program) { programs.push_back(program); };
+  proc.midiMapper.onProgramChange = [&programs](int program) {
+    programs.push_back(program);
+    return true;
+  };
 
   juce::MidiBuffer midi;
   midi.addEvent(juce::MidiMessage::programChange(1, 5), 0);

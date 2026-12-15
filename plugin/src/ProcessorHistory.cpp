@@ -329,6 +329,10 @@ bool TONE3000Processor::undoChain() {
       return false;
     auto state = chainHistory.undo({captureChainSnapshot(), scenes, std::move(params)});
     params = std::move(state.params);
+    // Keep an explicit switch to Right. Otherwise restore the pre-branch
+    // feed before the snapshot checks how many NAM voices it needs.
+    if (state.displacedInputMode && getInputMode() == InputMode::Left)
+      inputMode.store(*state.displacedInputMode);
     retired = restoreChainSnapshot(state.chain, &state.scenes);
   }
   if (params.isValid())
@@ -363,7 +367,9 @@ bool TONE3000Processor::redoChain() {
       return false;
     auto state = chainHistory.redo({captureChainSnapshot(), scenes, std::move(params)});
     params = std::move(state.params);
+    const int previousInput = inputMode.load();
     retired = restoreChainSnapshot(state.chain, &state.scenes);
+    chainHistory.recordSceneInputChange(previousInput, inputMode.load());
   }
   if (params.isValid())
     applySceneParameters(params);

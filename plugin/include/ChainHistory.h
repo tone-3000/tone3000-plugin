@@ -3,6 +3,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 struct PresetScene;
@@ -39,6 +40,7 @@ public:
     juce::ValueTree chain;
     SceneBank scenes;
     juce::ValueTree params{};  // only scene recalls also undo the faceplate
+    std::optional<int> displacedInputMode{};  // local I/O, never part of a scene or preset
   };
 private:
   struct Entry {
@@ -111,6 +113,14 @@ public:
     auto out = std::move(redoStack.back().state);
     redoStack.pop_back();
     return out;
+  }
+
+  // Immediately after a recall or redo. Record only the source that the
+  // branch actually displaced this time, since the user can change it
+  // between undo and redo without making another chain edit.
+  void recordSceneInputChange(int before, int after) {
+    if (before != after && undoStack.back().state.params.isValid())
+      undoStack.back().state.displacedInputMode = before;
   }
 
   /** Drop everything (e.g. after a project/state load; undoing across it

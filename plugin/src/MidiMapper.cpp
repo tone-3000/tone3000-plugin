@@ -264,8 +264,7 @@ void MidiMapper::handleAsyncUpdate() {
     scene = pendingScene.exchange(-1);
     steps = pendingPresetSteps.exchange(0);
   }
-  if (program >= 0 && onProgramChange)
-    onProgramChange(program);
+  const bool programAccepted = program < 0 || (onProgramChange && onProgramChange(program));
 
   auto toggles = pendingBlockToggles.exchange(0);
   for (int index = 0; toggles != 0; ++index, toggles >>= 1)
@@ -286,7 +285,7 @@ void MidiMapper::handleAsyncUpdate() {
   if (steps != 0 && onPresetStep)
     onPresetStep(steps);
 
-  if (scene >= 0 && pendingProgram.load() < 0 && onSceneRecall)
+  if (scene >= 0 && programAccepted && pendingProgram.load() < 0 && onSceneRecall)
     onSceneRecall(scene);
 
   // 3. Tell the UI, but only when the map/learn state actually moved;

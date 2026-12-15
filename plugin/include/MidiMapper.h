@@ -100,8 +100,9 @@ public:
       editor forwards it to the UI (Backend::Listener::midiMapChanged) so the
       settings page refreshes without polling. */
   std::function<void()> onChanged;
-  /** Program change n arrived (post channel filter). */
-  std::function<void(int program)> onProgramChange;
+  /** Return true if the preset request was accepted. A rejected program
+      must not send its paired scene to the previous preset. */
+  std::function<bool(int program)> onProgramChange;
   /** A mapped block-power control fired for the given chain position
       (rightLane = the Right lane's Nth tone block, stereo mode only). */
   std::function<void(int blockIndex, bool rightLane)> onBlockPowerToggle;

@@ -158,6 +158,84 @@ TEST(SceneTest, UndoAndRedoRecallRestoreUnsavedEditsRoutingAndHostParameters) {
   EXPECT_NEAR(get(proc, "outputLevel"), 0.32f, 1e-5f);
 }
 
+TEST(SceneTest, UndoOnlyRestoresAnInputDisplacedByTheRecalledBranch) {
+  using InputMode = TONE3000Processor::InputMode;
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 128);
+  proc.prepareToPlay(kFs, 128);
+  seedStereoChains(proc, {"cab", "space"}, {"right"});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.setChainBranch("left", "cab"));
+  ASSERT_TRUE(proc.storeScene(0, "Shared"));
+  ASSERT_TRUE(proc.clearChainBranch());
+  proc.setInputMode(InputMode::Stereo);
+  ASSERT_TRUE(proc.recallScene(0));
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+  const auto chain = project(proc).getChildWithName("ChainSnapshot");
+  EXPECT_FALSE(chain.hasProperty("inputMode"));
+  EXPECT_FALSE(chain.getChildWithName("Scenes").getChild(0).hasProperty("inputMode"));
+
+  for (auto mode : {InputMode::Stereo, InputMode::DualMono}) {
+    ASSERT_TRUE(proc.undoChain());
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_FALSE(proc.getChainState(-1)["branch"].isObject());
+    EXPECT_EQ(proc.getInputMode(), mode);
+    // The local source can change between undo and redo. The next undo
+    // must restore whichever selection this redo had to fold.
+    proc.setInputMode(InputMode::DualMono);
+    ASSERT_TRUE(proc.redoChain());
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_TRUE(proc.getChainState(-1)["branch"].isObject());
+    EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+  }
+
+  // An explicit choice of channel survives both directions. A recall
+  // that never forced a channel must not start tracking input changes.
+  proc.setInputMode(InputMode::Right);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_EQ(proc.getInputMode(), InputMode::Right);
+  ASSERT_TRUE(proc.redoChain());
+  EXPECT_EQ(proc.getInputMode(), InputMode::Right);
+  ASSERT_TRUE(proc.recallScene(0));
+  proc.setInputMode(InputMode::Left);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+}
+
+TEST(SceneTest, UndoBranchedRecallRestoresBothDualMonoVoices) {
+  using InputMode = TONE3000Processor::InputMode;
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 128);
+  proc.prepareToPlay(kFs, 128);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  snapshot.setProperty("stereoEnabled", true, nullptr);
+  lane.appendChild(makeNamBlockTree("amp", 1, 100), nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.restoreFromTree(snapshot);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.setChainBranch("left", "amp"));
+  ASSERT_TRUE(proc.storeScene(0, "Shared"));
+  ASSERT_TRUE(proc.clearChainBranch());
+  proc.setStereoMode(false);
+  proc.setInputMode(InputMode::DualMono);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_EQ(proc.namEngineVoiceCount("amp"), 2);
+  ASSERT_TRUE(proc.recallScene(0));
+  for (int pass = 0; pass < 2; ++pass) {
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+    EXPECT_EQ(proc.namEngineVoiceCount("amp"), 1);
+    ASSERT_TRUE(proc.undoChain());
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_TRUE(proc.dualMonoEngaged());
+    EXPECT_EQ(proc.namEngineVoiceCount("amp"), 2);
+    ASSERT_TRUE(proc.redoChain());
+  }
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+  EXPECT_EQ(proc.namEngineVoiceCount("amp"), 1);
+}
+
 TEST(SceneTest, ProjectAndPresetShareEnginesButKeepSeparateSettings) {
   TempPresetDir temporary;
   const auto& dir = temporary.dir;

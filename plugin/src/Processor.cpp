@@ -103,7 +103,7 @@ TONE3000Processor::TONE3000Processor()
   // MidiMapper): program changes and prev/next steps walk the preset list,
   // mapped block-power and stereo stomps route through the normal undoable
   // chain edit paths.
-  midiMapper.onProgramChange = [this](int program) { loadPresetAtIndex(program); };
+  midiMapper.onProgramChange = [this](int program) { return loadPresetAtIndex(program); };
   midiMapper.onPresetStep = [this](int delta) { stepPreset(delta); };
   midiMapper.onSceneRecall = [this](int index) { requestMidiScene(index); };
   midiMapper.onBlockPowerToggle = [this](int index, bool right) {

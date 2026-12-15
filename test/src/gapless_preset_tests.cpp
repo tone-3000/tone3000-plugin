@@ -317,6 +317,31 @@ TEST(SceneTest, ProgramAndSceneOnOnePedalRecallTheDestinationAndCancelStaleReque
   pumpMessages();
   EXPECT_EQ(static_cast<int>(proc.getChainState(-1)["activeScene"]), 1);
   EXPECT_NEAR(output->getValue(), 0.6f, 1e-5f);
+
+  // An empty program slot must not recall Verse on the current rig.
+  // A separate tuner stomp in the same dispatch must still get through.
+  bool tunerFired = false;
+  proc.midiMapper.onTunerToggle = [&] { tunerFired = true; };
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("tuner", 32));
+  pedal.clear();
+  pedal.addEvent(juce::MidiMessage::programChange(1, 127), 0);
+  pedal.addEvent(juce::MidiMessage::controllerEvent(1, 31, 127), 1);
+  pedal.addEvent(juce::MidiMessage::controllerEvent(1, 32, 127), 2);
+  proc.midiMapper.processMidi(pedal);
+  ASSERT_TRUE(pumpUntilSceneReady([&] { return tunerFired; }));
+  proc.midiMapper.onTunerToggle = {};
+  EXPECT_EQ(activePresetId(proc), b);
+  EXPECT_EQ(static_cast<int>(proc.getChainState(-1)["activeScene"]), 1);
+  EXPECT_NEAR(output->getValue(), 0.6f, 1e-5f);
+
+  // A later scene-only press still applies to the current rig.
+  pedal.clear();
+  pedal.addEvent(juce::MidiMessage::controllerEvent(1, 31, 127), 0);
+  proc.midiMapper.processMidi(pedal);
+  ASSERT_TRUE(pumpUntilSceneReady([&] {
+    return static_cast<int>(proc.getChainState(-1)["activeScene"]) == 0;
+  }));
+  EXPECT_NEAR(output->getValue(), 0.35f, 1e-5f);
 }
 
 TEST(SceneTest, StereoIrChangesUseTheEditFadeForTheImageAndDownstreamAmp) {

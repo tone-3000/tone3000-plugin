@@ -543,7 +543,9 @@ bool TONE3000Processor::recallScene(int index) {
     chainMerge = {scene->merge.has_value(), scene->merge.value_or(ChainSide::Left)};
     if (moveSlots)
       alignLaneLengths();
+    const int previousInput = inputMode.load();
     enforceBranchInputMode();
+    chainHistory.recordSceneInputChange(previousInput, inputMode.load());
     pendingAddSide = activeEditSide();
     if (rebuild && requeueNamEnginesForVoiceCount())
       fade->releaseWhenChainLoadsSettle();
