@@ -35,7 +35,7 @@ constexpr char kStateMagic[] = {'T', '3', 'K', 'B'};
 
 // Bump when the TONE3000State tree changes shape. Readers ignore state from a
 // newer schema rather than guessing at it.
-constexpr int kStateSchemaVersion = 1;
+constexpr int kStateSchemaVersion = 2;
 
 juce::PropertiesFile::Options userSettingsOptions() {
   juce::PropertiesFile::Options options;
@@ -183,7 +183,8 @@ void TONE3000Processor::seedMachineDefaultParameters() {
   applyMachineDefaultParameters(juce::PropertiesFile(userSettingsOptions()));
 }
 
-juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& block) {
+// A live block or the settings-only copy taken for scene history.
+static juce::ValueTree blockSettingsTree(const auto& block) {
   juce::ValueTree blockState("ChainBlock");
 
   blockState.setProperty("id", juce::String(block.id), nullptr);
@@ -206,7 +207,88 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   return blockState;
 }
 
+juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& block) {
+  return blockSettingsTree(block);
+}
+
+ChainHistory::State TONE3000Processor::captureSceneHistory(
+    juce::uint32 revision, const std::array<size_t, kNumLanes>& counts) const {
+  // Live recall has no mute window for building hundreds of ValueTrees.
+  // Allocate the rows first, then copy only scalars and shared tone strings
+  // under the lock. Model bytes, engines and IR workers never leave the rig.
+  struct Row {
+    std::string id;
+    ChainBlockType type;
+    bool enabled, normalizeEnabled, irStereoEnabled;
+    double namSlimSize;
+    float inputGainNormalized, outputGainNormalized, mixNormalized;
+    int toneId, activeModelId;
+    juce::String toneJson;
+    BlockEq eq;
+  };
+  std::array<std::vector<Row>, kNumLanes> rows;
+  for (size_t n = 0; n < rows.size(); ++n) {
+    rows[n].resize(counts[n]);
+    for (auto& row : rows[n])
+      row.id.reserve(128);
+  }
+  SceneBank bank;
+  SharedLane branch, merge;
+  bool stereo, pre;
+  {
+    juce::ScopedLock lock(chainMutex);
+    if (revision != chainRevision.load() || audition)
+      return {};
+    bank = scenes;
+    stereo = stereoEnabled.load();
+    pre = isSpreadPre();
+    branch = chainBranch;
+    merge = chainMerge;
+    for (size_t n = 0; n < rows.size(); ++n) {
+      if (lanes[n].size() != rows[n].size())
+        return {};
+      for (size_t j = 0; j < rows[n].size(); ++j) {
+        const auto& b = *lanes[n][j];
+        auto& row = rows[n][j];
+        row.id = b.id;
+        row.type = b.type;
+        row.enabled = b.enabled;
+        row.normalizeEnabled = b.normalizeEnabled;
+        row.irStereoEnabled = b.irStereoEnabled;
+        row.namSlimSize = b.namSlimSize;
+        row.inputGainNormalized = b.inputGainNormalized;
+        row.outputGainNormalized = b.outputGainNormalized;
+        row.mixNormalized = b.mixNormalized;
+        row.toneId = b.toneId;
+        row.activeModelId = b.activeModelId;
+        row.toneJson = b.toneJson;
+        row.eq = b.eq;
+      }
+    }
+  }
+  juce::ValueTree snapshot("ChainSnapshot");
+  snapshot.setProperty("stereoEnabled", stereo, nullptr);
+  snapshot.setProperty("spreadPre", pre, nullptr);
+  if (branch.active) {
+    snapshot.setProperty("branched", true, nullptr);
+    snapshot.setProperty("branchSide", chainSideName(branch.home), nullptr);
+  }
+  if (merge.active) {
+    snapshot.setProperty("merged", true, nullptr);
+    snapshot.setProperty("mergeSide", chainSideName(merge.home), nullptr);
+  }
+  for (const auto side : kChainSides) {
+    juce::ValueTree tree(chainSideTreeName(side));
+    for (const auto& row : rows[static_cast<size_t>(laneIndex(side))])
+      tree.appendChild(blockSettingsTree(row), nullptr);
+    if (tree.getNumChildren() != 0)
+      snapshot.appendChild(tree, nullptr);
+  }
+  return {snapshot, std::move(bank), capturePresetParameters()};
+}
+
 void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueTree& blockState) {
+  block.sceneTailFrames = 0;
   block.enabled = static_cast<bool>(blockState.getProperty("enabled", true));
   block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
   block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
@@ -289,7 +371,6 @@ void TONE3000Processor::serializeChainToTree(
 
 void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   juce::ValueTree state("TONE3000State");
-  state.setProperty("schemaVersion", kStateSchemaVersion, nullptr);
 
   state.appendChild(parameters.copyState(), nullptr);
 
@@ -310,7 +391,11 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
     // The same ChainSnapshot tree that undo and presets use, with the
     // referenced models' bytes embedded so the project reopens offline
     // (see serializeChainToTree for what qualifies).
-    state.appendChild(captureChainSnapshot(true), nullptr);
+    const auto snapshot = captureChainSnapshot(true);
+    // Keep sessions without a scene bank readable by v1 builds.
+    state.setProperty("schemaVersion", snapshot.getChildWithName("Scenes").isValid()
+                                           ? kStateSchemaVersion : 1, nullptr);
+    state.appendChild(snapshot, nullptr);
   }
 
   // Magic-prefixed binary ValueTree stream. Binary rather than XML so the

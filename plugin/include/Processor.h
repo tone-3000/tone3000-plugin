@@ -538,6 +538,13 @@ public:
   juce::var getPresetList() const;    // { presets: [{ id, name, factory }] }
   juce::var savePreset(const juce::String& name);  // { id, name } or void var on failure
   bool loadPreset(const juce::String& presetId);   // undoable (chain part)
+  // Four settings snapshots of this preset's blocks. Message thread.
+  // Pass the revision shown in a confirmation dialog so a concurrent host
+  // restore cannot redirect that edit to another rig, even with identical names.
+  bool storeScene(int index, const juce::String& name,
+                  std::optional<juce::uint32> expectedRevision = std::nullopt);
+  bool recallScene(int index);
+  bool clearScene(int index, std::optional<juce::uint32> expectedRevision = std::nullopt);
   bool renamePreset(const juce::String& presetId, const juce::String& newName);
   bool deletePreset(const juce::String& presetId);
   // Move a preset by `delta` steps within its browser section (negative =
@@ -708,7 +715,8 @@ private:
       tier selection and prewarm run out here instead of under the apply
       lock). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
-                                                const juce::String& filename, double namSlimSize);
+                                                const juce::String& filename, double namSlimSize,
+                                                bool reserveSceneVoice);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The
@@ -976,7 +984,8 @@ private:
   // never reloads a model); everything else is rebuilt and queued for a
   // background load. Caller must hold chainMutex, and must destroy the
   // returned retired blocks *after* releasing it (engine teardown is heavy).
-  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot);
+  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot,
+                                          const SceneBank* savedScenes = nullptr);
   // One lane of a restore. `live` holds the rig's blocks by id, from every
   // lane, so a block the snapshot has in another lane moves there with its
   // engine; each block the lane takes leaves the pool.
@@ -991,6 +1000,28 @@ private:
   void queueActiveModelLoad(ChainBlock& block);
 
   ChainHistory chainHistory;
+  SceneBank scenes;  // protected by chainMutex
+  juce::String sceneName(size_t index) const;
+  void appendScenes(juce::ValueTree& snapshot) const;
+  SceneBank readScenes(const juce::ValueTree& snapshot) const;
+  ChainHistory::State captureSceneHistory(juce::uint32 revision,
+                                         const std::array<size_t, kNumLanes>& counts) const;
+  void applySceneParameters(const juce::ValueTree&);
+  void requestMidiScene(int index);
+  void dispatchMidiScene();
+  int deferredMidiScene = -1;  // guarded by chainMutex, cleared when a preset is superseded
+  bool sceneTransitionPending = false;  // consumed under chainMutex
+  // Odd while a scene's host gestures are being sent. The audio callback
+  // keeps using the old cache until all the values are ready. A try-lock
+  // keeps the batch from starting halfway through a cache read.
+  juce::SpinLock sceneCacheGate;
+  std::atomic<juce::uint32> sceneParameterGeneration{0};
+  juce::uint32 renderedSceneGeneration = 0;
+  // Smooth a recalled input trim before any resampling, pitch delay or model.
+  juce::SmoothedValue<float> sceneInputGain{1.0f};
+  // Audio-thread-only de-click for discontinuous changes (routing, EQ).
+  int sceneRampLength = 1, sceneRampLeft = 0;
+  std::array<float, 2> sceneLast{}, sceneStart{};
 
   // Block clipboard (see copyChainBlock/pasteChainBlock). `settings` is a
   // serializeBlockSettings tree (invalid = nothing copied); the model bytes
@@ -1024,6 +1055,7 @@ private:
   // tone, so they stay out of presets. (Per-block normalization rides the
   // chain snapshot itself.)
   static const std::vector<juce::String>& presetParameterIds();
+  juce::ValueTree capturePresetParameters() const;
   void setActivePreset(const juce::String& id, const juce::String& name);
   // True when nothing distinguishes the state from a fresh instance: no
   // active preset, mono mode, no tone blocks, every preset-managed parameter
@@ -1210,6 +1242,7 @@ private:
     int generation = 0;
     juce::String presetId;
     juce::ValueTree preset;
+    SceneBank scenes;
     std::map<std::string, StagedEngine> engines;  // by snapshot block id
     juce::uint32 requestedAtMs = 0;
     int buildMs = 0;
@@ -1220,7 +1253,8 @@ private:
       following reconcileChainFromTree's reuse rule. Blocks whose bytes need
       a network fetch are left to the restore, which loads them under the
       mute. Call with chainMutex held. */
-  std::map<std::string, StagedEngine> planStagedEngines(const juce::ValueTree& snapshot) const;
+  std::map<std::string, StagedEngine> planStagedEngines(const juce::ValueTree& snapshot,
+                                                       bool reserveSceneVoice) const;
   /** Stage job: build every planned engine, then hand the preset to the
       message thread (handleAsyncUpdate) for the splice. */
   void buildStagedPreset(const std::shared_ptr<StagedPreset>& staged);
@@ -1234,7 +1268,7 @@ private:
   bool installStagedEngine(ChainBlock& block);
   /** Set every preset-managed parameter from `params` (a preset's Params
       tree); ids it doesn't carry land on their defaults. */
-  void applyPresetParameters(juce::ValueTree params);
+  void applyPresetParameters(juce::ValueTree params, bool changedOnly = false);
   /** A new owner takes the chain (a newer switch, undo/redo, project
       restore, reset): any switch still staging stands down. Returns the
       generation the caller now holds. */
@@ -1520,10 +1554,9 @@ private:
                : 1;
   }
   // Rebuild (from the in-memory model cache, off-thread) every loaded NAM
-  // engine whose voice count differs from wantedNamVoices(). Voices are
-  // fixed at build like the phase count, and an idle voice would resume
-  // with stale model history, so a mode change that moves the requirement
-  // rebuilds rather than toggling a dormant voice. Marks the blocks
+  // engine whose voice count differs from wantedNamVoices(). An idle voice
+  // would resume with stale model history, so only mono Spread scene recalls
+  // (which warm it inaudibly) can reselect a parked voice. Marks the blocks
   // loading (`loaded` = false) exactly like applyOversamplingSettings, so
   // callers hold a ChainEditFade and release it when the loads settle.
   // Returns whether anything was queued. Caller holds chainMutex.

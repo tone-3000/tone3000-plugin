@@ -40,6 +40,8 @@ juce::ValueTree TONE3000Processor::captureChainSnapshot(bool includeModelData) c
     snapshot.appendChild(tree, nullptr);
   }
 
+  if (includeModelData)
+    appendScenes(snapshot);  // undo shares the immutable bank separately
   return snapshot;
 }
 
@@ -49,7 +51,7 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
   // state, which is exactly what undo should restore.
   if (chainHistory.shouldCoalesce(coalesceKey))
     return;
-  chainHistory.push(captureChainSnapshot(), coalesceKey);
+  chainHistory.push({captureChainSnapshot(), scenes}, coalesceKey);
 }
 
 void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
@@ -170,7 +172,9 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     // Engines survive only when the loaded model is still the right one.
     // Everything else (fresh block, model switch, load still in flight)
     // goes through the background loader: cache-first, network fallback.
-    if (modelChanged || !block->loaded) {
+    const bool missingVoice = block->namEngine && block->namEngine->getVoiceCapacity() < 2 &&
+                              scenes.hasMonoPre();
+    if (modelChanged || !block->loaded || missingVoice) {
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
       block->modelLoading = true;
@@ -228,11 +232,17 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
   // single insert get padded there.
 }
 
-TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored) {
+TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored,
+                                                              const SceneBank* savedScenes) {
   Lane retired;
-  if (!stored.isValid())
+  sceneTransitionPending = false;
+  if (!stored.isValid()) {
+    scenes = {};
     return retired;
+  }
   const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
+  // The destination bank determines the NAM capacity before any load starts.
+  scenes = savedScenes ? *savedScenes : readScenes(snapshot);
   // The restored chain is the whole truth: an audition ends here, its block
   // reconciled like any other the snapshot does not hold.
   audition.reset();
@@ -311,13 +321,22 @@ bool TONE3000Processor::undoChain() {
   // needs chainMutex to run the fade down.
   ChainEditFade editFade(*this);
 
+  auto params = capturePresetParameters();
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canUndo())
       return false;
-    retired = restoreChainSnapshot(chainHistory.undo(captureChainSnapshot()));
+    auto state = chainHistory.undo({captureChainSnapshot(), scenes, std::move(params)});
+    params = std::move(state.params);
+    // Keep an explicit switch to Right. Otherwise restore the pre-branch
+    // feed before the snapshot checks how many NAM voices it needs.
+    if (state.displacedInputMode && getInputMode() == InputMode::Left)
+      inputMode.store(*state.displacedInputMode);
+    retired = restoreChainSnapshot(state.chain, &state.scenes);
   }
+  if (params.isValid())
+    applySceneParameters(params);
   DBG("Chain undo applied");
 
   // The restore may have queued background reloads (undone model/tone
@@ -340,13 +359,20 @@ bool TONE3000Processor::redoChain() {
   // See undoChain: mute-splice the restore.
   ChainEditFade editFade(*this);
 
+  auto params = capturePresetParameters();
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canRedo())
       return false;
-    retired = restoreChainSnapshot(chainHistory.redo(captureChainSnapshot()));
+    auto state = chainHistory.redo({captureChainSnapshot(), scenes, std::move(params)});
+    params = std::move(state.params);
+    const int previousInput = inputMode.load();
+    retired = restoreChainSnapshot(state.chain, &state.scenes);
+    chainHistory.recordSceneInputChange(previousInput, inputMode.load());
   }
+  if (params.isValid())
+    applySceneParameters(params);
   DBG("Chain redo applied");
 
   // See undoChain: hold the mute through any queued reloads.
