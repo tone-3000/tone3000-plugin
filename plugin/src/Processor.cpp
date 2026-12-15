@@ -433,6 +433,7 @@ void TONE3000Processor::handleAsyncUpdate() {
   }
   if (staged != nullptr && staged->generation == presetStageGeneration.load())
     applyPreset(staged->presetId, staged->preset, staged.get());
+  deliverLivePreset();
   // `staged` dies here, outside chainMutex, with the outgoing engines it
   // took over: engine teardown is too heavy to run under the lock.
 }
@@ -558,6 +559,7 @@ TONE3000Processor::~TONE3000Processor() {
   // Stage jobs read the processor and re-arm the async update cancelled
   // below, so they stop first.
   supersedeStagedPreset();
+  prepareLivePreset({}, {});
   presetStagePool.removeAllJobs(true, 10000);
   cancelPendingUpdate();
   {

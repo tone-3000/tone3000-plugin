@@ -216,6 +216,21 @@ TEST(MidiMapperTest, PresetStepTargetsDeliverCoalescedDeltas) {
   pumpMessages();
   ASSERT_EQ(deltas.size(), 1u);
   EXPECT_EQ(deltas[0], 2);
+
+  // Live mode temporarily redirects relative footswitch actions only.
+  int liveSteps = 0;
+  proc.midiMapper.onLiveStep = [&liveSteps](int delta) { liveSteps += delta; };
+  proc.midiMapper.processMidi(ccEvent(27, 127));
+  proc.midiMapper.processMidi(ccEvent(27, 0));
+  pumpMessages();
+  EXPECT_EQ(liveSteps, -1);
+  EXPECT_EQ(deltas.size(), 1u);
+  proc.midiMapper.onLiveStep = {};
+  proc.midiMapper.processMidi(ccEvent(26, 127));
+  pumpMessages();
+  ASSERT_EQ(deltas.size(), 2u);
+  EXPECT_EQ(deltas.back(), 1);
+  EXPECT_EQ(liveSteps, -1);
 }
 
 TEST(MidiMapperTest, TunerTargetTogglesOncePerStomp) {

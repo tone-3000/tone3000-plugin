@@ -133,7 +133,7 @@ std::map<Key, String> buildTable() {
   t[Key::undo] = U("Undo: revert last chain edit.");
   t[Key::redo] = U("Redo: re-apply undone edit.");
   t[Key::settings] = U("Settings: plugin and audio options.");
-  t[Key::account] = U("Account: settings and TONE3000 sign-out.");
+  t[Key::account] = U("Account: settings, Live mode and TONE3000 sign-in or sign-out.");
   t[Key::monoMode] = U("Mono: one chain, both outputs.");
   t[Key::stereoMode] = U("Stereo: Left and Right chains, side by side.");
 

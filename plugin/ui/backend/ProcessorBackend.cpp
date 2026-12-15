@@ -165,6 +165,15 @@ juce::var ProcessorBackend::savePreset(const juce::String& name) {
 bool ProcessorBackend::loadPreset(const juce::String& presetId) {
   return processor_.loadPreset(presetId);
 }
+void ProcessorBackend::prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) {
+  processor_.prepareLivePreset(id, std::move(done));
+}
+bool ProcessorBackend::playLivePreset(const juce::String& id) {
+  return processor_.playLivePreset(id);
+}
+void ProcessorBackend::setLiveStep(std::function<void(int)> step) {
+  processor_.midiMapper.onLiveStep = std::move(step);
+}
 bool ProcessorBackend::renamePreset(const juce::String& presetId, const juce::String& newName) {
   return processor_.renamePreset(presetId, newName);
 }

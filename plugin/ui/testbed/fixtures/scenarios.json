@@ -34659,6 +34659,45 @@
    "hasDrive": true
   },
   {
+   "id": "live-performance",
+   "section": "chrome",
+   "title": "Live mode",
+   "description": "Performance view with the current rig, prepared cue, meters and controls. Setlist editing is locked.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-setlists",
+   "section": "chrome",
+   "title": "Edit setlists",
+   "description": "Create a named list, reorder or remove a preset occurrence and check offline availability.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "user-1", "name": "My Lead Tone" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
    "id": "chrome-preset-browse",
    "section": "chrome",
    "title": "Preset browser",

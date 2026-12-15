@@ -70,6 +70,7 @@ PluginRoot::PluginRoot(Services& services)
   services_.session.onAuthenticated = [this] { setBrowserShown(true); };
 
   header_.onOpenSettings = [this] { openSettings(); };
+  header_.onOpenLive = [this] { openLive(); };
 
   addAndMakeVisible(header_);
   addAndMakeVisible(main_);
@@ -283,6 +284,7 @@ void PluginRoot::sessionChanged() {
 void PluginRoot::connectionProblemChanged() {
   juce::MessageManager::callAsync([self = juce::Component::SafePointer(this)] {
     if (self == nullptr) return;
+    if (self->live_) return;
     const auto& problem = self->services_.connection.problem();
     self->connectionModal_.reset();
     if (!problem) { self->restackModals(); return; }
@@ -299,6 +301,7 @@ void PluginRoot::connectionProblemChanged() {
 void PluginRoot::updateNoticeChanged() {
   juce::MessageManager::callAsync([self = juce::Component::SafePointer(this)] {
     if (self == nullptr) return;
+    if (self->live_) return;
     const auto& notice = self->services_.updates.notice();
     self->updateNotice_.reset();
     if (!notice) { self->restackModals(); return; }
@@ -319,7 +322,7 @@ void PluginRoot::hintChanged() {
 void PluginRoot::updateChromeHeight() {
   const int hintExtra = hintsVisible_ ? design::kHintHeight : 0;
   const int bannerExtra = bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0;
-  hintBar_.setVisible(hintsVisible_);
+  hintBar_.setVisible(hintsVisible_ && !live_);
   applyDesignSize();
   services_.shell.setExtraContentHeight(bannerExtra + hintExtra, hintExtra);
 }
@@ -481,7 +484,7 @@ SettingsScreen* PluginRoot::settingsInFront() const {
 DragScroller* PluginRoot::frontScroller() {
   if (frontModal() != nullptr) return nullptr;  // behind a scrim: nothing moves
   if (settings_ != nullptr) return &settings_->scroller();
-  if (tunerShown() || signInShown()) return nullptr;  // neither screen scrolls
+  if (live_ || tunerShown() || signInShown()) return nullptr;
   if (browserShown()) return &browser_->scroller();
   return &main_.chainScreen().scroller();
 }
@@ -542,6 +545,10 @@ bool PluginRoot::closeFrontScreen() {
     setTunerShown(false);  // returns focus to the tuner button
     return true;
   }
+  if (live_) {
+    if (!live_->finishEditing()) closeLive();
+    return true;
+  }
   if (signInShown()) {
     signIn_->back();  // the page's back arrow; authFlowChanged returns focus to signInOpener_
     return true;
@@ -561,8 +568,9 @@ bool PluginRoot::closeFrontScreen() {
 void PluginRoot::bannerShow() {
   bannerWait_.cancel();
   bannerPhase_ = BannerPhase::shown;
-  banner_.setVisible(true);
+  banner_.setVisible(!live_);
   resized();
+  if (live_) return;
   if (const auto& spec = services_.banners.active()) help::announce(plainText(spec->content));
 }
 
@@ -588,6 +596,7 @@ void PluginRoot::setTunerShown(bool shown) {
   const bool moveFocus = frontModal() == nullptr && getPeer() != nullptr && getPeer()->isFocused()
       && (shown ? hasKeyboardFocus(true) : tuner_->hasKeyboardFocus(true));
   if (shown) {
+    if (live_) live_->finishEditing();
     tuner_ = std::make_unique<TunerView>(services_);
     tuner_->onClose = [this] { setTunerShown(false); };
     addAndMakeVisible(*tuner_);
@@ -600,6 +609,7 @@ void PluginRoot::setTunerShown(bool shown) {
   resized();
   if (!moveFocus) return;
   if (shown) tuner_->grabKeyboardFocus();
+  else if (live_) live_->focusTuner();
   else header_.focusTunerButton();
 }
 
@@ -656,10 +666,12 @@ void PluginRoot::setBrowserShown(bool shown) {
 void PluginRoot::syncTakeovers() {
   const bool tuner = tunerShown(), browser = browserShown(), signIn = signInShown();
   const bool column = browser || signIn;  // something covers the whole column
-  main_.setVisible(!tuner && !column);
-  faceplate_.setVisible(tuner || !column);
-  if (browser_) browser_->setVisible(!tuner && !signIn);
-  if (signIn_) signIn_->setVisible(!tuner);
+  if (live_) live_->setVisible(!tuner);
+  header_.setVisible(!live_);
+  main_.setVisible(!live_ && !tuner && !column);
+  faceplate_.setVisible(!live_ && (tuner || !column));
+  if (browser_) browser_->setVisible(!live_ && !tuner && !signIn);
+  if (signIn_) signIn_->setVisible(!live_ && !tuner);
 }
 
 void PluginRoot::closeTunerThen(const std::function<void()>& fn) {
@@ -685,6 +697,43 @@ void PluginRoot::logout() {
 
 // Layout
 void PluginRoot::paint(juce::Graphics& g) { g.fillAll(theme::kBlack); }
+
+void PluginRoot::openLive() {
+  if (live_ || settings_ || frontModal()) return;
+  showChainThen({});
+  const bool focus = liveOpener_.remember(*this);
+  live_ = std::make_unique<LiveView>(services_);
+  live_->onClose = [this] { closeLive(); };
+  live_->onTuner = [this] { setTunerShown(true); };
+  addChildComponent(*live_);
+  live_->toBehind(&overlay_);
+  hintBar_.setVisible(false);
+  banner_.setVisible(false);
+  services_.hints.setHover({});
+  syncTakeovers();
+  services_.shell.setLiveFullscreen(true);
+  resized();
+  if (focus) a11y::focusFirst(*live_);
+}
+
+void PluginRoot::closeLive() {
+  if (!live_) return;
+  juce::MessageManager::callAsync([safe = juce::Component::SafePointer<PluginRoot>(this)] {
+    if (safe == nullptr || !safe->live_) return;
+    safe->setTunerShown(false);
+    const bool focus = safe->live_->hasKeyboardFocus(true);
+    safe->live_.reset();
+    safe->services_.shell.setLiveFullscreen(false);
+    safe->hintBar_.setVisible(safe->hintsVisible_);
+    safe->banner_.setVisible(safe->bannerPhase_ == BannerPhase::shown);
+    safe->syncTakeovers();
+    safe->resized();
+    if (focus && !safe->liveOpener_.restore()) safe->header_.focusAccount();
+    safe->liveOpener_.forget();
+    safe->connectionProblemChanged();
+    safe->updateNoticeChanged();
+  });
+}
 
 void PluginRoot::openSettings(SettingsScreen::Tab tab) {
   if (settings_ != nullptr) {
@@ -741,7 +790,8 @@ void PluginRoot::resized() {
   if (signIn_) signIn_->setBounds(column);
   faceplate_.setBounds(column.removeFromBottom(Faceplate::kHeight));
   main_.setBounds(column);
-  if (tuner_) tuner_->setBounds(column);
+  if (live_) live_->setBounds(getLocalBounds());
+  if (tuner_) tuner_->setBounds(live_ ? getLocalBounds() : column);
 
   // The toast floats above the faceplate, measured from the overlay's bottom;
   // over the tone browser or the sign-in screen (no faceplate) it floats the

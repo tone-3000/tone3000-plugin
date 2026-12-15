@@ -381,6 +381,40 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Live mode
+
+Open **Account → Live mode**. The desktop standalone opens full screen.
+In a DAW the performance view fills the plugin editor. **Exit Live** or
+Escape returns to the rig. The current preset keeps playing when you open
+Live, change setlists or check files.
+
+1. Choose **Edit setlists**. Create a named list, pick a saved preset and
+   choose **Add preset**. Select a numbered entry to move, remove or play
+   it. A preset can appear more than once. **All presets** follows the
+   library order. Editing a setlist leaves preset files and host program
+   numbers intact.
+2. Before the show, choose **Check offline**. Live builds each rig from
+   its file, including the active NAM and IR models in every lane. The
+   position menu flags unavailable entries. Restore missing files or
+   reload the models and save the preset again, then recheck.
+3. Choose **Done** to hide editing controls. **Next** and **Previous** step
+   through the list and wrap at either end. To use a footswitch, map
+   those preset actions and the tuner in **Settings → MIDI Mapping**.
+   MIDI Program Change keeps its usual absolute numbering. The editor must
+   stay open for setlist navigation.
+4. **Tuner** opens the normal tuner with its mute control. The meters show
+   the louder channel of each signal and latch clipping until **Clear
+   clips**. DSP shows audio callback load as a share of the buffer period.
+
+Live holds one upcoming rig in memory. An **Offline ready** cue can play
+even if its file subsequently moves. Selecting a different rig while it
+prepares keeps the current signal running until the new rig is ready. A
+failed preparation leaves the current rig in place. Press **Next** again
+to move past an unavailable entry or use **Play** to retry it. The normal preset
+switch ramp still applies. Changes to audio settings or the required NAM
+voice count can require another engine build. Check the set again after
+changing files or devices.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what
@@ -414,7 +448,9 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
 - **Machine-wide UI preferences** (`ui-preferences.settings`,
   `plugin/ui/services/UiPrefs.h`). View toggles (Info Bar, which effects the
   faceplate shows, the per-block size and normalization controls, preset PC
-  numbers), the TONE3000 sign-in, dismissed banners and update notices.
+  numbers), Live setlists and the last selected list, the TONE3000 sign-in,
+  dismissed banners and update notices. Up to 64 named lists of 128
+  positions each refer to presets by id and remember missing names.
   Merged across processes under a lock, so a DAW and the standalone never
   overwrite each other's writes.
 - **Standalone only** (`TONE3000.settings`, JUCE's standalone holder). Audio

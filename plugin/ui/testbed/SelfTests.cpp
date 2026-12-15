@@ -3363,6 +3363,119 @@ struct BrowseInfoTests : juce::UnitTest {
 };
 BrowseInfoTests browseInfoTests;
 
+struct LivePerformanceTests : juce::UnitTest {
+  LivePerformanceTests() : juce::UnitTest("Live performance", "ui") {}
+  void runTest() override {
+    LiveScenario live(*this, "live-performance");
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto& services = root.services();
+    const auto press = [&](const juce::String& name) {
+      auto* button = drive::buttonNamed(root, name);
+      expect(button != nullptr && button->isEnabled(), name + " available");
+      if (button != nullptr) drive::click(root, *button);
+    };
+    const auto playing = [&](const juce::String& id) {
+      const auto& active = services.chain.state().preset;
+      return active && active->id == id;
+    };
+
+    beginTest("The account menu opens a locked screen and Escape restores the opener");
+    auto* account = drive::byHelpPrefix(root, "Account:");
+    if (!account) return;
+    LiveScenario::focus(*account);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Live mode") != nullptr; }));
+    auto* mode = drive::buttonNamed(root, "Live mode");
+    if (!mode) return;
+    LiveScenario::focus(*mode);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return root.live() != nullptr; }));
+    if (!root.live()) return;
+    expect(root.live()->isParentOf(LiveScenario::focused()));
+    expect(!account->isShowing());
+    expect(drive::buttonNamed(root, "Delete list") == nullptr);
+    expect(drive::unnamedFocusables(root).isEmpty());
+    expect(live.key(juce::KeyPress::escapeKey));
+    expect(LiveScenario::until([&] { return !root.live() && LiveScenario::focused() == account; }));
+    expect(!live.backend->liveStep);
+
+    beginTest("Footswitch bursts advance from the pending slot and the tuner returns to Live");
+    root.openLive();
+    expect(static_cast<bool>(live.backend->liveStep));
+    if (!live.backend->liveStep) return;
+    live.backend->liveStep(1);
+    live.backend->liveStep(1);
+    expect(LiveScenario::until([&] { return playing("user-1"); }));
+    // An external reload of the same program invalidates its staged cue
+    // without changing the preset id observed by the setlist.
+    expect(LiveScenario::until([&] { return root.live()->getDescription().contains("Offline ready"); }));
+    live.backend->prepareLivePreset({}, {});
+    press("Next");
+    expect(LiveScenario::until([&] { return playing("factory-1"); }));
+    press("Previous");
+    expect(LiveScenario::until([&] { return playing("user-1"); }));
+    press("Tuner");
+    expect(root.tunerShown());
+    expect(live.key(juce::KeyPress::escapeKey));
+    expect(!root.tunerShown() && root.live() && root.live()->isShowing());
+
+    beginTest("Create and lock a setlist. Its selection and entries survive closing Live");
+    press("Edit setlists");
+    expect(drive::unnamedFocusables(root).isEmpty());
+    drive::fill(root, "New setlist name", "Sunday night");
+    press("Create");
+    press("Add preset");
+    press("Add preset");
+    press("Check offline");
+    expect(LiveScenario::until([&] { return root.live()->getDescription().contains("All entries available"); }));
+    press("Done");
+    expect(drive::buttonNamed(root, "Remove") == nullptr);
+    press("Exit Live");
+    expect(LiveScenario::until([&] { return root.live() == nullptr; }));
+
+    {
+      // Reopen the same preferences with a smaller library. The first
+      // position must stay a hole, and the next stomp must get past it.
+      auto data = live.scenario->data.clone();
+      data["chain"].getDynamicObject()->removeProperty("preset");
+      data["presets"].getArray()->remove(0);
+      MockBackend offline(data);
+      UiClock clock;
+      ChainStore chain(offline, clock);
+      PresetStore presets(offline, chain);
+      LiveSet set(offline, chain, presets, services.prefs);
+      expectEquals(set.size(), 2);
+      expect(set.append("user-1"));
+      set.move(2, -1);
+      set.step(1);
+      expect(LiveScenario::until([&] { return set.missed(); }));
+      expectEquals(set.current(), -1);
+      set.step(1);
+      expect(LiveScenario::until([&] { return set.current() == 1; }));
+      set.remove(1);
+    }
+
+    LiveSet saved(services.backend, services.chain, services.presets, services.prefs);
+    expectEquals(saved.selected(), 1);
+    expectEquals(saved.size(), 2);
+    expect(saved.create(" sunday NIGHT ").failed());
+    expect(saved.create("   ").failed());
+    expect(saved.append("user-1"));
+    saved.move(2, -1);
+    saved.remove(0);
+    if (saved.size() == 2) {
+      expectEquals(saved.slots().front().id, juce::String("user-1"));
+      expectEquals(saved.slots().back().id, juce::String("factory-1"));
+    }
+    saved.erase();
+    expectEquals(saved.selected(), 0);
+    expectEquals(saved.size(), 3);
+    expectEquals(static_cast<int>(services.presets.presets().size()), 3);
+  }
+};
+LivePerformanceTests livePerformanceTests;
+
 struct PresetAccessibilityTests : juce::UnitTest {
   PresetAccessibilityTests() : juce::UnitTest("Preset accessibility", "ui") {}
   void runTest() override {
@@ -5952,6 +6065,8 @@ struct SpeechTests : juce::UnitTest {
     auditScreen("main-detail-eq-sliders");
     auditScreen("main-detail-info");
     auditScreen("main-tuner-idle");
+    auditScreen("live-performance");
+    auditScreen("live-setlists");
     auditScreen("browser-search");
     auditScreen("browser-signed-out");
     auditScreen("settings-plugin");  // its drive opens Settings from the account menu

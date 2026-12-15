@@ -267,8 +267,10 @@ void MidiMapper::handleAsyncUpdate() {
   if (pendingTunerToggles.exchange(0) % 2 != 0 && onTunerToggle)
     onTunerToggle();
 
-  if (const int steps = pendingPresetSteps.exchange(0); steps != 0 && onPresetStep)
-    onPresetStep(steps);
+  if (const int steps = pendingPresetSteps.exchange(0); steps != 0) {
+    if (onLiveStep) onLiveStep(steps);
+    else if (onPresetStep) onPresetStep(steps);
+  }
 
   // 3. Tell the UI, but only when the map/learn state actually moved;
   //    performance events alone shouldn't cause settings re-pulls.

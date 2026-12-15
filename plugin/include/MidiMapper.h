@@ -108,6 +108,9 @@ public:
   /** Mapped preset prev/next controls fired; delta is the net step count
       (+1 per next press, -1 per previous, coalesced like the toggles). */
   std::function<void(int delta)> onPresetStep;
+  // While the performance view is open, relative steps walk its setlist.
+  // Absolute program numbers continue to address the host's preset list.
+  std::function<void(int delta)> onLiveStep;
   /** A mapped tuner control fired (net of parity coalescing). Set by the
       editor, which owns the tuner screen. */
   std::function<void()> onTunerToggle;

@@ -538,6 +538,11 @@ public:
   juce::var getPresetList() const;    // { presets: [{ id, name, factory }] }
   juce::var savePreset(const juce::String& name);  // { id, name } or void var on failure
   bool loadPreset(const juce::String& presetId);   // undoable (chain part)
+  // Live mode: prepare a single self-contained rig without touching the
+  // playing chain. A new request replaces the last, an empty id cancels.
+  // Both calls and the completion are on the message thread.
+  void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done);
+  bool playLivePreset(const juce::String& id);
   bool renamePreset(const juce::String& presetId, const juce::String& newName);
   bool deletePreset(const juce::String& presetId);
   // Move a preset by `delta` steps within its browser section (negative =
@@ -1208,6 +1213,7 @@ private:
   };
   struct StagedPreset {
     int generation = 0;
+    std::optional<int> liveOwner;
     juce::String presetId;
     juce::ValueTree preset;
     std::map<std::string, StagedEngine> engines;  // by snapshot block id
@@ -1219,8 +1225,13 @@ private:
       bytes in hand (embedded in the preset, or cached on the live block),
       following reconcileChainFromTree's reuse rule. Blocks whose bytes need
       a network fetch are left to the restore, which loads them under the
-      mute. Call with chainMutex held. */
-  std::map<std::string, StagedEngine> planStagedEngines(const juce::ValueTree& snapshot) const;
+      mute. Call with chainMutex held. With offlineCheck, read only the
+      snapshot, require every engine, and never consult the live chain. */
+  std::map<std::string, StagedEngine> planStagedEngines(const juce::ValueTree& snapshot,
+                                                      juce::Result* offlineCheck = nullptr) const;
+  bool prepareStagedEngines(StagedPreset& staged, const std::atomic<int>& generation);
+  void buildLivePreset();
+  void deliverLivePreset();
   /** Stage job: build every planned engine, then hand the preset to the
       message thread (handleAsyncUpdate) for the splice. */
   void buildStagedPreset(const std::shared_ptr<StagedPreset>& staged);
@@ -1253,6 +1264,14 @@ private:
   // A finished build waiting for the message thread.
   juce::CriticalSection stagedPresetLock;
   std::shared_ptr<StagedPreset> readyStagedPreset;
+  // Same low-priority worker as ordinary switches. One waiting job at
+  // most, even if a pedal sends a burst of steps. Neither the worker nor
+  // the audio thread ever holds the editor callback.
+  std::atomic<int> liveGeneration{0};
+  std::shared_ptr<StagedPreset> queuedLive, readyLive;  // stagedPresetLock
+  juce::Result liveResult = juce::Result::ok();         // stagedPresetLock
+  std::shared_ptr<StagedPreset> preparedLive;           // message thread
+  std::function<void(juce::Result)> liveDone;
   // The engines the restore in progress may install; set by applyPreset for
   // the span of its restore, under chainMutex.
   std::map<std::string, StagedEngine>* stagedEngines = nullptr;
