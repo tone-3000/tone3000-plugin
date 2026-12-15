@@ -281,6 +281,23 @@ bool ProcessorBackend::setMidiCcMapping(const juce::String& targetId, int cc) {
 
 // Meters / tuner / auto-measure
 juce::var ProcessorBackend::getMeterLevels() { return processor_.getMeterLevels(); }
+void ProcessorBackend::startInputProbe(bool reference) { processor_.inputProbe.start(reference); }
+void ProcessorBackend::cancelInputProbe() { processor_.inputProbe.cancel(); }
+juce::var ProcessorBackend::pollInputProbe() {
+  const auto& probe = processor_.inputProbe;
+  const auto reading = probe.read();
+  if (!reading && probe.active()) return {};
+  auto* result = new juce::DynamicObject();
+  if (!reading) {
+    result->setProperty("interrupted", true);
+  } else {
+    result->setProperty("clipped", reading->clipped);
+    result->setProperty("peakDb", juce::Decibels::gainToDecibels(reading->peak));
+    if (reading->sine > 0)
+      result->setProperty("sineDb", juce::Decibels::gainToDecibels(reading->sine));
+  }
+  return juce::var(result);
+}
 void ProcessorBackend::setTunerEnabled(bool enabled) { processor_.setTunerEnabled(enabled); }
 void ProcessorBackend::setTunerMuted(bool muted) { processor_.setTunerMuted(muted); }
 juce::var ProcessorBackend::getTunerReading() { return processor_.getTunerReading(); }

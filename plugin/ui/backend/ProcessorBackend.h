@@ -103,6 +103,9 @@ public:
   bool setMidiCcMapping(const juce::String& targetId, int cc) override;
 
   juce::var getMeterLevels() override;
+  void startInputProbe(bool reference) override;
+  void cancelInputProbe() override;
+  juce::var pollInputProbe() override;
   void setTunerEnabled(bool enabled) override;
   void setTunerMuted(bool muted) override;
   juce::var getTunerReading() override;

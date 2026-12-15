@@ -27,6 +27,7 @@
 #include "NoiseGate.h"
 #include "PitchShift.h"
 #include "ImageGains.h"
+#include "InputProbe.h"
 #include "Spread.h"
 #include "MergeMixer.h"
 #include "StereoOffset.h"
@@ -368,6 +369,9 @@ public:
   // correlation, from whichever engine the mode runs) }. Levels in dB with a
   // -60 floor. Designed to be polled once per UI frame.
   juce::var getMeterLevels() const;
+
+  // Settings' one-shot measurement, separate from the post-trim meters.
+  InputProbe inputProbe;
 
   // Per-block EQ (wet-only post-model by default, pre-model when its pre flag is on).
   // setBlockEqBand takes { type, freqHz, gainDb, q } for one band, the undo
