@@ -189,7 +189,9 @@ JACK driver shares it.
 
 The plugin is a JUCE processor running a chain of NAM and IR blocks, anchored
 at 48 kHz (a Lanczos resampler wraps the chain when the host rate differs,
-bypassed at 48 kHz).
+bypassed at 48 kHz). The host delay report includes the buffer prefill and
+the delay of both resampling filters. At 96 kHz this contributes 45 samples
+to delay compensation. At 48 kHz it contributes none.
 
 ### Signal flow
 
@@ -398,6 +400,9 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   preset, the MIDI map, input mode and the window size. The standalone app
   saves this same blob on quit and restores it on launch, which is why it
   remembers the whole session and a DAW instance remembers nothing on its own.
+  A missing chain snapshot, truncated stream or unsupported schema leaves
+  the current session intact. CLAP reports a failed load to the host in
+  these cases. Older sessions without a version field still load as version 1.
 - **Presets** (files in the user presets folder; `plugin/src/ProcessorPresets.cpp`).
   The chain plus the faceplate parameters that are *tone*: levels, tone
   stack, gate, pitch shift, spread, align, pan, polarity. Deliberately not in
@@ -430,8 +435,10 @@ IR assets in `test/files`:
   aliasing, NAM phase-interleaving exactness, IR island equivalence).
 - `processor_tests.cpp`: drives the full `TONE3000Processor` the way a host
   would (48 kHz transparency with zero latency, reported PDC matching the
-  measured delay at 44.1/96 kHz, latency stability across oversampling
+  measured delay across 44.1 to 192 kHz, latency stability across oversampling
   toggles, state round trips).
+- `host_program_tests.cpp`: checks that rejected restores preserve the rig,
+  MIDI channel and undo history, and that valid and padded sessions load.
 - `multicore_tests.cpp`: parallel stereo output is bit-identical to serial,
   across topologies, host rates, and oversampling factors.
 - `gate_tests.cpp`: the noise gate's release / hold / range contracts, and
