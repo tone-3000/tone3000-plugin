@@ -165,7 +165,7 @@ public:
     for (size_t i = 0; i < rows_.size(); ++i) {
       auto& row = rows_[i];
       row.recall.onClick = [this, i] {
-        const auto label = rows_[i].recall.getButtonText();
+        const auto label = letter(i) + ", " + owner_.services_.chain.state().sceneNames[i];
         if (owner_.services_.chain.recallScene(static_cast<int>(i))) {
           help::announce("Recalled scene " + label);
         } else {
