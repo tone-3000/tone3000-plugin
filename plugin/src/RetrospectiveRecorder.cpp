@@ -185,8 +185,8 @@ bool RetrospectiveRecorder::Take::writeWave(const juce::File& file, int firstCha
   if (!fileStream) return false;
   auto& output = *fileStream;
   std::unique_ptr<juce::OutputStream> out = std::move(fileStream);
-  auto writer = format.createWriterFor(out, options);
-  if (!writer) return false;
+  auto wav = format.createWriterFor(out, options);
+  if (!wav) return false;
   auto* base = samples.get() + firstChannel * capacity;
   float* pointers[] = {base, base + capacity};
   const juce::AudioBuffer<float> view(pointers, channels, capacity);
@@ -194,12 +194,12 @@ bool RetrospectiveRecorder::Take::writeWave(const juce::File& file, int firstCha
   int cursor = count == capacity ? next : 0;
   for (int remaining = count; remaining > 0;) {
     const int chunk = std::min({remaining, capacity - cursor, 8192});
-    if (!writer->writeFromAudioSampleBuffer(view, cursor, chunk)) return false;
+    if (!wav->writeFromAudioSampleBuffer(view, cursor, chunk)) return false;
     cursor = (cursor + chunk) % capacity;
     remaining -= chunk;
   }
-  if (!writer->flush() || output.getStatus().failed()) return false;
-  writer.reset();
+  if (!wav->flush() || output.getStatus().failed()) return false;
+  wav.reset();
   // The final header rewrite may itself fail, e.g. on a full disk.
   if (file.getSize() < 44 + 4LL * channels * count) return false;
   auto stream = file.createInputStream();

@@ -136,6 +136,7 @@ void RecordingButton::syncVisibility() {
 }
 
 void RecordingButton::tick() {
+#if !JUCE_IOS
   // Release the native picker after its callback unwinds, without posting
   // a cleanup task that could outlive the plugin.
   if (picked_) {
@@ -145,12 +146,11 @@ void RecordingButton::tick() {
     if (returnFocus_ && isShowing()) grabKeyboardFocus();
     if (url.isEmpty())
       finish("Save cancelled. Take kept until you close the editor.", false);
-    else if (archive_)
-      finish("Take exported", true);
     else if (!url.isLocalFile())
       finish("Choose a local folder and try again.", false);
     return;
   }
+#endif
   if (export_.valid() && export_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     try {
       const auto [target, result] = export_.get();
@@ -219,8 +219,8 @@ void RecordingButton::save() {
   panel_.close();
   refresh();
 #if JUCE_IOS
-  // Files exports a copy of an existing document, so prepare that document
-  // first and keep it alive through the callback, even on editor teardown.
+  // The share sheet exports an existing document. Hold it until the
+  // system reports completion or this editor dismisses the sheet.
   const auto name = "TONE3000-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") +
                     "-" + juce::Uuid().toString().substring(0, 8) + ".zip";
   const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile(name);
@@ -234,27 +234,29 @@ void RecordingButton::save() {
 void RecordingButton::pick(const juce::File& suggested) {
   juce::Component::SafePointer<RecordingButton> self(this);
   returnFocus_ = hasKeyboardFocus(false);
+#if JUCE_IOS
+  // A FileChooser captured by its own callback would keep itself and the
+  // ZIP alive if a file provider failed to complete coordination.
+  auto* parent = juce::SystemStats::isRunningInAppExtensionSandbox() ? getTopLevelComponent() : nullptr;
+  share_ = juce::ContentSharer::shareFilesScoped(
+      {juce::URL(suggested)},
+      [self](bool completed, const juce::String& error) {
+        if (self == nullptr) return;
+        if (self->returnFocus_ && self->isShowing()) self->grabKeyboardFocus();
+        if (completed) self->finish("Take exported", true);
+        else self->finish(error.isEmpty() ? "Save cancelled. Take kept until you close the editor."
+                                         : "Export not confirmed. Check Files before retrying.", false);
+      },
+      parent);
+#else
   const auto picked = [self](const juce::FileChooser& chooser) {
     if (self == nullptr) return;
     const auto url = chooser.getURLResult();
     self->picked_ = url;
     // A confirmed desktop save must survive closing or hiding the editor
     // before the next UI tick.
-    if (!self->archive_ && !url.isEmpty() && url.isLocalFile()) self->write(url.getLocalFile());
+    if (!url.isEmpty() && url.isLocalFile()) self->write(url.getLocalFile());
   };
-#if JUCE_IOS
-  auto* parent = juce::SystemStats::isRunningInAppExtensionSandbox() ? getTopLevelComponent() : nullptr;
-  auto picker = std::make_shared<juce::FileChooser>("Export take", suggested, "*.zip", true, false, parent);
-  const int flags = juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
-                    juce::FileBrowserComponent::warnAboutOverwriting;
-  // iOS retains its native picker during asynchronous file coordination.
-  // Keep the JUCE owner and source ZIP until FileChooser::finished takes
-  // the callback, even if the host closes the editor before then.
-  picker->launchAsync(flags, [picked, picker, archive = archive_](const juce::FileChooser& chooser) {
-    juce::ignoreUnused(picker, archive);
-    picked(chooser);
-  });
-#else
   chooser_ = std::make_unique<juce::FileChooser>("Choose a folder for the new take", suggested);
   const int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
   chooser_->launchAsync(flags, picked);

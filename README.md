@@ -397,7 +397,8 @@ setting off during a take, the button stays until you save or clear it.
    so far. Once the history fills, the button shows the duration, for example
    **Save last 60 seconds**. Older audio rolls out as new audio arrives.
 3. Choose a destination. On desktop each save creates a new dated folder.
-   On iPad export a ZIP to Files and unzip it. If you cancel or the write
+   On iPad choose **Save to Files** in the share sheet, then unzip the saved
+   archive. Keep the editor open through export. If you cancel or the write
    fails, the yellow save icon offers **Retry save** or **Discard take**.
    Start recording again for the next take.
 

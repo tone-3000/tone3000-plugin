@@ -50,10 +50,14 @@ private:
   bool busy_ = false;
   Backend::TakeWriter frozen_;
   Backend::TakeExport export_;
-  std::unique_ptr<juce::FileChooser> chooser_;
-  std::optional<juce::URL> picked_;
   bool returnFocus_ = false;
   std::shared_ptr<juce::TemporaryFile> archive_;  // iOS Files exports one document
+#if JUCE_IOS
+  juce::ScopedMessageBox share_;  // close before releasing the ZIP
+#else
+  std::unique_ptr<juce::FileChooser> chooser_;
+  std::optional<juce::URL> picked_;
+#endif
 };
 
 }  // namespace t3k::ui

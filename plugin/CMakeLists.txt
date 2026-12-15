@@ -291,6 +291,11 @@ juce_add_plugin(${PROJECT_NAME}
     ICON_BIG "${_app_icon}"
 )
 
+if (T3K_IOS)
+    # Export retrospective takes through the scoped iPad share sheet.
+    target_compile_definitions(${PROJECT_NAME} PRIVATE JUCE_CONTENT_SHARING=1)
+endif()
+
 # What App Store Connect checks on upload. Nothing here changes how the app
 # behaves; without it the upload is rejected or the icon goes missing.
 if (T3K_IOS)
