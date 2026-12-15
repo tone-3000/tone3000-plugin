@@ -193,7 +193,7 @@ void RecordingButton::Panel::paint(juce::Graphics& g) {
     g.setColour(theme::kBrandRed);
     g.fillEllipse(line.removeFromLeft(8).withSizeKeepingCentre(8, 8).toFloat());
     line.removeFromLeft(8);
-    paint::text(g, duration, line.removeFromRight(112), Fonts::mono(13), theme::kWhite,
+    paint::text(g, duration, line.removeFromRight(timed ? 160 : 112), Fonts::mono(13), theme::kWhite,
                 juce::Justification::centredRight);
   }
   paint::text(g, status, line, Fonts::sans(14), theme::kWhite);
@@ -448,9 +448,10 @@ void RecordingButton::refresh() {
     position_ = services_.backend.barPosition();
     const bool counting = position_.countInBeats > 0;
     panel_.status = counting ? "Count-in" : "Recording";
-    panel_.duration = counting ? juce::String(position_.countInBeats) + " left"
+    panel_.duration = counting ? juce::String(position_.countInBeats) +
+                                     (position_.countInBeats == 1 ? " beat left" : " beats left")
                                : "Bar " + juce::String(position_.bar) + "/" + juce::String(plan_.bars) +
-                                     "  " + juce::String(position_.beat);
+                                     "  Beat " + juce::String(position_.beat);
     const double durationMs = plan_.bars * plan_.numerator * 240000.0 / (plan_.denominator * plan_.bpm);
     panel_.fill = static_cast<float>(std::clamp(elapsed_ / durationMs, 0.0, 1.0));
     setTitle(panel_.status + " " + panel_.duration);
