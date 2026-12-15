@@ -2370,6 +2370,49 @@ struct LiveScenario {
   bool ok = false;
 };
 
+struct RecordingButtonTests : juce::UnitTest {
+  RecordingButtonTests() : juce::UnitTest("Retrospective recording", "ui") {}
+  void runTest() override {
+    beginTest("The header recorder is opt-in and empty history cannot be saved");
+    LiveScenario live(*this, "main-mono");
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto* button = drive::byHelpPrefix(root, "Retrospective recording:");
+    expect(button != nullptr);
+    if (button == nullptr) return;
+    expectEquals(live.backend->recordingWindow, 0);
+    LiveScenario::focus(*button);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "60s") != nullptr; }));
+    auto* defaultLength = drive::buttonNamed(root, "60s");
+    auto* shorter = drive::buttonNamed(root, "15s");
+    auto* arm = drive::byHelpPrefix(root, "Start recording:");
+    auto* save = drive::byHelpPrefix(root, "Save take:");
+    expect(defaultLength && shorter && arm && save);
+    if (!defaultLength || !shorter || !arm || !save) return;
+    expect(defaultLength->getToggleState());
+    expect(!save->isEnabled());
+    expect(drive::unnamedFocusables(root).isEmpty());
+    live.mouse().click(live.centre(*shorter));
+    expect(shorter->getToggleState());
+    live.mouse().click(live.centre(*arm));
+    expectEquals(live.backend->recordingWindow, 15);
+    expect(!shorter->isEnabled());
+    expect(!save->isEnabled());
+    expect(button->getTitle().contains("on"));
+
+    beginTest("The indicator survives dismissal and Stop and clear releases history");
+    live.mouse().click(live.centre(*button));
+    expectEquals(live.backend->recordingWindow, 15);
+    live.mouse().click(live.centre(*button));
+    live.mouse().click(live.centre(*arm));
+    expectEquals(live.backend->recordingWindow, 0);
+    expect(shorter->isEnabled());
+    expect(!save->isEnabled());
+  }
+};
+RecordingButtonTests recordingButtonTests;
+
 struct MenuTunerAccessibilityTests : juce::UnitTest {
   MenuTunerAccessibilityTests() : juce::UnitTest("Menu and tuner accessibility", "ui") {}
   void runTest() override {

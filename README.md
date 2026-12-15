@@ -26,6 +26,9 @@ install, load tones, and use it.
   merging, undo/redo, and presets. Presets are plain files named after the
   preset (Plugin Settings → Presets opens the folder), so they can be backed
   up or copied between machines.
+- **Keep a riff after playing it.** [Retrospective recording](#retrospective-recording)
+  keeps a rolling history in memory while armed. Save the clean DI, processed
+  audio and a portable snapshot of the current tone together.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
   [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn
@@ -381,6 +384,46 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Retrospective recording
+
+1. Open the circle beside the tuner, pick **15**, **30**, **60**, **120** or
+   **180** seconds of history and press **Start recording**. The red waveform
+   stays in the header while recording, even with the panel closed.
+2. Play as usual. **Save last 60 seconds** (or the chosen length) stops
+   capture immediately. If you have only played for ten seconds, you get
+   those ten seconds. Older audio rolls out as new audio arrives.
+3. Choose a destination. On desktop each save creates a new dated folder.
+   On iPad export a ZIP to Files and unzip it. If you cancel or the write
+   fails, the yellow save icon offers **Retry save** or **Discard take**.
+   Start recording again for the next take.
+
+Both WAVs are 32-bit float at the host rate, with the same frame count.
+`DI.wav` follows the selected input mode, before gain and gate. For example,
+selecting Right on a stereo track puts that input on both channels.
+`Processed.wav` is the output delivered to the host, including any effects,
+latency and tuner mute. The files cover the same callbacks without shifting
+the DI, so allow for the rig's latency before blending them. `Take.json`
+includes the sample rate, channels, frame count, reported plugin latency
+at save time (`latencySamplesAtSave`) and, when available, the final tempo.
+Latency may have changed during the performance.
+
+Import `At save.t3kpreset` through **Plugin Settings → Presets**. It uses
+the normal preset format, including cached model and IR data. It captures
+the committed tone when you press Save. Edits and automation over the
+course of a take are audible in the processed WAV but have no timeline in
+the preset. Saving leaves your preset library and active program alone.
+
+Recording starts off and only runs while the host supplies real-time audio.
+It writes audio to disk only on Save. History survives suspension at the
+same rate and channel count, including host restarts after latency changes.
+**Stop and clear**, closing the editor or changing sample rate or channel
+count clears rolling history. Closing the editor also discards a pending
+retry. No history or armed state travels with a project. The ring reserves
+16 bytes per host frame (about 44 MiB for one minute at 48 kHz), up to
+192 MiB per instance on desktop. On iPad the limit is 120 MiB to leave
+room for a temporary copy of one WAV in memory during ZIP export.
+Choose a shorter history if the selected rate would exceed that limit.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what
@@ -434,6 +477,8 @@ IR assets in `test/files`:
   toggles, state round trips).
 - `multicore_tests.cpp`: parallel stereo output is bit-identical to serial,
   across topologies, host rates, and oversampling factors.
+- `retrospective_recording_tests.cpp`: sample-for-sample WAV readback across
+  mono, stereo and ring wrap, preset import, export collisions and restart.
 - `gate_tests.cpp`: the noise gate's release / hold / range contracts, and
   the compatibility of the first parameters added after launch (a state
   saved before they existed lands on their defaults; presets carry them).

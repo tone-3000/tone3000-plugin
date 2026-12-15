@@ -35,7 +35,8 @@ PluginHeader::PluginHeader(Services& services)
     : services_(services),
       logo_(std::make_unique<LogoLink>()),
       presetBar_(services),
-      tuner_(custom_icons::kTuningFork, 28, 18) {
+      tuner_(custom_icons::kTuningFork, 28, 18),
+      recording_(services) {
   addAndMakeVisible(*logo_);
   addAndMakeVisible(presetBar_);
 
@@ -50,6 +51,7 @@ PluginHeader::PluginHeader(Services& services)
     if (onToggleTuner) onToggleTuner(!tunerShown_);
   };
   tools_.addAndMakeVisible(tuner_);
+  tools_.addAndMakeVisible(recording_);
 
   undo_.setHelpText(help::text(help::Key::undo));
   undo_.onClick = [this] {
@@ -79,7 +81,8 @@ PluginHeader::PluginHeader(Services& services)
   presetBar_.setExplicitFocusOrder(2);
   tools_.setExplicitFocusOrder(3);
   int order = 1;
-  for (juce::Component* c : std::initializer_list<juce::Component*>{&stereo_, &tuner_, &undo_, &redo_, &account_})
+  for (juce::Component* c : std::initializer_list<juce::Component*>{&stereo_, &tuner_, &recording_,
+                                                                   &undo_, &redo_, &account_})
     c->setExplicitFocusOrder(order++);
 
   services_.chain.addListener(this);
@@ -140,11 +143,12 @@ void PluginHeader::resized() {
   logo_->setBounds(area.getX(), cy - kLogoHeight / 2, kLogoWidth, kLogoHeight);
   tools_.setBounds(getLocalBounds());  // placed in header coordinates, then fitted
 
-  // Right group, laid out from the right edge: account · undo/redo · tuner ·
-  // stereo · presets, 40px apart (16px inside the undo/redo pair).
+  // Right group, laid out from the right edge: account · undo/redo · tuner/record ·
+  // stereo · presets, 40px apart (16px inside each pair).
   int x = place(account_, area.getRight()) - kGroupGap;
   x = place(redo_, x) - kPairGap;
   x = place(undo_, x) - kGroupGap;
+  x = place(recording_, x) - kPairGap;
   x = place(tuner_, x) - kGroupGap;
   x = place(stereo_, x) - kGroupGap;
   tools_.fitToChildren();

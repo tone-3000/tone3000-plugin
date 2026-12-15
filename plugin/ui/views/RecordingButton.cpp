@@ -1,0 +1,218 @@
+#include "RecordingButton.h"
+
+#include "core/Help.h"
+#include "core/Paint.h"
+
+namespace t3k::ui {
+namespace {
+constexpr int kLengths[] = {15, 30, 60, 120, 180};
+constexpr int kPad = 16;
+constexpr int kCellWidth = 52;
+
+std::vector<SegmentedText::Cell> lengths() {
+  std::vector<SegmentedText::Cell> cells;
+  for (int seconds : kLengths)
+    cells.emplace_back(juce::String(seconds) + "s", help::Key::recordingWindow);
+  return cells;
+}
+
+SegmentedText::Style lengthStyle() {
+  auto style = SegmentedText::armed();
+  style.minCellWidth = kCellWidth;
+  return style;
+}
+}  // namespace
+
+RecordingButton::Panel::Panel() : window(lengths(), lengthStyle()) {
+  setTitle("Retrospective recording");
+  addAndMakeVisible(window);
+  addAndMakeVisible(arm);
+  addAndMakeVisible(save);
+  save.setHelpText(help::text(help::Key::recordingSave));
+  setSize(380, 222);
+}
+
+void RecordingButton::Panel::resized() {
+  auto area = contentBounds().reduced(kPad);
+  window.setBounds(area.getRight() - window.getWidth(), area.getY() + 34, window.getWidth(), 30);
+  auto row = area.removeFromBottom(36);
+  arm.setBounds(row.removeFromLeft(150));
+  save.setBounds(row.withTrimmedLeft(10));
+}
+
+void RecordingButton::Panel::paint(juce::Graphics& g) {
+  const auto box = getLocalBounds().toFloat();
+  paint::fill(g, box, theme::kPanelCorner, theme::kPanelBg);
+  paint::border(g, box, theme::kPanelCorner, theme::kBorder);
+  auto area = contentBounds().reduced(kPad);
+  paint::text(g, "Retrospective recording", area.removeFromTop(20), Fonts::sans(16, true), theme::kWhite);
+  area.removeFromTop(14);
+  paint::text(g, "History", area.removeFromTop(30), Fonts::sans(14), theme::kWhite);
+  area.removeFromTop(12);
+  paint::text(g, status, area.removeFromTop(18), Fonts::sans(14), theme::kWhite);
+  area.removeFromTop(6);
+  const auto track = area.removeFromTop(4).toFloat();
+  paint::fill(g, track, 2, theme::kSegmentedTrack);
+  if (fill > 0) paint::fill(g, track.withWidth(fill * track.getWidth()), 2, theme::kBrandYellow);
+  area.removeFromTop(9);
+  paint::text(g, "Saves DI, processed audio and the preset at save time.",
+              area.removeFromTop(18), Fonts::sans(13), theme::kMuted);
+}
+
+RecordingButton::RecordingButton(Services& services)
+    : IconButton(Icon::Circle, 28), services_(services) {
+  setHelpText(help::text(help::Key::recording));
+  onClick = [this] {
+    if (panel_.isOpen()) {
+      panel_.close();
+    } else {
+      refresh();
+      panel_.open(*this, Popover::Align::right, 8);
+    }
+  };
+  panel_.window.onCellClick = [this](int index) {
+    seconds_ = kLengths[index];
+    refresh();
+  };
+  panel_.arm.onClick = [this] {
+    if (busy_) return;
+    if (elapsed_ >= 0 || frozen_) {
+      services_.backend.clearRecording();
+      frozen_ = {};
+    } else {
+      const auto result = services_.backend.startRecording(seconds_);
+      if (result.failed()) services_.toast.show(result.getErrorMessage());
+    }
+    refresh();
+  };
+  panel_.save.onClick = [this] { save(); };
+  refresh();
+  services_.clock.addListener(this);
+}
+
+RecordingButton::~RecordingButton() {
+  services_.clock.removeListener(this);
+  panel_.close();
+}
+
+void RecordingButton::tick() {
+  if (elapsed_ < 0 || frozen_) return;
+  const auto ms = services_.backend.recordingMilliseconds();
+  if (ms < 0) services_.toast.show("Audio restarted. Recording stopped and history cleared.");
+  if (ms < 0 || (elapsed_ == 0 && ms > 0) || ms / 1000 != elapsed_ / 1000) refresh();
+}
+
+void RecordingButton::refresh() {
+  if (!frozen_) elapsed_ = services_.backend.recordingMilliseconds();
+  const bool active = elapsed_ >= 0 && !frozen_;
+  const bool hasTake = active || frozen_;
+  setIcon(active ? Icon::AudioLines : frozen_ ? Icon::Save : Icon::Circle);
+  setColour(active ? theme::kBrandRed : frozen_ ? theme::kBrandYellow : theme::kWhite);
+  setFillWhenActive(hasTake);
+  setTitle(active ? "Retrospective recording on" : frozen_ ? "Unsaved take" : "Retrospective recording");
+  for (int i = 0; i < static_cast<int>(std::size(kLengths)); ++i)
+    if (seconds_ == kLengths[i]) panel_.window.select(i);
+  panel_.window.setEnabled(!hasTake);
+  panel_.arm.setLabel(active ? "Stop and clear" : frozen_ ? "Discard take" : "Start recording");
+  panel_.arm.setHelpText(help::text(hasTake ? help::Key::recordingClear : help::Key::recordingStart));
+  panel_.arm.setEnabled(!busy_);
+  panel_.save.setLabel(busy_ ? juce::String("Saving") : frozen_ ? juce::String("Retry save")
+                              : "Save last " + juce::String(seconds_) + " seconds");
+  panel_.save.setEnabled(!busy_ && (frozen_ || elapsed_ > 0));
+  panel_.save.setLoading(busy_);
+  panel_.fill = juce::jlimit(0.0f, 1.0f, static_cast<float>(elapsed_) / (1000.0f * seconds_));
+  panel_.status = busy_ ? juce::String("Saving take")
+                  : frozen_ ? juce::String("Take kept until you close the editor.")
+                  : active ? "Recording in memory " + juce::String(elapsed_ / 1000) + " / " + juce::String(seconds_) + " s"
+                           : juce::String("Off. History clears when the editor closes.");
+  panel_.setDescription(panel_.status);
+  panel_.resized();  // PillButton re-fits itself when the label changes
+  panel_.repaint();
+}
+
+void RecordingButton::save() {
+  if (busy_) return;
+  if (!frozen_) frozen_ = services_.backend.freezeRecording();
+  if (!frozen_) {
+    finish("No audio to save. Start recording again.", false);
+    return;
+  }
+  busy_ = true;
+  refresh();
+  panel_.close();
+#if JUCE_IOS
+  // Files exports a copy of an existing document, so prepare that document
+  // first and keep it alive through the callback, even on editor teardown.
+  const auto name = "TONE3000-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") +
+                    "-" + juce::Uuid().toString().substring(0, 8) + ".zip";
+  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile(name);
+  archive_ = std::make_shared<juce::TemporaryFile>(file, file);
+  write(file);
+#else
+  pick(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+#endif
+}
+
+void RecordingButton::pick(const juce::File& suggested) {
+#if JUCE_IOS
+  auto* parent = juce::SystemStats::isRunningInAppExtensionSandbox() ? getTopLevelComponent() : nullptr;
+  chooser_ = std::make_unique<juce::FileChooser>("Export take", suggested, "*.zip", true, false, parent);
+  const int flags = juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                    juce::FileBrowserComponent::warnAboutOverwriting;
+#else
+  chooser_ = std::make_unique<juce::FileChooser>("Choose a folder for the new take", suggested);
+  const int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
+#endif
+  juce::Component::SafePointer<RecordingButton> self(this);
+  chooser_->launchAsync(flags, [self](const juce::FileChooser& chooser) {
+    const auto url = chooser.getURLResult();
+    // Let the picker unwind before destroying it.
+    juce::MessageManager::callAsync([self, url] {
+      if (self == nullptr) return;
+      self->chooser_.reset();
+      if (url.isEmpty()) {
+        self->finish("Save cancelled. Take kept until you close the editor.", false);
+        return;
+      }
+#if JUCE_IOS
+      self->finish("Take exported", true);
+#else
+      if (!url.isLocalFile()) {
+        self->finish("Choose a local folder and try again.", false);
+        return;
+      }
+      self->write(url.getLocalFile());
+#endif
+    });
+  });
+}
+
+void RecordingButton::write(const juce::File& destination) {
+  services_.toast.show("Saving take...");
+  juce::Component::SafePointer<RecordingButton> self(this);
+  const bool launched = juce::Thread::launch([self, destination, writer = frozen_, archive = archive_] {
+    const auto name = "TONE3000-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S");
+    const auto target = archive ? archive->getFile() : destination.getNonexistentChildFile(name, {});
+    const auto result = writer(target);
+    juce::MessageManager::callAsync([self, target, result] {
+      if (self == nullptr) return;
+      if (result.failed())
+        self->finish(result.getErrorMessage(), false);
+      else if (self->archive_)
+        self->pick(target);
+      else
+        self->finish("Saved " + target.getFileName(), true);
+    });
+  });
+  if (!launched) finish("Could not start saving. Try again.", false);
+}
+
+void RecordingButton::finish(const juce::String& message, bool saved) {
+  busy_ = false;
+  archive_.reset();
+  if (saved) frozen_ = {};
+  refresh();
+  services_.toast.show(message);
+}
+
+}  // namespace t3k::ui

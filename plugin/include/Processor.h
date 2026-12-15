@@ -31,6 +31,7 @@
 #include "MergeMixer.h"
 #include "StereoOffset.h"
 #include "PresetManager.h"
+#include "RetrospectiveRecorder.h"
 #include "TunerDetector.h"
 
 class TONE3000Processor;
@@ -529,6 +530,9 @@ public:
   bool undoChain();
   bool redoChain();
 
+  t3k::RetrospectiveRecorder recorder;
+  std::unique_ptr<t3k::RetrospectiveRecorder::Take> freezeRecording();
+
   // Internal presets (ProcessorPresets.cpp).
   // A preset = chain snapshot (with embedded model bytes, so it loads
   // offline) + the faceplate parameter values (kPresetParameterIds). The
@@ -1018,6 +1022,7 @@ private:
   bool toggleBlockPower(int position, bool rightLane);
 
   // Preset internals (ProcessorPresets.cpp).
+  juce::ValueTree capturePreset();
   // The faceplate parameters a preset carries. Explicitly scoped: rig
   // calibration (calibrateInput, inputCalibrationLevel) and the global
   // loudness target (targetLoudness) describe the user's setup, not the

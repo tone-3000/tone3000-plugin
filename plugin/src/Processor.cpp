@@ -884,6 +884,7 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // PREPARATIONS BEFORE RT THREAD
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+  recorder.prepare(sampleRate);
   hostSampleRate = sampleRate;
   maxBlockSize = samplesPerBlock;
 
@@ -1063,6 +1064,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // RELEASE RESOURCES
 // #################
 void TONE3000Processor::releaseResources() {
+  recorder.suspend();
   juce::Logger::writeToLog("[Processor] releaseResources() called");
 
   // The worker pool only lives while the host is running audio callbacks
@@ -1962,6 +1964,10 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       }
     }
   }
+
+  // Save the selected input before gain and gate, then the actual host
+  // output at scope exit, including any fades, tuner mute and DSP latency.
+  t3k::RetrospectiveRecorder::Block recording(recorder, buffer, *this);
 
   // #########################
   // Input gain + noise gate

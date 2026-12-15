@@ -103,6 +103,15 @@ public:
   virtual bool deletePreset(const juce::String& presetId) = 0;
   virtual bool movePreset(const juce::String& presetId, int delta) = 0;
 
+  // Session-only capture. A negative duration means capture is off.
+  // Freeze returns a detached writer that can run off the message thread
+  // and be retried after cancellation, without retaining the processor.
+  using TakeWriter = std::function<juce::Result(const juce::File&)>;
+  virtual juce::Result startRecording(int seconds) = 0;
+  virtual int recordingMilliseconds() const = 0;
+  virtual void clearRecording() = 0;
+  virtual TakeWriter freezeRecording() = 0;
+
   // Completion runs on the message thread. File work runs in the background.
   using PresetTransferDone = std::function<void(juce::Result)>;
   virtual void exportPresetBackup(const juce::File&, PresetTransferDone done) {

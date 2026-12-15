@@ -74,6 +74,10 @@ public:
   bool renamePreset(const juce::String& presetId, const juce::String& newName) override;
   bool deletePreset(const juce::String& presetId) override;
   bool movePreset(const juce::String& presetId, int delta) override;
+  juce::Result startRecording(int seconds) override;
+  int recordingMilliseconds() const override;
+  void clearRecording() override;
+  TakeWriter freezeRecording() override;
 
   void exportPresetBackup(const juce::File& file, PresetTransferDone done) override;
   void importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) override;

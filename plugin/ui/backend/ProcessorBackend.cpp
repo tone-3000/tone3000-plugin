@@ -35,6 +35,7 @@ ProcessorBackend::~ProcessorBackend() {
   // The tuner and block spectrum analyzers are only useful while the UI is
   // visible; stop feeding them when the editor goes away.
   processor_.setTunerEnabled(false);
+  clearRecording();
   processor_.disableAllBlockSpectrums();
 }
 
@@ -173,6 +174,30 @@ bool ProcessorBackend::deletePreset(const juce::String& presetId) {
 }
 bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
   return processor_.movePreset(presetId, delta);
+}
+
+juce::Result ProcessorBackend::startRecording(int seconds) {
+  return processor_.recorder.start(seconds);
+}
+
+int ProcessorBackend::recordingMilliseconds() const {
+  return processor_.recorder.recording() ? processor_.recorder.milliseconds() : -1;
+}
+
+void ProcessorBackend::clearRecording() {
+  processor_.recorder.stop();
+}
+
+Backend::TakeWriter ProcessorBackend::freezeRecording() {
+  std::shared_ptr<t3k::RetrospectiveRecorder::Take> take = processor_.freezeRecording();
+  if (!take) return {};
+  return [take = std::move(take)](const juce::File& destination) {
+#if JUCE_IOS
+    return take->writeZip(destination);
+#else
+    return take->writeFolder(destination);
+#endif
+  };
 }
 
 void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransferDone done) {

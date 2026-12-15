@@ -130,6 +130,11 @@ std::map<Key, String> buildTable() {
 
   // Top bar
   t[Key::tuner] = U("Tuner: chromatic tuner. Click again: back.");
+  t[Key::recording] = U("Retrospective recording: keep recent playing in memory and save a take.");
+  t[Key::recordingWindow] = U("History length: keep this much audio, replacing the oldest samples first.");
+  t[Key::recordingStart] = U("Start recording: keep DI and output in memory until you save, clear or close the editor.");
+  t[Key::recordingSave] = U("Save take: stop and export both WAVs and the current preset. Cancel keeps the take in memory.");
+  t[Key::recordingClear] = U("Clear: stop and discard the unsaved audio.");
   t[Key::undo] = U("Undo: revert last chain edit.");
   t[Key::redo] = U("Redo: re-apply undone edit.");
   t[Key::settings] = U("Settings: plugin and audio options.");
