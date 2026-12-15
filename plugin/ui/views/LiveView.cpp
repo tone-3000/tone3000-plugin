@@ -213,6 +213,8 @@ void LiveView::updateEditor() {
   slots_.setOptions(std::move(slots));
   if (entries) slots_.setValue(juce::String(slot_));
   else slots_.setValue(std::nullopt);
+  slots_.setDescription(entries ? "Position " + juce::String(slot_ + 1) + " of " + juce::String(set_.size())
+                                : juce::String());
   presets_.setDisabled(!custom || presets_.options().size() < 2);
   add_.setEnabled(custom && !presets_.options().empty());
   up_.setEnabled(custom && slot_ > 0);
@@ -344,7 +346,8 @@ void LiveView::resized() {
   auto third = fields.removeFromTop(height).withTrimmedLeft(kLabelWidth);
   for (auto* b : {&play_, &remove_, &down_, &up_}) {
     b->setBounds(third.removeFromRight(112));
-    third.removeFromRight(12);
+    // Keep the destructive edit away from the audition target.
+    third.removeFromRight(b == &play_ ? 32 : 12);
   }
   slots_.setBounds(third);
   check_.setBounds(fields.removeFromBottom(height).removeFromRight(144));
@@ -376,6 +379,20 @@ void LiveView::paintMonitors(juce::Graphics& g) const {
 void LiveView::paintEditor(juce::Graphics& g, const juce::String& title) const {
   const auto box = editor_.getBounds();
   auto heading = box.withHeight(28).translated(0, -40);
+  // Show the order around the edited slot even with the picker closed.
+  // Playing and selected may point at different occurrences of a preset.
+  if (set_.size() > 1) {
+    const int count = juce::jmin(set_.size(), 3);
+    const int first = juce::jlimit(0, set_.size() - count, slot_ - 1);
+    const int width = heading.getWidth() / 5;
+    auto order = heading.removeFromRight(count * width);
+    for (int i = first; i < first + count; ++i) {
+      auto item = order.removeFromLeft(width).withTrimmedLeft(16);
+      const auto ink = i == slot_ ? theme::kBrandYellow : theme::kMuted;
+      paint::text(g, position(i), item.removeFromLeft(36), Fonts::mono(15, true), ink);
+      paint::text(g, set_.slots()[i].name, item, Fonts::sans(16, i == slot_), ink);
+    }
+  }
   paint::text(g, "Playing", heading.removeFromLeft(74), Fonts::sans(16), theme::kMuted);
   paint::text(g, title, heading, Fonts::sans(22, true), theme::kWhite);
   paint::fill(g, box.toFloat(), theme::kPanelCorner, theme::kSurface);

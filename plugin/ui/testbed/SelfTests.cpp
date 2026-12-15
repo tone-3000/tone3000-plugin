@@ -3504,6 +3504,8 @@ struct LivePerformanceTests : juce::UnitTest {
         const auto* focus = LiveScenario::focused();
         return !up->isEnabled() && focus != nullptr && focus->getTitle() == "Setlist position";
       }), "Moving to the first position keeps keyboard focus on the position picker");
+      if (auto* position = LiveScenario::focused())
+        expectEquals(position->getDescription(), juce::String("Position 1 of 2"));
     } else {
       expect(false, "Move up available");
     }
