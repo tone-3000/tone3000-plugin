@@ -386,6 +386,10 @@ LEDs), and after output gain (output meters).
 
 ### Retrospective recording
 
+In **Plugin Settings**, turn on **Show Recorder**. The button is
+hidden by default. Showing it does not start recording. If you turn the
+setting off during a take, the button stays until you save or clear it.
+
 1. Open the circle beside the tuner, pick **15**, **30**, **60**, **120** or
    **180** seconds of history and press **Start recording**. The red waveform
    stays in the header while recording, even with the panel closed.
@@ -456,7 +460,7 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   moving the same parameter does not).
 - **Machine-wide UI preferences** (`ui-preferences.settings`,
   `plugin/ui/services/UiPrefs.h`). View toggles (Info Bar, which effects the
-  faceplate shows, the per-block size and normalization controls, preset PC
+  faceplate shows, Show Recorder, per-block size and normalization, preset PC
   numbers), the TONE3000 sign-in, dismissed banners and update notices.
   Merged across processes under a lock, so a DAW and the standalone never
   overwrite each other's writes.

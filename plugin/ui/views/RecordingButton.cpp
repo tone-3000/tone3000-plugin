@@ -83,7 +83,8 @@ RecordingButton::RecordingButton(Services& services)
       panel_.close();
     } else {
       refresh();
-      panel_.open(*this, Popover::Align::right, 8);
+      // A device restart may have cleared the last take since the last tick.
+      if (isVisible()) panel_.open(*this, Popover::Align::right, 8);
     }
   };
   panel_.window.onCellClick = [this](int index) {
@@ -105,12 +106,33 @@ RecordingButton::RecordingButton(Services& services)
   };
   panel_.save.onClick = [this] { save(); };
   refresh();
+  services_.prefs.addListener(this);
   services_.clock.addListener(this);
 }
 
 RecordingButton::~RecordingButton() {
   services_.clock.removeListener(this);
+  services_.prefs.removeListener(this);
   panel_.close();
+}
+
+void RecordingButton::prefChanged(const juce::String& key) {
+  if (key == UiPrefs::kShowRecorderControl) syncVisibility();
+}
+
+void RecordingButton::syncVisibility() {
+  // Showing the button never arms the recorder. Each instance keeps its
+  // own active or unsaved take reachable even if another editor hides it.
+  const bool show = elapsed_ >= 0 || frozen_ || busy_ ||
+                    services_.prefs.getBool(UiPrefs::kShowRecorderControl, false);
+  if (show == isVisible()) return;
+  // Let the popover distinguish keyboard from pointer use. If focus has
+  // left this editor, hide its anchor first to avoid bringing it back.
+  if (!show && panel_.hasKeyboardFocus(true)) panel_.close();
+  const bool returnFocus = !show && hasKeyboardFocus(true);
+  setVisible(show);
+  if (!show) panel_.close();
+  if (onVisibilityChanged) onVisibilityChanged(returnFocus);
 }
 
 void RecordingButton::tick() {
@@ -183,6 +205,7 @@ void RecordingButton::refresh() {
                                : panel_.status);
   panel_.resized();  // PillButton re-fits itself when the label changes
   panel_.repaint();
+  syncVisibility();
 }
 
 void RecordingButton::save() {

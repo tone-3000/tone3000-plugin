@@ -54,7 +54,7 @@ private:
   IconButton undo_{Icon::Undo2, 28};
   IconButton redo_{Icon::Redo2, 28};
   AccountMenu account_;
-  // Mono/stereo, tuner, undo/redo and account: one group for screen
+  // Mono/stereo, tuner, optional recorder, undo/redo and account: one group for screen
   // readers and the group keys, the preset bar being another.
   a11y::AccessibleGroup tools_{"Toolbar", true};
   bool tunerShown_ = false;

@@ -10,10 +10,14 @@
 
 namespace t3k::ui {
 
-class RecordingButton : public IconButton, private UiClock::Listener {
+class RecordingButton : public IconButton, private UiClock::Listener, private UiPrefs::Listener {
 public:
   explicit RecordingButton(Services&);
   ~RecordingButton() override;
+
+  // The header reflows and, for keyboard use, picks the nearest visible
+  // control when the recorder leaves the toolbar.
+  std::function<void(bool returnFocus)> onVisibilityChanged;
 
 private:
   class Panel : public Popover {
@@ -31,6 +35,9 @@ private:
 
   void tick() override;
   void refresh();
+  void syncVisibility();
+  void prefChanged(const juce::String& key) override;
+  void sharedPrefsChanged() override { syncVisibility(); }
   void save();
   void pick(const juce::File& suggested);
   void write(const juce::File& target);
