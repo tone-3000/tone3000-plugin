@@ -393,6 +393,27 @@ bool MockBackend::loadPreset(const juce::String& presetId) {
   return true;
 }
 
+void MockBackend::prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) {
+  liveCue_.reset();
+  if (!done) return;
+  auto result = juce::Result::fail("Preset unavailable. Check your presets folder.");
+  for (const auto& preset : *presets_.getArray())
+    if (preset["id"].toString() == id) result = juce::Result::ok();
+  liveCue_ = std::make_shared<juce::String>();
+  juce::MessageManager::callAsync([weak = std::weak_ptr<juce::String>(liveCue_), id, result, done = std::move(done)] {
+    if (auto cue = weak.lock()) {
+      if (result.wasOk()) *cue = id;
+      done(result);
+    }
+  });
+}
+
+bool MockBackend::playLivePreset(const juce::String& id) {
+  if (!liveCue_ || *liveCue_ != id) return false;
+  liveCue_.reset();
+  return loadPreset(id);
+}
+
 bool MockBackend::movePreset(const juce::String& presetId, int delta) {
   presetMoves_.push_back({presetId, delta});
   auto* all = presets_.getArray();

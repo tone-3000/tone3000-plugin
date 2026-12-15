@@ -105,6 +105,12 @@ const std::map<juce::String, Drive>& drives() {
          fill(root, "Name", "Stadium Lead");
          wait(200);
        }},
+      {"live-performance", [](PluginRoot& root, MockBackend&) { root.openLive(); }},
+      {"live-setlists",
+       [](PluginRoot& root, MockBackend&) {
+         root.openLive();
+         if (auto* edit = buttonNamed(root, "Edit setlists")) click(root, *edit);
+       }},
       {"chrome-preset-browse",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Presets:");

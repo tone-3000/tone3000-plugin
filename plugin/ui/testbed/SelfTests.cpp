@@ -3363,6 +3363,348 @@ struct BrowseInfoTests : juce::UnitTest {
 };
 BrowseInfoTests browseInfoTests;
 
+struct LivePerformanceTests : juce::UnitTest {
+  LivePerformanceTests() : juce::UnitTest("Live performance", "ui") {}
+  void runTest() override {
+    LiveScenario live(*this, "live-performance");
+    if (!live.scenario) return;
+    beginTest("Two hosts editing setlists see a conflict and can retry without losing either list");
+    {
+      juce::TemporaryFile file(".xml");
+      juce::InterProcessLock lock("TONE3000.live-preferences.test");
+      UiPrefsTests::Host first(file.getFile(), lock), second(file.getFile(), lock);
+      MockBackend a(live.scenario->data.clone()), b(live.scenario->data.clone());
+      UiClock clock;
+      ChainStore chainA(a, clock), chainB(b, clock);
+      PresetStore presetsA(a, chainA), presetsB(b, chainB);
+      LiveSet left(a, chainA, presetsA, first.prefs), right(b, chainB, presetsB, second.prefs);
+      expect(left.create("Acoustic").wasOk());
+      expect(left.append("factory-1").wasOk());
+      expect(right.create("Encore").failed());
+      expectEquals(right.lists()[right.selected()].name, juce::String("Acoustic"));
+      expectEquals(right.size(), 1);
+      expect(right.create("Encore").wasOk());
+      expect(left.erase().failed());
+      expectEquals(static_cast<int>(left.lists().size()), 3);
+      left.select(1);
+      expectEquals(left.lists()[left.selected()].name, juce::String("Acoustic"));
+      expectEquals(left.size(), 1);
+      if (left.size() == 1) expectEquals(left.slots()[0].id, juce::String("factory-1"));
+      left.select(2);
+      expectEquals(left.lists()[left.selected()].name, juce::String("Encore"));
+    }
+
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto& services = root.services();
+    const auto press = [&](const juce::String& name) {
+      auto* button = drive::buttonNamed(root, name);
+      expect(button != nullptr && button->isEnabled(), name + " available");
+      if (button != nullptr) drive::click(root, *button);
+    };
+    const auto playing = [&](const juce::String& id) {
+      const auto& active = services.chain.state().preset;
+      return active && active->id == id;
+    };
+
+    beginTest("Hiding Live mode leaves two adjacent account rows and a keyboard path back through Settings");
+    auto* account = drive::byHelpPrefix(root, "Account:");
+    if (!account) return;
+    LiveScenario::focus(*account);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Live mode") != nullptr; }));
+    auto* mode = drive::buttonNamed(root, "Live mode");
+    auto* settings = drive::buttonNamed(root, "Settings");
+    auto* login = drive::buttonNamed(root, "Login");
+    expect(settings && login);
+    if (!mode || !settings || !login) return;
+    const int height = settings->getParentHeight();
+    LiveScenario::focus(*mode);
+    services.prefs.setBool(UiPrefs::kShowLiveMode, false);
+    expect(drive::buttonNamed(root, "Live mode") == nullptr);
+    expect(!account->getHelpText().contains("Live mode"));
+    expectEquals(settings->getParentHeight(), height - mode->getHeight());
+    expectEquals(login->getY(), settings->getBottom());
+    expect(LiveScenario::focused() == settings);
+    expect(live.key(juce::KeyPress::tabKey));
+    expect(LiveScenario::focused() == login);
+    expect(live.key(juce::KeyPress::tabKey));
+    expect(LiveScenario::focused() == settings);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return root.settings() != nullptr; }));
+    auto* showLive = drive::buttonNamed(root, "Show Live Mode");
+    expect(showLive && !showLive->getToggleState());
+    if (!showLive) return;
+    LiveScenario::focus(*showLive);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return services.prefs.getBool(UiPrefs::kShowLiveMode, false); }));
+    expect(showLive->getToggleState());
+    expect(live.key(juce::KeyPress::escapeKey));
+    expect(LiveScenario::until([&] { return !root.settings() && LiveScenario::focused() == account; }));
+
+    beginTest("The account menu opens a locked screen and Escape restores the opener");
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Live mode") != nullptr; }));
+    expect(account->getHelpText().contains("Live mode"));
+    expectEquals(settings->getParentHeight(), height);
+    LiveScenario::focus(*settings);
+    expect(live.key(juce::KeyPress::tabKey));
+    expect(LiveScenario::focused() == mode);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return root.live() != nullptr; }));
+    if (!root.live()) return;
+    expect(root.live()->isParentOf(LiveScenario::focused()));
+    expect(!account->isShowing());
+    expect(drive::buttonNamed(root, "Delete list") == nullptr);
+    expect(drive::unnamedFocusables(root).isEmpty());
+    expect(live.key(juce::KeyPress::escapeKey));
+    expect(LiveScenario::until([&] { return !root.live() && LiveScenario::focused() == account; }));
+    expect(!live.backend->liveStep);
+    expect(!live.key('T'));
+
+    beginTest("Footswitch bursts advance from the pending slot and the tuner returns to Live");
+    root.openLive();
+    expect(static_cast<bool>(live.backend->liveStep));
+    if (!live.backend->liveStep) return;
+    live.backend->liveStep(1);
+    live.backend->liveStep(1);
+    expect(LiveScenario::until([&] { return playing("user-1"); }));
+    // An external reload of the same program invalidates its staged cue
+    // without changing the preset id observed by the setlist.
+    expect(LiveScenario::until([&] { return root.live()->getDescription().contains("Offline ready"); }));
+    live.backend->prepareLivePreset({}, {});
+    press("Next");
+    expect(LiveScenario::until([&] { return playing("factory-1"); }));
+    press("Previous");
+    expect(LiveScenario::until([&] { return playing("user-1"); }));
+    press("Tuner");
+    expect(root.tunerShown());
+    expect(live.key(juce::KeyPress::escapeKey));
+    expect(!root.tunerShown() && root.live() && root.live()->isShowing());
+
+    beginTest("Live takes one step per arrow press, including before Tab, and leaves host keys alone");
+    using KP = juce::KeyPress;
+    root.live()->giveAwayKeyboardFocus();
+    expect(!root.hasKeyboardFocus(true));
+    expect(!live.key('T'));
+    expect(!live.key(KP::spaceKey));
+    expect(!live.key(KP::returnKey));
+    expect(!live.key(KP::rightKey, juce::ModifierKeys::shiftModifier));
+    live.peer->handleKeyUpOrDown(true);
+    expect(live.key(KP::rightKey));
+    live.peer->handleKeyUpOrDown(true);
+    expect(live.key(KP::rightKey));  // held through another key-down
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] {
+      return playing("factory-1") && root.live()->getDescription().contains("Offline ready");
+    }), "Holding Right wrapped from the last entry to the first only");
+    expect(!root.hasKeyboardFocus(true));
+    expect(live.key(KP::tabKey));
+    expect(live.key(KP::rightKey));
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] { return playing("factory-2"); }));
+    expect(live.key(KP::leftKey));
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] { return playing("factory-1"); }));
+
+    beginTest("Page turners step once per press and respect modifiers");
+    expect(!live.key(KP::pageDownKey, juce::ModifierKeys::ctrlModifier));
+    expect(live.key(KP::pageDownKey));
+    expect(live.key(KP::pageDownKey));
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] { return playing("factory-2"); }));
+    expect(live.key(KP::pageUpKey));
+    live.peer->handleKeyUpOrDown(false);
+    expect(LiveScenario::until([&] { return playing("factory-1"); }));
+    beginTest("T opens the tuner from a Live control. Screens over Live keep their own keys");
+    expect(!live.key('T', juce::ModifierKeys::ctrlModifier));
+    expect(live.peer->handleKeyPress(KP('T', {}, 't')));
+    expect(root.tunerShown());
+    if (!root.tunerShown()) return;
+    expect(!live.key(KP::leftKey));
+    expect(live.key(KP::escapeKey));
+    expect(!root.tunerShown() && LiveScenario::focused() == drive::buttonNamed(root, "Tuner"));
+    {
+      Popover menu;
+      menu.setSize(140, 80);
+      menu.openAt(*root.live(), {20, 20});
+      expect(!live.key('T'));
+      menu.giveAwayKeyboardFocus();
+      expect(!live.key(KP::rightKey), "An open menu still covers Live when focus returns to the window");
+      menu.close();
+    }
+    root.live()->giveAwayKeyboardFocus();
+    root.openSettings(SettingsScreen::Tab::plugin);
+    expect(!live.key(KP::rightKey));
+    expect(live.key(KP::escapeKey));
+    expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+    expect(playing("factory-1"));
+
+    beginTest("The accessible meter follows level changes at a constant DSP load");
+    if (auto* clear = drive::buttonNamed(root, "Clear clips")) {
+      auto levels = live.backend->getMeterLevels();
+      levels.getDynamicObject()->setProperty("input", juce::Array<juce::var>{-9, -11});
+      expect(LiveScenario::until([&] { return clear->getDescription().contains("Input -9.0 dB"); }));
+    } else {
+      expect(false, "Clear clips available");
+    }
+
+    beginTest("Create and lock a setlist. Its selection and entries survive closing Live");
+    press("Edit setlists");
+    expect(drive::unnamedFocusables(root).isEmpty());
+    expect(!live.key(KP::rightKey));
+    expect(!live.key(KP::pageDownKey));
+    auto* name = drive::inputWithPlaceholder(root, "New setlist name");
+    expect(name != nullptr);
+    if (name) {
+      LiveScenario::focus(*name);
+      expect(live.peer->handleKeyPress(KP('T', {}, 't')));
+      expect(live.key(KP::leftKey));
+      expectEquals(name->getText(), juce::String("t"));
+      expectEquals(name->getCaretPosition(), 0);
+      expect(!root.tunerShown() && playing("factory-1"));
+    }
+    drive::fill(root, "New setlist name", "Sunday night");
+    press("Create");
+    press("Add preset");
+    press("Add preset");
+    if (auto* up = drive::buttonNamed(root, "Move up")) {
+      LiveScenario::focus(*up);
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] {
+        const auto* focus = LiveScenario::focused();
+        return !up->isEnabled() && focus != nullptr && focus->getTitle() == "Setlist position";
+      }), "Moving to the first position keeps keyboard focus on the position picker");
+      if (auto* position = LiveScenario::focused())
+        expectEquals(position->getDescription(), juce::String("Position 1 of 2"));
+    } else {
+      expect(false, "Move up available");
+    }
+    beginTest("Program Change selects a position only when opted in for a named setlist");
+    auto* programs = dynamic_cast<SelectField*>(drive::find(root, [](juce::Component& c) {
+      return c.getName() == "MIDI Program Change";
+    }));
+    expect(programs && live.backend->liveProgram);
+    if (!programs || !live.backend->liveProgram) return;
+    expect(!live.backend->liveProgram(0));
+    LiveScenario::focus(*programs);
+    expect(live.key(KP::returnKey));
+    expect(LiveScenario::until([&] { return programs->isOpen() && !programs->hasKeyboardFocus(false); }));
+    expect(live.key(KP::downKey));
+    expect(live.key(KP::returnKey));
+    expect(LiveScenario::until([&] { return programs->value() == juce::String("setlist"); }));
+    expect(live.backend->liveProgram(127), "An unused program must not fall through to the library");
+    expect(playing("factory-1"));
+    programs->open();
+    expect(programs->isOpen());
+    root.setTunerShown(true);
+    expect(!programs->isOpen(), "The program menu must not cover the tuner");
+    root.setTunerShown(false);
+    press("Edit setlists");
+    press("Check offline");
+    expect(LiveScenario::until([&] { return root.live()->getDescription().contains("All entries available"); }));
+    press("Done");
+    expect(drive::buttonNamed(root, "Remove") == nullptr);
+    // A preference change from another editor only hides the entry point.
+    const auto* performance = root.live();
+    services.prefs.setBool(UiPrefs::kShowLiveMode, false);
+    expect(root.live() == performance && live.backend->liveStep);
+    press("Exit Live");
+    expect(LiveScenario::until([&] { return root.live() == nullptr; }));
+    expect(!live.backend->liveProgram);
+
+    beginTest("VST3 keeps library programs without erasing the saved setlist mapping");
+    live.backend->forwardsMidiPrograms = false;
+    services.prefs.setBool(UiPrefs::kShowLiveMode, true);
+    root.openLive();
+    press("Edit setlists");
+    auto* fixed = dynamic_cast<SelectField*>(drive::find(root, [](juce::Component& c) {
+      return c.getName() == "MIDI Program Change";
+    }));
+    expect(fixed && fixed->value() == juce::String("library"));
+    if (fixed) {
+      fixed->open();
+      expect(!fixed->isOpen() && !fixed->getWantsKeyboardFocus());
+    }
+    expect(live.backend->liveProgram && !live.backend->liveProgram(0));
+    press("Exit Live");
+    expect(LiveScenario::until([&] { return root.live() == nullptr; }));
+    live.backend->forwardsMidiPrograms = true;
+
+    {
+      // Reopen the same preferences with a smaller library. The first
+      // position must stay a hole, and the next stomp must get past it.
+      auto data = live.scenario->data.clone();
+      data["chain"].getDynamicObject()->removeProperty("preset");
+      data["presets"].getArray()->remove(0);
+      MockBackend offline(data);
+      UiClock clock;
+      ChainStore chain(offline, clock);
+      PresetStore presets(offline, chain);
+      LiveSet set(offline, chain, presets, services.prefs);
+      expectEquals(set.size(), 2);
+      expect(set.lists()[set.selected()].programByPosition);
+      expect(set.append("user-1").wasOk());
+      set.move(2, -1);
+      set.checkAll();
+      expect(LiveScenario::until([&] { return !set.checking() && set.checked() == set.size(); }));
+      expectEquals(set.failed(), 2);
+      set.step(1);
+      // The failed slot stays unavailable until a new preparation
+      // completes. The async reply has not run at this point.
+      expect(set.switching() && set.error(0).isNotEmpty());
+      expectEquals(set.failed(), 2);
+      expect(LiveScenario::until([&] { return set.missed(); }));
+      expectEquals(set.current(), -1);
+      set.step(1);
+      expect(LiveScenario::until([&] { return set.current() == 1; }));
+      expect(offline.liveProgram(0));
+      expect(LiveScenario::until([&] { return set.missed() && set.current() == 1; }));
+      expect(offline.liveProgram(1));
+      expect(LiveScenario::until([&] { return !set.switching() && !set.missed() && set.current() == 1; }));
+      set.remove(1);
+    }
+
+    LiveSet saved(services.backend, services.chain, services.presets, services.prefs);
+    expectEquals(saved.selected(), 1);
+    expectEquals(saved.size(), 2);
+    expect(saved.create(" sunday NIGHT ").failed());
+    expect(saved.create("   ").failed());
+    expect(saved.append("user-1").wasOk());
+    saved.move(2, -1);
+    saved.remove(0);
+    if (saved.size() == 2) {
+      expectEquals(saved.slots().front().id, juce::String("user-1"));
+      expectEquals(saved.slots().back().id, juce::String("factory-1"));
+    }
+    saved.erase();
+    expectEquals(saved.selected(), 0);
+    expectEquals(saved.size(), 3);
+    expectEquals(static_cast<int>(services.presets.presets().size()), 3);
+
+    beginTest("Setlist edits follow the playing occurrence, including a preset used twice");
+    expect(saved.create("Reprise").wasOk());
+    for (const auto* id : {"factory-1", "user-1", "factory-1", "factory-2"})
+      expect(saved.append(id).wasOk());
+    saved.play(2);
+    expect(LiveScenario::until([&] { return saved.current() == 2; }));
+    expect(saved.append("user-1").wasOk());
+    expectEquals(saved.current(), 2);
+    saved.step(1);
+    expect(LiveScenario::until([&] { return saved.current() == 3 && playing("factory-2"); }));
+    saved.step(-1);
+    expect(LiveScenario::until([&] { return saved.current() == 2; }));
+    expect(saved.move(2, 1).wasOk());
+    expectEquals(saved.current(), 3);
+    expect(saved.move(2, 1).wasOk());
+    expectEquals(saved.current(), 2);
+    expect(saved.remove(1).wasOk());
+    expectEquals(saved.current(), 1);
+    expectEquals(saved.cue(), 2);
+  }
+};
+LivePerformanceTests livePerformanceTests;
+
 struct PresetAccessibilityTests : juce::UnitTest {
   PresetAccessibilityTests() : juce::UnitTest("Preset accessibility", "ui") {}
   void runTest() override {
@@ -5952,6 +6294,8 @@ struct SpeechTests : juce::UnitTest {
     auditScreen("main-detail-eq-sliders");
     auditScreen("main-detail-info");
     auditScreen("main-tuner-idle");
+    auditScreen("live-performance");
+    auditScreen("live-setlists");
     auditScreen("browser-search");
     auditScreen("browser-signed-out");
     auditScreen("settings-plugin");  // its drive opens Settings from the account menu

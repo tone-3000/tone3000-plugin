@@ -163,6 +163,26 @@ void NativeEditor::applyScaledSize(double scale, int stretch) {
   setSize(juce::roundToInt(design::kWidth * scale), juce::roundToInt((minDesignHeight() + stretch) * scale));
 }
 
+void NativeEditor::setLiveFullscreen(bool enabled) {
+  if (kiosk_ || processor_.wrapperType != Wrapper::wrapperType_Standalone) return;
+  if (auto* window = dynamic_cast<juce::DocumentWindow*>(getTopLevelComponent())) {
+    // Leave a window the performer already maximised alone.
+    if (enabled && !window->isFullScreen()) {
+      liveFullscreen_ = true;
+      // Standalone still calls setBoundsConstrained on its content when
+      // maximising. Fit the root to the actual display, as in kiosk mode.
+      setConstrainer(nullptr);
+      window->setFullScreen(true);
+    } else if (!enabled && liveFullscreen_) {
+      window->setFullScreen(false);
+      liveFullscreen_ = false;
+      bounds_.setMinDesignHeight(minDesignHeight());
+      bounds_.updateLimitsFor(getWidth());
+      setConstrainer(&bounds_);
+    }
+  }
+}
+
 void NativeEditor::setExtraContentHeight(int total, int persistent) {
   const int clamped = juce::jlimit(0, kMaxExtraHeight, total);
   // Remember the session-persistent portion (the hint bar; the banner is
@@ -178,7 +198,7 @@ void NativeEditor::setExtraContentHeight(int total, int persistent) {
   // A taller box keeps the current scale until the (possibly async or
   // refused) host resize lands, or the grace period ends.
   shrinkAllowedAtMs_ = grew ? juce::Time::currentTimeMillis() + kShrinkGraceMs : 0;
-  if (kiosk_) {
+  if (kiosk_ || liveFullscreen_) {
     // The window is the screen; it cannot grow. The column gives up the
     // strip's height from its stretch, or the box shrinks to fit.
     fitRoot();
@@ -241,7 +261,7 @@ void NativeEditor::resized() {
           juce::String(extraContentHeight_) + ")");
   }
   fitRoot();
-  if (kiosk_) return;  // no chosen shape: the window is the screen
+  if (kiosk_ || liveFullscreen_) return;  // the window is the screen
   // The height range hosts read follows the width we now have.
   bounds_.updateLimitsFor(getWidth());
   // Persist the user's (or host's) chosen shape; skip while correcting our

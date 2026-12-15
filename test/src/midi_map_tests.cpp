@@ -216,6 +216,21 @@ TEST(MidiMapperTest, PresetStepTargetsDeliverCoalescedDeltas) {
   pumpMessages();
   ASSERT_EQ(deltas.size(), 1u);
   EXPECT_EQ(deltas[0], 2);
+
+  // Live mode temporarily redirects relative footswitch actions only.
+  int liveSteps = 0;
+  proc.midiMapper.onLiveStep = [&liveSteps](int delta) { liveSteps += delta; };
+  proc.midiMapper.processMidi(ccEvent(27, 127));
+  proc.midiMapper.processMidi(ccEvent(27, 0));
+  pumpMessages();
+  EXPECT_EQ(liveSteps, -1);
+  EXPECT_EQ(deltas.size(), 1u);
+  proc.midiMapper.onLiveStep = {};
+  proc.midiMapper.processMidi(ccEvent(26, 127));
+  pumpMessages();
+  ASSERT_EQ(deltas.size(), 2u);
+  EXPECT_EQ(deltas.back(), 1);
+  EXPECT_EQ(liveSteps, -1);
 }
 
 TEST(MidiMapperTest, TunerTargetTogglesOncePerStomp) {
@@ -261,6 +276,28 @@ TEST(MidiMapperTest, ProgramChangeDeliversProgramNumber) {
 
   ASSERT_EQ(programs.size(), 1u);
   EXPECT_EQ(programs[0], 5);
+
+  std::vector<int> positions;
+  proc.midiMapper.onLiveProgram = [&](int pc) {
+    positions.push_back(pc);
+    return true;
+  };
+  int steps = 0;
+  proc.midiMapper.onLiveStep = [&](int delta) { steps += delta; };
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("presetNext", 26));
+  auto burst = ccEvent(26, 127);
+  burst.addEvent(juce::MidiMessage::programChange(1, 0), 1);
+  burst.addEvent(juce::MidiMessage::programChange(1, 127), 2);
+  proc.midiMapper.processMidi(burst);
+  pumpMessages();
+  EXPECT_EQ(positions, std::vector<int>{127});
+  EXPECT_EQ(programs.size(), 1u);
+  EXPECT_EQ(steps, 0);
+
+  proc.midiMapper.onLiveProgram = [](int) { return false; };
+  proc.midiMapper.processMidi(midi);
+  pumpMessages();
+  EXPECT_EQ(programs.size(), 2u);
 }
 
 }  // namespace

@@ -222,4 +222,73 @@ TEST(GaplessPresetTest, NewerSwitchSupersedesOneStillBuilding) {
   EXPECT_EQ(activePresetId(proc), c);
 }
 
+juce::Result prepareLive(TONE3000Processor& proc, const juce::String& id) {
+  bool delivered = false;
+  auto result = juce::Result::fail("Timeout");
+  proc.prepareLivePreset(id, [&](juce::Result reply) {
+    EXPECT_TRUE(juce::MessageManager::getInstance()->isThisTheMessageThread());
+    result = reply;
+    delivered = true;
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (!delivered && std::chrono::steady_clock::now() < deadline) pumpMessages();
+  if (!delivered) proc.prepareLivePreset({}, {});
+  EXPECT_TRUE(delivered);
+  return result;
+}
+
+TEST(GaplessPresetTest, LivePreflightIsSilentCancellableAndConsumedOnce) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
+  AudioRunner audio(proc);
+  ASSERT_TRUE(pumpUntilActive(proc, b));
+  proc.prepareLivePreset(b, [](juce::Result) { ADD_FAILURE() << "cancelled callback"; });
+  proc.prepareLivePreset({}, {});
+  const auto ready = prepareLive(proc, a);
+  ASSERT_TRUE(ready.wasOk()) << ready.getErrorMessage();
+  EXPECT_EQ(activePresetId(proc), b);
+  EXPECT_FALSE(proc.isChainEditFadeHeld());
+  EXPECT_FALSE(proc.playLivePreset(b));
+  ASSERT_TRUE(proc.playLivePreset(a));
+  EXPECT_FALSE(proc.playLivePreset(a));
+  ASSERT_TRUE(pumpUntilActive(proc, a));
+  ASSERT_TRUE(prepareLive(proc, b).wasOk());
+  ASSERT_TRUE(proc.loadPreset(a));
+  EXPECT_FALSE(proc.playLivePreset(b)) << "A newer host request owns the rig";
+}
+
+TEST(GaplessPresetTest, LivePreflightRequiresDecodableEmbeddedModelsEvenForThePlayingRig) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto store = proc.presetStoreForTransfer();
+  auto file = store.load(a);
+  auto lane = file.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks");
+  auto ir = lane.getChildWithProperty("type", "ir").getChildWithName("ModelCache").getChild(0);
+  ASSERT_TRUE(ir.isValid());
+  ir.setProperty("data", juce::var(juce::MemoryBlock("invalid", 7)), nullptr);
+  const auto corrupt = store.save("Corrupt", file).id;
+  ASSERT_TRUE(corrupt.isNotEmpty());
+  EXPECT_TRUE(prepareLive(proc, corrupt).failed());
+  EXPECT_FALSE(proc.playLivePreset(corrupt));
+  auto amp = lane.getChildWithProperty("type", "nam");
+  ASSERT_TRUE(amp.isValid());
+  amp.removeChild(amp.getChildWithName("ModelCache"), nullptr);
+  const auto missing = store.save("Missing", file).id;
+  ASSERT_TRUE(missing.isNotEmpty());
+  EXPECT_TRUE(prepareLive(proc, missing).failed());
+  EXPECT_FALSE(proc.playLivePreset(missing));
+  EXPECT_TRUE(prepareLive(proc, "deleted").failed());
+  EXPECT_EQ(activePresetId(proc), a);
+  EXPECT_TRUE(waitForChainLoaded(proc));
+}
+
 }  // namespace

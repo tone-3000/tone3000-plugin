@@ -381,6 +381,69 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Live mode
+
+Open **Account → Live mode**. The desktop standalone opens full screen.
+In a DAW the performance view fills the plugin editor. **Exit Live** or
+Escape returns to the rig. The current preset keeps playing when you open
+Live, change setlists or check files.
+
+**Show Live Mode** in **Plugin Settings** is on by default. Switch it off
+to hide the account menu entry. You can turn it back on there at any time.
+Hiding the entry preserves your setlists and leaves an open Live view running.
+
+1. Choose **Edit setlists**. Create a named list, pick a saved preset and
+   choose **Add preset**. Select a numbered entry to move, remove or play
+   it. A preset can appear more than once. **All presets** follows the
+   library order. Editing a setlist leaves preset files and host program
+   numbers intact.
+2. Before the show, choose **Check offline**. Live builds each rig from
+   its file, including the active NAM and IR models in every lane. The
+   position menu flags unavailable entries. Restore missing files or
+   reload the models and save the preset again, then recheck.
+3. Choose **Done** to hide editing controls. **Next** and **Previous** step
+   through the list and wrap at either end. To use a footswitch, map
+   those preset actions and the tuner in **Settings → MIDI Mapping**.
+   The editor must stay open for setlist navigation.
+4. **Tuner** opens the normal tuner with its mute control. The meters show
+   the louder channel of each signal and latch clipping until **Clear
+   clips**. CPU shows audio callback load as a share of the buffer period.
+
+**VST3 uses library programs.** Its wrapper receives host program changes
+instead of raw MIDI programs. Map Next and Previous to notes or CCs for
+setlist navigation. A saved mapping remains available in standalone.
+
+In standalone or a host that passes MIDI Program Change through to the
+plugin, choose **Edit setlists** and
+select **PC uses setlist** on a named list. MIDI Program Change 0 plays
+position 1, 1 plays position 2 and so on through 127. Some pedals show
+these numbers as 1 to 128. Reordering the list changes what those buttons
+play. Unused numbers leave the rig alone. If a switch also sends Next or
+Previous in the same dispatch, the numbered position wins.
+
+The choice is saved per list. **PC uses library** is the default, and
+always applies to **All presets** and outside Live. The DAW's own program
+list never changes. Check the receive channel and send a single Note On or
+a momentary CC (127 on press, 0 on release) for Next, Previous and Tuner.
+Two high CCs mean two presses. Disable repeat on the MIDI controller.
+
+With the performance view in front, press **Left Arrow** or **Page Up** for
+the previous preset, **Right Arrow** or **Page Down** for the next.
+Page-turner pedals can send the same keys. Holding a key moves only once.
+Press **T** with a Live control focused to open the tuner, then **Escape**
+to return. If you opened Live with the mouse, press **Tab** before **T**.
+These shortcuts pause while you edit setlists. In a DAW they work only
+when the host sends the keys to the plugin.
+
+Live holds one upcoming rig in memory. An **Offline ready** cue can play
+even if its file subsequently moves. Selecting a different rig while it
+prepares keeps the current signal running until the new rig is ready. A
+failed preparation leaves the current rig in place. Press **Next** again
+to move past an unavailable entry or use **Play** to retry it. The normal preset
+switch ramp still applies. Changes to audio settings or the required NAM
+voice count can require another engine build. Check the set again after
+changing files or devices.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what
@@ -413,8 +476,11 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   moving the same parameter does not).
 - **Machine-wide UI preferences** (`ui-preferences.settings`,
   `plugin/ui/services/UiPrefs.h`). View toggles (Info Bar, which effects the
-  faceplate shows, the per-block size and normalization controls, preset PC
-  numbers), the TONE3000 sign-in, dismissed banners and update notices.
+  faceplate shows, the Live mode menu entry, the per-block size and
+  normalization controls, preset PC numbers), Live setlists and the last
+  selected list, the TONE3000 sign-in, dismissed banners and update notices.
+  Up to 64 named lists of 128
+  positions each refer to presets by id and remember missing names.
   Merged across processes under a lock, so a DAW and the standalone never
   overwrite each other's writes.
 - **Standalone only** (`TONE3000.settings`, JUCE's standalone holder). Audio
