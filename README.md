@@ -402,11 +402,48 @@ setting off during a take, the button stays until you save or clear it.
    fails, the yellow save icon offers **Retry save** or **Discard take**.
    Start recording again for the next take.
 
+With the editor focused on the main chain, press **Ctrl+Shift+R** to start
+and **Ctrl+Shift+S** to save. On Apple keyboards use **Command** instead
+of **Ctrl**. Close menus and panels first. Your DAW may reserve these keys.
+
+For a footswitch, open **Plugin Settings → MIDI Mapping → Recorder**.
+Assign **Start Recording** and **Keep Take** to separate notes or CCs.
+Keep the editor open. **Keep Take** stops recording and holds the take
+in memory without writing files or opening a dialog, even in timed mode.
+Use the yellow save icon or the save shortcut **before closing the editor**.
+Repeated presses never restart recording or discard a take. To throw one
+away, choose **Stop and clear** or **Discard take**, then **Confirm discard**.
+
+#### Record a fixed number of bars
+
+1. Switch **History** to **Bars**. Set the number of bars (1 to 64),
+   quarter-note BPM (20 to 300) and meter (1 to 12 over 4 or 8). These are
+   fixed for this take, independent of the DAW transport and tempo changes.
+2. Set **Count-in** to **Off**, **1 bar** or **2 bars**. The default 4/4
+   gives you four clicks to pick up your instrument. Turn on **Click while
+   playing** to keep hearing the pulse during the take. The click goes to
+   the plugin output, so a DAW recording that output or a live PA can hear
+   it. Neither exported WAV includes it. Tuner mute silences the click.
+3. For hands-free saving, choose a local folder before you start. Each
+   complete take gets its own folder there until you turn auto-save off or
+   close the editor. On standalone iPad use **Save to Files** to enable
+   saving into the app's Documents folder. In AUv3 use manual export.
+4. Press **Start recording**, use the shortcut or tap the assigned pedal.
+   The header counts down in yellow, then shows the bar number in red.
+   A four-bar take at 120 BPM in 4/4 lasts eight seconds. Only the playing
+   bars are recorded. With auto-save off, the take waits in memory for
+   **Save take**. Keep the editor open through saving.
+
+The recorder starts at the next audio callback after arming. It pauses
+when the host stops supplying audio. A channel-count change restarts a
+timed take with its count-in. A sample-rate change stops an unfinished take.
+The memory limit below also applies to long or slow takes.
+
 Both WAVs are 32-bit float at the host rate, with the same frame count.
 `DI.wav` follows the selected input mode, before gain and gate. For example,
 selecting Right on a stereo track puts that input on both channels.
-`Processed.wav` is the output delivered to the host, including any effects,
-latency and tuner mute. The files cover the same callbacks without shifting
+`Processed.wav` contains the rig output before the optional click, including
+effects, latency and tuner mute. Both files cover the same samples without shifting
 the DI, so allow for the rig's latency before blending them. `Take.json`
 includes the sample rate, channels, frame count, reported plugin latency
 at save time (`latencySamplesAtSave`) and, when available, the final tempo.
@@ -414,14 +451,15 @@ Latency may have changed during the performance.
 
 Import `At save.t3kpreset` through **Plugin Settings → Presets**. It uses
 the normal preset format, including cached model and IR data. It captures
-the committed tone when you press Save. Edits and automation over the
+the committed tone when the take is frozen. Edits and automation over the
 course of a take are audible in the processed WAV but have no timeline in
 the preset. Saving leaves your preset library and active program alone.
 
 Recording starts off and only runs while the host supplies real-time audio.
-It writes audio to disk only on Save. History survives suspension at the
+It writes audio only on Save or after a complete take with auto-save enabled.
+History survives suspension at the
 same rate and channel count, including host restarts after latency changes.
-**Stop and clear**, closing the editor or changing sample rate or channel
+Confirming discard, closing the editor or changing sample rate or channel
 count clears rolling history. Closing the editor also discards a pending
 retry. No history or armed state travels with a project. The ring reserves
 16 bytes per host frame (about 44 MiB for one minute at 48 kHz), up to

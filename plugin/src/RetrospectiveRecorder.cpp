@@ -30,6 +30,15 @@ void removeTakeFiles(const juce::File& dir) {
   for (const auto* name : kFiles) dir.getChildFile(name).deleteFile();
   dir.deleteFile();  // only succeeds if empty
 }
+
+void mixClick(juce::AudioBuffer<float>& buffer, int offset, const float* tone, int frames) noexcept {
+  for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
+    auto* out = buffer.getWritePointer(ch, offset);
+    // Use only the available headroom. Never clip or trim hot host audio.
+    for (int i = 0; i < frames; ++i)
+      out[i] += tone[i] * std::max(0.0f, 1.0f - std::abs(out[i]));
+  }
+}
 }  // namespace
 
 RetrospectiveRecorder::~RetrospectiveRecorder() {
@@ -69,7 +78,7 @@ void RetrospectiveRecorder::prepare(double sampleRate) {
   rate = sampleRate >= 1 && sampleRate <= 384000 && std::floor(sampleRate) == sampleRate
              ? static_cast<int>(sampleRate)
              : 0;
-  if (ring && rate != ring->rate) stop();
+  if (ring && rate.load() != ring->rate && !complete()) stop();
 }
 
 void RetrospectiveRecorder::suspend() {
@@ -80,12 +89,37 @@ void RetrospectiveRecorder::suspend() {
 }
 
 juce::Result RetrospectiveRecorder::start(int seconds) {
+  if (seconds < 15 || seconds > 180)
+    return juce::Result::fail("Choose a duration between 15 and 180 seconds.");
+  return arm(seconds, {});
+}
+
+juce::Result RetrospectiveRecorder::startBars(int bars, double bpm, int numerator,
+                                              int denominator, int countInBars, bool click) {
+  if (bars < 1 || bars > 64) return juce::Result::fail("Choose 1 to 64 bars.");
+  if (!std::isfinite(bpm) || bpm < 20 || bpm > 300)
+    return juce::Result::fail("Choose a tempo between 20 and 300 BPM.");
+  if (numerator < 1 || numerator > 12 || (denominator != 4 && denominator != 8))
+    return juce::Result::fail("Choose 1 to 12 beats per bar in quarter or eighth notes.");
+  if (countInBars < 0 || countInBars > 2)
+    return juce::Result::fail("Choose 0, 1 or 2 bars of count-in.");
+  return arm(0, {bars, bpm, numerator, denominator, countInBars, click});
+}
+
+int RetrospectiveRecorder::Timing::frameAt(int beat, int rate) const noexcept {
+  // The downbeat of the recorded take is frame zero. Negative beats are
+  // count-in. Round each absolute boundary once so the take length never
+  // depends on the count-in or on how the host partitions its callbacks.
+  return static_cast<int>(std::round(beat * 240.0 * rate / (bpm * denominator)));
+}
+
+juce::Result RetrospectiveRecorder::arm(int seconds, Timing timing) {
   const juce::ScopedLock lock(controls);
   if (writing.load()) return juce::Result::fail("Wait for the previous take to finish saving.");
   if (ring) return juce::Result::fail("Stop and clear the current recording first.");
-  if (rate == 0) return juce::Result::fail("Start audio at a supported sample rate first.");
-  if (seconds < 15 || seconds > 180)
-    return juce::Result::fail("Choose a duration between 15 and 180 seconds.");
+  const int sampleRate = rate.load();
+  if (!sampleRate || sampleRate * 240 < timing.bpm * timing.denominator)
+    return juce::Result::fail("Start audio at a supported sample rate first.");
 
   // Two stereo taps. Pre-touch every page outside processBlock. Mono only
   // exports the one channel actually supplied by the host.
@@ -96,8 +130,10 @@ juce::Result RetrospectiveRecorder::start(int seconds) {
   constexpr size_t maxMiB = 192;
 #endif
   constexpr size_t maxBytes = maxMiB * 1024 * 1024;
-  const auto capacity = rate * seconds;
-  const auto size = static_cast<size_t>(capacity) * 4;
+  const int capacity = timing.bars ? timing.frameAt(timing.bars * timing.numerator, sampleRate)
+                                   : sampleRate * seconds;
+  const int clickFrames = timing.click || timing.countInBars ? sampleRate / 50 : 0;
+  const auto size = static_cast<size_t>(capacity) * 4 + static_cast<size_t>(clickFrames) * 2;
   if (size > maxBytes / sizeof(float))
     return juce::Result::fail("This exceeds " + juce::String(static_cast<int>(maxMiB)) +
                               " MiB. Choose a shorter duration.");
@@ -105,8 +141,15 @@ juce::Result RetrospectiveRecorder::start(int seconds) {
   take->samples.reset(new (std::nothrow) float[size]);
   if (!take->samples) return juce::Result::fail("Not enough memory. Choose a shorter duration.");
   std::fill_n(take->samples.get(), size, 0.0f);
-  take->rate = rate;
+  take->rate = sampleRate;
   take->capacity = capacity;
+  take->timing = timing;
+  if (timing.bars) {
+    take->clickFrames = clickFrames;
+    take->prepareClicks();
+    take->rewindTiming();
+    position.store(take->position());
+  }
   ring = std::move(take);
   armed.store(true);
   return juce::Result::ok();
@@ -121,6 +164,7 @@ std::unique_ptr<RetrospectiveRecorder::Take> RetrospectiveRecorder::stop() {
     // see armed == false and go straight through.
     const juce::SpinLock::ScopedLockType guard(boundary);
     elapsed.store(0);
+    position.store({});
     take = std::move(ring);
   }
   if (take && take->count == 0) return {};
@@ -128,51 +172,110 @@ std::unique_ptr<RetrospectiveRecorder::Take> RetrospectiveRecorder::stop() {
 }
 
 RetrospectiveRecorder::Block::Block(RetrospectiveRecorder& recorder,
-                                    const juce::AudioBuffer<float>& input,
-                                    juce::AudioProcessor& host) noexcept
-    : owner(recorder), buffer(input) {
-  if (!owner.armed.load() || host.isNonRealtime() || buffer.getNumSamples() == 0 ||
+                                    juce::AudioBuffer<float>& input,
+                                    juce::AudioProcessor& host, bool monitorClick) noexcept
+    : owner(recorder), buffer(input), monitor(monitorClick) {
+  if (!owner.armed.load() || host.isNonRealtime() || host.isSuspended() || buffer.getNumSamples() <= 0 ||
       buffer.getNumChannels() < 1 || buffer.getNumChannels() > 2 || !owner.boundary.tryEnter())
     return;
   // Stop may have won the race after the fast path above.
-  if (!owner.armed.load()) {
+  if (!owner.armed.load() || owner.complete() || owner.rate.load() != owner.ring->rate) {
     owner.boundary.exit();
     return;
   }
   take = owner.ring.get();
   if (take->channels != buffer.getNumChannels()) {
+    if (take->channels && take->timing.bars) take->rewindTiming();
     take->channels = buffer.getNumChannels();
     take->next = take->count = 0;
   }
-  take->copy(buffer, 0);
+  if (take->timing.bars) {
+    offset = std::min(buffer.getNumSamples(), std::max(0, -take->frame));
+    length = std::min(buffer.getNumSamples() - offset, take->capacity - take->count);
+  } else {
+    length = std::min(buffer.getNumSamples(), take->capacity);
+    offset = buffer.getNumSamples() - length;
+  }
+  if (!length) return;  // Count-in only. Still advance and mix on scope exit.
+  take->copy(buffer, 0, offset, length);
   take->bpm = 0;
   if (auto* playHead = host.getPlayHead())
-    if (auto position = playHead->getPosition())
-      if (auto tempo = position->getBpm(); tempo && *tempo > 0 && std::isfinite(*tempo))
+    if (auto transport = playHead->getPosition())
+      if (auto tempo = transport->getBpm(); tempo && *tempo > 0 && std::isfinite(*tempo))
         take->bpm = *tempo;
 }
 
 RetrospectiveRecorder::Block::~Block() noexcept {
   if (!take) return;
-  take->copy(buffer, 2);
-  const int length = std::min(buffer.getNumSamples(), take->capacity);
+  if (length) take->copy(buffer, 2, offset, length);
   take->next = (take->next + length) % take->capacity;
   take->count = std::min(take->count + length, take->capacity);
   // A nonempty sub-millisecond take is saveable. Only show the full
   // duration after the last sample of the window has arrived.
-  owner.elapsed.store(std::max(1, static_cast<int>(1000LL * take->count / take->rate)));
+  const int ms = static_cast<int>(1000LL * take->count / take->rate);
+  owner.elapsed.store(take->count ? std::max(1, ms) : 0);
+  if (take->timing.bars) {
+    take->advance(buffer, offset + length, monitor);
+    owner.position.store(take->position());
+  }
   owner.boundary.exit();
 }
 
-void RetrospectiveRecorder::Take::copy(const juce::AudioBuffer<float>& buffer, int firstChannel) noexcept {
-  const int length = std::min(buffer.getNumSamples(), capacity);
+void RetrospectiveRecorder::Take::copy(const juce::AudioBuffer<float>& buffer, int firstChannel,
+                                       int offset, int length) noexcept {
   const int first = std::min(length, capacity - next);
   for (int ch = 0; ch < channels; ++ch) {
-    const auto* src = buffer.getReadPointer(ch, buffer.getNumSamples() - length);
+    const auto* src = buffer.getReadPointer(ch, offset);
     auto* dest = samples.get() + (firstChannel + ch) * capacity;
     std::copy_n(src, first, dest + next);
     std::copy_n(src + first, length - first, dest);
   }
+}
+
+void RetrospectiveRecorder::Take::prepareClicks() noexcept {
+  // Two short, tapered tones after the four track buffers. Generate both
+  // before arming so a beat in the callback only costs a table mix.
+  auto* normal = samples.get() + 4 * capacity;
+  auto* accent = normal + clickFrames;
+  for (int i = 0; i < clickFrames; ++i) {
+    const double phase = juce::MathConstants<double>::twoPi * i / rate;
+    const double fade = 1.0 - static_cast<double>(i) / clickFrames;
+    const double envelope = fade * fade * fade;
+    normal[i] = static_cast<float>(0.11 * envelope * std::sin(1200 * phase));
+    accent[i] = static_cast<float>(0.17 * envelope * std::sin(1800 * phase));
+  }
+}
+
+void RetrospectiveRecorder::Take::rewindTiming() noexcept {
+  beat = -timing.countInBeats();
+  frame = timing.frameAt(beat, rate);
+}
+
+void RetrospectiveRecorder::Take::advance(juce::AudioBuffer<float>& buffer, int frames,
+                                         bool monitor) noexcept {
+  const int start = frame, end = start + frames;
+  while (frame < end) {
+    const int nextBeat = timing.frameAt(beat + 1, rate);
+    const int until = std::min(end, nextBeat);
+    if (monitor && (beat < 0 || timing.click)) {
+      const int phase = frame - timing.frameAt(beat, rate);
+      const int mix = std::min(until - frame, clickFrames - phase);
+      if (mix > 0) {
+        const bool accent = beat % timing.numerator == 0;
+        const auto* tone = samples.get() + 4 * capacity + (accent ? clickFrames : 0) + phase;
+        mixClick(buffer, frame - start, tone, mix);
+      }
+    }
+    frame = until;
+    if (frame == nextBeat) ++beat;
+  }
+}
+
+RetrospectiveRecorder::Position RetrospectiveRecorder::Take::position() const noexcept {
+  if (count == capacity) return {true};
+  return {false, static_cast<juce::uint8>(std::max(0, -beat)),
+          static_cast<juce::uint8>((beat + timing.countInBeats()) % timing.numerator + 1),
+          static_cast<juce::uint8>(beat < 0 ? 0 : beat / timing.numerator + 1)};
 }
 
 bool RetrospectiveRecorder::Take::writeWave(const juce::File& file, int firstChannel) const {
@@ -219,6 +322,15 @@ juce::Result RetrospectiveRecorder::Take::writeFolder(const juce::File& dir) con
   details->setProperty("frames", count);
   details->setProperty("latencySamplesAtSave", latencySamplesAtSave);
   if (bpm > 0) details->setProperty("bpmAtEnd", bpm);
+  if (timing.bars) {
+    details->setProperty("bars", timing.bars);
+    details->setProperty("bpm", timing.bpm);
+    details->setProperty("numerator", timing.numerator);
+    details->setProperty("denominator", timing.denominator);
+    details->setProperty("countInBars", timing.countInBars);
+    details->setProperty("click", timing.click);
+    details->setProperty("complete", count == capacity);
+  }
   details->setProperty("presetAtSave", kFiles[2]);
   if (!writeWave(dir.getChildFile(kFiles[0]), 0) || !writeWave(dir.getChildFile(kFiles[1]), 2) ||
       !presetfile::write(dir.getChildFile(kFiles[2]), preset) ||

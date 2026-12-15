@@ -1,6 +1,7 @@
 #include "chain_test_helpers.h"
 
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <thread>
 
@@ -18,6 +19,10 @@ struct Transport : juce::AudioPlayHead {
     return info;
   }
 };
+
+void passThrough(ChainTestProcessor& proc, juce::AudioBuffer<float>& block) {
+  t3k::RetrospectiveRecorder::Block tap(proc.recorder, block, proc);
+}
 
 void checkWave(const juce::File& file, int rate, const juce::AudioBuffer<float>& expected, int skip = 0) {
   juce::WavAudioFormat format;
@@ -113,6 +118,9 @@ TEST(RetrospectiveRecording, WrapKeepsLastFramesChronologicallyAcrossOddBlocks) 
     if (offset == beforeFull) EXPECT_EQ(proc.recorder.milliseconds(), 14999);
   }
   ASSERT_EQ(proc.recorder.milliseconds(), 15000);
+  EXPECT_FALSE(proc.recorder.complete());
+  EXPECT_EQ(proc.recorder.currentBar(), 0);
+  EXPECT_EQ(proc.recorder.currentBeat(), 0);
   auto take = proc.freezeRecording();
   ASSERT_NE(take, nullptr);
   TakeDirectory exported;
@@ -147,9 +155,7 @@ TEST(RetrospectiveRecording, BlockLongerThanWindowAndChangedChannelCountKeepOnly
   ASSERT_TRUE(proc.recorder.start(15).wasOk());
   juce::AudioBuffer<float> stereo(2, 19);
   stereo.clear();
-  {
-    t3k::RetrospectiveRecorder::Block tap(proc.recorder, stereo, proc);
-  }
+  passThrough(proc, stereo);
   juce::AudioBuffer<float> dry(1, frames);
   const auto input = makeNoise(frames, 209);
   dry.copyFrom(0, 0, input.data(), frames);
@@ -334,10 +340,243 @@ TEST(RetrospectiveRecording, RejectsInvalidAndOversizedBuffersBeforeAllocation) 
   for (double rate : {0.0, -1.0, 48000.5, 1e99, std::numeric_limits<double>::quiet_NaN()}) {
     recorder.prepare(rate);
     EXPECT_TRUE(recorder.start(15).failed());
+    EXPECT_TRUE(recorder.startBars(1, 120, 4, 4, 0, false).failed());
   }
   recorder.prepare(192000);
   for (int duration : {0, 14, 120, 181, std::numeric_limits<int>::max()})
     EXPECT_TRUE(recorder.start(duration).failed());
+  EXPECT_FALSE(recorder.recording());
+}
+
+TEST(RetrospectiveRecording, FractionalTempoKeepsBothTracksOnTheDownbeatAndClickOutOfTheFiles) {
+  constexpr double bpm = 271.25;
+  constexpr int bars = 3, beats = 7, countIn = 2;
+  struct Format { int rate, channels, block; };
+  for (const auto [rate, channels, block] :
+       {Format{44100, 1, 113}, Format{48000, 2, 257}, Format{96000, 2, 512}}) {
+    SCOPED_TRACE(rate);
+    const auto boundary = [samplesPerBeat = rate * 30.0 / bpm](int eighths) {
+      return static_cast<int>(std::round(samplesPerBeat * eighths));
+    };
+    const int lead = boundary(countIn * beats), frames = boundary(bars * beats);
+    const int total = lead + frames + block + 17;
+    Transport transport;
+    ChainTestProcessor proc, reference;
+    for (auto* p : {&proc, &reference}) {
+      p->setPlayConfigDetails(channels, channels, rate, block);
+      p->setInputMode(TONE3000Processor::InputMode::Right);
+      p->parameters.getParameter("inputLevel")->setValueNotifyingHost(0.375f);
+      p->prepareToPlay(rate, block);
+    }
+    proc.setPlayHead(&transport);
+    auto& recorder = proc.recorder;
+    ASSERT_TRUE(recorder.startBars(bars, bpm, beats, 8, countIn, true).wasOk());
+    EXPECT_EQ(recorder.countInBeatsLeft(), countIn * beats);
+    EXPECT_EQ(recorder.currentBar(), 0);
+    EXPECT_EQ(recorder.currentBeat(), 1);
+    juce::AudioBuffer<float> plain(channels, total), dry(channels, frames);
+    plain.clear();
+    const auto signal = makeNoise(total, 501, 0.25f);
+    plain.copyFrom(channels - 1, 0, signal.data(), total);
+    for (int c = 0; c < channels; ++c) dry.copyFrom(c, 0, signal.data() + lead, frames);
+    auto monitor = plain;
+    juce::MidiBuffer midi;
+    for (int offset = 0; offset < total; offset += block) {
+      const int length = std::min(block, total - offset);
+      juce::AudioBuffer<float> a(plain.getArrayOfWritePointers(), channels, offset, length);
+      juce::AudioBuffer<float> b(monitor.getArrayOfWritePointers(), channels, offset, length);
+      reference.processBlock(a, midi);
+      proc.processBlock(b, midi);
+      ASSERT_EQ(recorder.complete(), offset + length >= lead + frames);
+    }
+    for (int beat = -countIn * beats; beat < bars * beats; ++beat) {
+      const int onset = lead + boundary(beat);
+      for (int c = 0; c < channels; ++c) {
+        EXPECT_EQ(monitor.getSample(c, onset), plain.getSample(c, onset));
+        EXPECT_NE(monitor.getSample(c, onset + 1), plain.getSample(c, onset + 1));
+      }
+    }
+    for (int c = 0; c < channels; ++c)
+      EXPECT_TRUE(std::equal(plain.getReadPointer(c, lead + frames), plain.getReadPointer(c) + total,
+                             monitor.getReadPointer(c, lead + frames)));
+    EXPECT_TRUE(recorder.recording());
+    EXPECT_EQ(recorder.currentBar(), 0);
+    EXPECT_EQ(recorder.currentBeat(), 0);
+    EXPECT_EQ(recorder.countInBeatsLeft(), 0);
+    EXPECT_EQ(recorder.milliseconds(), frames * 1000 / rate);
+    EXPECT_TRUE(recorder.start(15).failed());
+    recorder.suspend();
+    recorder.prepare(88200);
+    EXPECT_TRUE(recorder.complete());
+    auto take = proc.freezeRecording();
+    ASSERT_NE(take, nullptr);
+    EXPECT_FALSE(recorder.complete());
+    EXPECT_FALSE(recorder.recording());
+    TakeDirectory exported;
+    ASSERT_TRUE(take->writeFolder(exported.dir).wasOk());
+    juce::AudioBuffer<float> wet(plain.getArrayOfWritePointers(), channels, lead, frames);
+    checkWave(exported.dir.getChildFile("DI.wav"), rate, dry);
+    checkWave(exported.dir.getChildFile("Processed.wav"), rate, wet);
+    const auto meta = juce::JSON::parse(exported.dir.getChildFile("Take.json"));
+    EXPECT_EQ(static_cast<int>(meta["bars"]), bars);
+    EXPECT_DOUBLE_EQ(static_cast<double>(meta["bpm"]), bpm);
+    EXPECT_DOUBLE_EQ(static_cast<double>(meta["bpmAtEnd"]), 123.5);
+    EXPECT_EQ(static_cast<int>(meta["numerator"]), beats);
+    EXPECT_EQ(static_cast<int>(meta["denominator"]), 8);
+    EXPECT_EQ(static_cast<int>(meta["countInBars"]), countIn);
+    EXPECT_TRUE(static_cast<bool>(meta["click"]));
+    EXPECT_TRUE(static_cast<bool>(meta["complete"]));
+  }
+}
+
+TEST(RetrospectiveRecording, CountInClicksWithoutMetronomeAndOneBlockCanCrossBothEnds) {
+  constexpr int rate = 8000, beat = 1600;
+  ChainTestProcessor proc;
+  auto& recorder = proc.recorder;
+  recorder.prepare(rate);
+  ASSERT_TRUE(recorder.startBars(1, 300, 3, 4, 1, false).wasOk());
+  juce::AudioBuffer<float> count(2, beat);
+  count.clear();
+  passThrough(proc, count);
+  const float accent = count.getMagnitude(0, beat);
+  EXPECT_GT(accent, 0.0f);
+  EXPECT_EQ(recorder.milliseconds(), 0);
+  EXPECT_EQ(recorder.countInBeatsLeft(), 2);
+  EXPECT_EQ(recorder.currentBeat(), 2);
+  EXPECT_EQ(recorder.currentBar(), 0);
+  juce::AudioBuffer<float> block(2, beat * 5 + 91), expected(2, beat * 3);
+  block.clear();
+  for (int c = 0; c < 2; ++c) {
+    const auto signal = makeNoise(beat * 3, 77 + c);
+    expected.copyFrom(c, 0, signal.data(), beat * 3);
+    block.copyFrom(c, beat * 2, expected, c, 0, beat * 3);
+    block.setSample(c, beat * 5, 0.5f);
+  }
+  passThrough(proc, block);
+  EXPECT_TRUE(recorder.complete());
+  EXPECT_GT(block.getMagnitude(0, beat), 0.0f);
+  EXPECT_LT(block.getMagnitude(0, beat), accent);
+  for (int c = 0; c < 2; ++c)
+    EXPECT_TRUE(std::equal(expected.getReadPointer(c), expected.getReadPointer(c) + beat * 3,
+                           block.getReadPointer(c, beat * 2)));
+  auto take = proc.freezeRecording();
+  ASSERT_NE(take, nullptr);
+  TakeDirectory exported;
+  ASSERT_TRUE(take->writeFolder(exported.dir).wasOk());
+  checkWave(exported.dir.getChildFile("DI.wav"), rate, expected);
+  checkWave(exported.dir.getChildFile("Processed.wav"), rate, expected);
+}
+
+TEST(RetrospectiveRecording, MeteredTransportSkipsInvalidCallbacksAndSavesOnlyPlayedFrames) {
+  ChainTestProcessor proc;
+  auto& recorder = proc.recorder;
+  constexpr int rate = 48000, beat = 4800;
+  proc.setPlayConfigDetails(2, 2, rate, beat);
+  proc.prepareToPlay(rate, beat);
+  ASSERT_TRUE(recorder.startBars(3, 300, 1, 8, 1, true).wasOk());
+  auto render = [&](int channels, int length) {
+    juce::AudioBuffer<float> block(channels, length);
+    block.clear();
+    passThrough(proc, block);
+    return block.getMagnitude(0, length);
+  };
+  proc.setNonRealtime(true);
+  EXPECT_EQ(render(2, beat), 0);
+  proc.setNonRealtime(false);
+  proc.suspendProcessing(true);
+  EXPECT_EQ(render(2, beat), 0);
+  proc.suspendProcessing(false);
+  recorder.suspend();
+  EXPECT_EQ(render(2, beat), 0);
+  recorder.prepare(rate);
+  EXPECT_EQ(render(3, beat), 0);
+  EXPECT_EQ(recorder.countInBeatsLeft(), 1);
+  proc.setTunerEnabled(true);
+  proc.setTunerMuted(true);
+  juce::AudioBuffer<float> muted(2, beat);
+  muted.clear();
+  juce::MidiBuffer midi;
+  proc.processBlock(muted, midi);
+  EXPECT_EQ(muted.getMagnitude(0, beat), 0);
+  proc.setTunerEnabled(false);
+  EXPECT_EQ(recorder.currentBar(), 1);
+  EXPECT_EQ(recorder.milliseconds(), 0);
+  EXPECT_EQ(proc.freezeRecording(), nullptr);
+  ASSERT_TRUE(recorder.startBars(3, 300, 1, 8, 1, true).wasOk());
+  EXPECT_GT(render(2, beat * 2), 0);
+  EXPECT_EQ(recorder.currentBar(), 2);
+  EXPECT_GT(render(1, beat - 1), 0);
+  EXPECT_EQ(recorder.countInBeatsLeft(), 1);
+  EXPECT_EQ(recorder.milliseconds(), 0);
+  recorder.suspend();
+  recorder.prepare(rate);
+  EXPECT_EQ(render(1, 2), 0);
+  EXPECT_EQ(recorder.milliseconds(), 1);
+  EXPECT_EQ(recorder.currentBar(), 1);
+  EXPECT_FALSE(recorder.complete());
+  auto take = proc.freezeRecording();
+  ASSERT_NE(take, nullptr);
+  TakeDirectory exported;
+  ASSERT_TRUE(take->writeFolder(exported.dir).wasOk());
+  const auto meta = juce::JSON::parse(exported.dir.getChildFile("Take.json"));
+  EXPECT_EQ(static_cast<int>(meta["frames"]), 1);
+  EXPECT_EQ(static_cast<int>(meta["channels"]), 1);
+  EXPECT_FALSE(static_cast<bool>(meta["complete"]));
+}
+
+TEST(RetrospectiveRecording, ClickRespectsHeadroomAndStopsAtTheLastSample) {
+  constexpr int beat = 4800;
+  ChainTestProcessor proc;
+  auto& recorder = proc.recorder;
+  recorder.prepare(48000);
+  ASSERT_TRUE(recorder.startBars(1, 300, 1, 8, 0, true).wasOk());
+  juce::AudioBuffer<float> block(2, beat - 1);
+  for (int c = 0; c < 2; ++c)
+    std::fill_n(block.getWritePointer(c), beat - 1, c == 0 ? 0.999f : -0.999f);
+  block.setSample(0, 7, 1.25f);
+  block.setSample(1, 8, -1.5f);
+  passThrough(proc, block);
+  EXPECT_EQ(block.getSample(0, 7), 1.25f);
+  EXPECT_EQ(block.getSample(1, 8), -1.5f);
+  EXPECT_NE(block.getSample(0, 1), 0.999f);
+  block.setSample(0, 7, 0);
+  block.setSample(1, 8, 0);
+  EXPECT_LE(block.getMagnitude(0, beat - 1), 1.0f);
+  EXPECT_FALSE(recorder.complete());
+  block.clear();
+  passThrough(proc, block);
+  EXPECT_TRUE(recorder.complete());
+  EXPECT_EQ(block.getMagnitude(0, beat - 1), 0);
+  juce::AudioBuffer<float> mono(1, beat);
+  mono.clear();
+  passThrough(proc, mono);
+  EXPECT_EQ(mono.getMagnitude(0, beat), 0);
+  EXPECT_TRUE(recorder.complete());
+}
+
+TEST(RetrospectiveRecording, RejectsInvalidMeterTempoCountInAndOversizedTakes) {
+  t3k::RetrospectiveRecorder recorder;
+  recorder.prepare(384000);
+  EXPECT_TRUE(recorder.startBars(64, 20, 12, 4, 2, true).failed());
+  recorder.prepare(8000);
+  for (double bpm : {19.99, 300.01, std::numeric_limits<double>::quiet_NaN(),
+                     std::numeric_limits<double>::infinity()})
+    EXPECT_TRUE(recorder.startBars(1, bpm, 4, 4, 0, false).failed());
+  for (int bars : {0, 65, std::numeric_limits<int>::max()})
+    EXPECT_TRUE(recorder.startBars(bars, 120, 4, 4, 0, false).failed());
+  for (int numerator : {0, 13})
+    EXPECT_TRUE(recorder.startBars(1, 120, numerator, 4, 0, false).failed());
+  for (int denominator : {0, 2, 16})
+    EXPECT_TRUE(recorder.startBars(1, 120, 4, denominator, 0, false).failed());
+  for (int countIn : {-1, 3})
+    EXPECT_TRUE(recorder.startBars(1, 120, 4, 4, countIn, false).failed());
+  EXPECT_FALSE(recorder.recording());
+  ASSERT_TRUE(recorder.startBars(64, 300, 12, 8, 2, true).wasOk());
+  EXPECT_EQ(recorder.countInBeatsLeft(), 24);
+  EXPECT_TRUE(recorder.startBars(1, 20, 1, 4, 0, false).failed());
+  EXPECT_EQ(recorder.stop(), nullptr);
+  ASSERT_TRUE(recorder.startBars(1, 20, 1, 4, 0, false).wasOk());
+  recorder.prepare(44100);
   EXPECT_FALSE(recorder.recording());
 }
 }  // namespace

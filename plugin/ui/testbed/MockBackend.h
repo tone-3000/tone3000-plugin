@@ -106,8 +106,22 @@ public:
     return juce::Result::ok();
   }
   int recordingMilliseconds() const override { return recordingWindow > 0 ? recordedMs : -1; }
+  juce::Result startBarRecording(const BarTake& plan) override {
+    barTake = plan;
+    position = {plan.countIn * plan.numerator, 0, 0, false};
+    recordingWindow = plan.bars;
+    recordedMs = 0;
+    return juce::Result::ok();
+  }
+  BarPosition barPosition() const override { return position; }
+  BarTake barTake;
+  BarPosition position{};
   void clearRecording() override { recordingWindow = 0; }
-  TakeWriter freezeRecording() override { return {}; }
+  TakeWriter freezeRecording() override {
+    clearRecording();
+    position = {};
+    return {};
+  }
   int recordingWindow = 0;
   int recordedMs = 0;
   struct Move {

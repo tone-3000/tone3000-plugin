@@ -23,6 +23,9 @@ ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component
   processor_.midiMapper.onTunerToggle = [this] {
     listeners.call([](Listener& l) { l.tunerToggleRequested(); });
   };
+  processor_.midiMapper.setRecorderCallbacks(
+      [this] { if (onRecorderStart) onRecorderStart(); },
+      [this] { if (onRecorderSave) onRecorderSave(); });
 }
 
 ProcessorBackend::~ProcessorBackend() {
@@ -30,6 +33,7 @@ ProcessorBackend::~ProcessorBackend() {
   // The mapper outlives the editor (it's the processor's): detach our hooks.
   processor_.midiMapper.onChanged = nullptr;
   processor_.midiMapper.onTunerToggle = nullptr;
+  processor_.midiMapper.setRecorderCallbacks({}, {});
   // Tear down the audio settings controller before the listeners it reports to.
   audioSettings_.reset();
   // The tuner and block spectrum analyzers are only useful while the UI is
@@ -178,6 +182,16 @@ bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
 
 juce::Result ProcessorBackend::startRecording(int seconds) {
   return processor_.recorder.start(seconds);
+}
+
+juce::Result ProcessorBackend::startBarRecording(const BarTake& plan) {
+  return processor_.recorder.startBars(plan.bars, plan.bpm, plan.numerator, plan.denominator,
+                                       plan.countIn, plan.click);
+}
+
+Backend::BarPosition ProcessorBackend::barPosition() const {
+  const auto& recorder = processor_.recorder;
+  return {recorder.countInBeatsLeft(), recorder.currentBar(), recorder.currentBeat(), recorder.complete()};
 }
 
 int ProcessorBackend::recordingMilliseconds() const {

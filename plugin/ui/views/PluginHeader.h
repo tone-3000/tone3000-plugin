@@ -24,6 +24,7 @@ public:
   ~PluginHeader() override;
 
   PresetBar& presetBar() { return presetBar_; }
+  RecordingButton& recorder() { return recording_; }
 
   void setTunerShown(bool shown);
   void focusTunerButton() { if (tuner_.isShowing()) tuner_.grabKeyboardFocus(); }

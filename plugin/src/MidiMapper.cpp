@@ -1,5 +1,7 @@
 #include "MidiMapper.h"
 
+#include <algorithm>
+
 MidiMapper::MidiMapper(juce::AudioProcessorValueTreeState& params) : parameters(params) {}
 
 MidiMapper::~MidiMapper() {
@@ -27,39 +29,18 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
   if (midi.isEmpty())
     return;
 
-  const int channel = channelFilter.load(std::memory_order_relaxed);
-
-  if (learnArmed.load(std::memory_order_relaxed)) {
-    // Learn mode: capture the first eligible event and drive nothing. The
-    // control being wiggled may already be mapped elsewhere, and jerking that
-    // target mid-learn would be hostile.
-    for (const auto metadata : midi) {
-      const auto msg = metadata.getMessage();
-      if (channel != 0 && msg.getChannel() != channel)
-        continue;
-      if (!msg.isController() && !msg.isNoteOn())
-        continue;
-      if (!learnArmed.exchange(false))
-        break;  // another callback captured first
-      capturedSource.store(static_cast<int>(msg.isController() ? Source::cc : Source::note));
-      capturedNumber.store(msg.isController() ? msg.getControllerNumber() : msg.getNoteNumber());
-      triggerAsyncUpdate();
-      break;
-    }
-    return;
-  }
-
   const juce::SpinLock::ScopedTryLockType tryLock(mapLock);
   if (!tryLock.isLocked())
     return;  // rare contended edit: drop one buffer of MIDI, never block audio
 
+  const bool learning = learnTargetId.isNotEmpty() && capturedNumber < 0;
   for (const auto metadata : midi) {
     const auto msg = metadata.getMessage();
-    if (channel != 0 && msg.getChannel() != channel)
+    if (channelFilter != 0 && msg.getChannel() != channelFilter)
       continue;
 
     // Program changes switch presets: always live, no mapping needed.
-    if (msg.isProgramChange()) {
+    if (!learning && msg.isProgramChange()) {
       pendingProgram.store(msg.getProgramChangeNumber());
       triggerAsyncUpdate();
       continue;
@@ -69,13 +50,35 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
       continue;
     const auto source = msg.isController() ? Source::cc : Source::note;
     const int number = msg.isController() ? msg.getControllerNumber() : msg.getNoteNumber();
+    if (!juce::isPositiveAndBelow(number, 128))
+      continue;
+
+    bool rising = true;
+    if (msg.isController()) {
+      auto& held = heldCcChannels[static_cast<size_t>(number)];
+      const auto mask = 1u << (msg.getChannel() - 1);
+      const bool down = msg.getControllerValue() >= 64;
+      rising = down && (held & mask) == 0;
+      held = down ? held | mask : held & ~mask;
+    }
+
+    // Capture the first event and drive nothing. Still track releases in
+    // this buffer so learning a pedal never consumes the next actual press.
+    if (learning) {
+      if (capturedNumber < 0) {
+        capturedSource = source;
+        capturedNumber = number;
+        triggerAsyncUpdate();
+      }
+      continue;
+    }
     for (auto& mapping : mappings)
       if (mapping.source == source && mapping.number == number)
-        applyEvent(mapping, msg);
+        applyEvent(mapping, msg, rising);
   }
 }
 
-void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
+void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg, bool rising) {
   if (mapping.toggle) {
     // Note-ons always fire. For CCs, detect a *press*: any value ≥ 64, or a
     // value < 64 that doesn't follow a ≥ 64 one from this control. A
@@ -91,6 +94,14 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
         return;
     }
     switch (mapping.kind) {
+      case Kind::recorderStart:
+      case Kind::recorderSave:
+        if (rising && (pendingRecorder.count == 0 ||
+                       (pendingRecorder.count == 1 && pendingRecorder.actions[0] != mapping.kind))) {
+          pendingRecorder.actions[pendingRecorder.count++] = mapping.kind;
+          triggerAsyncUpdate();
+        }
+        return;
       case Kind::blockPower:
         // Block enable is a locked, undoable chain edit, so hop to the message
         // thread. XOR keeps rapid double-stomps parity-correct if they land
@@ -134,12 +145,11 @@ juce::var MidiMapper::getState() const {
   auto* obj = new juce::DynamicObject();
   juce::var state(obj);
 
-  obj->setProperty("channel", channelFilter.load());
-  obj->setProperty("learnTargetId", learnArmed.load() ? learnTargetId : juce::String());
-
   juce::Array<juce::var> list;
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
+    obj->setProperty("channel", channelFilter);
+    obj->setProperty("learnTargetId", capturedNumber < 0 ? learnTargetId : juce::String());
     for (const auto& mapping : mappings) {
       auto* m = new juce::DynamicObject();
       m->setProperty("targetId", mapping.targetId);
@@ -153,24 +163,34 @@ juce::var MidiMapper::getState() const {
 }
 
 void MidiMapper::setChannelFilter(int channel) {
-  channelFilter.store(juce::jlimit(0, 16, channel));
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    channel = juce::jlimit(0, 16, channel);
+    if (channel != channelFilter) {
+      channelFilter = channel;
+      heldCcChannels.fill(0);
+    }
+  }
   notifyChanged();
 }
 
 void MidiMapper::startLearn(const juce::String& targetId) {
   if (!isValidTarget(targetId))
     return;
-  learnArmed.store(false);  // quiesce the audio thread while re-targeting
-  capturedNumber.store(-1);
-  learnTargetId = targetId;
-  learnArmed.store(true);
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    capturedNumber = -1;
+    learnTargetId = targetId;
+  }
   notifyChanged();
 }
 
 void MidiMapper::cancelLearn() {
-  learnArmed.store(false);
-  capturedNumber.store(-1);
-  learnTargetId.clear();
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    capturedNumber = -1;
+    learnTargetId.clear();
+  }
   notifyChanged();
 }
 
@@ -195,14 +215,12 @@ bool MidiMapper::setCcMapping(const juce::String& targetId, int ccNumber) {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     std::erase_if(mappings, [&](const Mapping& m) { return m.targetId == targetId; });
     mappings.push_back(std::move(mapping));
-  }
-  // Typing supersedes a listen on the same target, including a capture
-  // already waiting for its async commit; a learn armed for another target
-  // keeps listening.
-  if (learnTargetId == targetId) {
-    learnArmed.store(false);
-    capturedNumber.store(-1);
-    learnTargetId.clear();
+    // Typing supersedes a listen on the same target, including a capture
+    // already waiting for its async commit.
+    if (learnTargetId == targetId) {
+      capturedNumber = -1;
+      learnTargetId.clear();
+    }
   }
   notifyChanged();
   return true;
@@ -214,11 +232,13 @@ MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source
   const int presetDelta = targetId == kPresetNextTarget   ? 1
                           : targetId == kPresetPrevTarget ? -1
                                                           : 0;
-  const Kind kind = presetDelta != 0          ? Kind::presetStep
-                    : targetId == kStereoTarget ? Kind::stereoMode
-                    : targetId == kTunerTarget  ? Kind::tuner
-                    : block.index >= 0          ? Kind::blockPower
-                                                : Kind::parameter;
+  const Kind kind = presetDelta != 0                  ? Kind::presetStep
+                    : targetId == kStereoTarget        ? Kind::stereoMode
+                    : targetId == kTunerTarget         ? Kind::tuner
+                    : targetId == kRecorderStartTarget ? Kind::recorderStart
+                    : targetId == kRecorderSaveTarget  ? Kind::recorderSave
+                    : block.index >= 0                 ? Kind::blockPower
+                                                       : Kind::parameter;
   auto* param = kind == Kind::parameter ? parameters.getParameter(targetId) : nullptr;
   jassert(kind != Kind::parameter || param != nullptr);  // callers validate the id first
   const bool toggle = kind != Kind::parameter || source == Source::note ||
@@ -231,22 +251,37 @@ void MidiMapper::notifyChanged() {
   triggerAsyncUpdate();
 }
 
+void MidiMapper::setRecorderCallbacks(std::function<void()> start, std::function<void()> save) {
+  onRecorderStart = std::move(start);
+  onRecorderSave = std::move(save);
+  const juce::SpinLock::ScopedLockType lock(mapLock);
+  pendingRecorder = {};
+}
+
 void MidiMapper::handleAsyncUpdate() {
   // 1. Commit a pending learn capture.
-  const int number = capturedNumber.exchange(-1);
-  if (number >= 0 && learnTargetId.isNotEmpty()) {
-    const auto source = static_cast<Source>(capturedSource.load());
-    if (isValidTarget(learnTargetId)) {
-      auto mapping = makeMapping(learnTargetId, source, number);
-      const juce::SpinLock::ScopedLockType lock(mapLock);
+  RecorderCommands recorder;
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    if (capturedNumber >= 0) {
+      auto mapping = makeMapping(learnTargetId, capturedSource, capturedNumber);
       std::erase_if(mappings, [&](const Mapping& m) { return m.targetId == learnTargetId; });
       mappings.push_back(std::move(mapping));
+      capturedNumber = -1;
+      learnTargetId.clear();
+      mapDirty.store(true);
     }
-    learnTargetId.clear();
-    mapDirty.store(true);
+    std::swap(recorder, pendingRecorder);
   }
 
-  // 2. Deliver deferred performance events (presets, block powers).
+  // 2. Deliver deferred performance events outside the map lock.
+  for (int i = 0; i < recorder.count; ++i) {
+    const auto& action =
+        recorder.actions[i] == Kind::recorderStart ? onRecorderStart : onRecorderSave;
+    if (action)
+      action();
+  }
+
   const int program = pendingProgram.exchange(-1);
   if (program >= 0 && onProgramChange)
     onProgramChange(program);
@@ -281,9 +316,9 @@ void MidiMapper::handleAsyncUpdate() {
 
 juce::ValueTree MidiMapper::toValueTree() const {
   juce::ValueTree tree("MidiMappings");
-  tree.setProperty("channel", channelFilter.load(), nullptr);
 
   const juce::SpinLock::ScopedLockType lock(mapLock);
+  tree.setProperty("channel", channelFilter, nullptr);
   for (const auto& mapping : mappings) {
     juce::ValueTree child("Mapping");
     child.setProperty("targetId", mapping.targetId, nullptr);
@@ -306,15 +341,26 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
       const auto targetId = child.getProperty("targetId").toString();
       if (!isValidTarget(targetId))
         continue;  // unknown/renamed target in an old project: drop it
-      restored.push_back(makeMapping(targetId,
-                                     sourceFromString(child.getProperty("source").toString()),
-                                     static_cast<int>(child.getProperty("number", 0))));
+      const auto source = child.getProperty("source").toString();
+      const auto number = child.getProperty("number");
+      if ((source != "cc" && source != "note") || !number.isInt() ||
+          !juce::isPositiveAndBelow(static_cast<int>(number), 128))
+        continue;
+      if (std::any_of(restored.begin(), restored.end(),
+                      [&](const Mapping& m) { return m.targetId == targetId; }))
+        continue;  // one source per target, as in the settings UI
+      restored.push_back(makeMapping(targetId, source == "note" ? Source::note : Source::cc,
+                                     static_cast<int>(number)));
     }
   }
 
-  channelFilter.store(channel);
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
+    channelFilter = channel;
+    heldCcChannels.fill(0);
+    pendingRecorder = {};
+    learnTargetId.clear();
+    capturedNumber = -1;
     mappings = std::move(restored);
   }
   notifyChanged();
