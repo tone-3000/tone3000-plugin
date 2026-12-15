@@ -1,5 +1,5 @@
 // Top-bar preset controls (port of PresetBar.tsx): ‹ name › pill, save and
-// New buttons, with two anchored panels: the save popover (name + save) and
+// New and Scenes buttons, with anchored panels for scenes, saving and
 // the preset browser (search, user section with inline rename/delete,
 // TONE3000 factory section, and a reorder mode that swaps the row actions
 // for a grip and drag-and-drop; rows fade out under the list's edges).
@@ -25,7 +25,8 @@ public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::groupHandler(*this); }
   static constexpr int kHeight = 36;
   static constexpr int kPillWidth = 202;
-  static constexpr int kWidth = kPillWidth + 8 + 28 + 8 + 28;
+  static constexpr int kSceneWidth = 72;
+  static constexpr int kWidth = kPillWidth + 8 + 28 + 8 + 28 + 8 + kSceneWidth;
 
   explicit PresetBar(Services& services);
   ~PresetBar() override;
@@ -50,6 +51,8 @@ public:
 
 private:
   class SavePanel;
+  class ScenePanel;
+  class SceneButton;
   class BrowsePanel;
   class Chevron;
   class NameButton;
@@ -71,6 +74,8 @@ private:
   IconButton newButton_{Icon::Plus, 28};
   std::unique_ptr<SavePanel> savePanel_;
   std::unique_ptr<BrowsePanel> browsePanel_;
+  std::unique_ptr<SceneButton> sceneButton_;
+  std::unique_ptr<ScenePanel> scenePanel_;
 };
 
 }  // namespace t3k::ui

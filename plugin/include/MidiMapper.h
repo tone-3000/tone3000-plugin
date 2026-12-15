@@ -16,7 +16,7 @@
  * in hosts (the DAW hands us the buffer). The map serializes with plugin
  * state (getStateInformation), so it travels with DAW sessions.
  *
- * Targets come in five kinds:
+ * Targets come in six kinds:
  *   - APVTS parameters ("gateThreshold").
  *   - Positional block powers ("block1Power" = the first tone block in the
  *     Left lane, "rightBlock1Power" = the first in the Right lane; stereo
@@ -30,6 +30,8 @@
  *     CC / note buttons instead of program changes.
  *   - Tuner ("tuner"): opens / closes the tuner screen. The screen is the
  *     editor's, so this does nothing while the editor is closed.
+ *   - Scene slots ("sceneA" through "sceneD"): recall the last slot pressed
+ *     after any pending preset change.
  *
  * Model: one source per target (mapping identity == targetId); one physical
  * control may drive any number of targets. A global channel filter (omni by
@@ -37,7 +39,7 @@
  * from the pairing instead of configured:
  *   - CC on a continuous parameter → absolute (value/127 → normalized).
  *   - CC on any toggle/trigger target (boolean parameter, block power,
- *     stereo mode, preset step) → fires once per press. Press detection
+ *     stereo mode, preset step, scene, tuner) → fires once per press. Press detection
  *     (see applyEvent): value ≥ 64 fires; a value < 64 also fires unless it
  *     follows a ≥ 64 value from the same control (a momentary switch's
  *     release). Covers momentary pedals (127 then 0), latching values, and
@@ -55,7 +57,7 @@
  * Parameter writes go through setValueNotifyingHost, the standard MIDI-learn
  * path, which hosts accept from the processing callback. Everything else is
  * deferred to the message thread via AsyncUpdater: learn captures, program
- * changes, preset steps, and block-power / stereo toggles (chain edits take
+ * changes, preset steps, scenes and block-power / stereo toggles (chain edits take
  * the chain lock and are undoable, so they must never run on the audio
  * thread). Pending toggles are parity-coalesced (XOR per block, a flip
  * counter for stereo, a signed step sum for presets), so two stomps before
@@ -108,13 +110,17 @@ public:
   /** Mapped preset prev/next controls fired; delta is the net step count
       (+1 per next press, -1 per previous, coalesced like the toggles). */
   std::function<void(int delta)> onPresetStep;
+  /** Scene A..D in the current preset, coalesced to the last press. */
+  std::function<void(int index)> onSceneRecall;
   /** A mapped tuner control fired (net of parity coalescing). Set by the
       editor, which owns the tuner screen. */
   std::function<void()> onTunerToggle;
 
 private:
   enum class Source : int { cc = 0, note = 1 };
-  enum class Kind : int { parameter = 0, blockPower = 1, stereoMode = 2, presetStep = 3, tuner = 4 };
+  enum class Kind : int {
+    parameter = 0, blockPower = 1, stereoMode = 2, presetStep = 3, tuner = 4, scene = 5
+  };
 
   /** Virtual target id for the chain's stereo on/off (chain state, not an
       APVTS parameter; the UI catalog uses the same id). */
@@ -133,6 +139,7 @@ private:
     int blockIndex = -1;                          // Kind::blockPower only
     bool rightBlock = false;                      // Kind::blockPower only: Right lane
     int presetDelta = 0;                          // Kind::presetStep only: +1 / -1
+    int sceneIndex = -1;                          // Kind::scene only: 0..3
     Source source = Source::cc;
     int number = 0;       // CC number or note number
     bool toggle = false;  // derived: non-parameter kind, boolean param, or note source
@@ -156,10 +163,17 @@ private:
       for anything else. Bounded by the width of the pending-toggle bitmask. */
   static BlockPowerTarget blockPowerTargetFor(const juce::String& targetId);
 
+  static int sceneIndexFor(const juce::String& id) {
+    if (id.length() == 6 && id.startsWith("scene") && id[5] >= 'A' && id[5] <= 'D')
+      return static_cast<int>(id[5] - 'A');
+    return -1;
+  }
+
   bool isValidTarget(const juce::String& targetId) const {
     return blockPowerTargetFor(targetId).index >= 0 || targetId == kStereoTarget ||
            targetId == kPresetPrevTarget || targetId == kPresetNextTarget ||
-           targetId == kTunerTarget || parameters.getParameter(targetId) != nullptr;
+           targetId == kTunerTarget || sceneIndexFor(targetId) >= 0 ||
+           parameters.getParameter(targetId) != nullptr;
   }
 
   Mapping makeMapping(const juce::String& targetId, Source source, int number) const;
@@ -190,6 +204,7 @@ private:
 
   // Audio → message thread deliveries (see class comment).
   std::atomic<int> pendingProgram{-1};  // last PC wins
+  std::atomic<int> pendingScene{-1};
   // XOR-coalesced block-power toggles, bit = block position, one mask per lane.
   std::atomic<juce::uint64> pendingBlockToggles{0};
   std::atomic<juce::uint64> pendingRightBlockToggles{0};

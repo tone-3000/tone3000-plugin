@@ -40,6 +40,8 @@ juce::ValueTree TONE3000Processor::captureChainSnapshot(bool includeModelData) c
     snapshot.appendChild(tree, nullptr);
   }
 
+  if (includeModelData)
+    appendScenes(snapshot);  // undo shares the immutable bank separately
   return snapshot;
 }
 
@@ -49,7 +51,7 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
   // state, which is exactly what undo should restore.
   if (chainHistory.shouldCoalesce(coalesceKey))
     return;
-  chainHistory.push(captureChainSnapshot(), coalesceKey);
+  chainHistory.push({captureChainSnapshot(), scenes}, coalesceKey);
 }
 
 void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
@@ -230,9 +232,13 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
 
 TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored) {
   Lane retired;
-  if (!stored.isValid())
+  sceneTransitionPending = false;
+  if (!stored.isValid()) {
+    scenes = {};
     return retired;
+  }
   const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
+  restoreScenes(snapshot);
   // The restored chain is the whole truth: an audition ends here, its block
   // reconciled like any other the snapshot does not hold.
   audition.reset();
@@ -311,13 +317,19 @@ bool TONE3000Processor::undoChain() {
   // needs chainMutex to run the fade down.
   ChainEditFade editFade(*this);
 
+  auto params = capturePresetParameters();
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canUndo())
       return false;
-    retired = restoreChainSnapshot(chainHistory.undo(captureChainSnapshot()));
+    auto state = chainHistory.undo({captureChainSnapshot(), scenes, std::move(params)});
+    params = std::move(state.params);
+    retired = restoreChainSnapshot(state.chain);
+    scenes = std::move(state.scenes);
   }
+  if (params.isValid())
+    applySceneParameters(params);
   DBG("Chain undo applied");
 
   // The restore may have queued background reloads (undone model/tone
@@ -340,13 +352,19 @@ bool TONE3000Processor::redoChain() {
   // See undoChain: mute-splice the restore.
   ChainEditFade editFade(*this);
 
+  auto params = capturePresetParameters();
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canRedo())
       return false;
-    retired = restoreChainSnapshot(chainHistory.redo(captureChainSnapshot()));
+    auto state = chainHistory.redo({captureChainSnapshot(), scenes, std::move(params)});
+    params = std::move(state.params);
+    retired = restoreChainSnapshot(state.chain);
+    scenes = std::move(state.scenes);
   }
+  if (params.isValid())
+    applySceneParameters(params);
   DBG("Chain redo applied");
 
   // See undoChain: hold the mute through any queued reloads.

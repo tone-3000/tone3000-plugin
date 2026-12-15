@@ -1281,13 +1281,15 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
     ChainBlock* block = findBlockById(blockId);
     if (block == nullptr)
       return;
-    // Nothing audible to fade: fresh block, failed/unloaded block, powered
-    // off, or no engine yet. The change can splice in directly.
-    const bool audible = block->loaded && block->enabled &&
+    // A bypassed space IR can still have an audible return. The dry path
+    // must keep playing while that return glides out.
+    const bool spilling = block->sceneTailFrames > 0;
+    const bool audible = block->loaded && (block->enabled || spilling) &&
                          (block->namEngine != nullptr || block->convolverMono != nullptr);
     if (!audible)
       return;
-    block->swapMuteWet.store(muteWetOnly);
+    block->swapNeedsBypass = !muteWetOnly;
+    block->swapMuteWet.store(muteWetOnly || spilling);
     block->swapFadeDone.store(false);
     block->swapFadePending.store(true);
   }
@@ -1423,6 +1425,10 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
       juce::ScopedLock lock(processor.chainMutex);
       if (processor.chainEditFadeHoldGeneration.load() == generation) {
         processor.chainEditFadePending.store(false);
+        // A single pedal press can send a Program Change and scene CC.
+        // Only the message thread may issue the subsequent scene gestures.
+        if (processor.deferredMidiScene >= 0)
+          processor.triggerAsyncUpdate();
         // Request-to-release time of this restore's mute (see
         // getLastChainEditMute).
         const int mutedMs = static_cast<int>(juce::Time::getMillisecondCounter() -
@@ -1454,6 +1460,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   block.swapFadePending.store(false);
   block.swapFadeDone.store(false);
   block.swapMuteWet.store(false);
+  block.swapNeedsBypass = false;
 
   if (!prepared.success) {
     // Corrupt/unreadable model: surface the retry UI. The UI already shows
@@ -1599,6 +1606,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // First successful load done; later loads on this block (model switches,
   // tone swaps) must keep the user's mix.
   block.applyDefaultMixOnLoad = false;
+  block.sceneTailFrames = 0;
 
   // Per-block smoothers: prepareChain only covers blocks that existed at
   // prepareToPlay, so (re)arm them here for blocks added mid-session; a

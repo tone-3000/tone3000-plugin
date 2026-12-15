@@ -34350,6 +34350,33 @@
    "hasDrive": true
   },
   {
+   "id": "chrome-scenes",
+   "section": "chrome",
+   "title": "Preset scenes",
+   "description": "Scene B is selected, two other slots are assigned and D is available.",
+   "chain": {
+    "revision": 1,
+    "canUndo": true,
+    "canRedo": false,
+    "stereoEnabled": false,
+    "activeSide": "left",
+    "chain": [
+     { "kind": "insert", "blockId": "ins-1" },
+     { "kind": "insert", "blockId": "ins-2" },
+     { "kind": "insert", "blockId": "ins-3" },
+     { "kind": "insert", "blockId": "ins-4" },
+     { "kind": "insert", "blockId": "ins-5" }
+    ],
+    "preset": { "id": "user-1", "name": "Sunday set" },
+    "sceneNames": ["Verse", "Chorus", "Solo", ""],
+    "activeScene": 1
+   },
+   "auth": true,
+   "hints": true,
+   "banner": false,
+   "hasDrive": true
+  },
+  {
    "id": "chrome-preset-save",
    "section": "chrome",
    "title": "Preset save popover",

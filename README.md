@@ -26,6 +26,8 @@ install, load tones, and use it.
   merging, undo/redo, and presets. Presets are plain files named after the
   preset (Plugin Settings → Presets opens the folder), so they can be backed
   up or copied between machines.
+- **Switch sounds inside a preset.** Store four named [scenes](#preset-scenes)
+  and recall them from the top bar or a MIDI footswitch.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
   [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn
@@ -381,6 +383,52 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Preset scenes
+
+Build the rig for a song, open **Scenes** in the top bar and choose **Store**
+beside A. Give the sound a name such as *Verse*. Change the amp drive, bring
+in a reverb or move the branch point and store B as *Chorus*. Press a scene
+name to recall it. The yellow letter shows the last slot you stored or
+recalled. Edits leave that slot untouched until you choose **Update** and
+confirm **Replace**. **Clear** removes a slot and leaves the sound alone.
+Undo and redo work on all four actions, including recall. Undoing a recall
+restores any edits you made before switching. **Save Preset** writes the
+scenes and the current sound to the preset file. A DAW project remembers
+both.
+
+In **Plugin Settings → MIDI Mapping**, learn a CC or note for **Scene A**
+through **Scene D**. The mapping follows the letter across presets. A press
+on an empty slot does nothing. If several presses arrive before the message
+thread handles them, the last one wins. A pedal can send a Program Change
+followed by a scene CC. The scene waits for the destination preset to load.
+Selecting another preset cancels the queued scene.
+Recall sends host gestures for changed faceplate controls, so check the
+track's automation write mode before performing.
+
+Scenes share the preset's NAM models, sizes and IR files. They remember the
+faceplate controls a preset stores, each block's power, gains, mix, EQ,
+normalization and IR image, plus the order, mono/stereo mode, branch, merge
+and Spread placement. Keep the same blocks in the rig and switch unused
+ones off. Changing the model on a block changes it for every scene. After
+adding or removing a block, update the affected scenes before using them.
+Recall leaves the rig alone if blocks are missing, have changed type or are
+still loading. Finish an audition or preset change before recalling a scene.
+
+Compatible recalls reuse the running engines. Gain and mix follow the normal
+ramps. A route or filter change uses a short transition, and switching off a
+reverb IR closes its input while the existing tail plays out. Changing the
+IR image or bringing a dormant right lane back into use resets the affected
+engines under a short fade. This can cut a tail. For live switching, keep
+the NAM voice count and pitch-shift latency the same. A change between one
+and two NAM voices (e.g. moving Spread ahead of a mono chain) requires a
+muted engine rebuild. A pitch power or buffer change can make the host
+adjust delay compensation.
+
+Older projects and presets open with empty slots. Sessions with scenes use
+state schema 2, which older builds cannot open. Clear all four slots to save
+a schema 1 session. Earlier versions can load the current sound from a
+preset file but discard its scenes on resave.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what
@@ -395,11 +443,11 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   parameter (faceplate knobs and power switches, calibration, oversampling),
   the chain (blocks, per-block EQ / gains / normalization / NAM size, with
   the model bytes embedded so the project reopens offline), the active
-  preset, the MIDI map, input mode and the window size. The standalone app
+  preset and scenes, the MIDI map, input mode and the window size. The standalone app
   saves this same blob on quit and restores it on launch, which is why it
   remembers the whole session and a DAW instance remembers nothing on its own.
 - **Presets** (files in the user presets folder; `plugin/src/ProcessorPresets.cpp`).
-  The chain plus the faceplate parameters that are *tone*: levels, tone
+  The chain and its scenes, plus the faceplate parameters that are *tone*: levels, tone
   stack, gate, pitch shift, spread, align, pan, polarity. Deliberately not in
   a preset: calibration (your interface, not the capture), oversampling,
   solo, input mode, MIDI map, window size.

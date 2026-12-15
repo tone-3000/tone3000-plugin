@@ -222,4 +222,111 @@ TEST(GaplessPresetTest, NewerSwitchSupersedesOneStillBuilding) {
   EXPECT_EQ(activePresetId(proc), c);
 }
 
+bool pumpUntilSceneReady(const auto& ready) {
+  const auto deadline = juce::Time::getMillisecondCounter() + 20000;
+  while (!ready()) {
+    if (juce::Time::getMillisecondCounter() >= deadline)
+      return false;
+    pumpMessages(1);
+  }
+  return true;
+}
+
+TEST(SceneTest, ProgramAndSceneOnOnePedalRecallTheDestinationAndCancelStaleRequests) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
+  auto* output = proc.parameters.getParameter("outputLevel");
+  output->setValueNotifyingHost(0.35f);
+  ASSERT_TRUE(proc.storeScene(0, "Verse"));
+  output->setValueNotifyingHost(0.6f);
+  ASSERT_TRUE(proc.storeScene(1, "Chorus"));
+  const auto b = proc.savePreset("B")["id"].toString();
+  ASSERT_TRUE(b.isNotEmpty());
+  const int programB = proc.getCurrentProgram();
+  ASSERT_TRUE(proc.loadPreset(a));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("sceneA", 31));
+  AudioRunner audio(proc);
+  ASSERT_TRUE(pumpUntilSceneReady([&] { return audio.blockCount() >= 2; }));
+  juce::MidiBuffer pedal;
+  pedal.addEvent(juce::MidiMessage::programChange(1, programB), 0);
+  pedal.addEvent(juce::MidiMessage::controllerEvent(1, 31, 127), 1);
+  proc.midiMapper.processMidi(pedal);
+  ASSERT_TRUE(pumpUntilSceneReady([&] {
+    return activePresetId(proc) == b && !proc.isChainEditFadeHeld() &&
+           static_cast<int>(proc.getChainState(-1)["activeScene"]) == 0;
+  }));
+  EXPECT_NEAR(output->getValue(), 0.35f, 1e-5f);
+
+  // Supersede the request before the stage thread can hand A back to
+  // the message loop. A queued scene must never land on the next rig.
+  ASSERT_TRUE(proc.loadPreset(a));
+  proc.midiMapper.onSceneRecall(0);
+  ASSERT_TRUE(proc.loadPreset(b));
+  ASSERT_TRUE(pumpUntilActive(proc, b));
+  pumpMessages();
+  EXPECT_EQ(static_cast<int>(proc.getChainState(-1)["activeScene"]), 1);
+  EXPECT_NEAR(output->getValue(), 0.6f, 1e-5f);
+}
+
+TEST(SceneTest, StereoIrChangesUseTheEditFadeForTheImageAndDownstreamAmp) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(makeIrBlockTree("space", 1, 100, "reverb-ir-stereo-test.wav", "space"), nullptr);
+  lane.appendChild(makeNamBlockTree("amp", 2, 200), nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.restoreFromTree(snapshot);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.storeScene(2, "Through amp"));
+  ASSERT_TRUE(proc.setBlockParam("amp", "enabled", 0));
+  ASSERT_TRUE(proc.setBlockIrStereo("space", false));
+  ASSERT_TRUE(proc.storeScene(1, "Narrow"));
+  ASSERT_TRUE(proc.setBlockIrStereo("space", true));
+  ASSERT_TRUE(proc.storeScene(0, "Wide"));
+  AudioRunner audio(proc);
+  ASSERT_TRUE(pumpUntilSceneReady([&] { return audio.blockCount() >= 20; }));
+  for (const int index : {1, 0, 2, 0}) {
+    const auto before = audio.blockCount();
+    ASSERT_TRUE(proc.recallScene(index));
+    EXPECT_GT(audio.blockCount(), before);
+    EXPECT_EQ(static_cast<bool>(proc.getChainState(-1)["stereoIrActive"]), index == 0);
+    // Let the output reach unity so the next 6 ms glide spans two callbacks.
+    const auto after = audio.blockCount();
+    ASSERT_TRUE(pumpUntilSceneReady([&] { return audio.blockCount() >= after + 4; }));
+  }
+}
+
+TEST(SceneTest, RemovingASpillingReverbCompletesTheWetMuteBeforeDetaching) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(makeIrBlockTree("space", 1, 100, "reverb-ir-mono-test.wav", "space"), nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.restoreFromTree(snapshot);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.setBlockParam("space", "enabled", 0));
+  ASSERT_TRUE(proc.storeScene(0, "Dry"));
+  ASSERT_TRUE(proc.setBlockParam("space", "enabled", 1));
+  AudioRunner audio(proc);
+  ASSERT_TRUE(pumpUntilSceneReady([&] { return audio.blockCount() >= 40; }));
+  ASSERT_TRUE(proc.recallScene(0));
+  const auto start = audio.blockCount();
+  // Bypass has settled after 12 blocks, with the IR still decaying.
+  ASSERT_TRUE(pumpUntilSceneReady([&] { return audio.blockCount() >= start + 12; }));
+  const auto before = audio.blockCount();
+  ASSERT_TRUE(proc.removeChainBlock("space"));
+  // At 48 kHz the 6 ms return fade spans more than one 256-frame
+  // callback. At least the first one has returned before the splice.
+  EXPECT_GT(audio.blockCount(), before);
+  EXPECT_EQ(proc.getChainState(-1)["chain"][0]["kind"].toString(), "insert");
+}
+
 }  // namespace

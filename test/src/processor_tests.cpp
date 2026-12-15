@@ -391,6 +391,8 @@ TEST(ProcessorTest, IgnoresGarbageLegacyAndNewerSchemaState) {
   juce::MemoryBlock saved;
   {
     TONE3000Processor future;
+    // An empty scene bank deliberately writes the older v1 shape.
+    ASSERT_TRUE(future.storeScene(0, "Verse"));
     future.parameters.getParameter("inputLevel")->setValueNotifyingHost(0.2f);
     future.getStateInformation(saved);
   }

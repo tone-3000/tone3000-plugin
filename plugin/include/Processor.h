@@ -538,6 +538,10 @@ public:
   juce::var getPresetList() const;    // { presets: [{ id, name, factory }] }
   juce::var savePreset(const juce::String& name);  // { id, name } or void var on failure
   bool loadPreset(const juce::String& presetId);   // undoable (chain part)
+  // Four settings snapshots of this preset's blocks. Message thread.
+  bool storeScene(int index, const juce::String& name);
+  bool recallScene(int index);
+  bool clearScene(int index);
   bool renamePreset(const juce::String& presetId, const juce::String& newName);
   bool deletePreset(const juce::String& presetId);
   // Move a preset by `delta` steps within its browser section (negative =
@@ -991,6 +995,26 @@ private:
   void queueActiveModelLoad(ChainBlock& block);
 
   ChainHistory chainHistory;
+  SceneBank scenes;  // protected by chainMutex
+  juce::String sceneName(size_t index) const;
+  void appendScenes(juce::ValueTree& snapshot) const;
+  void restoreScenes(const juce::ValueTree& snapshot);
+  ChainHistory::State captureSceneHistory(juce::uint32 revision,
+                                         const std::array<size_t, kNumLanes>& counts) const;
+  void applySceneParameters(const juce::ValueTree&);
+  void requestMidiScene(int index);
+  void dispatchMidiScene();
+  int deferredMidiScene = -1;  // guarded by chainMutex, cleared when a preset is superseded
+  bool sceneTransitionPending = false;  // consumed under chainMutex
+  // Odd while a scene's host gestures are being sent. The audio callback
+  // keeps using the old cache until all the values are ready. A try-lock
+  // keeps the batch from starting halfway through a cache read.
+  juce::SpinLock sceneCacheGate;
+  std::atomic<juce::uint32> sceneParameterGeneration{0};
+  juce::uint32 renderedSceneGeneration = 0;
+  // Audio-thread-only de-click for discontinuous changes (routing, EQ).
+  int sceneRampLength = 1, sceneRampLeft = 0;
+  std::array<float, 2> sceneLast{}, sceneStart{};
 
   // Block clipboard (see copyChainBlock/pasteChainBlock). `settings` is a
   // serializeBlockSettings tree (invalid = nothing copied); the model bytes
@@ -1024,6 +1048,7 @@ private:
   // tone, so they stay out of presets. (Per-block normalization rides the
   // chain snapshot itself.)
   static const std::vector<juce::String>& presetParameterIds();
+  juce::ValueTree capturePresetParameters() const;
   void setActivePreset(const juce::String& id, const juce::String& name);
   // True when nothing distinguishes the state from a fresh instance: no
   // active preset, mono mode, no tone blocks, every preset-managed parameter
@@ -1234,7 +1259,7 @@ private:
   bool installStagedEngine(ChainBlock& block);
   /** Set every preset-managed parameter from `params` (a preset's Params
       tree); ids it doesn't carry land on their defaults. */
-  void applyPresetParameters(juce::ValueTree params);
+  void applyPresetParameters(juce::ValueTree params, bool changedOnly = false);
   /** A new owner takes the chain (a newer switch, undo/redo, project
       restore, reset): any switch still staging stands down. Returns the
       generation the caller now holds. */

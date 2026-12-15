@@ -94,19 +94,7 @@ juce::var TONE3000Processor::savePreset(const juce::String& rawName) {
     preset.appendChild(captureChainSnapshot(true), nullptr);
   }
 
-  // Values are stored denormalized (real dB/ratio units), so preset files
-  // stay meaningful if a parameter's range is ever retuned.
-  juce::ValueTree params("Params");
-  for (const auto& paramId : presetParameterIds()) {
-    if (auto* p = parameters.getParameter(paramId)) {
-      juce::ValueTree paramTree("Param");
-      paramTree.setProperty("id", paramId, nullptr);
-      paramTree.setProperty("value", static_cast<double>(p->convertFrom0to1(p->getValue())),
-                            nullptr);
-      params.appendChild(paramTree, nullptr);
-    }
-  }
-  preset.appendChild(params, nullptr);
+  preset.appendChild(capturePresetParameters(), nullptr);
 
   const PresetManager::Info info = presetManager.save(name, preset);
   if (info.id.isEmpty())
@@ -317,6 +305,7 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
 int TONE3000Processor::supersedeStagedPreset() {
   juce::ScopedLock lock(chainMutex);
   pendingPresetId.clear();
+  deferredMidiScene = -1;
   return presetStageGeneration.fetch_add(1) + 1;
 }
 
@@ -360,10 +349,28 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   editFade.releaseWhenChainLoadsSettle();
 }
 
-void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {
+juce::ValueTree TONE3000Processor::capturePresetParameters() const {
+  // Values are stored denormalized (real dB/ratio units), so preset files
+  // stay meaningful if a parameter's range is ever retuned.
+  juce::ValueTree params("Params");
+  for (const auto& paramId : presetParameterIds()) {
+    if (auto* p = parameters.getParameter(paramId)) {
+      juce::ValueTree paramTree("Param");
+      paramTree.setProperty("id", paramId, nullptr);
+      paramTree.setProperty("value", static_cast<double>(p->convertFrom0to1(p->getValue())),
+                            nullptr);
+      params.appendChild(paramTree, nullptr);
+    }
+  }
+  return params;
+}
+
+void TONE3000Processor::applyPresetParameters(juce::ValueTree params, bool changedOnly) {
   // Ids an older build wrote are renamed first (in this copy of the tree;
   // the file is rewritten with the current ids on its next save).
-  t3k::legacy_ids::migrateParamIds(params, "id");
+  // Scene snapshots are immutable and already contain only current ids.
+  if (!changedOnly)
+    t3k::legacy_ids::migrateParamIds(params, "id");
 
   // Every preset-managed id is set, so a preset always restores the same
   // rig: entries missing from the tree (saved before a parameter existed, or
@@ -380,6 +387,8 @@ void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {
             ? p->convertTo0to1(
                   static_cast<float>(static_cast<double>(paramTree.getProperty("value"))))
             : p->getDefaultValue();
+    if (changedOnly && std::abs(norm - p->getValue()) < 1.0e-6f)
+      continue;
     p->beginChangeGesture();
     p->setValueNotifyingHost(norm);
     p->endChangeGesture();
@@ -438,6 +447,9 @@ void TONE3000Processor::presetsImported() {
 }
 
 bool TONE3000Processor::isChainAtDefault() const {
+  for (const auto& slot : scenes.slots)
+    if (slot)
+      return false;
   if (activePresetId.isNotEmpty() || stereoEnabled.load() || isSpreadPre())
     return false;
   for (const auto& l : lanes)

@@ -60,6 +60,8 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
 
     // Program changes switch presets: always live, no mapping needed.
     if (msg.isProgramChange()) {
+      if (pendingProgram.load() >= 0)
+        pendingScene.store(-1);  // a newer program supersedes the earlier pedal press
       pendingProgram.store(msg.getProgramChangeNumber());
       triggerAsyncUpdate();
       continue;
@@ -103,6 +105,10 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
         // Same deferral as block powers; a flip counter's parity is the XOR
         // equivalent for a single toggle.
         pendingStereoToggles.fetch_add(1);
+        triggerAsyncUpdate();
+        return;
+      case Kind::scene:
+        pendingScene.store(mapping.sceneIndex);
         triggerAsyncUpdate();
         return;
       case Kind::tuner:
@@ -214,7 +220,9 @@ MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source
   const int presetDelta = targetId == kPresetNextTarget   ? 1
                           : targetId == kPresetPrevTarget ? -1
                                                           : 0;
-  const Kind kind = presetDelta != 0          ? Kind::presetStep
+  const int scene = sceneIndexFor(targetId);
+  const Kind kind = scene >= 0                ? Kind::scene
+                    : presetDelta != 0          ? Kind::presetStep
                     : targetId == kStereoTarget ? Kind::stereoMode
                     : targetId == kTunerTarget  ? Kind::tuner
                     : block.index >= 0          ? Kind::blockPower
@@ -223,7 +231,7 @@ MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source
   jassert(kind != Kind::parameter || param != nullptr);  // callers validate the id first
   const bool toggle = kind != Kind::parameter || source == Source::note ||
                       (param != nullptr && param->isBoolean());
-  return {targetId, kind, param, block.index, block.right, presetDelta, source, number, toggle};
+  return {targetId, kind, param, block.index, block.right, presetDelta, scene, source, number, toggle};
 }
 
 void MidiMapper::notifyChanged() {
@@ -246,8 +254,16 @@ void MidiMapper::handleAsyncUpdate() {
     mapDirty.store(true);
   }
 
-  // 2. Deliver deferred performance events (presets, block powers).
-  const int program = pendingProgram.exchange(-1);
+  // 2. Take each preset and its scene together. Loading a preset can take
+  // longer than a MIDI buffer. A second pedal pressed during that load
+  // must leave its scene for the next dispatch.
+  int program, scene, steps;
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    program = pendingProgram.exchange(-1);
+    scene = pendingScene.exchange(-1);
+    steps = pendingPresetSteps.exchange(0);
+  }
   if (program >= 0 && onProgramChange)
     onProgramChange(program);
 
@@ -267,8 +283,11 @@ void MidiMapper::handleAsyncUpdate() {
   if (pendingTunerToggles.exchange(0) % 2 != 0 && onTunerToggle)
     onTunerToggle();
 
-  if (const int steps = pendingPresetSteps.exchange(0); steps != 0 && onPresetStep)
+  if (steps != 0 && onPresetStep)
     onPresetStep(steps);
+
+  if (scene >= 0 && pendingProgram.load() < 0 && onSceneRecall)
+    onSceneRecall(scene);
 
   // 3. Tell the UI, but only when the map/learn state actually moved;
   //    performance events alone shouldn't cause settings re-pulls.
@@ -316,6 +335,9 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     mappings = std::move(restored);
+    pendingProgram.store(-1);
+    pendingPresetSteps.store(0);
+    pendingScene.store(-1);
   }
   notifyChanged();
 }

@@ -32,6 +32,7 @@ public:
   void refresh(bool force = false);
   // Status transitions only: ordinary polling, edits and reorders stay quiet.
   static juce::String loadingFeedback(const ChainState& before, const ChainState& after);
+  static juce::String sceneFailure(const ChainState&);
 
   void addListener(Listener* l) { listeners.add(l); }
   void removeListener(Listener* l) { listeners.remove(l); }
@@ -83,6 +84,9 @@ public:
   bool undo();
   bool redo();
   bool resetToDefault();
+  bool storeScene(int index, const juce::String& name);
+  bool recallScene(int index);
+  bool clearScene(int index);
 
 private:
   void tick() override;

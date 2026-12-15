@@ -44,6 +44,7 @@ public:
     float freqHz{1000.0f};
     float gainDb{0.0f};
     float q{1.0f};
+    bool operator==(const Band&) const = default;
   };
 
   /** Guitar/bass-voiced defaults, all flat (0 dB): low shelf 100 Hz, bells at
@@ -88,6 +89,10 @@ public:
   bool isPre() const { return pre; }
 
   bool isActive() const { return enabled && anyBandActive; }
+
+  bool sameSettings(const BlockEq& other) const {
+    return enabled == other.enabled && pre == other.pre && bands == other.bands;
+  }
 
   /** Audio thread (under chainMutex). Processes up to 2 channels in place.
       Only call when isActive(). */

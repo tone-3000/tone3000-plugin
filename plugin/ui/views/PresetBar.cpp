@@ -128,6 +128,205 @@ private:
   bool active_ = false;
 };
 
+// Scene slots stay mounted across a synchronous ChainStore refresh, including
+// when MIDI selects another scene while this panel is open.
+class PresetBar::SceneButton : public Clickable {
+public:
+  void set(const juce::String& text, const juce::String& title, help::Key hint,
+           bool highlighted = false, bool left = false) {
+    setButtonText(text);
+    setName(title);
+    setTitle(title);
+    setHelpText(help::text(hint));
+    setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    highlighted_ = highlighted;
+    left_ = left;
+    repaint();
+  }
+
+  void paintButton(juce::Graphics& g, bool hover, bool down) override {
+    const auto box = getLocalBounds();
+    const auto bg = highlighted_ ? theme::kBrandYellow :
+                    down || hover ? theme::kHighlight : theme::kSegmentedTrack;
+    paint::fill(g, box.toFloat(), kRowRadius, isEnabled() ? bg : theme::kSurfaceRaised);
+    paint::text(g, getButtonText(), box.reduced(left_ ? 10 : 4, 0), Fonts::sans(13, highlighted_),
+                !isEnabled() ? theme::kMuted : highlighted_ ? theme::kBlack : theme::kWhite,
+                left_ ? juce::Justification::centredLeft : juce::Justification::centred);
+  }
+
+private:
+  bool highlighted_ = false, left_ = false;
+};
+
+class PresetBar::ScenePanel : public Popover {
+public:
+  explicit ScenePanel(PresetBar& owner) : owner_(owner) {
+    setTitle("Preset scenes");
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      auto& row = rows_[i];
+      row.recall.onClick = [this, i] {
+        const auto label = rows_[i].recall.getButtonText();
+        if (owner_.services_.chain.recallScene(static_cast<int>(i))) {
+          help::announce("Recalled scene " + label);
+        } else {
+          owner_.services_.toast.show(ChainStore::sceneFailure(owner_.services_.chain.state()));
+        }
+      };
+      row.store.onClick = [this, i] { edit(i, false); };
+      row.clear.onClick = [this, i] { edit(i, true); };
+      addAndMakeVisible(row.recall);
+      addAndMakeVisible(row.store);
+      addAndMakeVisible(row.clear);
+    }
+    name_.setPlaceholder("Scene name");
+    name_.setAccessibleLabel("Scene name");
+    name_.onChange = [this](const juce::String&) { validate(); };
+    name_.onEnter = [this] { confirm(); };
+    name_.onEscape = [this] { cancel(); };
+    addChildComponent(name_);
+    cancel_.set("Cancel", "Cancel scene edit", help::Key::scenes);
+    cancel_.onClick = [this] { cancel(); };
+    confirm_.onClick = [this] { confirm(); };
+    addChildComponent(cancel_);
+    addChildComponent(confirm_);
+    setSize(380, 248);
+  }
+
+  void show() {
+    editing_.reset();
+    sync();
+    open(*owner_.sceneButton_, Align::right, kPanelGap);
+  }
+
+  void sync() {
+    const auto& state = owner_.services_.chain.state();
+    if (editing_ && (editPreset_ != presetId() || editNames_ != state.sceneNames)) editing_.reset();
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      auto& row = rows_[i];
+      const auto& name = state.sceneNames[i];
+      const bool full = name.isNotEmpty(), active = state.activeScene == static_cast<int>(i);
+      const auto id = letter(i);
+      row.recall.set(id + "    " + (full ? name : juce::String("Empty")),
+                     full ? "Recall scene " + id + ", " + name + (active ? ", active" : "")
+                          : "Scene " + id + ", empty",
+                     help::Key::sceneRecall, active, true);
+      row.recall.setEnabled(full);
+      row.store.set(full ? "Update" : "Store", (full ? "Update scene " : "Store scene ") + id,
+                    help::Key::sceneStore);
+      row.clear.set("Clear", "Clear scene " + id, help::Key::sceneClear);
+      row.recall.setVisible(!editing_);
+      row.store.setVisible(!editing_);
+      row.clear.setVisible(!editing_ && full);
+    }
+    name_.setVisible(editing_ && !clearing_);
+    cancel_.setVisible(editing_.has_value());
+    confirm_.setVisible(editing_.has_value());
+    repaint();
+  }
+
+  void paint(juce::Graphics& g) override {
+    const auto box = getLocalBounds().toFloat();
+    paint::fill(g, box, theme::kPanelCorner, theme::kPanelBg);
+    paint::border(g, box, theme::kPanelCorner, theme::kBorder);
+    auto area = contentBounds().reduced(16, 12);
+    const auto title = editing_ ? (clearing_ ? "Clear scene " : "Store current sound in scene ") +
+                                    letter(*editing_) : juce::String("Preset scenes");
+    paint::text(g, title, area.removeFromTop(22), Fonts::sans(14, true), theme::kWhite);
+    if (editing_ && clearing_)
+      paint::text(g, editNames_[*editing_], name_.getBounds(), Fonts::sans(14), theme::kWhite);
+    auto footer = area.removeFromBottom(38);
+    const bool tooLong = editing_ && !clearing_ && name_.text().trim().length() > 32;
+    paint::text(g, tooLong ? "Use a name with up to 32 characters." : "Save the preset to keep these scenes.",
+                footer.removeFromTop(19),
+                Fonts::sans(13), theme::kMuted);
+    paint::text(g, "Map pedals in Plugin Settings > MIDI Mapping.", footer, Fonts::sans(13),
+                theme::kMuted);
+  }
+
+  void resized() override {
+    auto area = contentBounds().reduced(16, 12);
+    area.removeFromTop(28);
+    auto edit = area;
+    for (auto& row : rows_) {
+      auto line = area.removeFromTop(36).reduced(0, 2);
+      row.clear.setBounds(line.removeFromRight(58));
+      line.removeFromRight(6);
+      row.store.setBounds(line.removeFromRight(68));
+      line.removeFromRight(6);
+      row.recall.setBounds(line);
+    }
+    edit.removeFromTop(16);
+    name_.setBounds(edit.removeFromTop(36));
+    edit.removeFromTop(16);
+    auto actions = edit.removeFromTop(34);
+    cancel_.setBounds(actions.removeFromLeft((actions.getWidth() - 8) / 2));
+    confirm_.setBounds(actions.withTrimmedLeft(8));
+  }
+
+  static juce::String letter(size_t i) {
+    return juce::String::charToString(static_cast<juce::juce_wchar>('A' + i));
+  }
+
+private:
+  juce::String presetId() const { return owner_.active() ? owner_.active()->id : juce::String(); }
+
+  void validate() {
+    const auto name = name_.text().trim();
+    confirm_.setEnabled(clearing_ || (name.isNotEmpty() && name.length() <= 32));
+    repaint();
+  }
+
+  void edit(size_t i, bool clear) {
+    editing_ = i;
+    clearing_ = clear;
+    editPreset_ = presetId();
+    editNames_ = owner_.services_.chain.state().sceneNames;
+    const bool fresh = editNames_[i].isEmpty();
+    name_.setText(fresh ? "Scene " + letter(i) : editNames_[i]);
+    const juce::String action = clear ? "Clear" : fresh ? "Store" : "Replace";
+    confirm_.set(action, action + " scene " + letter(i), clear ? help::Key::sceneClear : help::Key::sceneStore,
+                 !clear);
+    validate();
+    sync();
+    if (clear) cancel_.grabKeyboardFocus();
+    else name_.focus();
+    help::announce(action + " scene " + letter(i) + (fresh ? "" : ", " + editNames_[i]));
+  }
+
+  void cancel() {
+    const auto previous = editing_;
+    editing_.reset();
+    sync();
+    if (previous) rows_[*previous].store.grabKeyboardFocus();
+  }
+
+  void confirm() {
+    if (!editing_ || !confirm_.isEnabled()) return;
+    const auto i = *editing_;
+    const int index = static_cast<int>(i);
+    const bool ok = clearing_ ? owner_.services_.chain.clearScene(index)
+                              : owner_.services_.chain.storeScene(index, name_.text().trim());
+    if (!ok) {
+      owner_.services_.toast.show(ChainStore::sceneFailure(owner_.services_.chain.state()));
+      return;
+    }
+    editing_.reset();
+    sync();
+    rows_[i].store.grabKeyboardFocus();
+    help::announce("Scene " + letter(i) + (clearing_ ? " cleared" : " stored"));
+  }
+
+  struct Row { SceneButton recall, store, clear; };
+  PresetBar& owner_;
+  std::array<Row, 4> rows_;
+  std::optional<size_t> editing_;
+  bool clearing_ = false;
+  juce::String editPreset_;
+  std::array<juce::String, 4> editNames_;
+  TextField name_;
+  SceneButton cancel_, confirm_;
+};
+
 // Save popover
 class PresetBar::SavePanel : public Popover {
 public:
@@ -802,7 +1001,9 @@ PresetBar::PresetBar(Services& services)
       next_(std::make_unique<Chevron>(Icon::ChevronRight, help::Key::presetNext)),
       name_(std::make_unique<NameButton>()),
       savePanel_(std::make_unique<SavePanel>(*this)),
-      browsePanel_(std::make_unique<BrowsePanel>(*this)) {
+      browsePanel_(std::make_unique<BrowsePanel>(*this)),
+      sceneButton_(std::make_unique<SceneButton>()),
+      scenePanel_(std::make_unique<ScenePanel>(*this)) {
   a11y::makeGroup(*this, "Presets");
   prev_->onClick = [this] { step(-1); };
   next_->onClick = [this] { step(1); };
@@ -822,6 +1023,12 @@ PresetBar::PresetBar(Services& services)
     if (onReset) onReset();
   };
   addAndMakeVisible(newButton_);
+  sceneButton_->onClick = [this] {
+    const bool showing = scenePanel_->isOpen();
+    closePanels();
+    if (!showing) scenePanel_->show();
+  };
+  addAndMakeVisible(*sceneButton_);
 
   services_.presets.addListener(this);
   services_.chain.addListener(this);
@@ -857,6 +1064,12 @@ void PresetBar::refreshChrome() {
   next_->setLit(any);
   name_->set(active() ? active()->name : juce::String("Presets"), active().has_value());
   newButton_.setEnabled(!services_.chain.state().atDefault);
+  const auto& state = services_.chain.state();
+  const auto slot = static_cast<size_t>(state.activeScene);
+  const bool selected = slot < state.sceneNames.size();
+  const auto label = selected ? "Scene " + ScenePanel::letter(slot) : juce::String("Scenes");
+  sceneButton_->set(label, selected ? label + ", " + state.sceneNames[slot] : label, help::Key::scenes, selected);
+  if (scenePanel_->isOpen()) scenePanel_->sync();
 }
 
 void PresetBar::step(int direction) {
@@ -890,6 +1103,7 @@ int PresetBar::pcLabelWidth(int pc) {
 }
 
 void PresetBar::openSavePanel() {
+  scenePanel_->close();
   if (savePanel_->isOpen()) {
     savePanel_->close();
     return;
@@ -905,6 +1119,7 @@ void PresetBar::openSavePanel() {
 }
 
 void PresetBar::openBrowsePanel() {
+  scenePanel_->close();
   if (browsePanel_->isOpen()) {
     browsePanel_->close();
     return;
@@ -914,6 +1129,7 @@ void PresetBar::openBrowsePanel() {
 }
 
 void PresetBar::closePanels() {
+  scenePanel_->close();
   savePanel_->close();
   browsePanel_->close();
 }
@@ -930,6 +1146,7 @@ void PresetBar::resized() {
   name_->setBounds(pill);
   save_.setBounds(kPillWidth + 8, (kHeight - 28) / 2, 28, 28);
   newButton_.setBounds(kPillWidth + 8 + 28 + 8, (kHeight - 28) / 2, 28, 28);
+  sceneButton_->setBounds(getLocalBounds().removeFromRight(kSceneWidth).reduced(0, 2));
 }
 
 }  // namespace t3k::ui

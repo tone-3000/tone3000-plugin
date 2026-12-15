@@ -50,6 +50,11 @@ juce::uint32 ProcessorBackend::chainRevision() { return processor_.getCurrentCha
 bool ProcessorBackend::undoChain() { return processor_.undoChain(); }
 bool ProcessorBackend::redoChain() { return processor_.redoChain(); }
 bool ProcessorBackend::resetToDefault() { return processor_.resetToDefault(); }
+bool ProcessorBackend::storeScene(int index, const juce::String& name) {
+  return processor_.storeScene(index, name);
+}
+bool ProcessorBackend::recallScene(int index) { return processor_.recallScene(index); }
+bool ProcessorBackend::clearScene(int index) { return processor_.clearScene(index); }
 
 // Chain mutations
 std::string ProcessorBackend::loadTone(const juce::String& toneJson,

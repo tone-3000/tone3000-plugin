@@ -1190,6 +1190,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   bool canPaste = false, atDefault = false, stereoIr = false;
   std::string auditionBlockId;
   juce::String presetId, presetName, activeSide;
+  std::array<juce::String, 4> sceneNames;
+  int activeScene = -1;
+  bool rightLoadFailed = false;
 
   {
     juce::ScopedLock lock(chainMutex);
@@ -1292,6 +1295,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     copyLane(ChainSide::Left, left);
     if (stereo)
       copyLane(ChainSide::Right, right);
+    else
+      for (const auto& b : lane(ChainSide::Right))
+        rightLoadFailed |= b->loadFailed;
     if (merged)
       copyLane(ChainSide::Tail, tail);
 
@@ -1303,6 +1309,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     atDefault = isChainAtDefault();
     presetId = activePresetId;
     presetName = activePresetName;
+    activeScene = scenes.active;
+    for (size_t i = 0; i < sceneNames.size(); ++i)
+      sceneNames[i] = sceneName(i);
     if (merged)
       mergeMono = !stereo || !stereoOut || mergeTailHasNam();
     activeSide = chainSideName(activeEditSide());
@@ -1396,6 +1405,13 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   // True when nothing distinguishes this state from a fresh instance (see
   // isChainAtDefault); the top bar's New button greys out on it.
   state->setProperty("atDefault", atDefault);
+  juce::Array<juce::var> names;
+  for (const auto& name : sceneNames)
+    names.add(name);
+  state->setProperty("sceneNames", names);
+  state->setProperty("activeScene", activeScene);
+  if (rightLoadFailed)
+    state->setProperty("rightLoadFailed", true);
   if (presetId.isNotEmpty()) {
     juce::DynamicObject::Ptr preset = new juce::DynamicObject();
     preset->setProperty("id", presetId);

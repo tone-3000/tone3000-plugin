@@ -143,6 +143,10 @@ std::map<Key, String> buildTable() {
   t[Key::presetBrowse] = U("Presets: browse factory and user presets.");
   t[Key::presetSave] = U("Save Preset: store the current chain. Same name: overwrite.");
   t[Key::presetNew] = U("New: clear the chain and reset every control to its default.");
+  t[Key::scenes] = U("Scenes: store and recall four variations of this preset.");
+  t[Key::sceneRecall] = U("Recall scene: restore the saved controls and routing.");
+  t[Key::sceneStore] = U("Store scene: capture the current sound. Save the preset to keep your scenes.");
+  t[Key::sceneClear] = U("Clear scene: remove this slot without changing the sound.");
   t[Key::presetRename] = U("Rename: edit name. Enter: commit · Esc: cancel.");
   t[Key::presetDelete] = U("Delete: remove this preset.");
   t[Key::presetReorder] = U("Reorder: drag presets into a custom order. Prev/Next and MIDI follow it.");

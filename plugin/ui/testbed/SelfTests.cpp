@@ -3363,6 +3363,67 @@ struct BrowseInfoTests : juce::UnitTest {
 };
 BrowseInfoTests browseInfoTests;
 
+struct SceneAccessibilityTests : juce::UnitTest {
+  SceneAccessibilityTests() : juce::UnitTest("Preset scenes", "ui") {}
+  void runTest() override {
+    beginTest("failed tones offer retry instructions, including a dormant right lane");
+    ChainState failed;
+    auto& block = failed.chain.emplace_back();
+    block.isInsert = false;
+    block.loadFailed = true;
+    expect(ChainStore::sceneFailure(failed).contains("Retry load"));
+    block.loadFailed = false;
+    block.modelLoading = true;
+    expect(ChainStore::sceneFailure(failed).contains("loading"));
+    failed.rightLoadFailed = true;
+    expect(ChainStore::sceneFailure(failed).contains("Stereo"));
+
+    beginTest("MIDI targets are triggers for named slots");
+    for (const auto* id : {"sceneA", "sceneB", "sceneC", "sceneD"}) {
+      const auto* target = midi::targetById(id);
+      expect(target != nullptr && target->kind == midi::TargetKind::trigger);
+    }
+
+    LiveScenario live(*this, "chrome-scenes");
+    if (!live.ok) return;
+    live.drive();
+    auto& root = live.root();
+    const auto& chain = root.services().chain;
+    const auto press = [&](const juce::String& name) {
+      auto* button = drive::buttonNamed(root, name);
+      expect(button != nullptr, name);
+      if (button != nullptr) drive::click(root, *button);
+    };
+    beginTest("named rows recall and report the active scene");
+    expectEquals(chain.state().activeScene, 1);
+    press("Recall scene A, Verse");
+    expectEquals(chain.state().activeScene, 0);
+    expect(drive::buttonNamed(root, "Recall scene A, Verse, active") != nullptr);
+
+    beginTest("Enter stores a named scene, replacing and clearing require confirmation");
+    press("Store scene D");
+    auto* field = drive::inputTitled(root, "Scene name");
+    expect(field != nullptr);
+    if (field == nullptr) return;
+    field->setText("Encore", true);
+    LiveScenario::focus(*field);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return chain.state().activeScene == 3; }));
+    expectEquals(chain.state().sceneNames[3], juce::String("Encore"));
+    press("Update scene D");
+    press("Cancel scene edit");
+    expectEquals(chain.state().sceneNames[3], juce::String("Encore"));
+    press("Clear scene D");
+    expectEquals(chain.state().sceneNames[3], juce::String("Encore"));
+    press("Clear scene D");
+    expectEquals(chain.state().activeScene, -1);
+    expect(chain.state().sceneNames[3].isEmpty());
+    live.key(juce::KeyPress::escapeKey);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Store scene D") == nullptr; }));
+  }
+};
+SceneAccessibilityTests sceneAccessibilityTests;
+
 struct PresetAccessibilityTests : juce::UnitTest {
   PresetAccessibilityTests() : juce::UnitTest("Preset accessibility", "ui") {}
   void runTest() override {

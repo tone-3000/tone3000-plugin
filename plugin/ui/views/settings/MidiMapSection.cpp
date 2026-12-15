@@ -22,8 +22,8 @@ constexpr int kCcFieldWidth = 54;
 const juce::String kEmptyCopy =
     "No mappings yet. Choose a control, then move it on your MIDI device or type its CC number.";
 const juce::String kPresetsCaption =
-    "Map Previous / Next Preset to step through presets from CC or note buttons. Program change messages also "
-    "switch presets directly; each preset shows its PC number in the preset browser.";
+    "Map Scene A to D or Previous / Next Preset to CC or note buttons. Program changes select presets "
+    "by the PC number shown in the preset browser.";
 
 int lineHeight(float px) { return Fonts::normalLineHeight(px); }
 int monoLineHeight(float px) { return Fonts::normalLineHeight(Fonts::mono(px)); }

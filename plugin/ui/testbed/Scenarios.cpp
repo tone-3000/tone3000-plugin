@@ -99,6 +99,11 @@ const std::map<juce::String, Drive>& drives() {
          clickByHelp(root, "Account:");
          wait(200);
        }},
+      {"chrome-scenes",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Scenes:");
+         wait(100);
+       }},
       {"chrome-preset-save",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Save Preset");

@@ -191,6 +191,34 @@ void MockBackend::setSpreadPre(bool pre) {
   bumpChain();
 }
 
+bool MockBackend::storeScene(int index, const juce::String& name) {
+  if (!juce::isPositiveAndBelow(index, 4) || name.trim().isEmpty()) return false;
+  juce::Array<juce::var> names;
+  const auto* existing = chain_["sceneNames"].getArray();
+  for (int i = 0; i < 4; ++i)
+    names.add(i == index ? name.trim() : existing ? (*existing)[i].toString() : juce::String());
+  chain_.getDynamicObject()->setProperty("sceneNames", names);
+  return recallScene(index);
+}
+
+bool MockBackend::recallScene(int index) {
+  const auto* names = chain_["sceneNames"].getArray();
+  if (!names || !juce::isPositiveAndBelow(index, names->size()) || (*names)[index].toString().isEmpty()) return false;
+  chain_.getDynamicObject()->setProperty("activeScene", index);
+  bumpChain();
+  return true;
+}
+
+bool MockBackend::clearScene(int index) {
+  auto* names = chain_["sceneNames"].getArray();
+  if (!names || !juce::isPositiveAndBelow(index, names->size()) || (*names)[index].toString().isEmpty()) return false;
+  names->set(index, "");
+  if (static_cast<int>(chain_["activeScene"]) == index)
+    chain_.getDynamicObject()->setProperty("activeScene", -1);
+  bumpChain();
+  return true;
+}
+
 void MockBackend::setInputMode(const juce::String& mode) {
   auto* chain = chain_.getDynamicObject();
   chain->setProperty("inputMode", mode);
