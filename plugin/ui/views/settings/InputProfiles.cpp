@@ -9,7 +9,7 @@
 namespace t3k::ui {
 namespace {
 
-constexpr auto kProfiles = "t3k.inputProfiles";
+constexpr auto kInputProfilesKey = "t3k.inputProfiles";
 constexpr int kMaxProfiles = 32;
 constexpr int kMaxName = 40;
 constexpr double kTargetDb = -12.0;
@@ -313,7 +313,7 @@ void InputProfiles::remove() {
 
 void InputProfiles::load() {
   services_.prefs.sync();
-  snapshot_ = services_.prefs.get(kProfiles);
+  snapshot_ = services_.prefs.get(kInputProfilesKey);
   profiles_.clear();
   std::vector<SelectField::Option> choices = {
       {"estimate", "Estimate from playing", {}},
@@ -346,7 +346,7 @@ bool InputProfiles::store(const juce::Array<juce::var>& updated) {
     feedback("Cannot edit this profile list. Check the app version and local settings.");
     return false;
   }
-  if (services_.prefs.replaceIfCurrent(kProfiles, snapshot_, juce::JSON::toString(juce::var(updated), true)))
+  if (services_.prefs.replaceIfCurrent(kInputProfilesKey, snapshot_, juce::JSON::toString(juce::var(updated), true)))
     return true;
   open(true);
   status("Profile list changed or unavailable. Check the list and try again.");
