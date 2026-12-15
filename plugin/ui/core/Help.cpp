@@ -144,6 +144,9 @@ std::map<Key, String> buildTable() {
   t[Key::presetSave] = U("Save Preset: store the current chain. Same name: overwrite.");
   t[Key::presetNew] = U("New: clear the chain and reset every control to its default.");
   t[Key::scenes] = U("Scenes: store and recall four variations of this preset.");
+  if (!kTouch)
+    t[Key::scenes] += " On the signal chain, " + chord("\u2318", "Ctrl", "1") +
+                      " to " + chord("\u2318", "Ctrl", "4") + " recall A to D.";
   t[Key::sceneRecall] = U("Recall scene: restore the saved controls and routing.");
   t[Key::sceneStore] = U("Store scene: capture the current sound. Save the preset to keep your scenes.");
   t[Key::sceneUpdate] = U("Update scene: replace the saved sound and routing with the current settings.");

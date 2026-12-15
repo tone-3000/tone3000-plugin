@@ -167,14 +167,7 @@ public:
       auto& row = rows_[i];
       row.slot.id = letter(i);
       row.slot.onClick = [this, i] {
-        const auto& name = owner_.services_.chain.state().sceneNames[i];
-        if (name.isEmpty()) return edit(i, false);
-        const auto label = letter(i) + ", " + name;
-        if (owner_.services_.chain.recallScene(static_cast<int>(i))) {
-          help::announce("Recalled scene " + label);
-        } else {
-          owner_.services_.toast.show(ChainStore::sceneFailure(owner_.services_.chain.state()));
-        }
+        if (!owner_.recallScene(i)) edit(i, false);
       };
       describe(row.update, "Update scene " + letter(i), help::Key::sceneUpdate);
       describe(row.clear, "Clear scene " + letter(i), help::Key::sceneClear);
@@ -1195,6 +1188,17 @@ void PresetBar::refreshChrome() {
   const auto label = selected ? "Scene " + ScenePanel::letter(slot) : juce::String("Scenes");
   sceneButton_->set(label, selected ? label + ", " + state.sceneNames[slot] : label, selected);
   if (scenePanel_->isOpen()) scenePanel_->sync();
+}
+
+bool PresetBar::recallScene(size_t index) {
+  const auto& names = services_.chain.state().sceneNames;
+  if (index >= names.size() || names[index].isEmpty()) return false;
+  const auto label = ScenePanel::letter(index) + ", " + names[index];
+  if (services_.chain.recallScene(static_cast<int>(index)))
+    help::announce("Recalled scene " + label);
+  else
+    services_.toast.show(ChainStore::sceneFailure(services_.chain.state()));
+  return true;
 }
 
 void PresetBar::step(int direction) {

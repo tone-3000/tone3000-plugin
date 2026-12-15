@@ -3438,12 +3438,86 @@ struct SceneAccessibilityTests : juce::UnitTest {
     expect(bar->getBounds() == compact);
     expect(!button->isVisible() && drive::buttonNamed(root, "Store scene D") == nullptr);
     expect(LiveScenario::focused() == presets);
+    expect(!live.key('4', juce::ModifierKeys::commandModifier));
 
     beginTest("loading a populated preset shows Scenes again without changing the preference");
+    const auto emptyBank = live.backend->getChainState(-1).clone();
     live.backend->setChain(bank);
     expect(LiveScenario::until([&] { return button->isVisible(); }));
     expectEquals(services.chain.state().sceneNames[3], juce::String("Solo"));
     expect(!services.prefs.getBool(UiPrefs::kShowScenes, true));
+
+    beginTest("the shortcut follows a changed bank even before the next UI tick");
+    expect(live.key('4', juce::ModifierKeys::commandModifier));
+    expectEquals(services.chain.state().activeScene, 3);
+    live.peer->handleKeyUpOrDown(false);
+    live.backend->setChain(emptyBank);
+    expect(!live.key('4', juce::ModifierKeys::commandModifier));
+    expect(services.chain.state().sceneNames[3].isEmpty());
+  }
+
+  void checkShortcuts(LiveScenario& live) {
+    auto& root = live.root();
+    const auto& state = root.services().chain.state();
+    constexpr auto command = juce::ModifierKeys::commandModifier;
+    beginTest("only the exact shortcut for a populated scene claims a host key");
+    const auto before = state.revision;
+    expect(LiveScenario::focused() == nullptr);
+    expect(!live.key('1'));
+    expect(!live.key('1', command | juce::ModifierKeys::shiftModifier));
+    expect(!live.key('1', command | juce::ModifierKeys::altModifier));
+    expect(!live.key('4', command));
+    expect(!live.key('5', command));
+    expectEquals(state.revision, before);
+    expect(state.sceneNames[3].isEmpty());
+
+    beginTest("one recall per press, with or without a focused control");
+    expect(live.key('1', command));
+    expectEquals(state.activeScene, 0);
+    const auto recalled = state.revision;
+    expect(live.key('1', command));
+    expectEquals(state.revision, recalled);
+    live.peer->handleKeyUpOrDown(false);
+    auto* presets = drive::byHelpPrefix(root, "Presets:");
+    expect(presets != nullptr);
+    if (presets == nullptr) return;
+    LiveScenario::focus(*presets);
+    expect(live.key('3', command));
+    expectEquals(state.activeScene, 2);
+    live.peer->handleKeyUpOrDown(false);
+    expect(live.key('1', command));
+    expectEquals(state.activeScene, 0);
+    expect(LiveScenario::focused() == presets);
+    live.peer->handleKeyUpOrDown(false);
+    live.key(juce::KeyPress::escapeKey);
+
+    beginTest("the tuner, tone browser, settings and a knob's text entry keep their keys");
+    root.setTunerShown(true);
+    expect(!live.key('2', command));
+    root.setTunerShown(false);
+    root.setBrowserShown(true);
+    expect(!live.key('2', command));
+    root.setBrowserShown(false);
+    root.openSettings();
+    expect(!live.key('2', command));
+    root.closeSettings();
+    expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+    auto* knob = drive::find(root, [](juce::Component& c) {
+      return dynamic_cast<Knob*>(&c) != nullptr && c.getTitle() == "Input" && c.isShowing();
+    });
+    expect(knob != nullptr);
+    if (knob == nullptr) return;
+    LiveScenario::focus(*knob);
+    live.key(juce::KeyPress::returnKey);
+    expect(dynamic_cast<juce::TextEditor*>(LiveScenario::focused()) != nullptr);
+    live.key('2', command);
+    expectEquals(state.activeScene, 0);
+    live.key(juce::KeyPress::escapeKey);
+    expect(LiveScenario::until([&] { return LiveScenario::focused() == knob; }));
+    expect(live.key('2', command));
+    expectEquals(state.activeScene, 1);
+    live.peer->handleKeyUpOrDown(false);
+    live.key(juce::KeyPress::escapeKey);
   }
 
   void runTest() override {
@@ -3468,6 +3542,7 @@ struct SceneAccessibilityTests : juce::UnitTest {
 
     LiveScenario live(*this, "chrome-scenes");
     if (!live.ok) return;
+    checkShortcuts(live);
     live.drive();
     auto& root = live.root();
     const auto& chain = root.services().chain;
@@ -3477,6 +3552,9 @@ struct SceneAccessibilityTests : juce::UnitTest {
       if (button != nullptr) drive::click(root, *button);
     };
     beginTest("named rows recall and report the active scene");
+    expect(!live.key('1', juce::ModifierKeys::commandModifier), "The open panel owns its keys");
+    if (auto* focused = LiveScenario::focused()) focused->giveAwayKeyboardFocus();
+    expect(!live.key('1', juce::ModifierKeys::commandModifier), "The panel still covers the chain");
     expectEquals(chain.state().activeScene, 1);
     press("Recall scene A, Verse");
     expectEquals(chain.state().activeScene, 0);

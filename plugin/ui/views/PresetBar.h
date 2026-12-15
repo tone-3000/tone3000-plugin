@@ -45,6 +45,9 @@ public:
   void openSavePanel();
   void openBrowsePanel();
   void closePanels();
+  // False only for an unassigned slot. A failed recall shows its own error
+  // and still owns the shortcut.
+  bool recallScene(size_t index);
 
   void paint(juce::Graphics& g) override;
   void resized() override;
