@@ -46,6 +46,9 @@ public:
   void set(const juce::String& key, const juce::String& value);
   void setBool(const juce::String& key, bool value) { set(key, value ? "true" : "false"); }
   void setJson(const juce::String& key, const juce::var& value);
+  // For edits to a collection shared between editors, refuse a stale
+  // write instead of losing profiles added or removed in another host.
+  bool replaceIfCurrent(const juce::String& key, const juce::String& expected, const juce::String& next);
   void remove(const juce::String& key);
 
   // Editor-lifetime values.
@@ -78,7 +81,7 @@ private:
   // Reload the file, dropping our copy first (reload() merges, so a key
   // another process removed would otherwise linger); returns the keys whose
   // values changed. Caller holds the lock.
-  juce::StringArray pullLocked();
+  juce::StringArray pullLocked(bool* readFailed = nullptr);
   void notify(const juce::StringArray& keys);
 
   juce::PropertiesFile* file_;

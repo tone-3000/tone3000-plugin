@@ -1,6 +1,6 @@
 // Custom dropdown select styled like the plugin's other pickers (controls.tsx
 // SelectField): outlined trigger with a chevron, black panel of hover-lit
-// rows below it. Renders disabled (dimmed, no chevron) for locked
+// rows below it or above near the bottom edge. Renders disabled (dimmed, no chevron) for locked
 // single-option lists; per the audio settings spec, a one-option select must
 // never pretend to be a choice. A null value is the empty state: the trigger
 // shows the dimmed placeholder and no option renders as selected. Options

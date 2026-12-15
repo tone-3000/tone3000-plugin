@@ -577,6 +577,16 @@ const std::map<juce::String, Drive>& drives() {
          openSettings(root);
          scrollSettingsTo(root, "Calibration");
        }},
+      {"settings-input-profiles",
+       [](PluginRoot& root, MockBackend&) {
+         openSettings(root);
+         if (auto* setup = buttonNamed(root, "Input profiles")) click(root, *setup);
+         if (auto* picker = find(root, [](juce::Component& c) { return c.getName() == "Input setup or saved profile"; }))
+           click(root, *picker);
+         if (auto* saved = buttonNamed(root, "Jazz Bass / DI 1 / gain minimum")) click(root, *saved);
+         scrollSettingsTo(root, "Calibration");
+         unhover(root);
+       }},
       {"settings-midi-empty",
        [](PluginRoot& root, MockBackend&) {
          openSettings(root);

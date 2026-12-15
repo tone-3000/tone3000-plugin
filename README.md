@@ -381,6 +381,54 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Setting up an input
+
+Open **Plugin Settings → Input profiles**. Check the source and routing
+shown in the form. In a DAW use an unprocessed signal at unity gain.
+The plugin can only see the audio the host sends it. In particular it
+cannot identify the physical interface or detect analog overload below
+digital full scale. Check the interface's clip light as well.
+
+Choose the method that fits your setup.
+
+* **Estimate from playing**. Play the loudest passage for three seconds.
+  The suggested Input trim places the measured peak at −12 dBFS, before
+  the gate. If the level is very low, check the selected channel and
+  cable before raising hardware gain. If it is close to full scale,
+  reduce hardware gain and measure again. Each selected channel is
+  checked for clipping before any stereo sum. This estimate changes
+  only the Input knob. It cannot determine dBu.
+* **Known interface level**. Enter the interface's maximum input in dBu
+  at 0 dBFS for the actual jack, gain, pad and impedance settings. A
+  nominal line level alone is insufficient.
+* **Measure a 1 kHz tone**. Turn speakers and headphones down. Leave
+  **Hear Yourself** on in Standalone, as switching it off silences the
+  input to the processor. Select a mono input or one side of a stereo
+  input. Supply a steady 1 kHz sine of **known**
+  RMS level in dBu at the jack. Enter that analog level and measure.
+  The plugin checks the signal in 50 ms windows and uses the sine's RMS
+  to calculate digital peak level. Subtracting that dBFS value from
+  the analog level gives the interface's full-scale reference. For
+  example, −6 dBu producing −18 dBFS implies +12 dBu at full scale.
+  See the [NAM calibration guide](https://neural-amp-modeler.readthedocs.io/en/latest/tutorials/calibration.html).
+
+Review the result before applying it. Stop the tone and turn monitoring
+down before changing gain. Applying either full-scale method resets Input
+to 0 dB and enables Calibration. New instances on this machine also start
+with Calibration enabled at that dBu level, even if you leave the profile
+name blank. The existing processor uses the difference
+between the interface and each NAM's `input_level_dbu` to set its drive.
+Models without that metadata skip the input correction. Existing
+calibrated handoffs and final output normalization still apply.
+
+Provide a name such as **Jazz Bass / DI 1 / gain minimum** to save a
+profile. Leave it blank to apply the settings without adding a profile.
+Up to 32 profiles are stored locally. Restore the same instrument, input routing
+and hardware settings before recalling a profile. A routing mismatch
+prevents recall. In a DAW include the physical input in the name.
+Cancel discards the pending measurement. Deleting a profile requires
+confirmation and leaves the current sound alone.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what
@@ -414,7 +462,8 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
 - **Machine-wide UI preferences** (`ui-preferences.settings`,
   `plugin/ui/services/UiPrefs.h`). View toggles (Info Bar, which effects the
   faceplate shows, the per-block size and normalization controls, preset PC
-  numbers), the TONE3000 sign-in, dismissed banners and update notices.
+  numbers), named input profiles, the TONE3000 sign-in, dismissed banners
+  and update notices.
   Merged across processes under a lock, so a DAW and the standalone never
   overwrite each other's writes.
 - **Standalone only** (`TONE3000.settings`, JUCE's standalone holder). Audio

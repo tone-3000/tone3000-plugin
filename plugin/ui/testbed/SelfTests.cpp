@@ -805,6 +805,15 @@ struct UiPrefsTests : juce::UnitTest {
     a.prefs.set(UiPrefs::kTokens, "B");
     expect(a.heard.isEmpty());
 
+    beginTest("two hosts adding profiles cannot overwrite each other's changes");
+    const auto* key = "t3k.inputProfiles";
+    expect(a.prefs.replaceIfCurrent(key, {}, "[1]"));
+    expect(!b.prefs.replaceIfCurrent(key, {}, "[2]"));
+    expectEquals(b.prefs.get(key), juce::String("[1]"));
+    expect(b.prefs.replaceIfCurrent(key, "[1]", "[1,2]"));
+    a.prefs.sync();
+    expectEquals(a.prefs.get(key), juce::String("[1,2]"));
+
     file.deleteFile();
   }
 };
@@ -2332,10 +2341,13 @@ struct LiveScenario {
     LiveScenario& live;
     juce::MouseInputSource::InputSourceType type = juce::MouseInputSource::InputSourceType::mouse;
     juce::int64 time = juce::Time::currentTimeMillis();
-    void at(juce::Point<float> pos, bool down) {
+    void send(juce::Point<float> pos, bool down) {
       const bool touch = type == juce::MouseInputSource::InputSourceType::touch;
       live.peer->handleMouseEvent(type, pos, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys(), 0.0f,
                                   0.0f, ++time, {}, touch ? 1 : 0);
+    }
+    void at(juce::Point<float> pos, bool down) {
+      send(pos, down);
       pump(10);
     }
     // Press at `from`, move by `delta` in `steps`, release.
@@ -3712,6 +3724,195 @@ struct AudioSettingsAccessibilityTests : juce::UnitTest {
   }
 };
 
+struct InputProfileTests : juce::UnitTest {
+  InputProfileTests() : juce::UnitTest("Input profiles", "ui") {}
+
+  void runTest() override {
+    using KP = juce::KeyPress;
+    LiveScenario live(*this, "settings-plugin");
+    if (!live.ok) return;
+    live.drive();
+    auto& root = live.root();
+    auto& backend = *live.backend;
+    const auto value = [&](const char* id) { return backend.parameter(id)->getValue(); };
+    const auto click = [&](const char* name) {
+      auto* button = drive::buttonNamed(root, name);
+      expect(button != nullptr && button->isEnabled(), name);
+      if (button != nullptr) drive::click(root, *button);
+    };
+    auto mouse = live.mouse();
+    const auto mouseClick = [&](const char* name) {
+      auto* button = drive::buttonNamed(root, name);
+      expect(button != nullptr && button->isEnabled(), name);
+      if (button == nullptr) return;
+      drive::scrollIntoView(*button);
+      const bool ready = live.until([&] {
+        return button->isShowing() &&
+               live.peer->getComponent().getComponentAt(live.centre(*button).roundToInt()) == button;
+      });
+      expect(ready, juce::String("Cannot reach ") + name);
+      if (!ready) return;
+      // Wait for layout before pressing. A queued native mouse move
+      // between the injected press and release would cancel the click.
+      const auto point = live.centre(*button);
+      mouse.send(point, false);
+      mouse.send(point, true);
+      mouse.send(point, false);
+    };
+    const auto applyVisible = [&] { return drive::buttonNamed(root, "Apply") != nullptr; };
+    const auto done = [&] { return live.until([&] { return backend.inputProbe.isVoid(); }); };
+    const auto baseline = value("inputLevel");
+    const auto dbu = value("inputCalibrationLevel");
+    beginTest("cancelling a measurement keeps keyboard focus on the same control for a retry");
+    click("Input profiles");
+    auto* measure = drive::buttonNamed(root, "Measure for 3 seconds");
+    expect(measure != nullptr);
+    if (measure == nullptr) return;
+    live.focus(*measure);
+    expect(live.key(KP::returnKey));
+    expect(live.until([&] { return drive::buttonNamed(root, "Cancel measurement") == measure; }));
+    expect(live.focused() == measure && !applyVisible());
+    expect(live.key(KP::returnKey));
+    expect(live.until([&] { return drive::buttonNamed(root, "Measure for 3 seconds") == measure; }));
+    expect(live.focused() == measure && !applyVisible());
+    expectEquals(value("inputLevel"), baseline);
+
+    beginTest("clipped audio has no Apply and cancelling a preview never changes gain");
+    click("Measure for 3 seconds");
+    backend.inputProbe = juce::JSON::parse(R"({"clipped":true,"peakDb":0})");
+    expect(done());
+    expect(!applyVisible());
+    auto* clipping = drive::find(root, [](juce::Component& c) {
+      return c.isShowing() && c.getTitle().startsWith("Possible clipping.");
+    });
+    expect(clipping != nullptr && clipping->getTitle().contains("measure again"));
+    click("Measure for 3 seconds");
+    backend.inputProbe = juce::JSON::parse(R"({"peakDb":-18})");
+    expect(done() && applyVisible());
+    if (clipping != nullptr) expect(!clipping->isShowing());
+    mouseClick("Cancel setup");
+    expect(live.focused() == nullptr);
+    expectEquals(value("inputLevel"), baseline);
+    expect(backend.machineDefaults().empty());
+
+    beginTest("interruption leaves the original gain and hides Apply");
+    click("Input profiles");
+    click("Measure for 3 seconds");
+    backend.inputProbe = juce::JSON::parse(R"({"interrupted":true})");
+    expect(done() && !applyVisible());
+    expectEquals(value("inputLevel"), baseline);
+    click("Cancel setup");
+
+    beginTest("applying a playing estimate by mouse changes Input only and leaves Space to the host");
+    mouseClick("Input profiles");
+    expect(live.focused() == nullptr && !live.key(KP::spaceKey));
+    mouseClick("Measure for 3 seconds");
+    expect(live.until([&] { return drive::buttonNamed(root, "Cancel measurement") != nullptr; }));
+    backend.inputProbe = juce::JSON::parse(R"({"peakDb":-18})");
+    expect(done());
+    mouseClick("Apply");
+    expect(live.focused() == nullptr && !live.key(KP::spaceKey));
+    expectWithinAbsoluteError(value("inputLevel"), 0.625f, 0.0001f);
+    expectEquals(value("inputCalibrationLevel"), dbu);
+    expect(backend.machineDefaults().empty());
+
+    beginTest("known full scale validates the complete entry and applies calibration at unity");
+    auto* toggle = drive::buttonNamed(root, "Input profiles");
+    expect(toggle != nullptr);
+    if (toggle == nullptr) return;
+    live.focus(*toggle);
+    expect(live.key(KP::returnKey));
+    auto* options = dynamic_cast<SelectField*>(drive::find(root, [](juce::Component& c) {
+      return c.getName() == "Input setup or saved profile";
+    }));
+    expect(options != nullptr);
+    if (options == nullptr) return;
+    expect(live.until([&] { return live.focused() == options; }));
+    options->onChange("known");
+    drive::fill(root, "Full scale in dBu", "12+4");
+    click("Preview calibration");
+    expect(!applyVisible());
+    drive::fill(root, "Full scale in dBu", "12,0");
+    click("Preview calibration");
+    expect(applyVisible());
+    drive::fill(root, "Instrument and gain (optional)", "Jazz / Hi-Z minimum");
+    expect(live.until([&] { return drive::buttonNamed(root, "Save and apply") != nullptr; }));
+    click("Save and apply");
+    expectEquals(value("inputLevel"), 0.5f);
+    expectEquals(value("calibrateInput"), 1.0f);
+    expectWithinAbsoluteError(value("inputCalibrationLevel"), 0.6f, 0.0001f);
+    expect(backend.machineDefaults().size() == 2);
+
+    beginTest("a saved profile survives reopening and delete requires confirmation");
+    backend.parameter("inputCalibrationLevel")->setValueNotifyingHost(0.5f);
+    click("Input profiles");
+    expect(options->options().size() == 4);
+    if (options->options().size() != 4) return;
+    expectEquals(options->options().back().label, juce::String("Jazz / Hi-Z minimum"));
+    options->onChange("#0");
+    click("Apply");
+    expectWithinAbsoluteError(value("inputCalibrationLevel"), 0.6f, 0.0001f);
+    click("Input profiles");
+    options->onChange("#0");
+    click("Delete profile");
+    click("Cancel setup");
+    click("Input profiles");
+    expect(options->options().size() == 4);
+    options->onChange("#0");
+    click("Delete profile");
+    click("Confirm deletion");
+    expect(options->options().size() == 3);
+    expectWithinAbsoluteError(value("inputCalibrationLevel"), 0.6f, 0.0001f);
+
+    beginTest("only a verified reference can convert a known analog level into a full-scale profile");
+    options->onChange("tone");
+    drive::fill(root, "Reference tone in dBu", juce::String::charToString(0x2212) + "6");
+    click("Measure for 3 seconds");
+    backend.inputProbe = juce::JSON::parse(R"({"peakDb":-18})");
+    expect(done() && !applyVisible());
+    click("Measure for 3 seconds");
+    backend.inputProbe = juce::JSON::parse(R"({"peakDb":-18,"sineDb":-18})");
+    expect(done() && applyVisible());
+    beginTest("applying unnamed calibration remembers machine defaults and returns keyboard focus");
+    backend.parameter("inputCalibrationLevel")->setValueNotifyingHost(0.5f);
+    const auto& defaults = backend.machineDefaults();
+    const auto before = defaults.size();
+    auto* apply = drive::buttonNamed(root, "Apply");
+    expect(apply != nullptr);
+    if (apply == nullptr) return;
+    live.focus(*apply);
+    expect(live.key(KP::returnKey));
+    expect(live.until([&] { return !applyVisible() && live.focused() == toggle; }));
+    expect(defaults.size() == before + 2);
+    if (defaults.size() == before + 2) {
+      expectEquals(defaults[before], juce::String("inputCalibrationLevel"));
+      expectEquals(defaults[before + 1], juce::String("calibrateInput"));
+    }
+    expect(juce::JSON::parse(root.services().prefs.get("t3k.inputProfiles")).size() == 0);
+    expectWithinAbsoluteError(value("inputCalibrationLevel"), 0.6f, 0.0001f);
+
+    beginTest("deleting a known profile preserves an unrecognized entry");
+    auto& prefs = root.services().prefs;
+    prefs.set("t3k.inputProfiles", R"([{"method":"future","name":"Other input","custom":7}])");
+    click("Input profiles");
+    options->onChange("known");
+    drive::fill(root, "Full scale in dBu", "14");
+    click("Preview calibration");
+    drive::fill(root, "Instrument and gain (optional)", "DI");
+    expect(live.until([&] { return drive::buttonNamed(root, "Save and apply") != nullptr; }));
+    click("Save and apply");
+    click("Input profiles");
+    expect(options->options().size() == 4);
+    if (options->options().size() != 4) return;
+    options->onChange(options->options().back().value);
+    click("Delete profile");
+    click("Confirm deletion");
+    const auto stored = juce::JSON::parse(prefs.get("t3k.inputProfiles"));
+    expectEquals(stored.size(), 1);
+    if (stored.size() == 1) expectEquals(static_cast<int>(stored[0]["custom"]), 7);
+  }
+};
+
 // The Settings page from the keyboard, in a real window. Issue #203: a
 // pointer with no wheel (a wheel-less mouse; a touchscreen the OS presents
 // as a mouse) has no other way to reach the device picker below the fold. With
@@ -4187,6 +4388,27 @@ struct PopoverFollowTests : juce::UnitTest {
     pump(50);
     expect(!panel.isOpen() && !menu.isOpen());
     expectEquals(dismissed, 1);
+
+    beginTest("the profile picker fits above a low field and returns below as the page scrolls");
+    SelectField field("Input profile");
+    field.setBounds(50, 845, 280, 40);
+    content.addAndMakeVisible(field);
+    std::vector<SelectField::Option> choices = {{"estimate", "Estimate from playing", {}}};
+    field.setOptions(choices);
+    field.open();
+    auto* list = root.overlay.getChildComponent(0);
+    expect(list != nullptr);
+    if (list == nullptr) return;
+    const auto box = [&] { return root.overlay.getLocalArea(&field, field.getLocalBounds()); };
+    expectEquals(list->getY(), box().getBottom() + SelectField::kListGap);
+    for (int i = 0; i < 8; ++i)
+      choices.push_back({juce::String(i), "Bass " + juce::String(i), "Specified full scale 12 dBu"});
+    field.setOptions(choices);
+    expectEquals(list->getBottom(), box().getY() - SelectField::kListGap);
+    expect(root.overlay.getLocalBounds().contains(list->getBounds()));
+    viewport.setViewPosition(0, 840);
+    expectEquals(list->getY(), box().getBottom() + SelectField::kListGap);
+    expect(root.overlay.getLocalBounds().contains(list->getBounds()));
   }
 };
 
@@ -5699,6 +5921,7 @@ ChainAccessibilityTests chainAccessibilityTests;
 DialogAccessibilityTests dialogAccessibilityTests;
 FocusPolicyTests focusPolicyTests;
 SettingsKeyboardTests settingsKeyboardTests;
+InputProfileTests inputProfileTests;
 ScrollSurfacesTests scrollSurfacesTests;
 TouchScrollTests touchScrollTests;
 PopoverFollowTests popoverFollowTests;

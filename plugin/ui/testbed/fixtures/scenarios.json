@@ -30590,6 +30590,16 @@
    "hasDrive": true
   },
   {
+   "id": "settings-input-profiles",
+   "section": "settings",
+   "title": "Plugin Settings - Input profiles",
+   "description": "Review a saved interface level and its effect on Calibration before applying it.",
+   "localStorage": {
+    "t3k.inputProfiles": "[{\"method\":\"known\",\"name\":\"Jazz Bass / DI 1 / gain minimum\",\"source\":\"Host input (mono)\",\"level\":12}]"
+   },
+   "hasDrive": true
+  },
+  {
    "id": "settings-midi-empty",
    "section": "settings",
    "title": "MIDI Mapping - empty",

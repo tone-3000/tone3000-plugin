@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "AccountSection.h"
+#include "InputProfiles.h"
 #include "MidiMapSection.h"
 #include "core/DelayedCall.h"
 #include "services/ParamBinding.h"
@@ -72,6 +73,7 @@ private:
   Paragraph calibrationHelp_;
   TipRow calibrationTip_;
   Paragraph calibrationHandoff_;
+  InputProfiles inputProfiles_;
   ToggleRow oversampling_;
   FormLabel rateLabel_;
   SelectField osRate_{"Oversampling rate"};

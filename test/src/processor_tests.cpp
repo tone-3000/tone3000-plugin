@@ -76,6 +76,131 @@ TEST(ProcessorTest, EmptyChainAt48kIsTransparentWithZeroLatency) {
   EXPECT_EQ(bestCorrelationLag(out, in, 16384, 4096, 32), 0) << "48k path must add no delay";
 }
 
+TEST(ProcessorTest, InputProbeMeasuresRawReferenceAcrossHostRatesWithoutChangingAudio) {
+  for (const int rate : {44100, 48000, 96000}) {
+    SCOPED_TRACE(rate);
+    constexpr int block = 127;
+    const int frames = 3 * rate;
+    auto signal = makeSine((frames / block + 1) * block, 1000, 0.125f, rate);
+    signal[frames] = 1.0f;  // outside the take, in the same callback
+    const auto run = [&](bool measure) {
+      TONE3000Processor proc;
+      proc.setPlayConfigDetails(2, 2, rate, block);
+      proc.prepareToPlay(rate, block);
+      proc.setInputMode(TONE3000Processor::InputMode::Right);
+      proc.parameters.getParameter("inputLevel")->setValueNotifyingHost(0.25f);
+      const auto latency = proc.getLatencySamples();
+      if (measure) proc.inputProbe.start(true);
+      auto out = processThrough(proc, signal, block);
+      const auto reading = proc.inputProbe.read();
+      EXPECT_EQ(reading.has_value(), measure);
+      if (reading) {
+        EXPECT_FALSE(reading->clipped);
+        EXPECT_NEAR(reading->peak, 0.125, 0.0001);
+        EXPECT_NEAR(reading->sine, 0.125, 0.00001);
+      }
+      EXPECT_EQ(proc.getLatencySamples(), latency);
+      EXPECT_FLOAT_EQ(proc.parameters.getParameter("inputLevel")->getValue(), 0.25f);
+      return out;
+    };
+    EXPECT_EQ(run(false), run(true));
+  }
+}
+
+TEST(ProcessorTest, InputProbeChecksSelectedChannelsBeforeFoldAndDiscardsOldTakes) {
+  TONE3000Processor proc;
+  constexpr int block = 256;
+  proc.setPlayConfigDetails(2, 2, kFs, block);
+  proc.prepareToPlay(kFs, block);
+  proc.setInputMode(TONE3000Processor::InputMode::Stereo);
+  juce::AudioBuffer<float> buffer(2, block);
+  juce::MidiBuffer midi;
+  const auto process = [&](float left, float right) {
+    buffer.clear();
+    buffer.setSample(0, 0, left);
+    buffer.setSample(1, 0, right);
+    proc.processBlock(buffer, midi);
+  };
+  proc.inputProbe.start(false);
+  process(1.0f, -1.0f);
+  ASSERT_TRUE(proc.inputProbe.read());
+  EXPECT_TRUE(proc.inputProbe.read()->clipped);
+  proc.inputProbe.cancel();
+  EXPECT_FALSE(proc.inputProbe.read());
+  proc.inputProbe.start(false);
+  process(0.95f, 0.95f);
+  proc.inputProbe.cancel();
+  proc.inputProbe.start(false);
+  process(0.75f, -0.25f);
+  EXPECT_FALSE(proc.inputProbe.read());
+  for (int i = block; i < 3 * kFs; i += block) process(0, 0);
+  ASSERT_TRUE(proc.inputProbe.read());
+  EXPECT_FLOAT_EQ(proc.inputProbe.read()->peak, 0.25f);
+  EXPECT_EQ(proc.inputProbe.read()->sine, 0);
+
+  proc.setInputMode(TONE3000Processor::InputMode::Right);
+  proc.inputProbe.start(false);
+  for (int i = 0; i < 3 * kFs; i += block) process(1, 0.125f);
+  ASSERT_TRUE(proc.inputProbe.read());
+  EXPECT_FALSE(proc.inputProbe.read()->clipped);
+  EXPECT_FLOAT_EQ(proc.inputProbe.read()->peak, 0.125f);
+  proc.inputProbe.start(false);
+  proc.releaseResources();
+  EXPECT_FALSE(proc.inputProbe.active());
+}
+
+TEST(ProcessorTest, InputProbeRejectsSilenceOtherPitchesAndChangingReferenceLevels) {
+  TONE3000Processor proc;
+  constexpr int block = 64;
+  constexpr int frames = 3 * 48000;
+  proc.setPlayConfigDetails(1, 1, kFs, block);
+  proc.prepareToPlay(kFs, block);
+  juce::AudioBuffer<float> buffer(1, block);
+  juce::MidiBuffer midi;
+  auto changing = makeSine(frames, 1000, 0.25f);
+  for (int i = frames / 2; i < frames; ++i) changing[i] *= 0.5f;
+  for (const auto& signal : {makeSine(frames, 1000, 0), makeSine(frames, 500, 0.25f), changing}) {
+    proc.inputProbe.start(true);
+    for (int i = 0; i < frames; i += block) {
+      buffer.copyFrom(0, 0, signal.data() + i, block);
+      proc.processBlock(buffer, midi);
+    }
+    ASSERT_TRUE(proc.inputProbe.read());
+    EXPECT_FALSE(proc.inputProbe.read()->clipped);
+    EXPECT_EQ(proc.inputProbe.read()->sine, 0);
+  }
+}
+
+TEST(ProcessorTest, InputProfilesApplyCalibrationOnlyWhenInputMetadataIsPresent) {
+  const auto signal = makeNoise(96 * 512, 217, 0.08f);
+  const auto render = [&](const char* model, std::optional<float> fullScale) {
+    ChainTestProcessor proc;
+    proc.setPlayConfigDetails(2, 2, kFs, 512);
+    proc.prepareToPlay(kFs, 512);
+    juce::ValueTree snapshot("ChainSnapshot"), chain("ChainBlocks");
+    chain.appendChild(makeNamBlockTree("amp", 1, 101, model), nullptr);
+    snapshot.appendChild(chain, nullptr);
+    proc.restoreFromTree(snapshot);
+    EXPECT_TRUE(waitForChainLoaded(proc));
+    if (fullScale) {
+      auto* dbu = proc.parameters.getParameter("inputCalibrationLevel");
+      dbu->setValueNotifyingHost(dbu->convertTo0to1(*fullScale));
+      proc.parameters.getParameter("calibrateInput")->setValueNotifyingHost(1.0f);
+      proc.inputProbe.start(false);
+    }
+    return processThrough(proc, signal, 512);
+  };
+  constexpr auto* calibrated = "a2-amp-cab-test.nam";  // input_level_dbu = 15
+  constexpr auto* missing = "a2-amp-test.nam";
+  const auto baseline = render(calibrated, {});
+  const auto noReference = render(missing, {});
+  EXPECT_GT(*std::max_element(baseline.begin(), baseline.end()), 1e-4f);
+  EXPECT_GT(*std::max_element(noReference.begin(), noReference.end()), 1e-4f);
+  EXPECT_LT(settledMaxChannelDiff(baseline, render(calibrated, 15), 16384), 1e-5f);
+  EXPECT_GT(settledMaxChannelDiff(baseline, render(calibrated, 9), 16384), 1e-4f);
+  EXPECT_LT(settledMaxChannelDiff(noReference, render(missing, 9), 16384), 1e-5f);
+}
+
 TEST(ProcessorTest, SpreadStaysIdleWithoutAStereoOutput) {
   // A rig that can't reproduce two distinct channels (mono host track, or a
   // standalone one-channel output device that still hands us a stereo
