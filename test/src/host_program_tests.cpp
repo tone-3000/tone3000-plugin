@@ -34,6 +34,7 @@
 #include <gtest/gtest.h>
 #include <juce_events/juce_events.h>
 
+#include <limits>
 #include <thread>
 
 namespace {
@@ -319,7 +320,9 @@ TEST(HostProgramTest, RejectedStatePreservesTheCurrentRigAndUndoHistory) {
   juce::ValueTree preset("T3KPreset");
   preset.appendChild(snapshot.createCopy(), nullptr);
   reject("legacy preset, same magic", frameSession(preset));
-  tree.setProperty("schemaVersion", static_cast<int>(tree["schemaVersion"]) + 1, nullptr);
+  // A writer may choose an older compatible schema for a simple rig.
+  // ProcessorTest separately checks the first unsupported version.
+  tree.setProperty("schemaVersion", std::numeric_limits<int>::max(), nullptr);
   reject("future schema", frameSession(tree));
   tree.setProperty("schemaVersion", "1.0", nullptr);
   reject("malformed schema", frameSession(tree));
