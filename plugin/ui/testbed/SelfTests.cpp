@@ -3595,6 +3595,12 @@ struct LivePerformanceTests : juce::UnitTest {
     expect(LiveScenario::until([&] { return programs->value() == juce::String("setlist"); }));
     expect(live.backend->liveProgram(127), "An unused program must not fall through to the library");
     expect(playing("factory-1"));
+    programs->open();
+    expect(programs->isOpen());
+    root.setTunerShown(true);
+    expect(!programs->isOpen(), "The program menu must not cover the tuner");
+    root.setTunerShown(false);
+    press("Edit setlists");
     press("Check offline");
     expect(LiveScenario::until([&] { return root.live()->getDescription().contains("All entries available"); }));
     press("Done");

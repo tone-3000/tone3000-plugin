@@ -227,6 +227,7 @@ void LiveView::setEditing(bool edit) {
   lists_.close();
   slots_.close();
   presets_.close();
+  programs_.close();
   confirmDelete(false);
   error_.clear();
   editing_ = edit;
