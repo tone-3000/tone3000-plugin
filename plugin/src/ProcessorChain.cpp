@@ -382,6 +382,25 @@ std::string TONE3000Processor::addEffect(ChainEffect effect, const std::string& 
   if (effect != ChainEffect::delay && effect != ChainEffect::flanger)
     return {};
 
+  // An open browser may outlive its insert (undo, preset switch, mono).
+  // Check before allocating or requesting a fade, then again at the splice.
+  const auto canInsert = [&] {
+    if (targetInsertId.empty())
+      return true;
+    for (const auto side : kChainSides) {
+      const auto& blocks = lane(side);
+      const int slot = slotIndexIn(blocks, targetInsertId);
+      if (slot >= 0)
+        return laneLive(side) && isInsertBlock(blocks[static_cast<size_t>(slot)]);
+    }
+    return false;
+  };
+  {
+    juce::ScopedLock lock(chainMutex);
+    if (!canInsert())
+      return {};
+  }
+
   const auto type = effect == ChainEffect::delay ? ChainBlockType::DELAY : ChainBlockType::FLANGER;
   const auto id = juce::Uuid().toString().toStdString();
   auto block = std::make_unique<ChainBlock>(id, type);
@@ -392,11 +411,8 @@ std::string TONE3000Processor::addEffect(ChainEffect effect, const std::string& 
 
   ChainEditFade fade(*this);
   juce::ScopedLock lock(chainMutex);
-  if (!targetInsertId.empty()) {
-    const auto* target = findBlockById(targetInsertId);
-    if (target == nullptr || target->type != ChainBlockType::INSERT)
-      return {};
-  }
+  if (!canInsert())
+    return {};
   prepareBlockForChainRate(*block);
   pushChainHistory();
   placeToneBlock(std::move(block), targetInsertId);

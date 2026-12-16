@@ -396,17 +396,14 @@ void MidiMapSection::rebuild() {
 
   // Picker: still-unmapped targets; block powers only for blocks that exist.
   const auto& chain = services_.chain.state();
-  auto laneCount = [&](bool right) {
-    const auto* items = right ? (chain.chainRight ? &*chain.chainRight : nullptr) : &chain.chain;
-    int n = 0;
-    if (items != nullptr)
-      for (const auto& item : *items) n += item.isTone() ? 1 : 0;
-    return n;
-  };
+  // Match targetContext and the processor: shared blocks count on each live path.
+  const auto leftCount = chain.pathBlocks(ChainSide::left).size();
+  const auto rightCount = chain.chainRight ? chain.pathBlocks(ChainSide::right).size() : 0;
   std::vector<SelectField::Option> options;
   for (const auto& target : midi::mappableTargets()) {
     if (state->mappingFor(target.id) != nullptr) continue;
-    if (const auto block = midi::blockPowerTarget(target.id); block && block->index >= laneCount(block->right))
+    if (const auto block = midi::blockPowerTarget(target.id);
+        block && static_cast<size_t>(block->index) >= (block->right ? rightCount : leftCount))
       continue;
     options.push_back({target.id, target.name, targetContext(target.id)});
   }

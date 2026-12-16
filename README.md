@@ -191,6 +191,14 @@ The plugin is a JUCE processor running a chain of NAM and IR blocks, anchored
 at 48 kHz (a Lanczos resampler wraps the chain when the host rate differs,
 bypassed at 48 kHz).
 
+### Built-in Delay and Flanger
+
+Enable **Show T3K FX** under **Plugin Settings → Display**, then click an
+empty **+** and choose **Delay** or **Flanger**. Drag the same Delay from
+before your amp to after it to hear how the repeats change. Each block has
+its own controls and can run offline. Hiding the menu keeps existing blocks
+audible and editable. [Signal paths, controls and preset compatibility](plugin/docs/chain-effects.md).
+
 ### Signal flow
 
 The full path in processing order (`TONE3000Processor::processBlock` in
@@ -206,7 +214,7 @@ flowchart LR
     RS --> OS(("×N ↑ *"))
     subgraph CHAINS["Tone chains, 48 kHz × oversampling factor"]
         direction LR
-        CL["Left chain\n(NAM / IR blocks;\n2 voices in dual mono\nor under Spread Pre)"]
+        CL["Left chain\n(NAM / IR / T3K FX blocks;\n2 voices in dual mono\nor under Spread Pre)"]
         CR["Right chain\n(stereo mode only)"]
     end
     OS --> CL

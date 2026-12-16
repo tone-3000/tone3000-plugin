@@ -263,6 +263,26 @@ TEST(TimeEffectsProcessorTest, RejectsStaleSlotsAndUnrelatedControlsWithoutAnUnd
   EXPECT_FALSE(proc.setBlockParam(id, "normalize", 1));
   ASSERT_TRUE(proc.undoChain());
   EXPECT_EQ(slots(proc), empty);
+
+  proc.setStereoMode(true);
+  const auto right = slots(proc, "chainRight");
+  ASSERT_FALSE(right.empty());
+  proc.setStereoMode(false);
+  EXPECT_TRUE(proc.addEffect(ChainEffect::delay, right.front()).empty());
+  proc.setStereoMode(true);
+  EXPECT_EQ(slots(proc, "chainRight"), right);
+}
+
+TEST(TimeEffectsProcessorTest, PreparedEffectsStartAtTheSavedInputAndOutputGains) {
+  ChainTestProcessor proc;
+  const auto echo = delay(proc, 10);
+  ASSERT_TRUE(proc.setBlockParam(echo, "inputGain", 0.25));
+  ASSERT_TRUE(proc.setBlockParam(echo, "outputGain", 0.375));
+  prepare(proc);
+  std::vector<float> impulse(1024);
+  impulse[32] = 0.5f;
+  const auto audio = processStereo(proc, impulse).first;
+  EXPECT_NEAR(audio[512], 0.5f * juce::Decibels::decibelsToGain(-18.0f), 0.0002f);
 }
 
 TEST(TimeEffectsProcessorTest, BlockPowerStompFollowsTheSignalPathAfterReordering) {
@@ -312,6 +332,7 @@ TEST(TimeEffectsProcessorTest, ResetHostBypassBlockPowerAndTuningFlushOldNotes) 
     processStereo(proc, note, block);
     if (action == Interrupt::tune) {
       proc.setTunerEnabled(false);
+      proc.reset();  // A concurrent reset must not eat the first unmuted note.
     } else if (action == Interrupt::bypass) {
       juce::AudioBuffer<float> audio(2, block);
       juce::MidiBuffer midi;
@@ -329,8 +350,9 @@ TEST(TimeEffectsProcessorTest, ResetHostBypassBlockPowerAndTuningFlushOldNotes) 
     // Neither the old nor the bypassed note may return. Only the fresh
     // note arrives, exactly 100 ms late, with no dry block on unmute.
     std::vector<float> fresh(4 * block);
-    fresh[block] = 0.5f;
-    expectHit(processStereo(proc, fresh, block).first, block + 4800);
+    const int hit = action == Interrupt::tune ? 64 : block;
+    fresh[hit] = 0.5f;
+    expectHit(processStereo(proc, fresh, block).first, hit + 4800);
   }
 }
 
@@ -352,6 +374,23 @@ TEST(TimeEffectsProcessorTest, AutoAlignIgnoresDelayAndNeverStoresTheSweepOrMute
   const auto [l, r] = processStereo(proc, fresh, block);
   expectHit(l, 4096 + 36000);
   expectHit(r, 4096);
+}
+
+TEST(TimeEffectsProcessorTest, LosingStereoDuringAlignmentCannotExposeADryBlock) {
+  constexpr int block = 256;
+  ChainTestProcessor proc;
+  prepare(proc, block);
+  proc.setStereoMode(true);
+  delay(proc, 100);
+  proc.startAutoOffset();
+  processStereo(proc, std::vector<float>(100 * block), block);
+  letAudioGoIdle();
+  proc.setStereoMode(false);  // cancels the captured probe inside the next callback
+
+  std::vector<float> in(24 * block);
+  in[200] = 0.5f;          // still covered by the probe mute
+  in[block + 200] = 0.5f;  // fresh input after cancellation
+  expectHit(processStereo(proc, in, block).first, block + 200 + 4800);
 }
 
 TEST(TimeEffectsProcessorTest, PresetsStageEffectsAndProjectsRestoreThemWithoutModelData) {

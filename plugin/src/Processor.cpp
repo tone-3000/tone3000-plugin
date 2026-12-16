@@ -709,8 +709,13 @@ void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block, bool prepari
   block.outputGainSmoother.reset(chainRate, 0.05f);
   block.mixSmoother.reset(chainRate, 0.05f);
   block.namNormalizationSmoother.reset(chainRate, 0.05f);
-  block.inputGainSmoother.setCurrentAndTargetValue(1.0f);   // updated on first process
-  block.outputGainSmoother.setCurrentAndTargetValue(1.0f);  // updated on first process
+  // Model gains follow the existing ramp on first process. An effect is
+  // ready immediately, including when a saved rig restores a non-unity trim.
+  const auto initialGain = [&](float level) {
+    return block.effect ? juce::Decibels::decibelsToGain((level - 0.5f) * 48.0f) : 1.0f;
+  };
+  block.inputGainSmoother.setCurrentAndTargetValue(initialGain(block.inputGainNormalized));
+  block.outputGainSmoother.setCurrentAndTargetValue(initialGain(block.outputGainNormalized));
   block.mixSmoother.setCurrentAndTargetValue(block.mixNormalized);
   block.namNormalizationSmoother.setCurrentAndTargetValue(1.0f);
   block.wetFadeGain.reset(chainRate, kWetFadeSeconds);
@@ -2102,7 +2107,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // Only a measurement bypasses blocks. While a mute is held, downstream
   // models and reverbs must still receive the right wet/dry blend.
   rtSkipEffects = measuring;
-  if (wasMuted || measuring || splicing || (resetEffects.load() && resetEffects.exchange(false)))
+  const bool requestedReset = resetEffects.load() && resetEffects.exchange(false);
+  if (requestedReset || wasMuted || measuring || splicing)
     ++rtEffectGeneration;
 
   // MODULAR CHAIN PROCESSING (chain domain: 48 kHz × OS factor, see ChainDomain.h)

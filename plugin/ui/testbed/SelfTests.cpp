@@ -5080,6 +5080,36 @@ struct MidiMapCommitTests : juce::UnitTest {
     expect(remove == nullptr);
     expect(state && state->mappings.empty());
     expect(named(root, "Remove") == nullptr);
+
+    beginTest("MIDI block powers include shared effects even with both parallel lanes empty");
+    auto chain = juce::JSON::parse(R"({
+      "stereoEnabled":true, "branch":{}, "merge":{},
+      "chainHead":[{"kind":"effect","effect":"delay","blockId":"echo"}],
+      "chain":[{"kind":"insert","blockId":"left"}],
+      "chainRight":[{"kind":"insert","blockId":"right"}],
+      "chainTail":[{"kind":"effect","effect":"flanger","blockId":"sweep"}]
+    })");
+    backend.setChain(chain);
+    root.services().chain.refresh(true);
+    auto* picker = dynamic_cast<SelectField*>(named(root, "Control to map"));
+    expect(picker != nullptr);
+    if (picker == nullptr) return;
+    const auto context = [&](const juce::String& id) {
+      for (const auto& option : picker->options())
+        if (option.value == id) return option.sublabel;
+      return juce::String();
+    };
+    expect(context("block1Power").endsWith("Delay") && context("rightBlock1Power").endsWith("Delay"));
+    expect(context("block2Power").endsWith("Flanger") && context("rightBlock2Power").endsWith("Flanger"));
+    expect(context("block3Power").isEmpty() && context("rightBlock3Power").isEmpty());
+
+    beginTest("with stereo off, shared effects remain mappable only on the active path");
+    chain.getDynamicObject()->setProperty("stereoEnabled", false);
+    chain.getDynamicObject()->removeProperty("chainRight");
+    backend.setChain(chain);
+    root.services().chain.refresh(true);
+    expect(context("block1Power").endsWith("Delay") && context("block2Power").endsWith("Flanger"));
+    expect(context("rightBlock1Power").isEmpty() && context("rightBlock2Power").isEmpty());
     window.setVisible(false);
   }
 };
