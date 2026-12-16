@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace {
@@ -206,6 +207,59 @@ TEST(ProcessorTest, BoundaryReportedLatencyMatchesMeasuredDelay) {
     const auto sineOut = processThrough(proc2, sine, 512);
     EXPECT_NEAR(settledGainDb(sineOut, sine, 997.0, hostRate), 0.0, 0.1)
         << hostRate << " Hz: boundary not transparent";
+  }
+}
+
+TEST(ProcessorTest, BoundaryLatencyMatchesPulseAcrossDecimationPhases) {
+  // A one-sample impulse can disappear entirely when decimating to 48 kHz.
+  // Use broad peaks one frame further into the decimation cycle each time.
+  // Include blocks shorter than the silence the boundary needs at startup.
+  for (double rate : {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0}) {
+    for (int block : {16, 127, 512}) {
+      SCOPED_TRACE(::testing::Message() << rate << " Hz, " << block << " frames");
+      TONE3000Processor proc;
+      proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+      proc.setPlayConfigDetails(2, 2, rate, block);
+      proc.prepareToPlay(rate, block);
+
+      const int centres[] = {512, 769, 1026, 1283};
+      std::vector<float> input(((1536 + block - 1) / block) * block, 0.0f);
+      for (int centre : centres) {
+        for (int i = -24; i <= 24; ++i)
+          input[centre + i] = 0.5f * static_cast<float>(std::exp(-0.5 * i * i / 16.0));
+      }
+      const auto output = processThrough(proc, input, block);
+      EXPECT_TRUE(std::all_of(output.begin(), output.begin() + 256,
+                              [](float sample) { return sample == 0.0f; }));
+      for (int centre : centres) {
+        const auto start = output.begin() + centre;
+        const auto peak = std::max_element(start - 24, start + 128);
+        ASSERT_GT(*peak, 0.25f) << "Missing pulse at " << centre;
+        EXPECT_EQ(peak - start, proc.getLatencySamples()) << "Pulse at " << centre;
+      }
+    }
+  }
+}
+
+TEST(ProcessorTest, BoundaryRestartsAtTheSamePhaseAfterReactivation) {
+  // A host can stop on any frame, then prepare the same instance and replay
+  // from the start. Don't carry fractional resampler history into that pass.
+  for (double rate : {22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0}) {
+    for (int hint : {0, 1, 16, 64, 127}) {
+      const int block = hint > 0 ? hint : 777;
+      SCOPED_TRACE(::testing::Message() << rate << " Hz, block size hint " << hint);
+      TONE3000Processor proc;
+      proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+      proc.setPlayConfigDetails(2, 2, rate, hint);
+      const auto input = makeNoise((2048 / block + 1) * block, 4242, 0.25f);
+      proc.prepareToPlay(rate, hint);
+      const auto first = processThrough(proc, input, block);
+      ASSERT_GT(*std::max_element(first.begin(), first.end()), 0.01f);
+      proc.releaseResources();
+      proc.prepareToPlay(rate, hint);
+      const auto replay = processThrough(proc, input, block);
+      EXPECT_EQ(first, replay);
+    }
   }
 }
 

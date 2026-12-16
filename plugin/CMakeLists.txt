@@ -659,6 +659,36 @@ if (NOT HEADLESS AND BUILD_CLAP)
     clap_juce_extensions_plugin(TARGET ${PROJECT_NAME}
         CLAP_ID "com.tone3000.plugin"
         CLAP_FEATURES audio-effect distortion)
+
+    # This revision of clap-juce-extensions always reports success after
+    # JUCE's void state setter. Route that one call to our checked loader.
+    # Generate a private copy so a shared CPM checkout stays untouched.
+    get_target_property(_clap_entry clap_juce_sources INTERFACE_SOURCES)
+    cmake_path(GET _clap_entry PARENT_PATH _clap_dir)
+    cmake_path(GET _clap_entry FILENAME _clap_file)
+    set(_clap_cpp "${_clap_dir}/clap-juce-wrapper.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_clap_cpp}")
+    file(READ "${_clap_cpp}" _wrapper)
+    string(REPLACE [[        // JUCE has no way to report an unstream error; setStateInformation is void
+        // So we just have to assume it works.
+        processor->setStateInformation(chunkMemory.getData(), (int)chunkMemory.getSize());
+        chunkMemory.reset();
+        return true;]]
+        [[        extern bool loadTone3000ClapState(juce::AudioProcessor&, const juce::MemoryBlock&);
+        const bool restored = loadTone3000ClapState(*processor, chunkMemory);
+        chunkMemory.reset();
+        return restored;]] _checked "${_wrapper}")
+    if(_checked STREQUAL _wrapper)
+        message(FATAL_ERROR "CLAP state loader changed. Review the TONE3000 state adapter.")
+    endif()
+    set(_clap_out "${CMAKE_CURRENT_BINARY_DIR}/clap")
+    file(CONFIGURE OUTPUT "${_clap_out}/clap-juce-wrapper.cpp" CONTENT "${_checked}" @ONLY)
+    if(APPLE)
+        # The Objective-C++ entry includes the .cpp from its own directory.
+        configure_file("${_clap_entry}" "${_clap_out}/${_clap_file}" COPYONLY)
+    endif()
+    set_property(TARGET clap_juce_sources PROPERTY INTERFACE_SOURCES
+        "$<IF:$<STREQUAL:$<TARGET_PROPERTY:NAME>,${PROJECT_NAME}_CLAP>,${_clap_out}/${_clap_file},${_clap_entry}>")
 endif()
 
 # Visual Studio Only. This covers generated sources too, and those are only
