@@ -1257,7 +1257,8 @@ void TONE3000Processor::updateCachedParameters() {
 // Runs the per-block chain loop on `buffer`. The buffer may be mono (a single side in stereo
 // mode) or 1-2 channels (mono mode). All per-channel work is keyed on buffer.getNumChannels().
 // Must be called while holding chainMutex.
-void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& buffer) {
+bool TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& buffer,
+                                   bool stereoFx) {
   T3K_PROFILE_STAGE("Chain", side == ChainSide::Right ? 1 : 0);
   Lane& blocks = lane(side);
   juce::AudioBuffer<float>& dryScratch = laneDryScratch[static_cast<size_t>(laneIndex(side))];
@@ -1358,8 +1359,10 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     if (block->effect) {
       // Auto-align needs the direct path. Keep the EQ, gains and ramps
       // running so a fully wet effect cannot leak dry audio on resume.
-      if (!rtSkipEffects)
-        block->effect->process(buffer, block->effectParams, rtHostBpm, rtDualMono);
+      if (!rtSkipEffects) {
+        block->effect->process(buffer, block->effectParams, rtHostBpm, rtDualMono || !rtStereoRig);
+        stereoFx = numChannels == 2;
+      }
     } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
       try {
@@ -1368,6 +1371,15 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         if (block->namEngine == nullptr) {
           DBG("Warning: NAM block " << block->id << " has no engine - skipping");
           continue;
+        }
+
+        // A single NAM voice reads only the left channel. Feed it the mid
+        // signal so alternating echoes keep both repeats and the same drive.
+        // Leave the stereo dry copy alone for partial Mix and bypass fades.
+        if (stereoFx && rtNamVoices == NamEngine::Voices::One) {
+          auto* mono = buffer.getWritePointer(0);
+          juce::FloatVectorOperations::add(mono, buffer.getReadPointer(1), numSamples);
+          juce::FloatVectorOperations::multiply(mono, 0.5f, numSamples);
         }
 
         // Calculate additional calibration gain for this specific NAM block
@@ -1602,6 +1614,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
                                   numChannels > 1 ? buffer.getReadPointer(1) : nullptr,
                                   numSamples, rtTwoVoices);
   }
+  return stereoFx;
 }
 
 // The merge point's controls, from the cached parameters: the same ones
@@ -1712,8 +1725,10 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
   // chain on the whole buffer.
   if (!rtStereoChains) {
     juce::AudioBuffer<float> chainBuffer(outputs, rtChainChannels, numFrames);
+    bool stereoFx = false;
     for (const ChainSide side : {ChainSide::Head, ChainSide::Left, ChainSide::Tail})
-      processLane(side, chainBuffer);
+      stereoFx = processLane(side, chainBuffer, stereoFx);
+    rtStereoFx = stereoFx;
     mergeMixerSnapPending = true;
     return;
   }
@@ -1877,7 +1892,7 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
     if (!rtSpreadPre) {
       spread.setTarget(spreadParams(), spreadActive);
       if (spread.isRunning())
-        spread.process(image);
+        spread.process(image, rtStereoFx);
     }
   }
 
@@ -1953,12 +1968,29 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // Mapped MIDI first, so parameter moves (bypass stomps, expression sweeps)
   // land before this block's cached-parameter refresh below.
   midiMapper.processMidi(midi);
+  const auto applyPitchPedals = [&](bool stereo) {
+    // Performance gestures never create undo entries. Resolve the same
+    // positional target as Block Power, including the shared head and tail.
+    for (const auto& move : midiMapper.takePitchPedalMoves()) {
+      if (move.rightLane && !stereo)
+        continue;
+      auto* block = blockAtPosition(move.blockIndex, move.rightLane);
+      if (block && block->type == ChainBlockType::WHAMMY && block->effectParams.fxPedal != move.value) {
+        block->effectParams.fxPedal = move.value;
+        pitchPedalChanged.store(true, std::memory_order_relaxed);
+      }
+    }
+  };
 
   const int numSamples = buffer.getNumSamples();
   const int numChannels = buffer.getNumChannels();
 
   if (numSamples <= 0 || numChannels <= 0) {
-    DBG("Invalid buffer: samples=" << numSamples << ", channels=" << numChannels);
+    // A stopped host can send controller events without audio. Commit now
+    // so a later manual edit wins. On contention the mapper retains the move.
+    juce::ScopedTryLock lock(chainMutex);
+    if (lock.isLocked())
+      applyPitchPedals(stereoEnabled.load());
     buffer.clear();
     outputMeterLevelL.store(-60.0f);
     outputMeterLevelR.store(-60.0f);
@@ -2145,17 +2177,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         if (const auto pos = playHead->getPosition())
           rtHostBpm = pos->getBpm().orFallback(0.0);
 
-    // Performance gestures never create undo entries. Resolve the same
-    // positional target as Block Power, including the shared head and tail.
-    for (const auto& move : midiMapper.takePitchPedalMoves()) {
-      if (move.rightLane && !rtStereoChains)
-        continue;
-      auto* block = blockAtPosition(move.blockIndex, move.rightLane);
-      if (block && block->type == ChainBlockType::WHAMMY && block->effectParams.fxPedal != move.value) {
-        block->effectParams.fxPedal = move.value;
-        pitchPedalChanged.store(true, std::memory_order_relaxed);
-      }
-    }
+    applyPitchPedals(rtStereoChains);
     rtChainChannels = juce::jmin(numChannels, 2);
     rtStereoRig = stereoRig;
     // rtDualMono was resolved up front, with the input fold.

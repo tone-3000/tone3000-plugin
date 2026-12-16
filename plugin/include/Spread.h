@@ -127,7 +127,7 @@ public:
       own untouched signal, so with a true stereo source in mono chain mode
       (where the channels differ) the fade lands exactly on the input.
       Writes the stereo image in place. */
-  void process(juce::AudioBuffer<float>& buffer);
+  void process(juce::AudioBuffer<float>& buffer, bool useMid = false);
 
 private:
   void resetDeck();

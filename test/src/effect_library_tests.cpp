@@ -122,6 +122,23 @@ TEST(EffectLibraryTest, SyncFollowsTheHostOrUsesTheSavedTempo) {
   }
 }
 
+TEST(EffectLibraryTest, ManualMoveAfterAMidiOnlyCallbackWinsOnResume) {
+  ChainTestProcessor proc;
+  startRig(proc);
+  const auto id = proc.addEffect(ChainEffect::whammy);
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("block1Pedal", 11));
+  juce::AudioBuffer<float> empty(2, 0), audio(2, 128);
+  juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 0);
+  proc.processBlock(empty, midi);
+  EXPECT_FLOAT_EQ(static_cast<float>(proc.getChainState(-1)["chain"][0]["params"]["fxPedal"]), 1);
+  ASSERT_TRUE(proc.setBlockParam(id, "fxPedal", 0.25));
+  midi.clear();
+  audio.clear();
+  proc.processBlock(audio, midi);
+  EXPECT_FLOAT_EQ(static_cast<float>(proc.getChainState(-1)["chain"][0]["params"]["fxPedal"]), 0.25f);
+}
+
 TEST(EffectLibraryTest, ExpressionFollowsAHeadPositionAndDoesNotCreateUndoSteps) {
   ChainTestProcessor proc;
   startRig(proc);

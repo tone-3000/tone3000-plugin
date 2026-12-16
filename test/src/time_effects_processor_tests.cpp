@@ -95,6 +95,59 @@ TEST(TimeEffectsProcessorTest, MovingDelayAcrossAnAmpChangesWhatDrivesTheModel) 
   EXPECT_LT(settledMaxChannelDiff(pre, before, settled), 0.0005f);
 }
 
+TEST(TimeEffectsProcessorTest, StereoBounceFeedsBothRepeatsToASingleAmpVoice) {
+  const auto render = [](bool beforeAmp, double bounce) {
+    ChainTestProcessor proc;
+    prepare(proc, 128);
+    juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks");
+    left.appendChild(makeNamBlockTree("amp", 1, 101), nullptr);
+    rig.appendChild(left, nullptr);
+    proc.restoreFromTree(rig);
+    EXPECT_TRUE(waitForChainLoaded(proc));
+    const auto id = delay(proc, 50);
+    EXPECT_TRUE(proc.setBlockParam(id, "fxFeedback", 0.5));
+    EXPECT_TRUE(proc.setBlockParam(id, "fxPingPong", bounce));
+    if (beforeAmp) {
+      auto order = slots(proc);
+      std::swap(order.at(0), order.at(1));
+      EXPECT_TRUE(proc.reorderChainBlocks(order));
+    }
+    std::vector<float> phrase(32768);
+    const auto attack = makeSine(960, 440.0, 0.25f);
+    std::copy(attack.begin(), attack.end(), phrase.begin() + 8192);
+    return processStereo(proc, phrase, 128);
+  };
+  const auto plain = render(true, 0);
+  const auto bounced = render(true, 1);
+  const auto wide = render(false, 1);
+  EXPECT_LT(settledMaxChannelDiff(bounced.first, plain.first, 8192), 1.0e-5f);
+  EXPECT_LT(settledMaxChannelDiff(bounced.second, plain.second, 8192), 1.0e-5f);
+  EXPECT_GT(settledMaxChannelDiff(wide.first, wide.second, 8192), 0.01f);
+}
+
+TEST(TimeEffectsProcessorTest, MonoDeviceAndPostSpreadKeepBothSidesOfBounce) {
+  const auto render = [](bool spread, double bounce) {
+    ChainTestProcessor proc;
+    proc.setPlayConfigDetails(2, spread ? 2 : 1, 48000, 128);
+    proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0);
+    proc.parameters.getParameter("spreadEnabled")->setValueNotifyingHost(spread ? 1.0f : 0.0f);
+    proc.parameters.getParameter("spreadOffset")->setValueNotifyingHost(0.5f);
+    proc.prepareToPlay(48000, 128);
+    const auto id = delay(proc, 50);
+    EXPECT_TRUE(proc.setBlockParam(id, "fxFeedback", 0.6));
+    EXPECT_TRUE(proc.setBlockParam(id, "fxPingPong", bounce));
+    std::vector<float> phrase(32768);
+    phrase[8192] = 0.25f;
+    return processStereo(proc, phrase, 128).first;
+  };
+  for (const bool spread : {false, true}) {
+    const auto plain = render(spread, 0);
+    const auto bounced = render(spread, 1);
+    EXPECT_GT(*std::max_element(plain.begin(), plain.end()), 0.1f);
+    EXPECT_LT(settledMaxChannelDiff(bounced, plain, 8192), 1.0e-5f);
+  }
+}
+
 TEST(TimeEffectsProcessorTest, DelayTimeTracksTheHostClockWithoutAddingPluginLatency) {
   constexpr int block = 127;
   for (const int rate : {44100, 48000, 96000}) {

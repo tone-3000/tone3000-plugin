@@ -811,7 +811,8 @@ private:
   // When a NAM follows in a later lane (namFollows) every NAM here is
   // mid-chain and takes the calibrated hand-off, so parallel paths reach
   // the next NAM under the same level convention.
-  void processLane(ChainSide side, juce::AudioBuffer<float>& buffer);
+  // Carry stereo effect returns across lane boundaries on the single-chain path.
+  bool processLane(ChainSide side, juce::AudioBuffer<float>& buffer, bool stereoFx = false);
 
   // Run the two chains, Right on an RtWorkerPool thread and Left on the
   // calling (audio) thread, when this callback forked (rtParallelLanes);
@@ -1366,6 +1367,7 @@ private:
   // The rig can reproduce stereo this callback (see processBlock); a merged
   // chain's bus is stereo only then.
   bool rtStereoRig = true;
+  bool rtStereoFx = false;  // single-chain stereo return for post-Spread
   bool rtStereoChains = false;
   // Dual Mono input mode in effect for this callback: dualMonoEngaged() on
   // a stereo buffer, resolved once at the top of processBlock (before the

@@ -75,7 +75,7 @@ void Spread::forceIdle() {
   engaged = false;
 }
 
-void Spread::process(juce::AudioBuffer<float>& buffer) {
+void Spread::process(juce::AudioBuffer<float>& buffer, bool useMid) {
   if (!running || buffer.getNumChannels() < 2)
     return;
 
@@ -90,14 +90,17 @@ void Spread::process(juce::AudioBuffer<float>& buffer) {
     // must land exactly on the input, never hard-copy ch0 onto ch1.
     const float xl = l[i];
     const float xr = r[i];
+    // Ping-pong repeats can sit on either side. Preserve both in the
+    // double and keep each original channel untouched for the dry fade.
+    const float source = useMid ? (xl + xr) * 0.5f : xl;
 
     // Crossover, blended toward its bypass (low = 0, high = the full band;
     // the filter keeps running so re-engaging blends into warm state).
     float low = 0.0f, high = 0.0f;
-    crossover.processSample(0, xl, low, high);
+    crossover.processSample(0, source, low, high);
     const float xoMix = crossoverMix.getNextValue();
     low *= xoMix;
-    high = xl + (high - xl) * xoMix;
+    high = source + (high - source) * xoMix;
 
     delayLine.pushSample(0, high);
 
