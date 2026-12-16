@@ -1018,6 +1018,9 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     double namSlimSize) {
   PreparedBlockModel out;
 
+  if (!isModel(type))
+    return out;
+
   if (modelData.empty()) {
     DBG("Cannot prepare empty model data");
     return out;
@@ -1269,7 +1272,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
+void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly,
+                                               bool removingBlock) {
   // No callbacks running → nothing audible; the change can apply directly
   // (and a click gesture on the message thread shouldn't stall on the
   // timeout below).
@@ -1279,12 +1283,15 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr)
+    // An old model job can finish after a restore gave its id to an effect.
+    // Only explicit removal should ever fade such a block out.
+    if (block == nullptr || (!removingBlock && !isModel(block->type)))
       return;
     // Nothing audible to fade: fresh block, failed/unloaded block, powered
     // off, or no engine yet. The change can splice in directly.
     const bool audible = block->loaded && block->enabled &&
-                         (block->namEngine != nullptr || block->convolverMono != nullptr);
+                         (block->namEngine != nullptr || block->convolverMono != nullptr ||
+                          block->effect != nullptr);
     if (!audible)
       return;
     block->swapMuteWet.store(muteWetOnly);
@@ -1441,6 +1448,9 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
 
 void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,
                                                        PreparedBlockModel& prepared) {
+  if (!isModel(block.type) || !isModel(newType))
+    return;
+
   // Loaded state is part of what getChainState reports, so any outcome here
   // must wake up the UI's revision-gated poll.
   bumpChainRevision();

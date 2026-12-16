@@ -10,23 +10,40 @@
 #include <vector>
 #include "BlockEq.h"
 #include "BlockSpectrum.h"
+#include "ChainEffect.h"
 #include "ChainOversampler.h"
+#include "TimeEffects.h"
 #include "IrTail.h"
 #include "NamEngine.h"
 
 // Chain block types
-enum class ChainBlockType { NAM, IR, INSERT };
+enum class ChainBlockType { NAM, IR, INSERT, DELAY, FLANGER };
+
+inline ChainEffect chainEffect(ChainBlockType type) {
+  if (type == ChainBlockType::DELAY) return ChainEffect::delay;
+  if (type == ChainBlockType::FLANGER) return ChainEffect::flanger;
+  return ChainEffect::none;
+}
+
+inline bool isEffect(ChainBlockType type) { return chainEffect(type) != ChainEffect::none; }
+inline bool isModel(ChainBlockType type) {
+  return type == ChainBlockType::NAM || type == ChainBlockType::IR;
+}
 
 inline juce::String chainBlockTypeToString(ChainBlockType type) {
   switch (type) {
     case ChainBlockType::NAM: return "nam";
     case ChainBlockType::INSERT: return "insert";
+    case ChainBlockType::DELAY:
+    case ChainBlockType::FLANGER: return effectToString(chainEffect(type));
     case ChainBlockType::IR: break;
   }
   return "ir";
 }
 
 inline ChainBlockType chainBlockTypeFromString(const juce::String& s) {
+  if (s == "delay") return ChainBlockType::DELAY;
+  if (s == "flanger") return ChainBlockType::FLANGER;
   if (s == "nam") return ChainBlockType::NAM;
   if (s == "insert") return ChainBlockType::INSERT;
   return ChainBlockType::IR;
@@ -144,6 +161,12 @@ struct ChainBlock {
   std::string id;  // Chain block UUID
   ChainBlockType type;
 
+  // Per-instance DSP. Only built-in effects own a delay line. Settings travel
+  // with the block, while queued audio never enters the clipboard or a preset.
+  EffectParams effectParams;
+  std::unique_ptr<TimeEffects> effect;
+  uint64_t effectGeneration = 0;
+
   // Tone metadata (full tone JSON stored for complete state persistence)
   int toneId;
   juce::String toneJson;  // Complete tone JSON from TONE3000 API
@@ -164,7 +187,7 @@ struct ChainBlock {
   // everything loaded on it) for a snapshot entry with the same id when this
   // holds; insert slots carry no tone.
   bool holdsTone(ChainBlockType otherType, int otherToneId) const {
-    return type == otherType && (type == ChainBlockType::INSERT || toneId == otherToneId);
+    return type == otherType && (!isModel(type) || toneId == otherToneId);
   }
 
   // True when the block's stored tone can still name this model: it is the
@@ -346,5 +369,12 @@ struct ChainBlock {
 
   ChainBlock(const std::string& blockId, ChainBlockType blockType)
       : id(blockId), type(blockType), toneId(0), activeModelId(0), loaded(false),
-        enabled(true) {}
+        enabled(true) {
+    if (isEffect(type)) {
+      effectParams = defaultEffectParams(chainEffect(type));
+      mixNormalized = defaultEffectMix(chainEffect(type));
+      normalizeEnabled = false;
+      loaded = true;
+    }
+  }
 };

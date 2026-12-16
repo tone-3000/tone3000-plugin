@@ -599,7 +599,7 @@ bool TONE3000Processor::isMidiEffect() const {
   return false;
 }
 double TONE3000Processor::getTailLengthSeconds() const {
-  // Two tail sources, report the longer one:
+  // The existing IR and DC allowance comes after the chain of repeats:
   //  - The longest loaded IR (reverb IRs run whole seconds; cab IRs sit far
   //    below the DC-blocker floor). Tracked lock-free in irTailBaseSamples
   //    (this potentially RT-adjacent query must not take the chain lock)
@@ -610,7 +610,27 @@ double TONE3000Processor::getTailLengthSeconds() const {
   //    reference NAM plugin reports the same allowance for VST3 tail checks.
   const double irTailSeconds = irTailBaseSamples.load() / kChainBaseSampleRate;
   const double dcBlockerTailSeconds = 10.0 / 5.0;
-  return std::max(irTailSeconds, dcBlockerTailSeconds);
+  return std::max(irTailSeconds, dcBlockerTailSeconds) + effectTailSeconds.load();
+}
+
+// Called only on chain edits with chainMutex held. A series of delays can
+// extend each other's tails. Count both lanes conservatively so switching
+// routes while rendering never shortens a bounce. Stop counting at -80 dB.
+void TONE3000Processor::refreshEffectTailLength() {
+  double seconds = 0.0;
+  for (const auto& blocks : lanes) {
+    for (const auto& block : blocks) {
+      if (!block->effect || !block->enabled)
+        continue;
+      const auto& p = block->effectParams;
+      const double feedback = std::abs(p.fxFeedback);
+      const double repeats = feedback > 0.0 ? 1.0 + std::ceil(std::log(0.0001) / std::log(feedback))
+                                            : 1.0;
+      const double ms = block->type == ChainBlockType::DELAY ? p.fxTime : TimeEffects::kMaxFlangerMs;
+      seconds += 0.001 * ms * repeats;
+    }
+  }
+  effectTailSeconds.store(static_cast<float>(seconds));
 }
 
 // The host program API (getNumPrograms and friends) lives in
@@ -664,36 +684,46 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
       block->irBaseRateIsland.prepare(chainOversampleFactor.load(),
                                       juce::jmax(1, chainBaseBlockSize()));
 
-    // Initialize per-block smoothers (input gain, output gain, mix, NAM
-    // normalization). The RT path only ever calls setTargetValue on these;
-    // reset() belongs here and in the model-apply path, never per block.
-    block->inputGainSmoother.reset(chainRate, 0.05f);
-    block->outputGainSmoother.reset(chainRate, 0.05f);
-    block->mixSmoother.reset(chainRate, 0.05f);
-    block->namNormalizationSmoother.reset(chainRate, 0.05f);
-    block->inputGainSmoother.setCurrentAndTargetValue(1.0f);   // updated on first process
-    block->outputGainSmoother.setCurrentAndTargetValue(1.0f);  // updated on first process
-    block->mixSmoother.setCurrentAndTargetValue(block->mixNormalized);
-    block->namNormalizationSmoother.setCurrentAndTargetValue(1.0f);
-    block->wetFadeGain.reset(chainRate, kWetFadeSeconds);
-    block->wetFadeGain.setCurrentAndTargetValue(block->enabled ? 1.0f : 0.0f);
-    block->swapWetMuteGain.reset(chainRate, kSwitchFadeSeconds);
-    block->swapWetMuteGain.setCurrentAndTargetValue(1.0f);
-
-    prepareBlockForChainRate(*block);
+    prepareBlockForChainRate(*block, true);
   }
 }
 
-void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block) {
+void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block, bool preparingLane) {
   const double chainRate = chainSampleRate();
   block.eq.prepare(chainRate);
   block.spectrum.prepare(chainRate);
+  if (isEffect(block.type)) {
+    if (!block.effect)
+      block.effect = std::make_unique<TimeEffects>();
+    block.effect->prepare(chainEffect(block.type), chainRate);
+  } else if (!preparingLane) {
+    // Reused models keep their current gains across undo/preset recalls.
+    // Newly loaded models initialise them when the engine is installed.
+    return;
+  }
+
+  // Initialize per-block smoothers (input gain, output gain, mix, NAM
+  // normalization). The RT path only ever calls setTargetValue on these;
+  // reset() belongs here and in the model-apply path, never per block.
+  block.inputGainSmoother.reset(chainRate, 0.05f);
+  block.outputGainSmoother.reset(chainRate, 0.05f);
+  block.mixSmoother.reset(chainRate, 0.05f);
+  block.namNormalizationSmoother.reset(chainRate, 0.05f);
+  block.inputGainSmoother.setCurrentAndTargetValue(1.0f);   // updated on first process
+  block.outputGainSmoother.setCurrentAndTargetValue(1.0f);  // updated on first process
+  block.mixSmoother.setCurrentAndTargetValue(block.mixNormalized);
+  block.namNormalizationSmoother.setCurrentAndTargetValue(1.0f);
+  block.wetFadeGain.reset(chainRate, kWetFadeSeconds);
+  block.wetFadeGain.setCurrentAndTargetValue(block.enabled ? 1.0f : 0.0f);
+  block.swapWetMuteGain.reset(chainRate, kSwitchFadeSeconds);
+  block.swapWetMuteGain.setCurrentAndTargetValue(1.0f);
 }
 
 // See the declaration. Every lane is scanned regardless of stereo mode:
 // counting a disabled right lane's IR is a harmless over-report, and it means
 // stereo toggles can never truncate a host's tail rendering mid-session.
 void TONE3000Processor::refreshIrTailLength() {
+  refreshEffectTailLength();
   int maxSamples = 0;
   for (const auto& l : lanes)
     for (const auto& b : l)
@@ -1260,7 +1290,11 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     if (wetSilent)
       block->swapFadeDone.store(true);  // a waiting requester may splice now
 
-    if (!block->loaded || (!wantsWet && wetSilent)) {
+    if (block->effect && block->effectGeneration != rtEffectGeneration) {
+      block->effect->reset();
+      block->effectGeneration = rtEffectGeneration;
+    }
+    if (!block->loaded || (!wantsWet && wetSilent) || (block->effect && rtSkipEffects)) {
       // Not processing: park the block's meters at the floor. The EQ view can
       // still be open, so keep its analyzer fed with the pass-through audio.
       block->inputMeterDb.store(-60.0f);
@@ -1273,7 +1307,8 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       continue;
     }
 
-    T3K_PROFILE_STAGE(block->type == ChainBlockType::NAM ? "NamBlock" : "IrBlock", idx);
+    T3K_PROFILE_STAGE(block->effect ? "EffectBlock" :
+                      block->type == ChainBlockType::NAM ? "NamBlock" : "IrBlock", idx);
     // Prepare dry copy before processing for mix (reuse the lane's scratch)
     jassert(dryScratch.getNumChannels() >= numChannels);
     jassert(dryScratch.getNumSamples() >= numSamples);
@@ -1317,7 +1352,9 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       block->inputMeterDb.store(std::max(-60.0f, blockInputDb));
     }
 
-    if (block->type == ChainBlockType::NAM) {
+    if (block->effect) {
+      block->effect->process(buffer, block->effectParams);
+    } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
       try {
         jassert(numSamples <= dryScratch.getNumSamples());
@@ -1542,6 +1579,11 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     const auto peakDb = [](float peak) {
       return peak > 0.0f ? std::max(-60.0f, juce::Decibels::gainToDecibels(peak)) : -60.0f;
     };
+    // Finish the normal block crossfade before invalidating an echo. The
+    // very next block may come with power on again, even at large buffers.
+    if (block->effect && !wantsWet && !block->wetFadeGain.isSmoothing())
+      block->effect->reset();
+
     block->outputMeterDbL.store(peakDb(blockOutputPeakL));
     block->outputMeterDbR.store(peakDb(numChannels > 1 ? blockOutputPeakR : blockOutputPeakL));
 
@@ -2042,13 +2084,25 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // mirror in the chain-stage loop feeds the probe to the Right lane);
   // losing the mode mid-run cancels (the atomic flip is audio-thread safe).
   // #########################
-  if (autoOffset.state() != AutoOffset::State::Idle && !stereoEnabled.load())
+  const auto alignment = autoOffset.state();
+  if (alignment != AutoOffset::State::Idle && !stereoEnabled.load())
     autoOffset.cancel();
   rtMergeProbeBypass = autoOffset.renderProbeInput(buffer.getWritePointer(0), numSamples);
   if (rtMergeProbeBypass && numChannels > 1)
     buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
 
   // ####################
+  // Auto-align measures the direct rig. Never feed a measurement sweep,
+  // muted tuning note or partially spliced rig back into the delay lines.
+  const bool measuring = rtMergeProbeBypass || alignment == AutoOffset::State::Captured ||
+                         alignment == AutoOffset::State::Analyzing;
+  const bool muteTuner = tunerMuteActive();
+  const bool wasMuted = outputGainSmoother.getCurrentValue() == 0.0f;
+  const bool splicing = chainEditFadePending.load() && chainEditFadeDone.load();
+  rtSkipEffects = measuring || splicing || (wasMuted && muteTuner);
+  if (wasMuted || measuring || splicing || (resetEffects.load() && resetEffects.exchange(false)))
+    ++rtEffectGeneration;
+
   // MODULAR CHAIN PROCESSING (chain domain: 48 kHz × OS factor, see ChainDomain.h)
   // ####################
   // Runs under chainMutex, but the render thread must never *block* behind a
@@ -2226,7 +2280,11 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // applied (see AutoOffset.h). Sits before the output stage so the meters
   // show the mute honestly. Idle cost: one atomic load.
   // ##########
-  autoOffset.applyOutputGain(buffer);
+  // Cancel/resume may arrive between rendering and output of a probe.
+  if (measuring)
+    buffer.clear();
+  else
+    autoOffset.applyOutputGain(buffer);
 
   // ###########
   // Output gain (level ±24 dB, same on both channels; the balance trim
@@ -2236,7 +2294,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // ###########
   {
     // The tuner mute rides the same glide: only honoured while the tuner is open.
-    outputGainSmoother.setTargetValue(tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel));
+    outputGainSmoother.setTargetValue(muteTuner ? 0.0f : mainStageGain(cacheOutputLevel));
 
     float peakL = 0.0f, peakR = 0.0f;
     auto* l = buffer.getWritePointer(0);

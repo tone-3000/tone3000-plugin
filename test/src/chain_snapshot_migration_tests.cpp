@@ -55,6 +55,23 @@ TEST(ChainSnapshotMigration, CurrentSnapshotsPassThroughUntouched) {
   EXPECT_TRUE(out == current);  // the same tree, not a copy
 }
 
+TEST(ChainSnapshotMigration, EffectTypesOnlyUpgradeRecognizedInsertSlots) {
+  for (const auto* kind : {"delay", "flanger"}) {
+    auto slot = block("fx", "insert");
+    slot.setProperty("effectType", kind, nullptr);
+    EXPECT_EQ(chain_snapshot::blockType(slot), kind);
+    EXPECT_EQ(slot.getProperty("type").toString(), "insert");  // old readers see a free slot
+    EXPECT_EQ(chain_snapshot::blockType(block("fx", kind)), kind);  // undo
+  }
+
+  auto future = block("fx", "insert");
+  future.setProperty("effectType", "unknown", nullptr);
+  EXPECT_EQ(chain_snapshot::blockType(future), "insert");
+  auto model = block("cab", "ir");
+  model.setProperty("effectType", "delay", nullptr);
+  EXPECT_EQ(chain_snapshot::blockType(model), "ir");
+}
+
 TEST(ChainSnapshotMigration, TrunkBlocksUpToTheTapBecomeTheHead) {
   const auto in = legacy(true, {"a", "b", "c", "ins-1"}, {"x", "ins-2"}, "left", "b");
   const auto out = chain_snapshot::migrated(in);
