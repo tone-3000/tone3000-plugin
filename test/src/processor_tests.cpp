@@ -246,7 +246,7 @@ TEST(ProcessorTest, BoundaryRestartsAtTheSamePhaseAfterReactivation) {
   // from the start. Don't carry fractional resampler history into that pass.
   for (double rate : {22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0}) {
     for (int hint : {0, 1, 16, 64, 127}) {
-      const int block = std::max(1, hint);
+      const int block = hint > 0 ? hint : 777;
       SCOPED_TRACE(::testing::Message() << rate << " Hz, block size hint " << hint);
       TONE3000Processor proc;
       proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);

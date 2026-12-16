@@ -847,9 +847,10 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // PREPARATIONS BEFORE RT THREAD
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
-  // Some hosts have no block size hint until the first callback. The
-  // processing loop can still slice a larger buffer one frame at a time.
-  samplesPerBlock = juce::jmax(1, samplesPerBlock);
+  // Without a host hint, prepare a normal scratch block. Larger callbacks
+  // still run in bounded slices, without falling back to one frame per pass.
+  if (samplesPerBlock <= 0)
+    samplesPerBlock = 512;
   hostSampleRate = sampleRate;
   maxBlockSize = samplesPerBlock;
 
