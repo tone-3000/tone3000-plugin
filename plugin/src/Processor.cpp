@@ -1401,8 +1401,17 @@ bool TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         }
 
         const bool two = rtNamVoices == NamEngine::Voices::Two && block->namEngine->getVoiceCount() > 1;
-        if (stereoFx && !rtDualMono)
+        if (stereoFx && !rtDualMono) {
           feedEffectReturn(buffer, block->fxInputWidth, two, rtTwoVoices);
+        } else if (two && rtSpreadPre) {
+          // A dry or bypassed effect passes both Pre channels straight
+          // through. Start its next wet fade at that same width, even
+          // if the voices woke up while the effect was bypassed.
+          if (block->fxInputWidth.isSmoothing())
+            feedEffectReturn(buffer, block->fxInputWidth, true, true);
+          else
+            block->fxInputWidth.setCurrentAndTargetValue(1.0f);
+        }
 
         // Calculate additional calibration gain for this specific NAM block
         float calibrationGain = 1.0f;

@@ -125,6 +125,38 @@ TEST(TimeEffectsProcessorTest, StereoBounceFeedsBothRepeatsToASingleAmpVoice) {
   EXPECT_GT(settledMaxChannelDiff(wide.first, wide.second, 8192), 0.01f);
 }
 
+TEST(TimeEffectsProcessorTest, UnisonPedalCannotCollapseAnAlreadyWideSpreadPre) {
+  const auto render = [](bool raiseMix) {
+    constexpr int frames = 128;
+    ChainTestProcessor proc;
+    prepare(proc, frames);
+    juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks");
+    rig.setProperty("spreadPre", true, nullptr);
+    left.appendChild(makeNamBlockTree("amp", 1, 101), nullptr);
+    rig.appendChild(left, nullptr);
+    proc.restoreFromTree(rig);
+    EXPECT_TRUE(waitForChainLoaded(proc));
+    const auto id = proc.addEffect(ChainEffect::whammy);
+    EXPECT_TRUE(proc.setBlockParam(id, "mix", 0.0));
+    auto order = slots(proc);
+    std::swap(order.at(0), order.at(1));
+    EXPECT_TRUE(proc.reorderChainBlocks(order));
+    proc.prepareToPlay(48000, frames);
+    proc.parameters.getParameter("spreadWobbleEnabled")->setValueNotifyingHost(0);
+    proc.parameters.getParameter("spreadOffset")->setValueNotifyingHost(1);
+    proc.parameters.getParameter("spreadEnabled")->setValueNotifyingHost(1);
+    processStereo(proc, makeNoise(49152, 721, 0.2f), frames);
+    if (raiseMix)
+      EXPECT_TRUE(proc.setBlockParam(id, "mix", 0.001));
+    return processStereo(proc, makeNoise(4096, 456, 0.2f), frames);
+  };
+  const auto control = render(false);
+  const auto raised = render(true);
+  EXPECT_GT(settledMaxChannelDiff(control.first, control.second, 0), 0.01f);
+  EXPECT_LT(settledMaxChannelDiff(control.first, raised.first, 0), 1.0e-5f);
+  EXPECT_LT(settledMaxChannelDiff(control.second, raised.second, 0), 1.0e-5f);
+}
+
 TEST(TimeEffectsProcessorTest, RightEchoReachesTheAmpWhileSpreadPreWarmsUp) {
   constexpr int start = 16384, frames = 128;
   const auto render = [](bool engage) {
