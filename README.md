@@ -28,9 +28,10 @@ install, load tones, and use it.
   up or copied between machines.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
-  [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn
-  natively on every platform: no browser engine, no web runtime, nothing to
-  install beside the plugin (see [`plugin/ui/README.md`](plugin/ui/README.md)
+  [`docs/ios.md`](docs/ios.md)), and the Standalone app on Android tablets
+  (see [`docs/android.md`](docs/android.md)). The UI is JUCE/C++
+  (`plugin/ui/`), drawn natively on every platform: no browser engine, no web
+  runtime, nothing to install beside the plugin (see [`plugin/ui/README.md`](plugin/ui/README.md)
   and the design record in
   [`plugin/docs/native-ui.md`](plugin/docs/native-ui.md)).
 
@@ -184,6 +185,20 @@ recommended driver: the ALSA driver's raw hardware devices ("Direct hardware
 device without any conversions") open the card exclusively, which takes the
 whole interface away from every other app while the standalone runs. The
 JACK driver shares it.
+
+## Android
+
+The Standalone app on Android tablets (Android 10 and later), with the iPad
+app as the reference for how it behaves. `android/` is a Gradle project that
+builds this repo's own `CMakeLists.txt`; with Android Studio installed:
+
+```sh
+./script/android-dev.sh build
+./script/android-dev.sh install
+```
+
+See [`docs/android.md`](docs/android.md) for the SDK versions, wireless
+debugging with an interface plugged in, and the USB Direct audio driver.
 
 ## Audio processing
 
@@ -479,7 +494,8 @@ Debug`.
 | `plugin/`       | C++ plugin: processor, DSP, presets, MIDI mapping; NeuralAmpModelerCore, AudioDSPTools and nam-a2-engine as submodules |
 | `plugin/ui/`    | The JUCE UI: views, widgets, services, testbed (see [plugin/ui/README.md](plugin/ui/README.md)) |
 | `plugin/docs/`  | Design docs (UI, stereo image, branch and merge, oversampling, multi-core, local models, pitch shift, model latency) |
-| `docs/`         | Platform notes ([iOS / iPadOS](docs/ios.md))          |
+| `docs/`         | Platform notes ([iOS / iPadOS](docs/ios.md), [Android](docs/android.md)) |
+| `android/`      | Gradle project for the Android Standalone build       |
 | `resources/`    | Factory presets shipped by the installers             |
 | `test/`         | GoogleTest DSP suite and test assets; `test/e2e` is the Ardour end-to-end run |
 | `script/`       | Build, packaging, and install helpers                 |
@@ -527,6 +543,9 @@ source). The CLAP build uses **clap-juce-extensions** and the **CLAP** SDK
   Signalsmith write-up
   [Four Ways To Write A Pitch-Shifter](https://signalsmith-audio.co.uk/writing/2023/stretch-design/)
   were the references).
+- The Android port started from a contribution by Viktor Takács
+  ([#150](https://github.com/tone-3000/tone3000-plugin/pull/150)), and USB
+  Direct, its userspace USB audio driver, from Brian Nadon's work on it.
 - [JUCE](https://juce.com): plugin framework, DSP building blocks, and the
   UI toolkit.
 - [clap-juce-extensions](https://github.com/free-audio/clap-juce-extensions):

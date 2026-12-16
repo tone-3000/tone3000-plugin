@@ -37,6 +37,8 @@ endif()
 
 project(TONE3000 VERSION ${T3K_VERSION})   # Set version of the plugin
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Platform.cmake")
+
 option(HEADLESS "Disable GUI (headless/embedded build)" OFF)
 # The UI's testbed app (plugin/ui/testbed: scenario captures, pixel compare,
 # --selftest, --bench) as part of this build; registers its self-tests with
@@ -56,6 +58,13 @@ set(_plugin_formats "VST3") # Default plugin format
 # target builds both (see docs/ios.md).
 if (T3K_IOS)
     set(_plugin_formats "AUv3")
+    set(BUILD_AAX OFF)
+    set(BUILD_LV2 OFF)
+    set(BUILD_CLAP OFF)
+elseif (T3K_ANDROID)
+    # Android has no plugin format a host would load (see docs/android.md):
+    # the Standalone app is the product.
+    set(_plugin_formats "")
     set(BUILD_AAX OFF)
     set(BUILD_LV2 OFF)
     set(BUILD_CLAP OFF)
@@ -291,6 +300,11 @@ juce_add_plugin(${PROJECT_NAME}
     ICON_BIG "${_app_icon}"
 )
 
+if (T3K_ANDROID)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Android.cmake")
+    t3k_configure_android(${PROJECT_NAME})
+endif()
+
 # What App Store Connect checks on upload. Nothing here changes how the app
 # behaves; without it the upload is rejected or the icon goes missing.
 if (T3K_IOS)
@@ -442,7 +456,7 @@ if (NOT HEADLESS)
     else()
         # Space passthrough to the host DAW (see WindowKeyEvents.cpp).
         target_sources(${PROJECT_NAME} PRIVATE src/WindowKeyEvents.cpp)
-        if (UNIX)
+        if (T3K_LINUX)
             # JUCE dlopens libX11 instead of linking it; the direct Xlib
             # calls in WindowKeyEvents.cpp need the real link.
             find_package(X11 REQUIRED)
@@ -519,12 +533,13 @@ target_link_libraries(${PROJECT_NAME}
         # both have to be listed or the iOS link drops every model architecture
         # and NAM loads fail with "No config parser registered for ...".
         $<$<PLATFORM_ID:Darwin,iOS>:-Wl,-force_load,$<TARGET_FILE:NAM>>
-        # Linux: flags and library must be separate link items. A single
-        # "-Wl,--whole-archive,NAM,-Wl,..." item gets comma-split by the GCC
-        # driver, passing a literal "-Wl" to ld ("unrecognized option '-Wl'").
-        $<$<PLATFORM_ID:Linux>:-Wl,--whole-archive>
-        $<$<PLATFORM_ID:Linux>:NAM>
-        $<$<PLATFORM_ID:Linux>:-Wl,--no-whole-archive>
+        # Linux and Android: flags and library must be separate link items. A
+        # single "-Wl,--whole-archive,NAM,-Wl,..." item gets comma-split by the
+        # compiler driver, passing a literal "-Wl" to ld ("unrecognized option
+        # '-Wl'").
+        $<$<PLATFORM_ID:Linux,Android>:-Wl,--whole-archive>
+        $<$<PLATFORM_ID:Linux,Android>:NAM>
+        $<$<PLATFORM_ID:Linux,Android>:-Wl,--no-whole-archive>
         # Windows (MSVC): /WHOLEARCHIVE is the equivalent; without it the
         # linker drops the objects holding the self-registering config parsers
         # ("No config parser registered for architecture ..." at NAM load).
@@ -572,7 +587,7 @@ endif()
 # libcurl-gnutls.so.4, ...) at runtime, which exist on end-user systems
 # without any -dev package. Build hosts need the curl headers
 # (libcurl4-openssl-dev; CI installs it).
-if (UNIX AND NOT APPLE)
+if (T3K_LINUX)
     target_compile_definitions(${PROJECT_NAME}
         PUBLIC
             JUCE_USE_CURL=1
@@ -597,7 +612,7 @@ endif()
 # (libjack-jackd2-dev; CI installs it). The JACK client name defaults to
 # JucePlugin_Name ("TONE3000"). Gated on NOT HEADLESS so embedded
 # toolchains don't grow a header dependency.
-if (UNIX AND NOT APPLE AND NOT HEADLESS)
+if (T3K_LINUX AND NOT HEADLESS)
     target_compile_definitions(${PROJECT_NAME} PUBLIC JUCE_JACK=1)
 endif()
 

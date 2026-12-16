@@ -5,6 +5,10 @@
 #include <atomic>
 #include <memory>
 #include <vector>
+
+#if JUCE_ANDROID
+#include "android/AudioThread.h"
+#endif
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #include <immintrin.h>
 #endif
@@ -100,8 +104,16 @@ public:
     stop();
     for (auto& slot : slots)  // defensive: no fork is in flight across start
       slot.state.store(static_cast<int>(SlotState::Free), std::memory_order_relaxed);
-    if (numWorkers < 0)
+    if (numWorkers < 0) {
+#if JUCE_ANDROID
+      // Workers run beside the audio thread on the performance cores only:
+      // a job on an efficiency core takes two to three times as long, and
+      // the join waits for it.
+      numWorkers = t3k::android::performanceCoreCount() - 1;
+#else
       numWorkers = juce::SystemStats::getNumCpus() - 1;
+#endif
+    }
     numWorkers = juce::jlimit(0, kMaxJobs - 1, numWorkers);
     workers.reserve(static_cast<size_t>(numWorkers));
     // One buffer is the natural per-callback budget, but Mach rejects
@@ -119,6 +131,14 @@ public:
     const double budgetMs = juce::jlimit(0.1, 40.0, frameMs);
     for (int i = 0; i < numWorkers; ++i) {
       auto worker = std::make_unique<Worker>(*this, i);
+#if JUCE_ANDROID
+      // JUCE's realtime thread on Android opens an AAudio stream per thread
+      // to borrow its callback's priority: an audio-server round trip per
+      // worker on the message thread, inside prepareToPlay. Each worker
+      // raises itself instead (run(), android::promoteCurrentThread).
+      juce::ignoreUnused(budgetMs);
+      worker->startThread(juce::Thread::Priority::highest);
+#else
       const bool startedRealtime = worker->startRealtimeThread(
           juce::Thread::RealtimeOptions{}
               .withPriority(10)
@@ -130,6 +150,7 @@ public:
       // than running with no workers at all.
       if (!startedRealtime)
         worker->startThread(juce::Thread::Priority::highest);
+#endif
       workers.push_back(std::move(worker));
     }
   }
@@ -336,6 +357,10 @@ private:
     ~Worker() override { stopThread(2000); }
 
     void run() override {
+#if JUCE_ANDROID
+      t3k::android::promoteCurrentThread("t3k-dsp");
+      t3k::android::keepOnPerformanceCores();
+#endif
       // FTZ/DAZ are per-thread CPU flags: without this a worker computes NAM
       // tails in denormal range at ~100× cost while the audio thread doesn't,
       // and phase-parallel output would differ from serial, breaking the
@@ -382,6 +407,9 @@ private:
         // (13,000 timed-out waits a second) with the plugin idle.
         wake.wait(kParkTimeoutMs);
         pool.parkedMask.fetch_and(~parkedBit, std::memory_order_relaxed);
+#if JUCE_ANDROID
+        t3k::android::keepOnPerformanceCores();
+#endif
       }
 
       pool.parkedMask.fetch_and(~parkedBit, std::memory_order_relaxed);

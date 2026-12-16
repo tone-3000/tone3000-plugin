@@ -4,6 +4,10 @@
 #include "IosAudioRoute.h"
 #include "Processor.h"
 
+#if JUCE_ANDROID
+#include "UsbDirectAudioDevice.h"
+#endif
+
 #include <cmath>
 
 // The standalone filter window header expects the full GUI/audio module set
@@ -35,6 +39,23 @@ constexpr int kMaxActiveInputChannels = 2;
 // to JUCE's own "audioSetup" / "shouldMuteInput" values).
 constexpr auto kRememberedSetupsKey = "t3kDeviceSetups";
 constexpr auto kPoliciesAppliedKey = "t3kAudioPoliciesApplied";
+
+#if JUCE_ANDROID
+// The driver the user last chose (see "Android: the remembered driver").
+constexpr auto kAudioDriverKey = "t3kAudioDriver";
+constexpr auto kUsbDirect = "USB Direct";
+// How long the app has to stay up once USB Direct is open for the open to
+// count as survived.
+constexpr int kUsbDirectProvenMs = 5000;
+// How many times this run has opened USB Direct. Message thread.
+int usbDirectOpens = 0;
+
+// To disk now rather than on the file's timer, as the guard's sentinel is.
+void saveNow(juce::PropertySet* properties) {
+  if (auto* file = dynamic_cast<juce::PropertiesFile*>(properties))
+    file->saveIfNeeded();
+}
+#endif
 
 juce::StandalonePluginHolder* holder() {
 #if JucePlugin_Build_Standalone && !JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP
@@ -122,6 +143,25 @@ StandaloneAudioSettings::StandaloneAudioSettings(TONE3000Processor& p,
   jassert(isAvailable());
   if (auto* dm = deviceManager())
     dm->addChangeListener(this);
+#if JUCE_ANDROID
+  // Register USB Direct next to Oboe, which stays the default, and come
+  // back to it if it is the driver the user last chose.
+  if (auto* dm = deviceManager()) {
+    bool registered = false;
+    for (auto* type : dm->getAvailableDeviceTypes())
+      if (type->getTypeName() == kUsbDirect) registered = true;
+    if (!registered)
+      dm->addAudioDeviceType(std::make_unique<t3k::UsbDirectAudioIODeviceType>());
+    scanUsbDirect();  // addAudioDeviceType() does not scan
+    restoreUsbDirect();
+  }
+  t3k::setUsbDirectReadyCallback([this] {
+    scanUsbDirect();
+    restoreUsbDirect();
+    if (onDeviceStateChanged)
+      onDeviceStateChanged();
+  });
+#endif
   // iOS: Measurement mode, and no Bluetooth headset mic route (see
   // IosAudioRoute.h). No-op off iOS.
   applyRawInputMode();
@@ -129,6 +169,9 @@ StandaloneAudioSettings::StandaloneAudioSettings(TONE3000Processor& p,
 }
 
 StandaloneAudioSettings::~StandaloneAudioSettings() {
+#if JUCE_ANDROID
+  t3k::setUsbDirectReadyCallback(nullptr);
+#endif
   setInputMetering(false);
   if (auto* dm = deviceManager())
     dm->removeChangeListener(this);
@@ -288,9 +331,32 @@ juce::var StandaloneAudioSettings::setDeviceType(const juce::String& typeName) {
   // Entirely new device context; any tracked request belongs to the old type.
   explicitInputChannels.clear();
   explicitOutputChannels.clear();
+#if JUCE_ANDROID
+  // The crash guard: down before USB Direct opens, retired some time after
+  // this returns (see "Android: the remembered driver").
+  const bool guarded = typeName == kUsbDirect;
+  if (guarded) {
+    usbDirectSentinel().create();
+    // With no device open the device manager does not wait out its 1.5 s
+    // between drivers. Leaving USB Direct keeps the wait: Android takes
+    // about that long to have the interface back.
+    dm->closeAudioDevice();
+  }
+  const juce::ScopeGuard retire{[this, guarded] {
+    if (guarded)
+      retireUsbDirectGuard();
+  }};
+#endif
   dm->setCurrentAudioDeviceType(typeName, true);
   if (dm->getCurrentAudioDeviceType() != typeName)
     return makeResult("Couldn't switch to " + typeName + ".");
+#if JUCE_ANDROID
+  // A driver that opened is the one to come back to.
+  if (auto* p = props(); p != nullptr && dm->getCurrentAudioDevice() != nullptr) {
+    p->setValue(kAudioDriverKey, typeName);
+    saveNow(p);
+  }
+#endif
 
   // The type switch opened its default devices; treat that like a device
   // selection so remembered/preferred setup logic runs.
@@ -957,6 +1023,94 @@ juce::var StandaloneAudioSettings::finishApply(const juce::String& error) {
   }
   return makeResult(error);
 }
+
+#if JUCE_ANDROID
+//==============================================================================
+// Android: the remembered driver
+//
+// The holder restores its saved device before USB Direct is registered, so
+// a saved USB Direct setup opens Oboe. The driver the user picked is kept
+// under its own key instead, and USB Direct is reopened from it: as the app
+// starts, and whenever an interface becomes ready later (plugged in, plugged
+// back in, or the user answers the access prompt).
+//
+// USB Direct drives hardware nobody here has tested, and a driver that
+// crashes on some interface would, reopened at every launch, crash at every
+// launch. So every switch to USB Direct drops a sentinel file first, removed
+// once the app has stayed up for kUsbDirectProvenMs with the switch behind
+// it. A sentinel found when it is time to reopen means the last open never
+// got that far: USB Direct is left alone and the choice forgotten, until the
+// user makes it again.
+
+void StandaloneAudioSettings::scanUsbDirect() {
+  if (auto* dm = deviceManager())
+    for (auto* type : dm->getAvailableDeviceTypes())
+      if (type->getTypeName() == kUsbDirect)
+        type->scanForDevices();
+}
+
+juce::File StandaloneAudioSettings::usbDirectSentinel() const {
+  if (auto* file = dynamic_cast<juce::PropertiesFile*>(props()))
+    return file->getFile().getSiblingFile("TONE3000-usb-direct-open.tmp");
+  return {};
+}
+
+void StandaloneAudioSettings::retireUsbDirectGuard() {
+  // Not tied to this object: the editor may close before the time is up.
+  // A later switch takes the sentinel over.
+  const auto sentinel = usbDirectSentinel();
+  const int open = ++usbDirectOpens;
+  juce::Timer::callAfterDelay(kUsbDirectProvenMs, [sentinel, open] {
+    if (open == usbDirectOpens)
+      sentinel.deleteFile();
+  });
+}
+
+void StandaloneAudioSettings::restoreUsbDirect() {
+  auto* dm = deviceManager();
+  auto* p = props();
+  if (dm == nullptr || p == nullptr || p->getValue(kAudioDriverKey) != kUsbDirect ||
+      !t3k::usbDirectReady())
+    return;
+  const bool selected = dm->getCurrentAudioDeviceType() == kUsbDirect;
+  if (auto* device = dm->getCurrentAudioDevice();
+      selected && device != nullptr && device->isPlaying())
+    return;
+
+  // A sentinel nothing in this run put down is the last run's.
+  const auto sentinel = usbDirectSentinel();
+  if (usbDirectOpens == 0 && sentinel.existsAsFile()) {
+    p->removeValue(kAudioDriverKey);
+    saveNow(p);
+    sentinel.deleteFile();
+    juce::Logger::writeToLog("USB Direct: not reopened, the app closed while it last started");
+    return;
+  }
+
+  if (selected) {
+    // Selected with nothing running: its interface went away and is back.
+    sentinel.create();
+    dm->closeAudioDevice();
+    dm->restartLastAudioDevice();
+    retireUsbDirectGuard();
+    return;
+  }
+
+  // The saved device is open, so the guard on it has done its work: a crash
+  // from here on is USB Direct's alone.
+  if (dm->getCurrentAudioDevice() != nullptr)
+    markAudioInitClean();
+
+  const auto previous = dm->getCurrentAudioDeviceType();
+  setDeviceType(kUsbDirect);
+  if (dm->getCurrentAudioDevice() != nullptr)
+    return;
+  // It would not open (the reason is in the log): back to the driver that
+  // was running. The choice stands for the next time an interface is ready.
+  dm->setCurrentAudioDeviceType(previous, true);
+  applyRememberedOrPreferredSetup();
+}
+#endif
 
 //==============================================================================
 // Persistence helpers

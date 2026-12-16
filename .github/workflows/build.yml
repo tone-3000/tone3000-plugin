@@ -235,6 +235,17 @@ jobs:
           arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
           ctest --test-dir build-x86_64/test --output-on-failure
 
+      # USB driver core (plugin/usb/test): descriptor/control/PCM/ring/clock/
+      # URB-machine tests. Pure C++, built for every desktop target; Android
+      # and iOS cross-builds exclude them (they cannot run on the build host).
+      - name: Run USB driver tests (Linux / Windows)
+        if: matrix.os != 'macos'
+        run: ctest --test-dir build/plugin/usb/test --output-on-failure
+
+      - name: Run USB driver tests (macOS)
+        if: matrix.os == 'macos'
+        run: ctest --test-dir build-arm64/plugin/usb/test --output-on-failure
+
       # The native UI's pure-logic unit tests (plugin/ui/testbed/SelfTests.cpp:
       # parsers, wrapping, OAuth/PKCE, token refresh, the connection gate).
       # The testbed is a JUCE GUI app, so Linux gives it a virtual display.
@@ -543,6 +554,57 @@ jobs:
   # generator here (the iOS presets need it for the app bundle and the
   # multi-config build), and it does not honour the sccache compiler
   # launchers, so this job builds cold.
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    environment: builds
+    env:
+      T3K_PUBLISHABLE_KEY: ${{ secrets.T3K_PUBLISHABLE_KEY }}
+      T3K_UPDATE_NOTICE: ${{ secrets.T3K_UPDATE_NOTICE }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Read version
+        run: echo "T3K_VERSION=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_ENV"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install NDK and CMake
+        # The versions android/app/build.gradle.kts pins.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "ndk;27.1.12297006" "cmake;4.1.2"
+
+      - name: Cache CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            libs/juce
+            libs/googletest
+            libs/clap-juce-extensions
+          key: cpm-deps-android-${{ hashFiles('CMakeLists.txt', 'plugin/CMakeLists.txt') }}
+
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease -Pt3kVersionCode=${{ github.run_number }}
+
+      - name: Upload artifacts (Android)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TONE3000-v${{ env.T3K_VERSION }}-android-unsigned
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
   ios-simulator:
     name: iOS Simulator
     runs-on: macos-15

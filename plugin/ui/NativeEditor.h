@@ -12,8 +12,9 @@
 //
 // Two window regimes. A hosted editor (every desktop format, the iOS AUv3)
 // is resizable within the design's range and asks the host for its size;
-// the iPad app's window is the screen (kiosk_): one fixed box, no corner
-// drags, no host to ask and no persisted size, the root fitted into it.
+// the tablet app's window (iPad, Android) is the screen (kiosk_): one fixed
+// box, no corner drags, no host to ask and no persisted size, the root
+// fitted into it.
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
