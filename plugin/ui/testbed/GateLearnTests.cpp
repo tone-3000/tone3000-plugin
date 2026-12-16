@@ -149,6 +149,22 @@ struct GateLearnTests final : juce::UnitTest {
     expect(juce::exactlyEqual(value("gateHold"), holdBefore));
     expect(juce::exactlyEqual(value("gateRange"), rangeBefore));
 
+    beginTest("Restarting audio invalidates the preview without a host edit");
+    preview();
+    meter->invalidate();
+    click("Apply");
+    expect(button("Try again") != nullptr);
+    expectEquals(gestures.starts, 1);
+    expectEquals(gestures.writes, 1);
+    expectWithinAbsoluteError(threshold->getValue(), 0.39f, 0.0001f);
+    click("Try again");
+    meter->invalidate();
+    waitFor("Try again");
+    expect(button("Apply") == nullptr);
+    expectEquals(gestures.starts, 1);
+    deck->close();
+    gate->keyboardContextMenu();
+
     beginTest("A host change supersedes an old suggestion");
     preview();
     threshold->setValueNotifyingHost(0.25f);

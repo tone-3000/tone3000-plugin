@@ -155,7 +155,7 @@ private:
       case State::unstable: return retry("Input level varied", "Mute strings and avoid movement.");
       case State::tooLoud: return retry("Input too loud", "Check gain and mute the strings.");
       case State::invalid: return retry("Invalid audio", "Check the audio device.");
-      case State::idle: return reset();
+      case State::idle: return retry("Measurement interrupted", "Check audio and try again.");
     }
   }
 

@@ -55,5 +55,6 @@ stores only level statistics and saves no recording.
 - **Audio timed out** means three seconds of audio had not arrived within
   five seconds. Check whether the host is processing the track. For
   **Invalid audio**, check the device and signal path.
-- If the input settings or threshold change during measurement or before
-  you apply the suggestion, measure again with the new settings.
+- Restarting audio invalidates both an active measurement and a suggestion
+  waiting for **Apply**. Measure again after a restart, a change to the
+  input settings or an edit to the threshold.

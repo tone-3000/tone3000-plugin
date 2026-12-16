@@ -27,6 +27,10 @@ public:
     return next_;
   }
 
+  // The host can restart audio while a suggestion is still on screen. Only
+  // revoke the ticket here. The next capture resets its own audio-thread data.
+  void invalidate() noexcept { status_.store(0, std::memory_order_release); }
+
   void cancel(Request id) noexcept {
     if (id != 0 && generation(status_.load(std::memory_order_relaxed)) == id)
       status_.store(0, std::memory_order_release);

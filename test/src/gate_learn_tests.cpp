@@ -138,6 +138,27 @@ TEST(GateLearnTest, RestartAndCancelIsolatePartialWindowsAndCompletedPreviews) {
   EXPECT_EQ(meter.poll(next).state, State::idle);
 }
 
+TEST(GateLearnTest, AudioRestartInvalidatesAnUnappliedSuggestionAndPartialCapture) {
+  TONE3000Processor proc;
+  constexpr int block = 480;
+  proc.setPlayConfigDetails(2, 2, kFs, block);
+  proc.prepareToPlay(kFs, block);
+  auto& meter = proc.gateLearn;
+  const auto quiet = makeSine(kFrames, 1000, 0.0002f);
+  const auto ready = meter.start();
+  meter.process(quiet.data(), nullptr, kFrames, kFs, 1);
+  ASSERT_EQ(meter.poll(ready).state, State::ready);
+
+  // Some hosts re-prepare directly without releasing the old device first.
+  proc.prepareToPlay(2 * kFs, block);
+  EXPECT_EQ(meter.poll(ready).state, State::idle);
+  const auto partial = meter.start();
+  meter.process(quiet.data(), nullptr, kFrames, 2 * kFs, 1);
+  ASSERT_EQ(meter.poll(partial).state, State::listening);
+  proc.releaseResources();
+  EXPECT_EQ(meter.poll(partial).state, State::idle);
+}
+
 TEST(GateLearnTest, RealProcessorTapsSelectedSourceBeforeGateAndLeavesAudioUntouched) {
   const auto left = makeSine(kFrames, 1000, 0.08f);
   const auto right = makeSine(kFrames, 1000, 0.0001f);
