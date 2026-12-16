@@ -4674,8 +4674,10 @@ struct ChainEffectTests : juce::UnitTest {
       auto* toggle = drive::buttonNamed(root, "Show T3K FX");
       expect(toggle != nullptr);
       if (toggle == nullptr) return;
-      drive::click(root, *toggle);
-      expect(root.services().prefs.getBool(UiPrefs::kShowChainEffects, false));
+      // JUCE posts the button click. Keep Settings alive until the preference changes.
+      toggle->triggerClick();
+      expect(LiveScenario::until([&] { return root.services().prefs.getBool(UiPrefs::kShowChainEffects, false); }),
+             "Show T3K FX enables the picker");
       root.closeSettings();
       expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
       if (!pick(root, ChainEffect::delay)) return;
