@@ -1445,6 +1445,13 @@ struct KnobWheelTests : juce::UnitTest {
     return o;
   }
 
+  static Knob::Options balanceOptions() {
+    auto o = options();
+    o.variant = Knob::Variant::bipolar;
+    o.scale = &scales::balanceDb();
+    return o;
+  }
+
   static juce::Point<float> faceCentre(Knob& k) { return k.faceBounds().getCentre().toFloat(); }
 
   // A knob inside a horizontal scrolling lane.
@@ -1486,6 +1493,43 @@ struct KnobWheelTests : juce::UnitTest {
       fine.setValue(0.5f);
       wheelTo(fine, faceCentre(fine), kNotch, juce::ModifierKeys::shiftModifier);
       expectWithinAbsoluteError(fine.value(), 0.5f + 0.01f / 8.0f, 1.0e-4f);
+    }
+
+    beginTest("Balance leaves 0 dB in either direction and crosses it on fractional clicks");
+    for (const float direction : {-1.0f, 1.0f}) {
+      Knob k(balanceOptions());
+      k.setValue(0.5f);
+      int changes = 0;
+      k.onChange = [&](float) { ++changes; };
+      wheelTo(k, faceCentre(k), direction * kNotch);
+      expectWithinAbsoluteError(k.value(), 0.5f + direction * 0.01f, 1.0e-6f);
+
+      // A slow macOS click is 20 px, a sixth of a Windows notch. Each one
+      // moves 0.04 dB, including the first click past centre.
+      for (int i = 1; i <= 12; ++i) {
+        wheelTo(k, faceCentre(k), -direction * kNotch / 6.0f);
+        expectWithinAbsoluteError(scales::balanceDb().toDisplay(k.value()),
+                                  direction * (0.24 - i * 0.04), 1.0e-4);
+      }
+      expectEquals(changes, 13);
+    }
+
+    beginTest("a coarse drag still sticks at centre and the wheel starts from that value");
+    {
+      Knob k(balanceOptions());
+      k.setValue(0.5f);
+      const auto now = juce::Time::getCurrentTime();
+      const auto at = faceCentre(k);
+      const juce::MouseEvent down(juce::Desktop::getInstance().getMainMouseSource(), at,
+                                  juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &k, &k, now, at, now, 1,
+                                  true);
+      k.mouseDown(down);
+      const auto drag = down.withNewPosition(at.translated(0.0f, -3.0f));
+      k.mouseDrag(drag);
+      k.mouseUp(drag);
+      expectEquals(k.value(), 0.5f);
+      wheelTo(k, at, -kNotch);
+      expectWithinAbsoluteError(k.value(), 0.49f, 1.0e-6f);
     }
 
     beginTest("the wheel acts over the face only: the label slot is a tap target");
