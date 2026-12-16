@@ -1,6 +1,7 @@
 #include "ProcessorBackend.h"
 
 #include "T3kConfig.h"
+#include "PickerDocument.h"
 
 #include "WindowKeyEvents.h"
 
@@ -60,9 +61,26 @@ juce::var ProcessorBackend::loadLocalTonePath(const juce::File& source,
                                               const std::string& targetInsertId) {
   return processor_.loadLocalTonePath(source, targetInsertId);
 }
-juce::var ProcessorBackend::loadLocalToneUrls(const juce::Array<juce::URL>& sources,
-                                              const std::string& targetInsertId) {
-  return processor_.loadLocalToneUrls(sources, targetInsertId);
+Backend::LocalToneLoader ProcessorBackend::localToneLoader(const std::string& targetInsertId) {
+  juce::WeakReference<ProcessorBackend> self(this);
+#if JUCE_ANDROID
+  const auto target = processor_.localToneTarget(targetInsertId);
+  if (!target) return {};
+  return [self, target = *target](const juce::Array<juce::URL>& sources, LocalToneDone done) {
+    if (self == nullptr) return;
+    if (!juce::Thread::launch([self, target, sources, done] {
+          auto files = TONE3000Processor::readLocalToneUrls(sources);
+          juce::MessageManager::callAsync([self, target, files = std::move(files), done] {
+            if (self != nullptr) done(self->processor_.applyLocalToneFiles(files, target));
+          });
+        }))
+      done({});
+  };
+#else
+  return [self, targetInsertId](const juce::Array<juce::URL>& sources, LocalToneDone done) {
+    if (self != nullptr) done(self->processor_.loadLocalToneUrls(sources, targetInsertId));
+  };
+#endif
 }
 bool ProcessorBackend::swapTone(const std::string& blockId, const juce::String& toneJson) {
   return processor_.swapTone(blockId, toneJson);
@@ -193,7 +211,12 @@ void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetT
       juce::OwnedArray<juce::TemporaryFile> copies;
       juce::Array<juce::File> files;
       for (const auto& url : urls) {
-        auto input = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
+#if JUCE_ANDROID
+        const auto name = url.getFileName();
+        if (!name.endsWithIgnoreCase(".zip") && !name.endsWithIgnoreCase(".t3kpreset"))
+          return juce::Result::fail("Select a .zip or .t3kpreset file.");
+#endif
+        auto input = t3k::picker::open(url);
         if (!input) return juce::Result::fail("Could not open " + url.getFileName());
         const auto local = copies.add(new juce::TemporaryFile())->getFile();
         juce::FileOutputStream output(local);

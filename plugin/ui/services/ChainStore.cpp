@@ -85,11 +85,6 @@ juce::String ChainStore::loadLocalTonePath(const juce::File& source, const std::
   return localLoadResult(run([&] { return backend_.loadLocalTonePath(source, targetId); }));
 }
 
-juce::String ChainStore::loadLocalToneUrls(const juce::Array<juce::URL>& sources,
-                                           const std::string& targetId) {
-  return localLoadResult(run([&] { return backend_.loadLocalToneUrls(sources, targetId); }));
-}
-
 bool ChainStore::swapTone(const std::string& blockId, const juce::String& toneJson) {
   return run([&] { return backend_.swapTone(blockId, toneJson); });
 }

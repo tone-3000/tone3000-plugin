@@ -80,6 +80,39 @@ restarts).
 - `cmake/patches/juce-android-http.patch` fixes JUCE's Android HTTP backend,
   which sends no POST body (sign-in's token exchange is a POST).
 
+## Local models and backups
+
+Open a tile's menu and choose **Load File** for one A2 `.nam` model or
+one `.wav` impulse response. **Load Folder** opens a multi-select picker.
+Choose the files themselves, up to 300 files and 50 MiB per file. Use one
+format per selection. The app sorts the models by name, so Amp 2 comes
+before Amp 10.
+
+Android may show other file types because some providers do not recognise
+`.nam` or `.t3kpreset`. TONE3000 checks the selected names and reads through
+the permission Android grants for those documents. It needs no general
+storage permission. A slow provider can finish after you switch presets.
+If the rig or destination changed, choose the files again in the new rig.
+
+In **Plugin Settings**, choose **Export Presets** and save the ZIP in
+Files. Wait for **Presets exported** before moving it. If the provider
+fails, a partial file may remain. Discard that copy and retry with a
+new name. **Import Presets** accepts a ZIP or individual `.t3kpreset`
+files.
+
+### Tablet smoke test
+
+1. Pick a NAM and a WAV separately from Downloads. Repeat with a cloud
+   provider. Confirm each block loads and plays after reopening its preset.
+2. Select two models in reverse order. Verify natural ordering. Cancel
+   another pick and check that the rig stays unchanged.
+3. Switch presets by MIDI while Files is open and again during a slow
+   read. Neither selection should modify the destination preset. Repeat
+   with a knob adjustment instead. The selection should load.
+4. Export to a new ZIP and import it into a clean test profile. Check the
+   embedded NAM and IR offline. Test a refused write and verify that no
+   success notice appears and a new export can start.
+
 ## Audio
 
 Two device types: JUCE's Oboe (AAudio) for everything Android routes, and
