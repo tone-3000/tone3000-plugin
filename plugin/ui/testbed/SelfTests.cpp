@@ -776,6 +776,25 @@ struct UiPrefsTests : juce::UnitTest {
     juce::InterProcessLock lock("TONE3000.ui-preferences.test");
     Host a(file, lock), b(file, lock);
 
+    beginTest("editors share notifications while keeping block navigation local");
+    {
+      UiPrefs::Listeners listeners;
+      UiPrefs first(&a.props, &lock, &listeners), second(&a.props, &lock, &listeners);
+      first.addListener(&a);
+      second.addListener(&b);
+      first.session[UiPrefs::kDetailBlockId] = "this-window-only";
+      first.setBool(UiPrefs::kAdvancedTools, true);
+      expect(b.heard.contains(UiPrefs::kAdvancedTools));
+      expect(second.getBool(UiPrefs::kAdvancedTools, false));
+      expect(second.session.empty());
+      second.remove(UiPrefs::kAdvancedTools);
+      expectEquals(a.heard.size(), 2);
+      first.removeListener(&a);
+      second.removeListener(&b);
+      a.heard.clear();
+      b.heard.clear();
+    }
+
     beginTest("a write merges in the other host's writes instead of overwriting them");
     a.prefs.set(UiPrefs::kTokens, "A");
     b.prefs.setBool(UiPrefs::kShowHints, false);  // b's copy never saw kTokens

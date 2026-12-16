@@ -64,6 +64,7 @@ public:
 
   void setValue(bool on, bool animate = true) { toggle_.setValue(on, animate); }
   bool value() const { return toggle_.value(); }
+  void focusToggle() { toggle_.grabKeyboardFocus(); }
   std::function<void(bool)> onChange;
 
   // Controls / tips shown 16px under the description while expanded.

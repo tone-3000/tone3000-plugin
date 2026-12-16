@@ -82,6 +82,9 @@ private:
       options.millisecondsBeforeSaving = -1;
       return options;
     }()};
+    // Editors share these settings in memory. A later sync cannot detect
+    // changes another instance has already written to the same file.
+    UiPrefs::Listeners listeners;
   };
 
   // Release-level bring-up trace (GitHub issue #132: a host crashed on

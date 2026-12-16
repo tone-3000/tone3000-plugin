@@ -17,7 +17,8 @@ private:
   bool held_;
 };
 
-UiPrefs::UiPrefs(juce::PropertiesFile* file, juce::InterProcessLock* lock) : file_(file), lock_(lock) {}
+UiPrefs::UiPrefs(juce::PropertiesFile* file, juce::InterProcessLock* lock, Listeners* sharedListeners)
+    : file_(file), lock_(lock), listeners(sharedListeners ? *sharedListeners : localListeners) {}
 
 UiPrefs::~UiPrefs() {
   if (file_ != nullptr) file_->saveIfNeeded();
