@@ -1,8 +1,6 @@
-// L0: UAC descriptor and entity-graph parsing against synthetic fixture
-// blobs. Until the probe captures the AMS-22's real descriptors (plan M1.3
-// saves them under fixtures/), these hand-built blobs model the AMS-22
-// layout: UAC2, audio control + two streaming interfaces (playback with an
-// explicit feedback endpoint, capture implicit), 24-bit subslot 3.
+// UAC descriptor and entity-graph parsing: hand-built blobs for each
+// layout the parser reads, and the descriptors of real interfaces saved
+// under fixtures/.
 
 #include <cstdint>
 #include <cstdio>
@@ -114,23 +112,20 @@ TEST(UacDescriptors, Uac2TreeStructure) {
   EXPECT_EQ(tree.altSettings.size(), 6u);  // AC + 2x2 AS + MIDI
   EXPECT_EQ(tree.streamingAlts(true).size(), 1u);
   EXPECT_EQ(tree.streamingAlts(false).size(), 1u);
-  EXPECT_TRUE(tree.busPowered);
-  EXPECT_EQ(tree.maxPowerMa, 500u);
 }
 
 TEST(UacDescriptors, Uac2EntityGraph) {
   const Blob b = makeUac2Config();
   ConfigTree tree;
   ASSERT_TRUE(parseConfig(b.bytes.data(), b.bytes.size(), tree));
-  const Entity* clock = tree.rateClockSource();
+  const Entity* clock = tree.entity(0, 1);
   ASSERT_NE(clock, nullptr);
-  EXPECT_EQ(clock->id, 1);
+  EXPECT_EQ(clock->kind, Entity::Kind::clockSource);
   EXPECT_TRUE(clock->clockFrequencyControl);
   bool sawIn2 = false, sawOut3 = false, sawFeature6 = false;
   for (const Entity& e : tree.entities) {
     if (e.kind == Entity::Kind::inputTerminal && e.id == 2) {
       sawIn2 = true;
-      EXPECT_EQ(e.terminalType, 0x0101);  // USB streaming
     }
     if (e.kind == Entity::Kind::outputTerminal && e.id == 3) {
       sawOut3 = true;
@@ -157,74 +152,32 @@ TEST(UacDescriptors, Uac2FormatAndEndpoints) {
   EXPECT_EQ(play->dataEndpoint()->maxPacketSize, 104);
   EXPECT_TRUE(play->dataEndpoint()->isIsochronous());
 
-  // Explicit feedback on playback (AMS-22 style), implicit on capture.
-  const EndpointInfo* fb = tree.feedbackEndpointFor(true);
+  // Explicit feedback on playback, none on capture.
+  const EndpointInfo* fb = play->feedbackEndpoint();
   ASSERT_NE(fb, nullptr);
   EXPECT_EQ(fb->address, 0x82);
   EXPECT_TRUE(fb->isFeedback());
-  EXPECT_EQ(tree.feedbackEndpointFor(false), nullptr);
+  EXPECT_EQ(tree.streamingAlts(false)[0]->feedbackEndpoint(), nullptr);
 }
 
-TEST(UacDescriptors, Uac2FindAltIsRateAgnostic) {
-  const Blob b = makeUac2Config();
-  ConfigTree tree;
-  ASSERT_TRUE(parseConfig(b.bytes.data(), b.bytes.size(), tree));
-  // UAC2 carries no rate list in the format descriptor: the altsetting is
-  // selected by direction/channels and the rate is set on the clock source.
-  EXPECT_EQ(tree.findAlt(true, 48000, 2)->altSetting, 1);
-  EXPECT_EQ(tree.findAlt(true, 96000, 2)->altSetting, 1);
-  EXPECT_EQ(tree.findAlt(false, 44100, 2)->altSetting, 1);
-  // The terminal supplies the channel count, so a mismatched request is
-  // rejected rather than silently accepted.
-  EXPECT_EQ(tree.findAlt(false, 48000, 1), nullptr);
-}
-
-TEST(UacDescriptors, Uac1RatesSelectAltsetting) {
+TEST(UacDescriptors, Uac1ListsItsRates) {
   const Blob b = makeUac1Config();
   ConfigTree tree;
   ASSERT_TRUE(parseConfig(b.bytes.data(), b.bytes.size(), tree));
   EXPECT_EQ(tree.uacVersion(), UacVersion::uac1);
-  const AltSetting* alt = tree.findAlt(false, 44100, 2);
-  ASSERT_NE(alt, nullptr);
-  EXPECT_EQ(alt->format.sampleRates.size(), 2u);
+  ASSERT_EQ(tree.streamingAlts(false).size(), 1u);
+  const AltSetting* alt = tree.streamingAlts(false)[0];
+  EXPECT_EQ(alt->format.channels, 2);
+  ASSERT_EQ(alt->format.sampleRates.size(), 2u);
   EXPECT_EQ(alt->format.sampleRates[0], 44100u);
   EXPECT_EQ(alt->format.sampleRates[1], 48000u);
-  EXPECT_NE(tree.findAlt(false, 48000, 2), nullptr);
-  EXPECT_EQ(tree.findAlt(false, 96000, 2), nullptr);  // not in the list
-  // No feedback endpoint: implicit/adaptive device.
-  EXPECT_EQ(tree.feedbackEndpointFor(false), nullptr);
-}
-
-TEST(UacDescriptors, DescribeMentionsTheKeyFacts) {
-  const Blob b = makeUac2Config();
-  ConfigTree tree;
-  ASSERT_TRUE(parseConfig(b.bytes.data(), b.bytes.size(), tree));
-  const std::string text = tree.describe();
-  EXPECT_NE(text.find("clock source"), std::string::npos);
-  EXPECT_NE(text.find("[feedback]"), std::string::npos);
-  EXPECT_NE(text.find("subslot=3"), std::string::npos);
-  EXPECT_NE(text.find("uac=2.0"), std::string::npos);
-}
-
-TEST(UacDescriptors, ParseRateRangesWithSubRangeHeader) {
-  // wNumSubRanges=2, then (44100,44100,0) and (48000,48000,0) as uint32 LE
-  // min/max/resolution triplets.
-  const uint8_t data[] = {
-      0x02, 0x00,
-      0x44, 0xAC, 0x00, 0x00, 0x44, 0xAC, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x80, 0xBB, 0x00, 0x00, 0x80, 0xBB, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  };
-  std::vector<uint32_t> rates;
-  ASSERT_TRUE(parseRateRanges(data, sizeof(data), rates));
-  ASSERT_EQ(rates.size(), 2u);
-  EXPECT_EQ(rates[0], 44100u);
-  EXPECT_EQ(rates[1], 48000u);
+  EXPECT_EQ(alt->feedbackEndpoint(), nullptr);
 }
 
 TEST(UacDescriptors, RealAms22Fixture) {
-  // Captured by the probe's dump mode on the Galaxy Tab S10 FE (plan M1.3).
+  // The Zoom AMS-22's descriptors, as read on a Galaxy Tab S10 FE.
   FILE* f = std::fopen(T3K_USB_TEST_FIXTURES_DIR "/ams22-highspeed.bin", "rb");
-  ASSERT_NE(f, nullptr) << "fixture missing; run the probe's dump mode";
+  ASSERT_NE(f, nullptr) << "fixture missing";
   std::vector<uint8_t> raw(4096);
   const size_t len = std::fread(raw.data(), 1, raw.size(), f);
   std::fclose(f);
@@ -233,14 +186,12 @@ TEST(UacDescriptors, RealAms22Fixture) {
   ConfigTree tree;
   ASSERT_TRUE(parseConfig(raw.data(), len, tree));
   EXPECT_EQ(tree.uacVersion(), UacVersion::uac2);
-  EXPECT_TRUE(tree.busPowered);
-  EXPECT_EQ(tree.maxPowerMa, 500u);
 
   // The rate knob: programmable clock source id 40 (0x28) with the SAM_FREQ
   // control, wired into the terminals as their bCSourceID.
-  const Entity* clock = tree.rateClockSource();
+  const Entity* clock = tree.entity(0, 40);
   ASSERT_NE(clock, nullptr);
-  EXPECT_EQ(clock->id, 40);
+  EXPECT_EQ(clock->kind, Entity::Kind::clockSource);
   EXPECT_TRUE(clock->clockFrequencyControl);
   for (const Entity& e : tree.entities) {
     if (e.kind == Entity::Kind::inputTerminal || e.kind == Entity::Kind::outputTerminal) {
@@ -252,14 +203,14 @@ TEST(UacDescriptors, RealAms22Fixture) {
   const AltSetting* play = tree.streamingAlts(true)[0];
   EXPECT_EQ(play->interfaceNumber, 1);
   EXPECT_EQ(play->dataEndpoint()->address, 0x02);
-  ASSERT_NE(tree.feedbackEndpointFor(true), nullptr);
-  EXPECT_EQ(tree.feedbackEndpointFor(true)->address, 0x82);
-  EXPECT_EQ(tree.feedbackEndpointFor(false), nullptr);
+  ASSERT_NE(play->feedbackEndpoint(), nullptr);
+  EXPECT_EQ(play->feedbackEndpoint()->address, 0x82);
   const AltSetting* cap = tree.streamingAlts(false)[0];
+  EXPECT_EQ(cap->feedbackEndpoint(), nullptr);
   EXPECT_EQ(cap->interfaceNumber, 2);
   EXPECT_EQ(cap->dataEndpoint()->address, 0x81);
 
-  // 24-bit in 4-byte slots (the packing decision plan pitfall 3 warns about).
+  // 24-bit in 4-byte slots.
   EXPECT_EQ(play->format.subslotBytes, 4);
   EXPECT_EQ(play->format.bitResolution, 24);
   EXPECT_EQ(cap->format.subslotBytes, 4);
@@ -277,11 +228,11 @@ TEST(UacDescriptors, RealAms22Fixture) {
 }
 
 TEST(UacDescriptors, RealEvo8Fixture) {
-  // Captured by the probe's dump mode with the EVO8 on the tablet
-  // (2026-10-19). 6-in/6-out UAC2, explicit feedback, clock selector 40 ->
-  // programmable source 41, playback alts 24-bit (subslot 4) then 16-bit.
+  // The Audient EVO8's descriptors. 6-in/6-out UAC2, explicit feedback,
+  // clock selector 40 -> programmable source 41, playback alts 24-bit
+  // (subslot 4) then 16-bit.
   FILE* f = std::fopen(T3K_USB_TEST_FIXTURES_DIR "/evo8-highspeed.bin", "rb");
-  ASSERT_NE(f, nullptr) << "fixture missing; run the probe's dump mode";
+  ASSERT_NE(f, nullptr) << "fixture missing";
   std::vector<uint8_t> raw(4096);
   const size_t len = std::fread(raw.data(), 1, raw.size(), f);
   std::fclose(f);
@@ -291,9 +242,9 @@ TEST(UacDescriptors, RealEvo8Fixture) {
   ASSERT_TRUE(parseConfig(raw.data(), len, tree));
   EXPECT_EQ(tree.uacVersion(), UacVersion::uac2);
 
-  const Entity* clock = tree.rateClockSource();
+  const Entity* clock = tree.entity(0, 41);
   ASSERT_NE(clock, nullptr);
-  EXPECT_EQ(clock->id, 41);
+  EXPECT_EQ(clock->kind, Entity::Kind::clockSource);
   EXPECT_TRUE(clock->clockFrequencyControl);
 
   const auto plays = tree.streamingAlts(true);
@@ -301,15 +252,53 @@ TEST(UacDescriptors, RealEvo8Fixture) {
   EXPECT_EQ(plays[0]->format.channels, 6);
   EXPECT_EQ(plays[0]->format.subslotBytes, 4);
   EXPECT_EQ(plays[0]->format.bitResolution, 24);
-  ASSERT_NE(tree.feedbackEndpointFor(true), nullptr);
-  EXPECT_EQ(tree.feedbackEndpointFor(true)->address, 0x81);
+  ASSERT_NE(plays[0]->feedbackEndpoint(), nullptr);
+  EXPECT_EQ(plays[0]->feedbackEndpoint()->address, 0x81);
 
   const auto caps = tree.streamingAlts(false);
   ASSERT_FALSE(caps.empty());
   EXPECT_EQ(caps[0]->format.channels, 6);
   EXPECT_EQ(caps[0]->format.subslotBytes, 4);
   EXPECT_EQ(caps[0]->dataEndpoint()->address, 0x82);
-  EXPECT_NE(tree.findAlt(true, 48000, 6), nullptr);
+}
+
+TEST(UacDescriptors, RealPolarGoFixture) {
+  // The Blackstar Polar Go (27d4:00c2) on a Galaxy Tab A9+. UAC2, async
+  // playback with explicit feedback, 2 out / 4 in packed 24-bit, a clock
+  // selector 1 -> internal source 2, and a second AudioControl interface
+  // (UAC1 header) for its MIDI function. Capture streams OT 6 <- FU 7 <-
+  // IT 5, whose 4 channels the AS header also states.
+  FILE* f = std::fopen(T3K_USB_TEST_FIXTURES_DIR "/polargo-highspeed.bin", "rb");
+  ASSERT_NE(f, nullptr) << "fixture missing";
+  std::vector<uint8_t> raw(4096);
+  const size_t len = std::fread(raw.data(), 1, raw.size(), f);
+  std::fclose(f);
+  ASSERT_EQ(len, 406u);
+
+  ConfigTree tree;
+  ASSERT_TRUE(parseConfig(raw.data(), len, tree));
+  EXPECT_EQ(tree.uacVersion(), UacVersion::uac2);
+  const Entity* clock = tree.entity(1, 2);
+  ASSERT_NE(clock, nullptr);
+  EXPECT_EQ(clock->kind, Entity::Kind::clockSource);
+  EXPECT_TRUE(clock->clockSettable);
+
+  ASSERT_FALSE(tree.streamingAlts(true).empty());
+  const AltSetting* play = tree.streamingAlts(true)[0];
+  EXPECT_EQ(play->format.channels, 2);
+  EXPECT_EQ(play->format.subslotBytes, 3);
+  EXPECT_EQ(play->format.bitResolution, 24);
+  ASSERT_NE(play->dataEndpoint(), nullptr);
+  EXPECT_EQ(play->dataEndpoint()->address, 0x02);
+  ASSERT_NE(play->feedbackEndpoint(), nullptr);
+  EXPECT_EQ(play->feedbackEndpoint()->address, 0x82);
+
+  ASSERT_FALSE(tree.streamingAlts(false).empty());
+  const AltSetting* cap = tree.streamingAlts(false)[0];
+  EXPECT_EQ(cap->format.channels, 4);
+  EXPECT_EQ(cap->format.subslotBytes, 3);
+  ASSERT_NE(cap->dataEndpoint(), nullptr);
+  EXPECT_EQ(cap->dataEndpoint()->address, 0x81);
 }
 
 TEST(UacDescriptors, TruncatedBlobsAreHandled) {
@@ -323,6 +312,20 @@ TEST(UacDescriptors, TruncatedBlobsAreHandled) {
   ConfigTree partial;
   EXPECT_TRUE(parseConfig(b.bytes.data(), b.bytes.size() - 4, partial));
   EXPECT_FALSE(partial.altSettings.empty());
+}
+
+// The Polar Go: DFU on interface 0, then an audio function (control 1,
+// streaming 2 and 3) and a MIDI function (control 4, MIDI streaming 5).
+TEST(UacDescriptors, ListsTheAudioInterfaces) {
+  FILE* f = std::fopen(T3K_USB_TEST_FIXTURES_DIR "/polargo-highspeed.bin", "rb");
+  ASSERT_NE(f, nullptr) << "fixture missing";
+  std::vector<uint8_t> raw(4096);
+  const size_t len = std::fread(raw.data(), 1, raw.size(), f);
+  std::fclose(f);
+  ConfigTree tree;
+  ASSERT_TRUE(parseConfig(raw.data(), len, tree));
+  EXPECT_EQ(tree.audioInterfaces(), (std::vector<int>{1, 2, 3, 4, 5}));
+  EXPECT_EQ(tree.audioInterfaces(/*controlOnly=*/true), (std::vector<int>{1, 4}));
 }
 
 }  // namespace

@@ -28,9 +28,10 @@ install, load tones, and use it.
   up or copied between machines.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
-  [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn
-  natively on every platform: no browser engine, no web runtime, nothing to
-  install beside the plugin (see [`plugin/ui/README.md`](plugin/ui/README.md)
+  [`docs/ios.md`](docs/ios.md)), and the Standalone app on Android tablets
+  (see [`docs/android.md`](docs/android.md)). The UI is JUCE/C++
+  (`plugin/ui/`), drawn natively on every platform: no browser engine, no web
+  runtime, nothing to install beside the plugin (see [`plugin/ui/README.md`](plugin/ui/README.md)
   and the design record in
   [`plugin/docs/native-ui.md`](plugin/docs/native-ui.md)).
 
@@ -187,35 +188,17 @@ JACK driver shares it.
 
 ## Android
 
-A Standalone-only build (Android has no plugin host): `android/` is a
-hand-rolled Gradle project whose `externalNativeBuild` points at this repo's
-own `CMakeLists.txt`, not a Projucer-generated project. v1 scope is tablet,
-landscape-only, sharing the iOS port's fixed-aspect UI. See
-[`docs/android.md`](docs/android.md) for per-OS prerequisites, signing,
-installing and debugging.
-
-Prerequisites: Android Studio (or the SDK + NDK 27.2.12479018, pinned in
-`android/app/build.gradle.kts` — newer NDKs conflict with JUCE's vendored
-Oboe copy) and a JDK 17+ on `JAVA_HOME` for the Gradle wrapper (Android
-Studio's bundled JBR works; the wrapper itself pins the matching Gradle
-9.7.1, no separate Gradle install needed). On Linux build hosts, JUCE's
-host-side `juceaide` helper also needs `pkg-config`, `libfreetype-dev` and
-`libfontconfig1-dev`.
-
-Set the publishable key in the repo-root `.env` (step 3 above), then open
-`android/` in Android Studio and run, or from the CLI:
+The Standalone app on Android tablets (Android 10 and later), with the iPad
+app as the reference for how it behaves. `android/` is a Gradle project that
+builds this repo's own `CMakeLists.txt`; with Android Studio installed:
 
 ```sh
-cd android
-./gradlew assembleRelease   # Windows: gradlew.bat
+./script/android-dev.sh build
+./script/android-dev.sh install
 ```
 
-The APK lands in `android/app/build/outputs/apk/release/`, unsigned — sign
-it (e.g. `apksigner` with a debug keystore) before installing. If a build
-doesn't pick up a `.env` change, delete `android/app/.cxx` to force a fresh
-CMake configure. A cold `libs/juce` fetch can occasionally fail with a
-"Failed to remove directory" error when both ABIs configure at once; retry,
-or build one ABI at a time with `-Pandroid.injected.build.abi=arm64-v8a`.
+See [`docs/android.md`](docs/android.md) for the SDK versions, wireless
+debugging with an interface plugged in, and the USB Direct audio driver.
 
 ## Audio processing
 
@@ -511,7 +494,7 @@ Debug`.
 | `plugin/`       | C++ plugin: processor, DSP, presets, MIDI mapping; NeuralAmpModelerCore, AudioDSPTools and nam-a2-engine as submodules |
 | `plugin/ui/`    | The JUCE UI: views, widgets, services, testbed (see [plugin/ui/README.md](plugin/ui/README.md)) |
 | `plugin/docs/`  | Design docs (UI, stereo image, branch and merge, oversampling, multi-core, local models, pitch shift, model latency) |
-| `docs/`         | Platform notes ([iOS / iPadOS](docs/ios.md))          |
+| `docs/`         | Platform notes ([iOS / iPadOS](docs/ios.md), [Android](docs/android.md)) |
 | `android/`      | Gradle project for the Android Standalone build       |
 | `resources/`    | Factory presets shipped by the installers             |
 | `test/`         | GoogleTest DSP suite and test assets; `test/e2e` is the Ardour end-to-end run |
@@ -560,6 +543,9 @@ source). The CLAP build uses **clap-juce-extensions** and the **CLAP** SDK
   Signalsmith write-up
   [Four Ways To Write A Pitch-Shifter](https://signalsmith-audio.co.uk/writing/2023/stretch-design/)
   were the references).
+- The Android port started from a contribution by Viktor Takács
+  ([#150](https://github.com/tone-3000/tone3000-plugin/pull/150)), and USB
+  Direct, its userspace USB audio driver, from Brian Nadon's work on it.
 - [JUCE](https://juce.com): plugin framework, DSP building blocks, and the
   UI toolkit.
 - [clap-juce-extensions](https://github.com/free-audio/clap-juce-extensions):

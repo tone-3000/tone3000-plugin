@@ -1,4 +1,4 @@
-// L0: AudioRing wrap and underrun/overrun semantics (plan M2.2 policy).
+// AudioRing wrap and underrun/overrun semantics.
 
 #include <cstdint>
 #include <numeric>
@@ -149,7 +149,7 @@ TEST(AudioRing, ProducerConsumerStressIsConsistent) {
 }
 
 TEST(AudioRing, TenToTheEighthFramesStress) {
-  // Plan M2.2's long stress: 10^8 frames through a lock-free SPSC ring with
+  // The long stress: 10^8 frames through a lock-free SPSC ring with
   // a real producer and consumer thread. Every frame is checked, so a lost,
   // duplicated or torn frame fails the test.
   constexpr uint64_t kTotal = 100000000ull;
@@ -197,6 +197,23 @@ TEST(AudioRing, TenToTheEighthFramesStress) {
   EXPECT_EQ(consumed, kTotal);
   EXPECT_EQ(ring.underruns(), 0u);
   EXPECT_EQ(ring.overruns(), 0u);
+}
+
+// skip() after the producer has lapped the reader drops from the oldest
+// frame still in the ring, and counts the overrun as read() does.
+TEST(AudioRing, SkipAfterALapStartsAtTheOldestFrame) {
+  AudioRing ring(8, 1);
+  std::vector<uint8_t> data(12);
+  for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>(i);
+  ring.writeDropOldest(data.data(), data.size());  // frames 4..11 remain
+  EXPECT_EQ(ring.skip(3), 3u);
+  EXPECT_EQ(ring.overruns(), 1u);
+  EXPECT_EQ(ring.readAvailable(), 5u);
+  uint8_t out[5] = {};
+  EXPECT_EQ(ring.read(out, 5), 5u);
+  EXPECT_EQ(out[0], 7);
+  EXPECT_EQ(out[4], 11);
+  EXPECT_EQ(ring.overruns(), 1u);
 }
 
 }  // namespace

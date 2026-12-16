@@ -1,0 +1,39 @@
+JUCE's Android HTTP backend (juce_core, JUCE 9.0.7) sends no POST that
+carries data:
+
+- JuceHTTPStream.java splits the request headers on "\n" only, so every value
+  keeps the "\r" JUCE ends header lines with, and HttpURLConnection refuses
+  the request before it goes out.
+- juce_Network_android.cpp passes addParametersToRequestBody as the Java
+  stream's isPost flag, which is false for raw POST data (URL::withPOSTData),
+  so the body is never written. hasBodyDataToSend covers both, as on the
+  other platforms.
+
+diff --git a/modules/juce_core/native/java/app/com/rmsl/juce/JuceHTTPStream.java b/modules/juce_core/native/java/app/com/rmsl/juce/JuceHTTPStream.java
+index a0963f2..a1474ee 100644
+--- a/modules/juce_core/native/java/app/com/rmsl/juce/JuceHTTPStream.java
++++ b/modules/juce_core/native/java/app/com/rmsl/juce/JuceHTTPStream.java
+@@ -117,8 +117,8 @@ public class JuceHTTPStream
+ 
+                 if (pos > 0 && pos < headerLines[i].length())
+                 {
+-                    String field = headerLines[i].substring(0, pos);
+-                    String value = headerLines[i].substring(pos + 1);
++                    String field = headerLines[i].substring(0, pos).trim();
++                    String value = headerLines[i].substring(pos + 1).trim();
+ 
+                     if (value.length() > 0)
+                         newConnection.setRequestProperty(field, value);
+diff --git a/modules/juce_core/native/juce_Network_android.cpp b/modules/juce_core/native/juce_Network_android.cpp
+index c0baa4f..b38cd6b 100644
+--- a/modules/juce_core/native/juce_Network_android.cpp
++++ b/modules/juce_core/native/juce_Network_android.cpp
+@@ -414,7 +414,7 @@ public:
+                     stream = GlobalRef (LocalRef<jobject> (env->CallStaticObjectMethod (HTTPStream,
+                                                                                         HTTPStream.createHTTPStream,
+                                                                                         javaString (address).get(),
+-                                                                                        (jboolean) addParametersToRequestBody,
++                                                                                        (jboolean) hasBodyDataToSend,
+                                                                                         postDataArray,
+                                                                                         javaString (headers).get(),
+                                                                                         (jint) timeOutMs,

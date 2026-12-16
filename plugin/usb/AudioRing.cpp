@@ -106,6 +106,19 @@ size_t AudioRing::readOrRepeat(uint8_t* dst, size_t frames) {
   return frames;
 }
 
+size_t AudioRing::skip(size_t frames) {
+  uint64_t r = readCount_.load(std::memory_order_relaxed);
+  const uint64_t w = writeCount_.load(std::memory_order_acquire);
+  if (w - r > capacity_) {
+    // Lapped by the producer, as in read(): the oldest frames are gone.
+    r = w - capacity_;
+    overruns_.fetch_add(1, std::memory_order_relaxed);
+  }
+  const size_t n = std::min<size_t>(frames, static_cast<size_t>(w - r));
+  readCount_.store(r + n, std::memory_order_release);
+  return n;
+}
+
 void AudioRing::clear() {
   readCount_.store(writeCount_.load(std::memory_order_acquire), std::memory_order_release);
   hasLastFrame_ = false;

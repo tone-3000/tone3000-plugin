@@ -12,7 +12,7 @@
 // exactly one writer: the producer owns writeCount_, the consumer owns
 // readCount_.
 //
-// Policy (plan M2.2), applied by the two policy methods:
+// Policy, applied by the two policy methods:
 //   output underrun: repeat the last frame and flag
 //   input overrun:   drop the oldest frames and flag
 //
@@ -52,6 +52,9 @@ class AudioRing {
       (holds the output level steady instead of clicking) and count an
       underrun. Always returns frames. */
   size_t readOrRepeat(uint8_t* dst, size_t frames);
+
+  /** Consumer: drop up to frames frames unread. Returns frames dropped. */
+  size_t skip(size_t frames);
 
   size_t readAvailable() const;
   size_t writeAvailable() const;

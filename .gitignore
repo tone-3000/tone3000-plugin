@@ -30,6 +30,3 @@ notes/
 build-ui/
 build-ui-release/
 build-ui-linux/
-
-t3k-usb-low-latency.md
-__pycache__/

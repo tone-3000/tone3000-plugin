@@ -13,7 +13,16 @@
     <uses-feature android:name="android.hardware.audio.low_latency" android:required="false" />
     <uses-feature android:name="android.hardware.audio.pro" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <!-- Tablets only, as the iPad app is iPad only: the faceplate is not
+         sized for a phone. -->
+    <supports-screens
+        android:smallScreens="false"
+        android:normalScreens="false"
+        android:largeScreens="true"
+        android:xlargeScreens="true" />
 
     <!-- mipmap-*/ic_launcher(_round).png are plugin/icon/icon.png (same
          full-bleed square iOS/Windows use) resized to 48/72/96/144/192px;
@@ -27,15 +36,34 @@
         android:allowBackup="false"
         android:hardwareAccelerated="true">
 
+        <!-- Targeting API 36, large screens ignore the orientation lock below
+             unless the app opts out; the editor is laid out for landscape. -->
+        <property
+            android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
+            android:value="true" />
+
+        <!-- singleTask: an interface plugged in while the app runs comes to
+             this activity as a new intent, not as a second activity. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="landscape"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- USB Direct: handling USB audio interfaces is what lets
+                 Android remember the user's answer for one. Plugged in, it
+                 asks whether to open TONE3000 for it, offering "always";
+                 after that the interface arrives with access given. -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_audio_devices" />
         </activity>
 
         <service

@@ -554,6 +554,57 @@ jobs:
   # generator here (the iOS presets need it for the app bundle and the
   # multi-config build), and it does not honour the sccache compiler
   # launchers, so this job builds cold.
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    environment: builds
+    env:
+      T3K_PUBLISHABLE_KEY: ${{ secrets.T3K_PUBLISHABLE_KEY }}
+      T3K_UPDATE_NOTICE: ${{ secrets.T3K_UPDATE_NOTICE }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Read version
+        run: echo "T3K_VERSION=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_ENV"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install NDK and CMake
+        # The versions android/app/build.gradle.kts pins.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "ndk;27.1.12297006" "cmake;4.1.2"
+
+      - name: Cache CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            libs/juce
+            libs/googletest
+            libs/clap-juce-extensions
+          key: cpm-deps-android-${{ hashFiles('CMakeLists.txt', 'plugin/CMakeLists.txt') }}
+
+      - name: Build APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease -Pt3kVersionCode=${{ github.run_number }}
+
+      - name: Upload artifacts (Android)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TONE3000-v${{ env.T3K_VERSION }}-android-unsigned
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
   ios-simulator:
     name: iOS Simulator
     runs-on: macos-15

@@ -136,6 +136,15 @@ private:
   bool applyRememberedSetup(const juce::var& saved);
   void rememberCurrentSetup();
 
+#if JUCE_ANDROID
+  // USB Direct as the remembered driver, behind a crash guard (see "Android:
+  // the remembered driver" in the .cpp).
+  void scanUsbDirect();
+  void restoreUsbDirect();
+  void retireUsbDirectGuard();
+  juce::File usbDirectSentinel() const;
+#endif
+
   /** iOS: hold the audio session in Measurement mode, without the Bluetooth
       HFP route (see the .cpp). Does nothing on any other platform. */
   void applyRawInputMode();

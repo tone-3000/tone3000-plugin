@@ -1,26 +1,27 @@
 #pragma once
 
 // Interleaved PCM conversion between the USB wire format and float, for the
-// two packings the AMS-22-class devices use (plan section 6.1):
+// Type I PCM subslot sizes interfaces use. All are little-endian and signed:
 //
-//   subslot 3: packed 3 bytes per sample, little-endian 24-bit signed
-//   subslot 4: 4 bytes per sample, sample left-justified in the 32-bit word
-//              (value << 8): bytes 1..3 carry the 24-bit sample, byte 0 is
-//              padding. This matches Linux snd-usb-audio, which exposes a
-//              bSubslotSize-4 stream as SNDRV_PCM_FORMAT_S32_LE and therefore
-//              carries 24-bit content at full 32-bit scale. Devices read the
-//              word the same way (verified on Audient EVO8 and Zoom AMS-22:
-//              right-justified writes came out as a half-rectified,
-//              DC-lifted "square" wave at the analog output while the
-//              byte-transparent digital loopback stayed clean).
+//   subslot 2: 16-bit samples
+//   subslot 3: packed 24-bit samples
+//   subslot 4: a 32-bit word with the sample left-justified, so 24-bit audio
+//              sits in bytes 1..3 and byte 0 is padding. Devices read the
+//              word at full 32-bit scale (as Linux's S32_LE does): a
+//              right-justified write comes out of the converter as a
+//              half-rectified, DC-lifted square wave.
 //
-// The plan's rule: read bSubslotSize from the descriptor dump, never guess.
-// Both packings are covered by bit-exact unit tests.
+// The float side works at 24 bits, which is all a float holds exactly.
 
 #include <cstddef>
 #include <cstdint>
 
 namespace t3k::usb::pcm {
+
+/** True for the subslot sizes the converters handle. */
+constexpr bool supportedSubslot(int subslotBytes) {
+  return subslotBytes >= 2 && subslotBytes <= 4;
+}
 
 /** Wire (interleaved, subslotBytes per sample) -> float in [-1, 1). */
 void wireToFloat(const uint8_t* src, float* dst, size_t frames, int channels,

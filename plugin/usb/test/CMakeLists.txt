@@ -1,18 +1,16 @@
-# Host unit tests for the USB audio driver core (plan L0). Pure C++ and
-# GoogleTest, wired like test/ (DspTests) but with no JUCE at all: the core
-# under test has none. Runs in seconds on the build machine; the fixtures
-# directory holds captured descriptor blobs once the probe produces them
-# (plan M1.3) and synthetic blobs until then.
+# The USB driver core's GoogleTest suite: no JUCE at all, like the core.
+# fixtures/ holds descriptor blobs captured from real interfaces.
 
 add_executable(UsbTests
     audio_ring_tests.cpp
     clock_model_tests.cpp
+    dsp_block_queue_tests.cpp
+    output_envelope_tests.cpp
     pcm_convert_tests.cpp
-    rtl_tests.cpp
+    stream_plan_tests.cpp
     uac_control_tests.cpp
     uac_descriptors_tests.cpp
     usbaudiostream_tests.cpp
-    usb_quirks_tests.cpp
 )
 
 target_link_libraries(UsbTests PRIVATE t3k_usb_audio GTest::gtest GTest::gtest_main)

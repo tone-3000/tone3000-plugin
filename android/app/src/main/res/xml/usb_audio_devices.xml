@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The devices MainActivity handles: any with an AudioStreaming interface
+     (audio class 1, subclass 2), which is what UsbDirectBridge looks for.
+     A filter is matched against the device and then each of its
+     interfaces. -->
+<resources>
+    <usb-device class="1" subclass="2" />
+</resources>

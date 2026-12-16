@@ -88,7 +88,7 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
     : AudioProcessorEditor(&owner),
       trace_(owner),
       processor_(owner),
-      kiosk_((design::kIos || JUCE_ANDROID) && owner.wrapperType == Wrapper::wrapperType_Standalone),
+      kiosk_((design::kIos || design::kAndroid) && owner.wrapperType == Wrapper::wrapperType_Standalone),
       backend_(owner, *this),
       prefs_(&prefsFile_->file, &prefsFile_->lock),
       session_(backend_, prefs_, http_, sessionConfig(owner.wrapperType)),
@@ -108,12 +108,14 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
   // its constructor (see setExtraContentHeight).
 
   if (kiosk_) {
-    // The iPad app gets one fixed, full-screen window: no corner drags, no
+    // The tablet app gets one fixed, full-screen window: no corner drags, no
     // host resize request, no persisted size. The kiosk window hands us its
     // bounds and the root fits into them (see fitRoot): the 4:3 screen
     // stretches the column by what it has over the design box.
     setSize(design::kWidth, minDesignHeight());
     setResizable(false, false);
+    // An instrument on a stand: the screen stays lit while the app is open.
+    juce::Desktop::setScreenSaverEnabled(false);
   } else {
     setResizable(true, true);
     // Read the persisted shape before installing the constrainer: it snaps
@@ -131,7 +133,10 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
   trace("Constructed: " + juce::String(getWidth()) + "x" + juce::String(getHeight()));
 }
 
-NativeEditor::~NativeEditor() { stopTimer(); }
+NativeEditor::~NativeEditor() {
+  stopTimer();
+  if (kiosk_) juce::Desktop::setScreenSaverEnabled(true);
+}
 
 design::Fit NativeEditor::startFit() const {
   // The persisted shape, cut down to the room the window may open into. In a

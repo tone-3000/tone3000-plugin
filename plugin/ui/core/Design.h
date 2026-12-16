@@ -50,6 +50,12 @@ inline constexpr bool kIos = true;
 inline constexpr bool kIos = false;
 #endif
 
+#if JUCE_ANDROID
+inline constexpr bool kAndroid = true;
+#else
+inline constexpr bool kAndroid = false;
+#endif
+
 #if defined(T3K_UI_COARSE_POINTER)
 inline constexpr bool kCoarsePointer = T3K_UI_COARSE_POINTER;
 #elif JUCE_IOS || JUCE_ANDROID

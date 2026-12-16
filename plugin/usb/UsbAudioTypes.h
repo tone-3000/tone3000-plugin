@@ -1,10 +1,8 @@
 #pragma once
 
-// POD configuration and result types for the USB audio driver core. This
-// header (and everything under plugin/usb) is pure C++: no JUCE, no JNI, no
-// OS headers, so the whole core builds and tests on the host. The Android
-// shell (probe app, then the JUCE device) only moves these structs across
-// the boundary.
+// Configuration and result types for the USB audio driver core. This header
+// (and everything under plugin/usb) is plain C++: no JUCE, no JNI, no OS
+// headers, so the whole core builds and tests on the host.
 
 #include <cstddef>
 #include <cstdint>
@@ -13,95 +11,127 @@ namespace t3k::usb {
 
 enum class UacVersion : uint8_t { uac1, uac2 };
 
-/** Isochronous transfer speed class of the pipe we schedule against. Sets the
-    packet cadence: 8 packets per ms at high speed (125 us microframes), 1 per
-    ms at full speed. */
+/** The bus speed the device runs at. It sets the packet cadence (a packet
+    every 125 us microframe at high speed, every 1 ms frame at full speed)
+    and the unit of the explicit feedback value. SuperSpeed audio devices
+    keep the high-speed cadence and count as high. */
 enum class UsbSpeed : uint8_t { full, high };
 
+/** One direction's sample layout on the wire, from its altsetting's Type I
+    format and the terminal it streams. Input and output differ on most
+    interfaces (the Polar Go captures 4 channels and plays 2). */
+struct WireFormat {
+  uint8_t channels = 2;
+  /** Bytes per sample slot (bSubslotSize): 2 = 16-bit, 3 = packed 24-bit,
+      4 = a 32-bit slot with the sample left-justified. All little-endian. */
+  uint8_t subslotBytes = 3;
+  /** bBitResolution from the Type I format descriptor (e.g. 24). */
+  uint8_t bitResolution = 24;
+
+  int bytesPerFrame() const { return channels * subslotBytes; }
+};
+
+/** A UAC2 clock: the clock source a stream's terminal names, or the sources
+    a clock selector chooses among, in pin order. */
+struct ClockPath {
+  static constexpr int kMaxSources = 4;
+  uint8_t selectorId = 0;  // 0: no selector, sourceIds[0] is the clock
+  uint8_t sourceIds[kMaxSources] = {};
+  /** The source's sampling frequency can be set (not only read). */
+  bool settable[kMaxSources] = {};
+  uint8_t sources = 0;
+
+  bool operator==(const ClockPath& other) const {
+    if (selectorId != other.selectorId || sources != other.sources) return false;
+    for (int i = 0; i < sources; ++i)
+      if (sourceIds[i] != other.sourceIds[i]) return false;
+    return true;
+  }
+};
+
 /**
- * Everything needed to run one audio stream direction. Populated from the
- * descriptor parser (UacDescriptors) and the probe's device dump, then
- * consumed by UsbAudioStream and the control path.
+ * Everything needed to run one duplex stream on one device: StreamPlan
+ * chooses it from the descriptors, the control path (startDevice) puts the
+ * device into it, and UsbAudioStream runs it.
  */
 struct StreamConfig {
   UacVersion uac = UacVersion::uac2;
   UsbSpeed speed = UsbSpeed::high;
   uint32_t sampleRate = 48000;
-  uint8_t channels = 2;
-  /** Bytes per sample slot on the wire: 3 = packed 24-bit LE, 4 = 32-bit slot
-      with bitResolution significant bits. Read from bSubslotSize; never
-      assume (the plan's pitfall 3). */
-  uint8_t subslotBytes = 3;
-  /** bBitResolution from the Type I format descriptor (e.g. 24). */
-  uint8_t bitResolution = 24;
-  /** Data endpoint addresses including the direction bit (0 = absent, so a
-      capture-only or playback-only device is expressible). */
+  WireFormat playback;
+  WireFormat capture;
+  /** Data endpoint addresses including the direction bit. */
   uint8_t playbackEndpoint = 0x02;
   uint8_t captureEndpoint = 0x81;
-  /** Explicit feedback endpoint address, or 0 for implicit feedback. */
+  /** Packets each data endpoint moves per millisecond, from the bus speed
+      and the endpoint's bInterval: 8, 4, 2 or 1 at high speed, 1 at full. */
+  uint8_t playbackPacketsPerMs = 8;
+  uint8_t capturePacketsPerMs = 8;
+  /** Explicit feedback endpoint address, or 0 when playback is paced from
+      the capture stream (implicit feedback, adaptive endpoints). */
   uint8_t feedbackEndpoint = 0;
-  /** The playback data endpoint is isochronous with sync type Synchronous
-      (bmAttributes bits 3:2 = 11): the device clock is locked to the USB
-      frame clock, so every packet carries exactly the nominal frame count
-      and no pacing trim applies (the Scarlett Solo, 2026-10-28). */
-  bool playbackSynchronous = false;
-  /** Explicit feedback format: UAC2 uses 16.16 in 4 bytes, UAC1 uses 10.14
-      in 3 bytes (plan section 6.1/6.4). Only meaningful when
-      feedbackEndpoint != 0. */
-  bool feedback16_16 = true;
+  /** Bytes to ask for per feedback packet (3 or 4; the device decides
+      which it sends). */
   uint8_t feedbackBytes = 4;
-  /** Active altsetting indices (0 = zero bandwidth) and their interfaces.
-      The AMS-22 has one AudioStreaming interface per direction, each with
-      its own altsetting and terminal link. */
+  /** The playback data endpoint is synchronous (bmAttributes bits 3:2 =
+      11): the device clock follows the USB frame clock, so every packet
+      carries exactly the nominal frame count. */
+  bool playbackSynchronous = false;
+  /** The streaming altsettings (0 is zero bandwidth) and their interfaces. */
   uint8_t playbackAltsetting = 1;
   uint8_t captureAltsetting = 1;
   uint8_t playbackInterface = 1;
   uint8_t captureInterface = 2;
-  /** UAC2 clock source entity id (wIndex high byte of the rate control).
-      Unused for UAC1, which addresses the endpoint instead. */
-  uint8_t clockSourceId = 1;
   /** AudioControl interface number (wIndex low byte of class requests). */
   uint8_t controlInterface = 0;
+  /** UAC2: the clock behind each direction (usually one and the same). */
+  ClockPath playbackClock;
+  ClockPath captureClock;
+  /** UAC1: the data endpoint has a sampling frequency control. */
+  bool playbackRateControl = false;
+  bool captureRateControl = false;
+  /** UAC1: the altsetting runs at this one rate only, so a device that
+      refuses to be told the rate is at it anyway. */
+  bool playbackSingleRate = false;
+  bool captureSingleRate = false;
 
-  int bytesPerFrame() const { return channels * subslotBytes; }
-  /** Frames per packet at the nominal rate and cadence. */
-  int nominalFramesPerPacket(const UsbSpeed speed) const {
-    const int packetsPerSecond = (speed == UsbSpeed::high) ? 8000 : 1000;
-    return static_cast<int>(sampleRate) / packetsPerSecond;
+  /** Frames in one millisecond at the nominal rate. */
+  int framesPerMs() const { return static_cast<int>(sampleRate / 1000); }
+  /** The explicit feedback value's nominal: frames per microframe at high
+      speed, per frame at full speed. */
+  double feedbackNominal() const {
+    return static_cast<double>(sampleRate) / (speed == UsbSpeed::high ? 8000.0 : 1000.0);
   }
 };
 
-/** Per-direction bookkeeping surfaced to the diagnostics readout and the
-    measurement CSV (plan section 4.1). */
+/** Per-direction counters. */
 struct StreamStats {
-  uint64_t urbsSubmitted = 0;
   uint64_t urbsReaped = 0;
-  uint64_t packets = 0;
-  /** Packets whose actual_length disagreed with the request, carried a
-      non-zero status, or whose reap arrived after its deadline. */
+  /** Breaks in the stream: URBs or packets that failed or came back the
+      wrong size, periods lost on the wire, and reaps so late that the
+      queued URBs ran out. */
   uint64_t xruns = 0;
-  uint64_t bytesTransferred = 0;
-  /** Clock drift of the device relative to nominal, parts per million
-      (filled by ClockModel; positive = device runs fast). */
-  double driftPpm = 0.0;
-  /** Diagnostics: last URB's start_frame and the observed step between
-      consecutive URBs (HCD-defined units; see UsbAudioStream). */
-  int64_t lastStartFrame = 0;
-  int startFrameStep = 0;
-  /** Explicit feedback endpoint bookkeeping (only filled for the feedback
-      stats; the value is frames per packet cadence, 0 = none yet). */
-  uint64_t feedbackPackets = 0;
+  /** Service periods this direction lost on the wire: it fell a URB behind
+      the other direction (each one is also an xrun). */
+  uint64_t slotMisses = 0;
+  /** Explicit feedback endpoint (the feedback stats only): packets and
+      URBs that failed. */
   uint64_t feedbackErrors = 0;
-  double feedbackValue = 0.0;
-  /** Ring policy counters (plan M2.2): output underruns where the last frame
-      was repeated, and input overruns where the oldest frames were dropped.
-      Cumulative for the stream. */
+  /** The capture ring's policy: output underruns, where the last frame was
+      repeated, and input overruns, where the oldest frames were dropped. */
   uint64_t ringUnderruns = 0;
   uint64_t ringOverruns = 0;
-  /** Recovery counters (plan M2.3): rejected submit() attempts, and the
-      subset that was retried in place. A transient failure is retried before
-      the machine gives up on that URB; the URB then waits in the deferred
-      queue instead of shortening the pool permanently. */
+  /** The capture ring fill each playback URB found, lowest and highest
+      since UsbAudioStream::resetFillRange(). */
+  size_t ringFillMin = SIZE_MAX;
+  size_t ringFillMax = 0;
+  /** Corrections to the capture ring: steps back to its target after a
+      disruption pushed it out of band (each one a glitch), and
+      single-frame slips that track drift (inaudible). */
+  uint64_t ringRecentres = 0;
+  uint64_t ringSlips = 0;
+  /** Rejected submit() attempts, and those retried in place. A URB that
+      is still refused waits in the deferred queue. */
   uint64_t submitFailures = 0;
   uint64_t submitRetries = 0;
 };

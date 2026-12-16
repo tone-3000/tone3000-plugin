@@ -1,34 +1,30 @@
 #pragma once
 
-// "USB Direct": a juce::AudioIODeviceType backed by our own isochronous
-// transport instead of the Android audio stack (plan M3, decisions D3/D4).
+// "USB Direct": a juce::AudioIODeviceType that drives a class-compliant USB
+// audio interface itself (plugin/usb), in place of the Android audio stack.
 // Android-only: the implementation lives in src/UsbDirectAudioDevice.cpp and
 // is added to the plugin target only for T3K_ANDROID builds.
+//
+// While a USB Direct device is open the interface belongs to this app;
+// closing it hands the interface back to Android.
 //
 // Registration happens in StandaloneAudioSettings' constructor, where the
 // standalone holder's AudioDeviceManager exists; Oboe stays the default and
 // the fallback.
 
+#include <functional>
+
 #include <juce_audio_devices/juce_audio_devices.h>
 
 namespace t3k {
 
-// Optional diagnostics that a custom device can expose to the settings UI and
-// the log without widening juce::AudioIODevice (the plan's M3.5 honest-latency
-// readout). Cast the current device to this interface; generic backends do not
-// implement it.
-class AudioDeviceDiagnostics {
- public:
-  virtual ~AudioDeviceDiagnostics() = default;
-  // Measured clock drift in ppm, or 0 when the backend does not estimate it.
-  virtual double getDriftPpm() const = 0;
-};
+/** An interface is attached and the user has allowed this app to use it. */
+bool usbDirectReady();
 
-// True when snd-usb-audio is still bound to the AudioControl interface (a
-// physical replug has rebound it). USB Direct detaches it, and Oboe cannot
-// open the device again until it is replugged; the settings guard uses this
-// to refuse a transition that would block the audio HAL.
-bool usbDirectKernelDriverBound();
+/** Called on the message thread each time an interface becomes ready:
+    plugged in with access already given, or access just given. One listener
+    (the audio settings); null removes it. */
+void setUsbDirectReadyCallback(std::function<void()> callback);
 
 class UsbDirectAudioIODeviceType : public juce::AudioIODeviceType {
  public:

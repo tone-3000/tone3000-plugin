@@ -1,5 +1,5 @@
-// L0: wire <-> float PCM conversion (plan pitfall 3: 24-bit packing mistakes
-// produce garbage audio, so both packings are pinned bit-exactly).
+// Wire <-> float PCM conversion. A packing mistake is garbage audio, so
+// every packing is pinned bit-exactly.
 
 #include <cstdint>
 #include <limits>
@@ -38,8 +38,7 @@ TEST(PcmConvert, Packed24ByteOrderIsLittleEndian) {
 TEST(PcmConvert, Slot24In32IsLeftJustified) {
   // The 24-bit value sits in bytes 1..3 (word = value << 8); byte 0 is
   // padding. Devices read the slot at 32-bit scale (ALSA S32_LE), so a
-  // low-3-bytes write would play as a half-rectified wave (plan: the AMS-22
-  // "square output" and the EVO8 input fuzz were this bug).
+  // low-3-bytes write would play as a half-rectified wave.
   const float f = pcm::int24ToFloat(0x123456);
   uint8_t wire[4] = {0xAA, 0xAA, 0xAA, 0xAA};
   pcm::floatToWire(&f, wire, 1, 1, 4);
@@ -50,6 +49,31 @@ TEST(PcmConvert, Slot24In32IsLeftJustified) {
   float out = 0;
   pcm::wireToFloat(wire, &out, 1, 1, 4);
   EXPECT_EQ(pcm::floatToInt24(out), 0x123456);
+}
+
+TEST(PcmConvert, SixteenBitIsLittleEndianAtFullScale) {
+  // 0x1234 -> 34 12 on the wire, and back as the top 16 of the 24 bits.
+  const float f = pcm::int24ToFloat(0x123400);
+  uint8_t wire[2] = {};
+  pcm::floatToWire(&f, wire, 1, 1, 2);
+  EXPECT_EQ(wire[0], 0x34);
+  EXPECT_EQ(wire[1], 0x12);
+  float out = 0;
+  pcm::wireToFloat(wire, &out, 1, 1, 2);
+  EXPECT_EQ(pcm::floatToInt24(out), 0x123400);
+
+  const uint8_t lowest[2] = {0x00, 0x80};
+  pcm::wireToFloat(lowest, &out, 1, 1, 2);
+  EXPECT_FLOAT_EQ(out, -1.0f);
+  // Two samples take four bytes and no more.
+  const float pair[2] = {0.5f, -0.5f};
+  uint8_t guarded[6] = {0, 0, 0, 0, 0xAA, 0xAA};
+  pcm::floatToWire(pair, guarded, 1, 2, 2);
+  EXPECT_EQ(guarded[1], 0x40);
+  EXPECT_EQ(guarded[3], 0xC0);
+  EXPECT_EQ(guarded[4], 0xAA);
+  EXPECT_TRUE(pcm::supportedSubslot(2));
+  EXPECT_FALSE(pcm::supportedSubslot(1));
 }
 
 TEST(PcmConvert, NegativeValuesSignExtendInBothPackings) {

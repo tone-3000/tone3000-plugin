@@ -1,384 +1,223 @@
-# Android build
+# Android (tablet) build
 
-Standalone-only Android port of the plugin: the same C++ and the same JUCE
-UI, with every difference gated. `#if JUCE_ANDROID` covers the platform code
-and `T3K_ANDROID` the CMake side; the UI shares the iOS port's fixed-window
-handling (`NativeEditor`) and its touch ergonomics through
-`design::kCoarsePointer` (see `docs/ios.md`, Touch adaptation). `design::kIos`
-stays false, so the iOS-only shell pieces (the Bluetooth sample-rate tip) do
-not appear. Desktop behaviour is unchanged. Android has no plugin host, so
-only the Standalone app is built.
+The Standalone app on Android tablets: the same C++, the same JUCE UI and the
+same DSP as every other platform, with the iPad app as the reference for how
+it behaves. Android code is gated `#if JUCE_ANDROID`; the UI's touch
+ergonomics come from `design::kCoarsePointer` (on for iOS and Android, see
+`docs/ios.md` § Touch adaptation), and the editor takes the iPad's fixed
+full-screen path (`NativeEditor`'s kiosk mode).
 
-`minSdk` 27 (Android 8.1), `targetSdk` 36. ABIs `arm64-v8a` (phones and
-tablets) and `x86_64` (the emulator). Landscape only.
-
-Below API 29, `AndroidTypeface`'s OS font-fallback path (`AFontMatcher`,
-`ASystemFontIterator`) doesn't exist on the device anyway, so those call
-sites are compiled out by the `T3K_ANDROID_FONT_API_29` patch in the root
-`CMakeLists.txt` (`#if __ANDROID_API__ >= 29`) rather than relying on JUCE's
-own `__builtin_available` guards, which Clang rejects at compile time for
-these specific "strict"-availability NDK APIs when the target is below 29.
-Latin text is unaffected; glyph fallback outside the bundled fonts on 8.1/9
-falls back to the pre-29 behaviour already written for that case.
-
-`android/` is a hand-written Gradle project, not a Projucer export. Its
-`externalNativeBuild` points at the repo's own root `CMakeLists.txt`, so the
-native code builds through the same CMake as every other platform, with the
-NDK toolchain Gradle injects.
-
-## Prerequisites
-
-Every host needs:
-
-| What | Version | Why |
-| ---- | ------- | --- |
-| Git | any | clone, submodules, and the CPM fetch of JUCE into `libs/` |
-| JDK | 17 or newer, on `JAVA_HOME` | runs the Gradle wrapper; Android Studio's bundled JBR works |
-| Android SDK Platform | 36 | `compileSdk` |
-| Android SDK Build-Tools | 36.x | `apksigner` for signing |
-| Android SDK Platform-Tools | latest | `adb` for installing and debugging |
-| NDK | exactly **27.2.12479018** | pinned in `android/app/build.gradle.kts`: NDK 30's `<aaudio/AAudio.h>` conflicts with JUCE 9's vendored Oboe |
-| CMake (SDK package) | **4.1.2** | pinned in `android/app/build.gradle.kts`; a system CMake is not used |
-| A host C++ compiler | see below | JUCE builds its `juceaide` helper for the build machine before cross-compiling |
-
-Gradle itself (9.7.1) and the Android Gradle Plugin come through the
-committed wrapper; nothing to install. Node.js is no longer needed: the UI is
-C++.
-
-The SDK packages install from Android Studio (Settings > Languages &
-Frameworks > Android SDK; tick **Show Package Details** to pick the exact NDK
-and CMake versions) or from the command line:
-
-```sh
-sdkmanager --licenses
-sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools" \
-  "ndk;27.2.12479018" "cmake;4.1.2"
-```
-
-A missing NDK or CMake is downloaded by Gradle on the first build, but only
-once its licence is accepted; an unaccepted one fails with
-`LicenceNotAcceptedException`. Run `sdkmanager --licenses` (or install the
-package from Android Studio) to fix it.
-
-### Linux
-
-```sh
-sudo apt install openjdk-21-jdk build-essential git \
-  pkg-config libfreetype-dev libfontconfig1-dev
-export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
-export ANDROID_HOME=$HOME/Android/Sdk
-```
-
-`juceaide` is a Linux binary here, and JUCE resolves its graphics
-dependencies through pkg-config, so `pkg-config`, FreeType and Fontconfig are
-required even though the app itself never links them. Without them the
-configure fails with `Could NOT find PkgConfig`.
-
-### macOS
-
-```sh
-xcode-select --install   # clang for juceaide; full Xcode also works
-export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-export ANDROID_HOME=$HOME/Library/Android/sdk
-```
-
-No pkg-config: `juceaide` uses the Apple frameworks on macOS.
-
-### Windows
-
-- Visual Studio 2022 or its Build Tools with the **Desktop development with
-  C++** workload, for `juceaide`. Run the build from an **x64 Native Tools
-  Command Prompt for VS 2022** so `cl.exe` is on `PATH`; the CMake configure
-  that builds `juceaide` uses the same Ninja generator as the Android build and
-  finds the host compiler from the environment.
-- `JAVA_HOME` set to Android Studio's JBR, e.g.
-  `C:\Program Files\Android\Android Studio\jbr`.
-- The SDK defaults to `%LOCALAPPDATA%\Android\Sdk`.
-- Keep the clone path short (e.g. `C:\src\tone3000-plugin`) and enable long
-  paths in Git (`git config --global core.longpaths true`): the CMake build
-  tree under `android\app\.cxx` nests deeply.
+- Android 10 (API 29) and later, arm64-v8a.
+- Tablets only (`supports-screens` excludes small and normal screens), as the
+  iPad app is iPad only.
+- Landscape, either way up (`sensorLandscape`). The app targets API 36 and
+  sets `PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY`, without which large
+  screens ignore the orientation lock.
+- The Standalone only. Android has no plugin format that hosts load (no
+  counterpart to AUv3), so there is no plugin build.
 
 ## Build
 
-1. Clone and fetch the submodules:
-
-   ```sh
-   git submodule update --init --recursive
-   ```
-
-2. Put your TONE3000 publishable key in the repo-root `.env` (see
-   `.env.example` and the root README). CMake reads it at configure time.
-
-   ```sh
-   T3K_PUBLISHABLE_KEY=t3k_pub_your_key_here
-   ```
-
-3. Tell Gradle where the SDK is, either with `ANDROID_HOME` (above) or with
-   `android/local.properties` (gitignored):
-
-   ```properties
-   sdk.dir=/home/<you>/Android/Sdk
-   # macOS:   sdk.dir=/Users/<you>/Library/Android/sdk
-   # Windows: sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk
-   ```
-
-4. Build:
-
-   ```sh
-   cd android
-   ./gradlew assembleRelease      # Windows: gradlew.bat assembleRelease
-   ```
-
-   Or open `android/` in Android Studio and run the `app` configuration.
-
-The first build fetches JUCE into `libs/`, builds `juceaide`, and compiles
-both ABIs; expect several minutes. The unsigned APK lands in
-`android/app/build/outputs/apk/release/app-release-unsigned.apk`.
-
-`assembleDebug` produces an APK that is already signed with the debug key and
-is debuggable (needed to read the app's log, below), at the cost of an
-unoptimised native build.
-
-Troubleshooting:
-
-- A `.env` change is not picked up: delete `android/app/.cxx` to force a fresh
-  CMake configure.
-- A cold `libs/juce` fetch can fail with "Failed to remove directory" when both
-  ABIs configure at once. Retry, or build one ABI with
-  `-Pandroid.injected.build.abi=arm64-v8a`.
-- To build only for a phone, the same flag skips the `x86_64` compile.
-
-## Sign
-
-A release APK must be signed before it installs. For development, sign it
-with a debug keystore (created once; `keytool` ships with the JDK, `apksigner`
-with Build-Tools):
+Android Studio provides the JDK and the SDK. From its SDK Manager (or
+`sdkmanager`), install the versions `android/app/build.gradle.kts` pins:
 
 ```sh
-keytool -genkey -v -keystore ~/.android/debug.keystore -alias androiddebugkey \
-  -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=Android Debug,O=Android,C=US"
-
-$ANDROID_HOME/build-tools/36.0.0/apksigner sign \
-  --ks ~/.android/debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --out app-release-signed.apk \
-  android/app/build/outputs/apk/release/app-release-unsigned.apk
+sdkmanager "platforms;android-36" "ndk;27.1.12297006" "cmake;4.1.2"
 ```
 
-On Windows the keystore is `%USERPROFILE%\.android\debug.keystore` and the
-signer is `apksigner.bat`.
+Put the publishable key in the repo-root `.env` (see the root README); the
+native configure reads it. Then open `android/` in Android Studio, or:
 
-Android refuses an update signed with a different key than the installed app
-(`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Keep one keystore per development
-setup; switching keys means uninstalling first, which wipes the app's data
-(presets, downloaded models, sign-in).
+```sh
+./script/android-dev.sh build     # debug APK
+./script/android-dev.sh release   # release APK (unsigned)
+```
+
+The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. A debug
+build compiles the native code as RelWithDebInfo: the DSP has realtime
+deadlines that an unoptimized build misses.
+
+The **Build Plugin** workflow (`.github/workflows/build.yml`) has an
+`Android` job that builds the release APK and uploads it unsigned.
 
 ## Install and log
 
-Enable **Developer options** on the device (tap Build number seven times),
-then either USB debugging or Wireless debugging.
-
 ```sh
-# USB
-adb devices
-
-# Wireless (Android 11+): Developer options > Wireless debugging.
-# Pair once with "Pair device with pairing code", then connect to the address
-# on the main Wireless debugging screen. The two ports differ, and both change
-# whenever Wireless debugging restarts.
-adb pair <ip>:<pairing-port> <code>
-adb connect <ip>:<connect-port>
-adb mdns services              # lists the current ports of a paired device
-
-adb install -r app-release-signed.apk
-adb shell monkey -p com.TONE3000.TONE3000 -c android.intent.category.LAUNCHER 1
-adb exec-out screencap -p > screen.png
+./script/android-dev.sh install
+./script/android-dev.sh run
+./script/android-dev.sh log       # the app's own log (debug builds)
+./script/android-dev.sh logcat
 ```
 
-For wireless debugging the computer and the device must be on the same
-network segment: a phone on a separate 5 GHz or guest SSID can pair and then
-be unreachable (`No route to host`).
-
-The app's own log (`juce::Logger`; model loads, presets and audio setup write
-to it) is `TONE3000/TONE3000.log` in the app's data directory. It can only be
-read from a debuggable (`assembleDebug`) build:
+A USB audio interface takes the tablet's USB-C port, so adb runs over Wi-Fi
+while one is plugged in: Developer options → Wireless debugging, pair once
+with a pairing code, then connect to the address on the Wireless debugging
+screen (the two ports differ, and both change when Wireless debugging
+restarts).
 
 ```sh
-adb shell run-as com.TONE3000.TONE3000 cat TONE3000/TONE3000.log
+./script/android-dev.sh pair <ip>:<pairing port> <code>
+./script/android-dev.sh connect <ip>:<port>
 ```
-
-`adb logcat` carries crashes, audio-stream setup (`AAudio`) and activity
-starts (`ActivityTaskManager`), but not the app's log lines.
 
 ## How the build fits together
 
-All in `plugin/CMakeLists.txt` unless noted; each has a longer comment there.
+- `android/` is a Gradle project whose `externalNativeBuild` runs the repo's
+  root `CMakeLists.txt` with the NDK toolchain and builds
+  `TONE3000_Standalone`. `cmake/Platform.cmake` turns that into
+  `T3K_ANDROID` (and keeps desktop Linux's X11, JACK, curl and FreeType
+  rules on `T3K_LINUX`).
+- `cmake/Android.cmake` is everything Android adds to the plugin target: the
+  library is `libjuce_jni.so` with default visibility (JUCE's Java glue loads
+  it by that name and looks up `juce_CreateApplication` in it), the
+  `JuceActivity` natives JUCE compiles only on request, the JNI helpers, and
+  USB Direct.
+- JUCE's Java glue is compiled straight from `libs/juce` as Gradle source
+  directories. The configure step patches one of those files, so Java
+  compiles after it.
+- Factory presets are APK assets; `PresetManager` copies them to app storage
+  the first time it needs them.
+- `cmake/patches/juce-android-http.patch` fixes JUCE's Android HTTP backend,
+  which sends no POST body (sign-in's token exchange is a POST).
 
-- The Standalone target's output is renamed to `libjuce_jni.so`: JUCE's Java
-  glue hardcodes `System.loadLibrary("juce_jni")`, and JUCE skips its own
-  output renaming on Android.
-- The Standalone target is built with default symbol visibility. JUCE hides
-  symbols on every plugin wrapper, which on Android hides
-  `juce_CreateApplication`; the JNI bootstrap then finds nothing and the app
-  opens to a blank window without crashing.
-- `JUCE_PUSH_NOTIFICATIONS_ACTIVITY` and `JUCE_PUSH_NOTIFICATIONS=1` are set on
-  the shared-code target, or `JuceActivity`'s native `appOnResume` is missing
-  and the first resume throws `UnsatisfiedLinkError`. No push setup is pulled
-  in. `JUCE_CORE_INCLUDE_JNI_HELPERS=1` exposes the JNI helpers the Android
-  branches of `AudioPermissions.cpp` and `PresetManager.cpp` use.
-- The `.so` is linked with 16 KB page alignment
-  (`-Wl,-z,max-page-size=16384`), which NDK 27 does not default to. Without
-  it, Android 15+ devices show a compatibility warning at launch and Play
-  rejects the upload.
-- NAM is whole-archived on Android as on Linux, or model loads fail with
-  "No config parser registered for ...".
-- curl, JACK and the XInput2 opt-out are desktop-Linux only: `UNIX` is true
-  when cross-compiling for Android, so those branches exclude `T3K_ANDROID`.
-  Networking goes through JUCE's `HttpURLConnection` backend instead.
-- The DSP test suite and `NeuralAmpModelerCore`'s own CMake project are
-  skipped, as on iOS.
-- `android/app/build.gradle.kts` compiles JUCE's Java glue (`JuceApp`,
-  `JuceActivity`, ...) straight out of `libs/juce`, next to the app's own
-  `MainActivity`/`AudioSessionService` in `android/app/src/main/java`, and orders Java
-  compilation after the CMake configure that fetches and patches that tree.
+## Audio
 
-## JUCE patches
+Two device types: JUCE's Oboe (AAudio) for everything Android routes, and
+**USB Direct** for USB audio interfaces. USB Direct takes the interface from
+Android and streams it with a userspace USB Audio Class driver
+(`plugin/usb/`, plain C++ with its own GoogleTest suite,
+`script/test-usb.sh`), so audio bypasses the Android audio stack.
 
-Two configure-time patches in the root `CMakeLists.txt`, idempotent and
-failing the configure if their anchors move, like the desktop ones. Both fix
-JUCE's Android HTTP backend, which never sent a working POST: the sign-in
-token exchange failed with `token_exchange_failed` until both were in.
+### What USB Direct runs
 
-- `T3K_ANDROID_HTTP_HEADERS`: JUCE joins request headers with CRLF (and adds
-  its own `Content-length` line to every POST), but `JuceHTTPStream.java`
-  splits them on `\n` alone. Each value kept a trailing `\r`, which
-  `HttpURLConnection` rejects by throwing, so the request never left. The
-  patch trims both halves of each header line. The `.java` source is what
-  runs: Gradle compiles it into the APK and JUCE loads the app's class before
-  its embedded bytecode copy.
-- `T3K_ANDROID_HTTP_POST`: `juce_Network_android.cpp` told the Java side to
-  write a body only for `ParameterHandling::inPostData`, so raw POST data
-  (`URL::withPOSTData`, which the UI's `HttpClient` uses) went out as an empty
-  POST. The patch passes `hasBodyDataToSend`, which covers both.
+Any class-compliant interface (UAC1 or UAC2, full or high speed) with a
+linear PCM playback stream and a capture stream of 16, 24 or 32 bits, up to
+32 channels each way, at 48 or 96 kHz. `plugin/usb/StreamPlan` reads that
+from the descriptors: per direction it takes the deepest PCM altsetting that
+runs at the rate and whose packets (at most 1 ms apart) hold it, and from
+the bus speed and each endpoint's interval works out the packet cadence.
+It then starts the device the way Linux's `snd-usb-audio` does: UAC2 reads
+the rate of the clock source the terminals lead to (through a clock
+selector's current pin) and sets it only if it differs, before selecting
+the altsettings; UAC1 selects the altsettings, then sets each endpoint that
+has the rate control. Once the device is held, a UAC2 clock source's own ranges narrow
+the rates offered.
 
-## Platform notes worth knowing
+44.1 and 88.2 kHz are not offered: their packets carry a fractional number
+of frames, which the stream's whole-frame cadence does not do. An interface
+with only one direction, or only a vendor-specific protocol, is left to
+Oboe. An open that fails logs the reason with the interface's descriptors.
 
-- **Factory presets ride as APK assets.** `resources/factory-presets/` is an
-  assets source dir in `android/app/build.gradle.kts`, and
-  `PresetManager::defaultSystemFactoryDir` copies the `.t3kpreset` files out to
-  `TONE3000/Presets/SystemFactory` in the app's data directory on first use
-  (`extractFactoryPresetsFromAssets`). A marker file records a completed
-  extraction, so a run killed halfway retries. An app update that changes the
-  presets does not refresh an already-extracted set.
-- **Model downloads resume.** JUCE's Android backend cannot tell a truncated
-  body from a complete one (`model_url` redirects, so the length it sees is
-  0), so `fetchModelFromUrl` range-resumes until the server answers 416. The
-  loop is Android-only.
-- **The window is the screen.** Unlike UIKit, Android's peer keeps whatever
-  size the editor asks for, so `NativeEditor::parentHierarchyChanged` resizes
-  to the primary display once it is known. The UI letterboxes and centres
-  into it, as on iOS; on a 19.5:9 phone that leaves bars left and right, which
-  also keeps the camera cutout clear.
-- **Picked files are `content://` URIs.** `LocalFiles::pick` takes the iOS
-  route: `getURLResults()` into `loadLocalToneUrls`, which JUCE resolves
-  (display name and stream) through the content resolver. A Storage Access
-  Framework folder pick cannot be listed as a `File`, so **Load Folder** opens
-  a multi-select file picker instead.
-- **Microphone permission** goes through `juce::RuntimePermissions`. Android
-  cannot distinguish "never asked" from "denied" through that API, so "not
-  granted" reports as unknown and Settings offers the request;
-  `openMicSettings` opens the app's system settings page.
-- **Sign-in uses the system browser and a loopback redirect**, as on desktop
-  (`plugin/docs/native-ui.md` §5.14). When the browser already has a
-  TONE3000 session, the authorize page redirects immediately and the landing
-  page's `window.close()` closes the tab, since Chrome lets a page close a tab
-  another app opened. What stays on screen is an empty new tab: expected, not
-  a failure. Switch back to the app.
-- **Audio keeps running with the screen locked.** `MainActivity` (a thin
-  `JuceActivity` subclass in `android/app/src/main/java`) starts
-  `AudioSessionService`, a foreground service of type `microphone`, on every
-  resume once `RECORD_AUDIO` is granted. Without it Android 11+ feeds a
-  backgrounded app silence from the microphone and drops the process to
-  background priority. The service does no work of its own; it shows an
-  ongoing "TONE3000 is running" notification and stops when the app is
-  finished or swiped out of Recents. On Android 13+ the notification only
-  appears if notifications are allowed; `MainActivity` asks once per
-  install, right after the microphone is granted. Declining hides the
-  notification but the service works either way.
-- Space/Enter passthrough is a no-op (`WindowKeyEvents.cpp`): the app is its
-  own host.
+### Holding the interface
 
-## USB Direct audio driver (experimental)
+`UsbDirectBridge.java` finds the interface (the first attached device with
+an AudioStreaming interface), sees to access, and opens the connection;
+everything else happens in native code on that file descriptor
+(`plugin/usb/android/UsbfsTransport`).
 
-Android's stock audio path (Oboe -> AAudio -> AudioFlinger -> `snd-usb-audio`)
-measured 88 ms end to end on the Samsung Tab S10 FE + Zoom AMS-22 rig and
-jittered under DSP load. "USB Direct" bypasses that stack: the app claims the
-interface's AudioControl/AudioStreaming interfaces and drives isochronous URBs
-through `USBDEVFS_*` ioctls from native code. Oboe remains available and is
-still the default.
+Android gives an app access to a USB device one attachment at a time. The
+activity is declared as a handler for devices with an AudioStreaming
+interface (`res/xml/usb_audio_devices.xml`), so when one is plugged in
+Android asks whether to open TONE3000 for it, and with "always" ticked
+gives access from then on without asking, opening the app if it is not
+running. An interface that was attached before the app started is asked
+about once, by the app, when the activity comes to the front.
 
-**Enable it:** Settings -> Audio Driver -> **USB Direct** (the picker appears
-when more than one backend is available). The first use shows the standard
-Android USB permission prompt; accepting it is required. The app keeps the
-device claimed while it runs. Releasing the interface does not make the
-kernel's `snd-usb-audio` rebind on this tablet, so switching back to Oboe
-needs a physical replug of the AMS-22.
+The kernel runs all of a device's audio interfaces (control, streaming,
+MIDI) as one sound card, bound through the AudioControl interfaces, and
+loses the whole card when the first of them is taken. So USB Direct takes
+every audio interface when it opens, keeps them across a change of buffer
+size or sample rate, and on close unbinds them all and has the kernel bind
+its driver again: the interface is an ordinary Android audio device the
+moment USB Direct lets go, with no replug. An app that is killed while it
+holds the interface leaves it with no driver; the activity puts that right
+as it starts, before any audio opens.
 
-**Automation:** in debuggable builds,
-`adb shell am start -n com.TONE3000.TONE3000/.MainActivity --ez usbDirect true`
-selects USB Direct on the next launch (the marker lives in the app's data
-dir); `--ez usbDirect false` clears it. Grant the USB permission once in a
-normal launch first, then relaunch with the marker.
+### Coming back to USB Direct
 
-**Measurement:** the probe's `script/usb-scenarios.sh` measures the driver
-core (digital-loop RTL, xruns, drift, screen-off soaks). Current core
-numbers at the shipping layout (8 packets x 4 URBs, 128-frame ring, 48 kHz):
-7,990 packets/s (nominal 8,000), zero xruns/overruns, **5.52 ms digital-loop
-RTL**. Full evidence: `plugin/docs/usb-audio/`.
+The driver the user last picked is kept in the settings file
+(`t3kAudioDriver`). When it is USB Direct, `StandaloneAudioSettings` reopens
+it once an interface is attached and the app has access to it: as the app
+starts, and later whenever `UsbDirectBridge` reports one ready (plugged in,
+plugged back in, or the access prompt answered). Without an interface the
+app runs on Oboe and the choice stands.
 
-**Diagnostics:** Settings -> Audio Interface shows the device's reported
-input/output latency, the xrun count and (USB Direct only) clock drift, and
-the app log gets one `[AudioSettings] ...` line per device change with the
-same readback. These are the device's own numbers, not the requested setup.
+A crash guard keeps a driver that crashes on some interface from crashing
+every launch. Each switch to USB Direct first drops
+`TONE3000-usb-direct-open.tmp` beside the settings file, and removes it
+once the app has stayed up five seconds with USB Direct open. If the file
+is still there when it is time to reopen, the app stays on Oboe, forgets
+the choice and logs one line; picking USB Direct in the settings tries
+again.
 
-**Buffer size:** Settings -> Audio Interface -> Buffer size offers the
-URB period: **1, 2, 3 or 4 ms** (48/96/144/192 frames at 48 kHz). The
-selected period is both the USB URB size and the DSP callback block, so a
-longer period relaxes the 1 ms deadline and adds exactly that much latency.
-The packet cadence itself stays 125 us. Default is 1 ms.
+### Threads
 
-**Debug builds:** Gradle's debug variant defaults to `-O0`. That is not
-usable for latency work: a 48-frame callback has a 1 ms deadline, and an
-unoptimized NAM chain misses it (measured: ~900 capture frames/s dropped
-with two models plus an IR). `plugin/CMakeLists.txt` links an interface
-target that puts `-O3` after JUCE's `-g -O0` for Android Debug builds; keep
-that in place when measuring, or use a release build.
+USB Direct runs on two threads. The pump reaps and resubmits 1 ms
+isochronous URBs and does nothing else; the DSP thread runs the chain in
+blocks of the selected buffer size (32 to 2048 frames, 128 by default).
+`plugin/usb/DspBlockQueue` joins them at a fixed delay of two blocks and two
+URBs, so any buffer size works over the same 1 ms transfers. A block that
+misses its deadline leaves a gap, faded out and back in over 32 frames;
+starting and stopping ramp the output in and out over 10 ms.
 
-**Limitations:** the AMS-22 is the only validated device; 44.1/88.2 kHz
-need fractional microframe packets and are not exposed (the app is pinned at
-48 kHz); the AMS-22 does not answer the UAC2 GET_CUR rate readback, so the
-set rate is verified through feedback and cadence; UAC1 is host-tested only.
-The first on-device switch can freeze while claiming the interfaces if Oboe
-still holds the AMS-22; `plugin/docs/usb-audio/m3-report.md` records the
-state and the workaround. Leaving USB Direct, or selecting the AMS on Oboe
-while `snd-usb-audio` is detached, is refused with a "Replug the AMS-22"
-error: AAudio's open would otherwise block inside the audio HAL and ANR the
-app. The AMS-22 has a hardwired input-to-output monitor feed (~1 ms,
-independent of its monitor switches), which any external measurement of the
-device's output sees alongside the app's own path. The rig is accepted in
-play: the user runs the full chain through USB Direct on the tablet and
-reports the monitoring latency is "excellent" (2026-10-19).
+Both threads are realtime. Android grants `SCHED_FIFO` only to the callback
+threads of AAudio fast tracks, so `plugin/android/AudioThread` borrows one per
+thread: a silent stream on the built-in speaker (the USB output Android still
+lists is the device USB Direct holds) whose first callback runs the thread's
+body. A device with no built-in speaker, or one that grants no fast track,
+gets an ordinary thread at the highest priority an app may ask for. The pump
+keeps the priority the audio service gives; the DSP thread steps one below
+it, so a long block never delays a URB. The DSP thread also runs in an ADPF
+performance-hint session (API 33+) asked to finish each block in half its
+period.
 
-## Known gaps
+On a big.LITTLE CPU a block takes two to three times as long on an
+efficiency core, and a parallel section waits for its slowest thread. The
+DSP thread and the DSP worker pool keep to the performance cores: those with
+at least half the largest `cpu_capacity`, or the top two tiers where that
+would leave a single core. A CPU whose cores are all alike is left to the
+scheduler. Android resets a thread's affinity whenever the app changes
+scheduling group (to the background and back), so each thread checks its
+mask every cycle and sets it only when it has changed. There is one worker
+per performance core beside the audio thread; workers and IR tails run at
+`nice -19`.
 
-- Only Linux has been used as a build host so far. The macOS and Windows
-  steps above use the same toolchain but have not been exercised.
-- No release signing or Play Store upload is set up; APKs are signed by hand
-  with a debug key.
-- There is no Android counterpart to iOS's `StandaloneStateAutosave.mm`, which
-  saves the app state when the app is backgrounded. Whether the state
-  survives Android killing a backgrounded app has not been tested.
-- Dragging a file from another app onto a tile is untested.
-- The app log is only reachable in debuggable builds.
-- The launcher icons in `android/app/src/main/res/mipmap-*` are resized copies
-  of `plugin/icon/icon.png`; nothing regenerates them when it changes.
+### Staying in time
+
+Six 1 ms URBs stay queued on each endpoint: the tablet's host controller can
+report completions 4 to 5 ms apart while its cores wake from deep idle, and
+a playback URB resubmitted after the queue has drained misses its period on
+the wire. usbfs does not report the frame a URB went out in, so a lost
+period is told from the two directions' completed URB counts, and a pump
+that was away for longer than the queue covers counts as one outright.
+
+What playback sends follows the device's clock, never the host's:
+
+- With an explicit feedback endpoint, exactly what the device asks for. The
+  value's unit is learned from the first one (devices disagree about it),
+  and it can move a URB by at most a frame.
+- With none, what capture delivers: both streams run on the device's one
+  clock, so playback sends a frame more or less whenever capture did.
+- A synchronous endpoint gets the nominal count.
+
+In every mode the capture ring is kept on target from its own side: a
+one-frame slip, spread across a URB, whenever its average fill has drifted a
+quarter URB away, and a single step back when a stall has left it out of
+band.
+
+### What the log says
+
+A stream that runs cleanly leaves one line in `TONE3000.log` (which
+`./script/android-dev.sh log` follows): what was opened, with the audio
+class, bus speed, rate, formats, pacing mode and buffer size. After that
+the device writes only when something is wrong:
+
+- an open that failed, with the reason and the interface's descriptors in
+  hex, which is enough to reproduce it as a test fixture;
+- breaks in the audio, at most one line every ten seconds: the count since
+  the stream settled under the start's silence, split into DSP blocks that
+  finished late and breaks on the USB side (the transfers an interface
+  fails as it is unplugged are not counted);
+- audio threads the system refused realtime scheduling;
+- an interface that stopped responding, or that Android did not take back;
+- USB Direct not reopened because the app closed while it last started.

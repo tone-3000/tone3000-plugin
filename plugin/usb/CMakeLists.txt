@@ -1,19 +1,20 @@
-# t3k_usb_audio: the low-latency USB audio driver core (plan D1).
+# t3k_usb_audio: the USB audio driver core behind USB Direct on Android.
 #
-# Pure C++: no JUCE, no JNI, no OS headers. Builds for the host (where the
-# GoogleTest suite in test/ exercises it) and for Android (where the probe
-# app and later the JUCE device link it). Keep it that way: platform code
-# lives in the shell, not here.
+# Plain C++: no JUCE, no JNI, no OS headers, so it builds on every desktop
+# host, where its GoogleTest suite (test/) runs, as well as for Android,
+# where cmake/Android.cmake links it into the app with the usbfs transport.
+# Platform code stays out of it.
 
 add_library(t3k_usb_audio STATIC
     AudioRing.cpp
     ClockModel.cpp
+    DspBlockQueue.cpp
+    OutputEnvelope.cpp
     PcmConvert.cpp
-    RtlMeasurement.cpp
+    StreamPlan.cpp
     UacControl.cpp
     UacDescriptors.cpp
     UsbAudioStream.cpp
-    UsbQuirks.cpp
 )
 
 target_include_directories(t3k_usb_audio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -1,9 +1,7 @@
 #include "UacDescriptors.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstring>
-#include <set>
 
 namespace t3k::usb {
 namespace {
@@ -33,18 +31,15 @@ uint32_t le24(const uint8_t* p) {
   return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
          (static_cast<uint32_t>(p[2]) << 16);
 }
-uint32_t le32(const uint8_t* p) {
-  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-}
 
 }  // namespace
 
 bool AltSetting::hasDataEndpoint() const { return dataEndpoint() != nullptr; }
 
 const EndpointInfo* AltSetting::dataEndpoint() const {
+  const EndpointInfo* feedback = feedbackEndpoint();
   for (const auto& e : endpoints) {
-    if (e.isIsochronous() && !e.isFeedback()) return &e;
+    if (e.isIsochronous() && &e != feedback) return &e;
   }
   return nullptr;
 }
@@ -52,6 +47,12 @@ const EndpointInfo* AltSetting::dataEndpoint() const {
 const EndpointInfo* AltSetting::feedbackEndpoint() const {
   for (const auto& e : endpoints) {
     if (e.isFeedback()) return &e;
+  }
+  // UAC1: the data endpoint names it.
+  for (const auto& data : endpoints) {
+    if (data.syncAddress == 0) continue;
+    for (const auto& e : endpoints)
+      if (&e != &data && e.address == data.syncAddress && e.isIsochronous()) return &e;
   }
   return nullptr;
 }
@@ -77,42 +78,37 @@ std::vector<const AltSetting*> ConfigTree::streamingAlts(bool out) const {
   return result;
 }
 
-const AltSetting* ConfigTree::findAlt(bool out, uint32_t sampleRate,
-                                      uint8_t channels) const {
-  const AltSetting* fallback = nullptr;
-  for (const AltSetting* a : streamingAlts(out)) {
-    const FormatInfo& f = a->format;
-    if (!f.present) continue;
-    if (channels != 0 && f.channels != 0 && f.channels != channels) continue;
-    // UAC2 (and UAC1 continuous) formats carry no fixed rate list here; the
-    // rate is negotiated on the clock source / endpoint control. Accept the
-    // altsetting and let the control path pin the rate.
-    if (f.sampleRates.empty()) {
-      if (fallback == nullptr) fallback = a;
-      continue;
-    }
-    if (std::find(f.sampleRates.begin(), f.sampleRates.end(), sampleRate) !=
-        f.sampleRates.end()) {
-      return a;
-    }
+std::vector<int> ConfigTree::audioInterfaces(bool controlOnly) const {
+  std::vector<int> interfaces;
+  for (const auto& a : altSettings) {
+    if (a.ifaceClass != 1 || (controlOnly && !a.isAudioControl())) continue;
+    if (std::find(interfaces.begin(), interfaces.end(), a.interfaceNumber) == interfaces.end())
+      interfaces.push_back(a.interfaceNumber);
   }
-  return fallback;
+  return interfaces;
 }
 
-const Entity* ConfigTree::rateClockSource() const {
-  for (const auto& e : entities) {
-    if (e.kind == Entity::Kind::clockSource && e.clockFrequencyControl) return &e;
+uint8_t ConfigTree::controlInterfaceFor(const AltSetting& streaming) const {
+  // An audio function lists its AudioControl interface first, then the
+  // streaming interfaces that belong to it.
+  uint8_t control = 0;
+  bool found = false;
+  for (const auto& a : altSettings) {
+    if (a.isAudioControl()) {
+      control = a.interfaceNumber;
+      found = true;
+    }
+    if (&a == &streaming) break;
   }
-  for (const auto& e : entities) {
-    if (e.kind == Entity::Kind::clockSource) return &e;
-  }
-  return nullptr;
+  if (!found)
+    for (const auto& a : altSettings)
+      if (a.isAudioControl()) return a.interfaceNumber;
+  return control;
 }
 
-const EndpointInfo* ConfigTree::feedbackEndpointFor(bool out) const {
-  for (const AltSetting* a : streamingAlts(out)) {
-    if (const EndpointInfo* fb = a->feedbackEndpoint()) return fb;
-  }
+const Entity* ConfigTree::entity(uint8_t controlInterface, uint8_t id) const {
+  for (const auto& e : entities)
+    if (e.interfaceNumber == controlInterface && e.id == id) return &e;
   return nullptr;
 }
 
@@ -126,6 +122,7 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
   uint8_t curClass = 0, curSubClass = 0, curProtocol = 0;
   AltSetting* cur = nullptr;
   bool uac2Entities = true;  // set by the AC header's bcdADC
+  bool configSeen = false;
 
   size_t pos = 0;
   while (pos + 2 <= len) {
@@ -136,12 +133,11 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
 
     switch (bType) {
       case kDescConfig:
-        if (bLength >= 9) {
-          out.configValue = d[5];
-          out.busPowered = (d[7] & 0x40) == 0;
-          out.maxPowerMa = static_cast<uint16_t>(d[8]) *
-                           (out.busPowered ? 2 : 2);  // USB 2.0: units of 2 mA
+        if (configSeen) {  // a second configuration: not the one in use
+          pos = len;
+          continue;
         }
+        configSeen = true;
         break;
 
       case kDescInterface:
@@ -168,6 +164,9 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
           e.attributes = d[3];
           e.maxPacketSize = le16(d + 4);
           e.interval = d[6];
+          // The audio class's 9-byte endpoint form: bRefresh, bSynchAddress.
+          if (bLength >= 9 && cur->isAudioStreaming() && cur->ifaceProtocol != 0x20)
+            e.syncAddress = d[8];
           cur->endpoints.push_back(e);
         }
         break;
@@ -177,6 +176,7 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
         if (cur->isAudioControl()) {
           Entity ent;
           ent.bSubtype = d[2];
+          ent.interfaceNumber = cur->interfaceNumber;
           switch (d[2]) {
             case kCsAcHeader: {
               // bcdADC tells UAC1 (1.xx) from UAC2 (2.xx); the entity layouts
@@ -188,7 +188,6 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
               if (bLength >= 8) {
                 ent.kind = Entity::Kind::inputTerminal;
                 ent.id = d[3];
-                ent.terminalType = le16(d + 4);
                 // UAC2 Input Terminal (17 bytes): id, type, assoc, bCSourceID,
                 // channels, ... The clock source lives at offset 7 and
                 // bNrChannels at offset 8. UAC1 carries it at offset 7.
@@ -204,7 +203,6 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
               if (bLength >= 8) {
                 ent.kind = Entity::Kind::outputTerminal;
                 ent.id = d[3];
-                ent.terminalType = le16(d + 4);
                 // bSourceID: offset 7 in both UAC1 and UAC2. UAC2 adds
                 // bCSourceID at offset 8 (the 12-byte form).
                 ent.sourceId = d[7];
@@ -245,6 +243,7 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
                 ent.id = d[3];
                 ent.clockType = d[4] & 0x3;
                 ent.clockFrequencyControl = (d[5] & 0x3) != 0;
+                ent.clockSettable = (d[5] & 0x3) == 0x3;
               }
               break;
             case kCsClockSelector:
@@ -273,6 +272,16 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
               if (bLength >= 7) {
                 cur->terminalLink = d[3];
                 cur->bDelay = d[4];
+              }
+              // UAC2 states the stream's channel count here (bNrChannels,
+              // offset 10); UAC1 puts it in the format descriptor instead.
+              if (cur->ifaceProtocol == 0x20 && bLength >= 11) cur->format.channels = d[10];
+              // The data format: UAC2's bmFormats (bit 0 is PCM), UAC1's
+              // wFormatTag (1 is PCM).
+              if (cur->ifaceProtocol == 0x20) {
+                if (bLength >= 10) cur->format.pcm = (d[6] & 0x1) != 0;
+              } else if (bLength >= 7) {
+                cur->format.pcm = le16(d + 5) == 0x0001;
               }
               break;
             case kCsFormatType:
@@ -315,28 +324,32 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
         }
         break;
 
+      case kDescCsEndpoint:
+        // UAC1 EP_GENERAL: bmAttributes bit 0 is the sampling frequency
+        // control. (UAC2's rate lives on the clock source.)
+        if (cur != nullptr && cur->isAudioStreaming() && cur->ifaceProtocol != 0x20 &&
+            bLength >= 4 && d[2] == 0x01 && !cur->endpoints.empty())
+          cur->endpoints.back().rateControl = (d[3] & 0x1) != 0;
+        break;
+
       default:
-        break;  // IAD, CS endpoint, string, vendor: skip by bLength
+        break;  // IAD, string, vendor: skip by bLength
     }
 
     pos += bLength;
   }
 
-  // UAC2 Type I formats omit the channel count: it lives on the terminal the
-  // AS interface links to (bTerminalLink). A capture AS links to the USB
-  // streaming output terminal, so follow its source to the input terminal
-  // that owns bNrChannels. This makes multichannel devices (the EVO8 is
-  // 6-in/6-out) describe correctly instead of reporting 0 ch. UAC1 already
-  // carries bNrChannels in the format descriptor, so leave it alone.
-  if (uac2Entities)
+  // A UAC2 AS interface whose header leaves bNrChannels at 0 still has a
+  // channel count: the terminal it links to (bTerminalLink). A capture AS
+  // links to the USB streaming output terminal, so follow its source to the
+  // input terminal that owns bNrChannels (the EVO8 is 6-in/6-out). UAC1
+  // carries the count in the format descriptor.
   for (auto& alt : out.altSettings) {
-    if (!alt.isAudioStreaming() || !alt.format.present || alt.terminalLink == 0)
+    if (!alt.isAudioStreaming() || !alt.format.present || alt.terminalLink == 0 ||
+        alt.ifaceProtocol != 0x20 || alt.format.channels != 0)
       continue;
-    const auto findEntity = [&out](uint8_t id) -> const Entity* {
-      for (const auto& ent : out.entities)
-        if (ent.id == id) return &ent;
-      return nullptr;
-    };
+    const uint8_t control = out.controlInterfaceFor(alt);
+    const auto findEntity = [&out, control](uint8_t id) { return out.entity(control, id); };
     const Entity* e = findEntity(alt.terminalLink);
     // Walk OT -> feature/mixer/selector/processing -> input terminal. The
     // EVO8's capture runs OT 22 -> mixer 60 -> mic terminal 1, for example.
@@ -359,103 +372,14 @@ bool parseConfig(const uint8_t* data, size_t len, ConfigTree& out) {
       // terminal, which is a sound upper bound for the AS description.
       uint8_t maxChannels = 0;
       for (const auto& ent : out.entities)
-        if (ent.kind == Entity::Kind::inputTerminal && ent.channels > maxChannels)
+        if (ent.interfaceNumber == control && ent.kind == Entity::Kind::inputTerminal &&
+            ent.channels > maxChannels)
           maxChannels = ent.channels;
       if (maxChannels > 0) alt.format.channels = maxChannels;
     }
   }
 
   return true;
-}
-
-bool parseRateRanges(const uint8_t* data, size_t len, std::vector<uint32_t>& rates) {
-  if (data == nullptr) return false;
-  // UAC2 GET_RANGE responses open with wNumSubRanges (2 bytes) followed by
-  // min/max/resolution triplets; some test fixtures are bare triplets. Accept
-  // either framing.
-  size_t off0 = 0;
-  if (len >= 14 && (len - 2) % 12 == 0) {
-    off0 = 2;
-  } else if (len < 12 || len % 12 != 0) {
-    return false;
-  }
-  std::set<uint32_t> unique;
-  for (size_t off = off0; off + 12 <= len; off += 12) {
-    const uint32_t min = le32(data + off);
-    const uint32_t max = le32(data + off + 4);
-    const uint32_t res = le32(data + off + 8);
-    unique.insert(min);
-    unique.insert(max);
-    if (res > 0 && max >= min && (max - min) / res <= 16) {
-      for (uint32_t r = min; r <= max; r += res) unique.insert(r);
-    }
-  }
-  rates.assign(unique.begin(), unique.end());
-  return !rates.empty();
-}
-
-std::string ConfigTree::describe() const {
-  std::string s;
-  char line[160];
-  std::snprintf(line, sizeof(line),
-                "config value=%u %s maxPower=%umA uac=%s\n", configValue,
-                busPowered ? "bus-powered" : "self-powered", maxPowerMa,
-                uacVersion() == UacVersion::uac2 ? "2.0" : "1.0");
-  s += line;
-
-  for (const auto& e : entities) {
-    const char* kind = "other";
-    switch (e.kind) {
-      case Entity::Kind::inputTerminal: kind = "input terminal"; break;
-      case Entity::Kind::outputTerminal: kind = "output terminal"; break;
-      case Entity::Kind::clockSource: kind = "clock source"; break;
-      case Entity::Kind::clockSelector: kind = "clock selector"; break;
-      case Entity::Kind::featureUnit: kind = "feature unit"; break;
-      default: break;
-    }
-    std::snprintf(line, sizeof(line),
-                  "  entity id=%u %-15s subtype=0x%02x terminalType=0x%04x source=%u "
-                  "clock=%u clockType=%u freqControl=%d pins=%zu\n",
-                  e.id, kind, e.bSubtype, e.terminalType, e.sourceId, e.cSourceId,
-                  e.clockType, e.clockFrequencyControl ? 1 : 0, e.pins.size());
-    s += line;
-  }
-
-  for (const auto& a : altSettings) {
-    std::snprintf(line, sizeof(line), "  iface %u alt %u class=%u/%u/0x%02x\n",
-                  a.interfaceNumber, a.altSetting, a.ifaceClass, a.ifaceSubClass,
-                  a.ifaceProtocol);
-    s += line;
-    for (const auto& ep : a.endpoints) {
-      std::snprintf(line, sizeof(line),
-                    "    ep 0x%02x attr=0x%02x maxPacket=%u interval=%u%s%s\n", ep.address,
-                    ep.attributes, ep.maxPacketSize, ep.interval,
-                    ep.isFeedback() ? " [feedback]" : "",
-                    ep.isImplicitFeedbackData() ? " [implicit-fb data]" : "");
-      s += line;
-    }
-    if (a.format.present) {
-      std::snprintf(line, sizeof(line),
-                    "    format: %u ch subslot=%u bits=%u", a.format.channels,
-                    a.format.subslotBytes, a.format.bitResolution);
-      s += line;
-      if (!a.format.sampleRates.empty()) {
-        s += " rates=";
-        for (uint32_t r : a.format.sampleRates) {
-          std::snprintf(line, sizeof(line), "%u ", r);
-          s += line;
-        }
-      } else if (a.format.continuous) {
-        std::snprintf(line, sizeof(line), " rates=%u..%u (continuous)", a.format.minRate,
-                      a.format.maxRate);
-        s += line;
-      } else {
-        s += " rates=(clock source)";
-      }
-      s += "\n";
-    }
-  }
-  return s;
 }
 
 }  // namespace t3k::usb
