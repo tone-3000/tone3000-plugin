@@ -241,6 +241,28 @@ TEST(ProcessorTest, BoundaryLatencyMatchesPulseAcrossDecimationPhases) {
   }
 }
 
+TEST(ProcessorTest, BoundaryRestartsAtTheSamePhaseAfterReactivation) {
+  // A host can stop on any frame, then prepare the same instance and replay
+  // from the start. Don't carry fractional resampler history into that pass.
+  for (double rate : {22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0}) {
+    for (int hint : {0, 1, 16, 64, 127}) {
+      const int block = std::max(1, hint);
+      SCOPED_TRACE(::testing::Message() << rate << " Hz, block size hint " << hint);
+      TONE3000Processor proc;
+      proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+      proc.setPlayConfigDetails(2, 2, rate, hint);
+      const auto input = makeNoise((2048 / block + 1) * block, 4242, 0.25f);
+      proc.prepareToPlay(rate, hint);
+      const auto first = processThrough(proc, input, block);
+      ASSERT_GT(*std::max_element(first.begin(), first.end()), 0.01f);
+      proc.releaseResources();
+      proc.prepareToPlay(rate, hint);
+      const auto replay = processThrough(proc, input, block);
+      EXPECT_EQ(first, replay);
+    }
+  }
+}
+
 TEST(ProcessorTest, OversamplingTogglesWithoutPdcChange) {
   // The oversampler is minimum-phase precisely so enabling it never changes
   // reported latency; hosts re-compensate on PDC changes (an audible
