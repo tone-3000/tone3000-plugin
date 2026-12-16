@@ -47,7 +47,8 @@ public:
   // `prefs` outlives the services (the session persists its tokens there,
   // so the editor owns it first). `updateNotice` is the build's
   // T3K_UPDATE_NOTICE unless a shell (the testbed) decides otherwise.
-  Services(Backend& b, ToneSession& t, Shell& s, UiPrefs& p, bool updateNotice = config::kUpdateNoticeEnabled)
+  Services(Backend& b, ToneSession& t, Shell& s, UiPrefs& p, bool updateNotice = config::kUpdateNoticeEnabled,
+           UpdateInstaller::Download download = {})
       : backend(b),
         session(t),
         shell(s),
@@ -67,7 +68,7 @@ public:
         connection(t),
         audition(chain, t, toast),
         loadFlow(chain, connection, t, audition, browser),
-        updates(t, prefs, b.pluginVersion(), updateNotice) {}
+        updates(t, prefs, b.pluginVersion(), updateNotice, std::move(download)) {}
 
   Backend& backend;
   ToneSession& session;
