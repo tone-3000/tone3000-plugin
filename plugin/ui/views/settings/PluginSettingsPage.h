@@ -102,8 +102,8 @@ private:
   FormButton check_, website_;
   FormBox checkBox_, websiteBox_;
   Paragraph updateStatus_;
-  FormButton update_;
-  FormBox updateBox_;
+  FormButton update_, install_;
+  FormBox updateBox_, installBox_;
   Paragraph version_;
 };
 

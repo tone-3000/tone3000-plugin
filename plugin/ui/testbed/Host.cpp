@@ -60,14 +60,15 @@ juce::Image placeholderImage(const juce::String& key) {
 
 juce::File fixturesDir() { return juce::File(T3K_TESTBED_FIXTURES); }
 
-ScaledHost::ScaledHost(Backend& backend, const Scenario& scenario, const juce::var& fixtures)
+ScaledHost::ScaledHost(Backend& backend, const Scenario& scenario, const juce::var& fixtures,
+                       UpdateInstaller::Download testDownload)
     : zoom_(scenario.zoom()),
       stretch_(scenario.stretch()),
       session(scenario.data, fixtures),
       services(backend, session, *this, prefs, /*updateNotice=*/true,
-               static_cast<bool>(scenario.data["windowsUpdates"])
-                   ? UpdateInstaller::Download([](const auto&, const auto&) { return nullptr; })
-                   : nullptr) {
+               testDownload || !static_cast<bool>(scenario.data["windowsUpdates"])
+                   ? std::move(testDownload)
+                   : UpdateInstaller::Download([](const auto&, const auto&) { return nullptr; })) {
   seedPrefs(prefs, scenario, fixtures);
   // Artwork comes from fixtures/img (real gear photos) instead of the
   // network, and every fetch fails under `imagesOffline`.

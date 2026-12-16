@@ -104,7 +104,7 @@ bool UpdateCheck::autoDownload() const {
 }
 
 bool UpdateCheck::autoInstall() const {
-  return autoDownload() && prefs_.getBool(UiPrefs::kInstallUpdates, false);
+  return !installRevoked_ && autoDownload() && prefs_.getBool(UiPrefs::kInstallUpdates, false);
 }
 
 void UpdateCheck::setAutomatic(bool on) {
@@ -120,7 +120,9 @@ void UpdateCheck::setAutoDownload(bool on) {
 }
 
 void UpdateCheck::setAutoInstall(bool on) {
-  if (enabled_ && (!on || autoDownload())) prefs_.setBool(UiPrefs::kInstallUpdates, on);
+  if (!enabled_ || (on && !autoDownload())) return;
+  installRevoked_ = !on;
+  prefs_.setBool(UiPrefs::kInstallUpdates, on);
 }
 
 void UpdateCheck::notifyStatus() {
@@ -169,7 +171,9 @@ void UpdateCheck::prefChanged(const juce::String& key) {
     discard();
     notice_.reset();
     listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
-  } else if (key != UiPrefs::kInstallUpdates) {
+  } else if (key == UiPrefs::kInstallUpdates) {
+    if (!autoInstall()) installRevoked_ = true;
+  } else {
     return;
   }
   notifyStatus();
@@ -180,12 +184,18 @@ void UpdateCheck::checkNow() { check(true); }
 void UpdateCheck::check(bool manual) {
   if (!enabled_) return;
   prefs_.sync();
-  if ((!manual && !automatic()) || checking_) return;
+  if (!manual && !automatic()) return;
+  if (checking_) {
+    manualCheck_ |= manual;
+    return;
+  }
+  manualCheck_ = manual;
   scope_.reset();
   checking_ = true;
   notifyStatus();
-  session_.fetchPluginVersion(scope_.wrap([this, manual](Result<juce::var> result) {
+  session_.fetchPluginVersion(scope_.wrap([this](Result<juce::var> result) {
     checking_ = false;
+    const bool manual = manualCheck_;
     auto info = result ? parsePayload(*result) : std::nullopt;
     if (!info) {
       if (manual && !ready() && !downloading()) status_ = "Could not check for updates. Try again later.";
@@ -216,7 +226,7 @@ void UpdateCheck::startDownload(bool automaticDownload) {
   if (!worker_) worker_ = std::make_unique<juce::ThreadPool>(1);
   automaticTransfer_ = automaticDownload;
   cancel_ = std::make_shared<std::atomic<bool>>(false);
-  status_ = "Downloading and verifying the Windows installer...";
+  status_ = "Downloading and verifying the Windows installer.";
   auto done = transfer_.wrap([this](std::shared_ptr<UpdateInstaller> package) {
     cancel_.reset();
     package_ = std::move(package);
@@ -249,12 +259,11 @@ juce::String UpdateCheck::status() const {
 
 juce::String UpdateCheck::actionLabel() const {
   if (downloading()) return "Cancel download";
-  if (ready()) return "Install and quit";
   return "Download update";
 }
 
-void UpdateCheck::act() {
-  if (!update_) return;
+void UpdateCheck::downloadOrCancel() {
+  if (!update_ || ready()) return;
   if (!nativeOffer()) {
     juce::URL(update_->url).launchInDefaultBrowser();
   } else if (downloading()) {
@@ -262,26 +271,43 @@ void UpdateCheck::act() {
     discard();
     status_ = "Download cancelled.";
     notifyStatus();
-  } else if (!ready()) {
+  } else {
     startDownload(false);
-  } else if (package_->launch(false)) {
-    discard();
+  }
+}
+
+void UpdateCheck::install() {
+  // A press that began on Cancel must never quit the application, even
+  // when verification completes between mouse-down and mouse-up.
+  if (!ready()) return;
+  const auto package = std::move(package_);
+  discard();
+  if (package->launch(false)) {
     if (quitAfterLaunch) quitAfterLaunch();
   } else {
-    cancelledVersion_ = update_->version;
-    discard();
+    if (update_) cancelledVersion_ = update_->version;
     status_ = "Setup did not start. You can try again.";
     notifyStatus();
   }
 }
 
-void UpdateCheck::onAppQuit() {
-  if (!ready() || !automaticTransfer_) return;
-  prefs_.sync();
-  if (ready() && autoInstall() && juce::Time::currentTimeMillis() >= snoozeUntil()) {
-    package_->launch(true);
-    discard();
-  }
+std::unique_ptr<UpdateCheck::ExitTask> UpdateCheck::prepareToQuit() {
+  if (!worker_) return {};
+  auto task = std::make_unique<ExitTask>();
+  // Check before reloading as well. If a preference write failed, the
+  // stale value on disk cannot restore consent withdrawn in this editor.
+  const auto eligible = [&] { return ready() && automaticTransfer_ && autoInstall(); };
+  if (eligible() && prefs_.sync() && eligible() && juce::Time::currentTimeMillis() >= snoozeUntil())
+    task->package = std::move(package_);
+  discard();
+  task->worker = std::move(worker_);
+  return task;
+}
+
+UpdateCheck::ExitTask::~ExitTask() {
+  if (worker) worker->removeAllJobs(true, -1);
+  worker.reset();
+  if (package) package->launch(true);
 }
 
 void UpdateCheck::continuePlaying() {

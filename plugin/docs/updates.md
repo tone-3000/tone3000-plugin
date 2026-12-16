@@ -18,15 +18,18 @@ on the machine. They do not travel with a preset or DAW project.
 and then **Download update**. You can **Cancel download** or **Continue playing**
 and return to Settings. Once the download is verified, save your work, close
 your DAW and choose **Install and quit**. This starts the regular Windows setup
-wizard. If Windows declines to start it, TONE3000 stays open.
+wizard. If setup cannot launch, TONE3000 stays open. Windows may ask for
+administrator approval after the app has quit. If you decline, reopen the app
+and try again when you're ready.
 
 **For hands-off updates**, enable both download and installation. Finish playing
 and quit normally when convenient. Setup uses the [existing Windows installer](../../script/installer/windows/tone3000.iss),
 which can update the app, plug-ins and factory presets. Close your DAW before
 quitting TONE3000. Setup shows progress, requests normal Windows elevation
 and has instructions to avoid closing other apps, relaunching them or rebooting.
-Only a fully verified automatic download is eligible. A manual download
-always waits for you to start it. No updater runs between sessions.
+Only a fully verified automatic download is eligible. TONE3000 rechecks
+your preferences at quit. Missing or unreadable preferences cancel automatic
+setup. A manual download always waits for you to start it.
 
 **To defer**, choose a reminder for 1, 7 or 30 days. Close or Escape chooses
 one day. This cancels pending setup and defers automatic downloads as well as
@@ -64,8 +67,11 @@ connection. An unavailable version service cannot confirm that you are up to dat
   Unlaunched packages are temporary and discarded on cancellation or exit.
   Once launched, the installer is left in the Windows temporary directory.
 - Installation uses [Inno Setup switches](https://jrsoftware.org/ishelp/topic_setupcmdline.htm).
-  An accepted launch is separate from completion. Reopen TONE3000 and check
-  the installed version after setup.
+  At normal shutdown JUCE saves the session and closes the audio device
+  before the worker finishes and any queued setup starts. A pending
+  network or Windows signature check can delay process exit. An accepted
+  launch is separate from completion. Reopen TONE3000 and check the
+  installed version after setup.
 
 ### Reproduce the checks
 
@@ -78,5 +84,6 @@ connection. An unavailable version service cannot confirm that you are up to dat
 3. Before release, use a disposable Windows installation with an older
    official build and this change. Check manual setup, declining elevation,
    normal exit with a verified automatic download, and exit during a download.
+   Check for files in use with a slow audio device and when already elevated.
    Confirm previous component selections, user presets and device settings
    after reopening. Closing a plug-in editor must never start setup.

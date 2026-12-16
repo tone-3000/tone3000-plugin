@@ -38,7 +38,8 @@ public:
   // listeners hear every key that changed. Writes do this on their own;
   // call it before acting on a value another host may have moved on
   // (the tokens).
-  void sync();
+  // False if a persistent preference could not be refreshed from disk.
+  bool sync();
 
   juce::String get(const juce::String& key, const juce::String& fallback = {}) const;
   bool getBool(const juce::String& key, bool fallback) const;
@@ -81,7 +82,7 @@ private:
   // Reload the file, dropping our copy first (reload() merges, so a key
   // another process removed would otherwise linger); returns the keys whose
   // values changed. Caller holds the lock.
-  juce::StringArray pullLocked();
+  juce::StringArray pullLocked(bool* refreshed = nullptr);
   void notify(const juce::StringArray& keys);
 
   juce::PropertiesFile* file_;

@@ -7,7 +7,7 @@
 //
 // - Off entirely unless the build sets T3K_UPDATE_NOTICE (forks skip it).
 // - Never blocks: the reply lands whenever the session gets it.
-// - Any failure (offline, 404, bad payload) is silently ignored.
+// - Background failures are quiet. A manual check reports errors in Settings.
 //
 // Dismissing the notice snoozes it for 1, 7 or 30 days (per machine). The
 // endpoint is still polled on the same cadence while checks are enabled.
@@ -78,8 +78,17 @@ public:
   bool nativeOffer() const;
   juce::String status() const;
   juce::String actionLabel() const;
-  void act();
-  void onAppQuit();
+  void downloadOrCancel();
+  void install();
+
+  // JUCE deletes this after the standalone holder and its settings have
+  // shut down. Tests can also own and finish it explicitly.
+  struct ExitTask final : juce::DeletedAtShutdown {
+    ~ExitTask() override;
+    std::unique_ptr<juce::ThreadPool> worker;
+    std::shared_ptr<UpdateInstaller> package;
+  };
+  std::unique_ptr<ExitTask> prepareToQuit();
   std::function<void()> quitAfterLaunch;
 
   // Only public, stable, canonical x.y.z releases have installer support.
@@ -112,7 +121,7 @@ private:
   UiPrefs& prefs_;
   juce::String localVersion_;
   bool enabled_;
-  bool checking_ = false, automaticTransfer_ = false;
+  bool checking_ = false, manualCheck_ = false, automaticTransfer_ = false, installRevoked_ = false;
   juce::String status_, hiddenVersion_, cancelledVersion_;
   UpdateInstaller::Download download_;
   std::unique_ptr<juce::ThreadPool> worker_;

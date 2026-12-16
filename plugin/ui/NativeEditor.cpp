@@ -139,8 +139,11 @@ NativeEditor::~NativeEditor() {
   stopTimer();
   // Closing a DAW editor or recreating a window is not an application quit.
   if (processor_.wrapperType == Wrapper::wrapperType_Standalone &&
-      juce::MessageManager::getInstance()->hasStopMessageBeenSent())
-    services_.updates.onAppQuit();
+      juce::MessageManager::getInstance()->hasStopMessageBeenSent()) {
+    // DeletedAtShutdown owns the last worker and any authorised installer
+    // after JUCE has closed the audio device and saved application state.
+    (void) services_.updates.prepareToQuit().release();
+  }
 }
 
 design::Fit NativeEditor::startFit() const {

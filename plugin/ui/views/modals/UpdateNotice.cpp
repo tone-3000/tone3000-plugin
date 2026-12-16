@@ -48,6 +48,7 @@ public:
         info_(info),
         title_("Update available: v" + info.version),
         message_(kMessagePx, kMessageLineHeight, theme::kMuted, juce::Justification::centred),
+        status_(kMessagePx, kMessageLineHeight, theme::kWhite, juce::Justification::centred),
         download_("Download update", PillButton::Style::filled),
         close_(Icon::X, theme::kIconBoxSize, 16) {
     setOpaque(false);
@@ -55,7 +56,7 @@ public:
     message_.onLink = [](const juce::String& href) { juce::URL(href).launchInDefaultBrowser(); };
     download_.onClick = [this, url = info.url] {
       if (url.isEmpty()) help::announce("Test dialog: no update will be downloaded.");
-      else if (updates_ && updates_->update() == info_) updates_->act();
+      else if (updates_ && updates_->update() == info_) updates_->downloadOrCancel();
       else if (!updates_) juce::URL(url).launchInDefaultBrowser();
     };
     close_.setActive(false);
@@ -73,6 +74,11 @@ public:
     addAndMakeVisible(message_);
     addAndMakeVisible(download_);
     if (updates_ && updates_->nativeOffer()) {
+      addChildComponent(status_);
+      install_.onClick = [this] {
+        if (updates_->update() == info_) updates_->install();
+      };
+      addChildComponent(install_);
       keepPlaying_.onClick = [this] { updates_->continuePlaying(); };
       addAndMakeVisible(keepPlaying_);
     }
@@ -88,13 +94,18 @@ public:
   void updateNoticeChanged() override {}  // PluginRoot replaces the modal when the offer changes.
   void updateStatusChanged() override {
     if (updates_ && updates_->nativeOffer() && updates_->update() == info_) {
-      auto text = Html::toRichText(info_.messageHtml);
+      // Keep the release notes and their keyboard-focusable links intact.
       const auto status = updates_->status();
-      if (status.isNotEmpty()) text.push_back(TextRun::plain("\n\n" + status));
-      message_.setText(text);
-      owner_.setDescription(plainText(text));
+      status_.setText({TextRun::plain(status)});
+      status_.setVisible(status.isNotEmpty());
+      owner_.setDescription((message_.plainText() + " " + status).trim());
       download_.setLabel(updates_->actionLabel());
       download_.setName(updates_->actionLabel());
+      const bool ready = updates_->ready();
+      if ((ready && download_.hasKeyboardFocus(false)) || (!ready && install_.hasKeyboardFocus(false)))
+        keepPlaying_.grabKeyboardFocus();
+      download_.setVisible(!ready);
+      install_.setVisible(ready);
       if (isShowing() && status.isNotEmpty()) help::announce(status);
     }
     layout();
@@ -105,10 +116,11 @@ public:
   void layout() {
     const int contentW = kCardW - 2 * (1 + kCardPad);
     message_.setWidth(juce::jmin(kMessageMaxW, contentW));
+    if (status_.isVisible()) status_.setWidth(message_.getWidth());
     const int titleH = Fonts::normalLineHeight(kTitlePx);
     const int remindH = Fonts::normalLineHeight(kRemindPx);
     const int h = 2 * (1 + kCardPad) + titleH + kGap + message_.getHeight() + kGap + download_.getHeight() + kGap +
-                  remindH;
+                  remindH + (status_.isVisible() ? status_.getHeight() + kGap : 0);
     setSize(kCardW, h);
   }
 
@@ -119,10 +131,16 @@ public:
     column.removeFromTop(kGap);
     message_.setTopLeftPosition(column.getCentreX() - message_.getWidth() / 2, column.getY());
     column.removeFromTop(message_.getHeight() + kGap);
+    if (status_.isVisible()) {
+      status_.setTopLeftPosition(message_.getX(), column.getY());
+      column.removeFromTop(status_.getHeight() + kGap);
+    }
+    auto& action = install_.isVisible() ? install_ : download_;
     const int extra = keepPlaying_.isVisible() ? keepPlaying_.getWidth() + kGap : 0;
-    download_.setTopLeftPosition(column.getCentreX() - (download_.getWidth() + extra) / 2, column.getY());
-    keepPlaying_.setTopLeftPosition(download_.getRight() + kGap, download_.getY());
-    column.removeFromTop(download_.getHeight() + kGap);
+    action.setTopLeftPosition(column.getCentreX() - (action.getWidth() + extra) / 2, column.getY());
+    keepPlaying_.setTopLeftPosition(action.getRight() + kGap,
+                                   action.getBounds().getCentreY() - keepPlaying_.getHeight() / 2);
+    column.removeFromTop(action.getHeight() + kGap);
     // "Remind me in" + three links, 10px apart, centred as one row.
     const auto remindFont = Fonts::sans(kRemindPx);
     remindLabelW_ = static_cast<int>(std::ceil(Fonts::width(remindFont, kRemindLabel)));
@@ -162,8 +180,9 @@ private:
   UpdateCheck* updates_;
   UpdateInfo info_;
   juce::String title_;
-  RichTextView message_;
+  RichTextView message_, status_;
   PillButton download_;
+  PillButton install_{"Install and quit", PillButton::Style::filled};
   PillButton keepPlaying_{"Continue playing", PillButton::Style::outline};
   IconButton close_;
   std::vector<std::unique_ptr<LinkButton>> remind_;

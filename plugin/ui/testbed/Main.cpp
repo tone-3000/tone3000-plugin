@@ -156,7 +156,7 @@ public:
 
   void initialise(const juce::String& commandLine) override {
     const auto args = juce::StringArray::fromTokens(commandLine, true);
-    if (args[0] == "--verify-update") {
+    if (!args.isEmpty() && args[0] == "--verify-update") {
       const auto download = UpdateInstaller::standalone();
       const std::atomic<bool> cancel{false};
       const bool verified = args.size() == 2 && download && download(args[1], cancel) != nullptr;

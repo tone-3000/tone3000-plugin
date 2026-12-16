@@ -158,7 +158,9 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
       websiteBox_(website_, static_cast<float>(website_.preferredHeight())),
       updateStatus_(juce::String(), form::kBodyPx, theme::kMuted),
       update_({}, FormButton::cta()),
+      install_("Install and quit", FormButton::cta()),
       updateBox_(update_, static_cast<float>(update_.preferredHeight())),
+      installBox_(install_, static_cast<float>(install_.preferredHeight())),
       version_(juce::String(), form::kSmallPx, theme::kSubtle) {
   // Info Bar.
   infoBar_.onChange = [this](bool on) { services_.hints.setEnabled(on); };
@@ -269,9 +271,11 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   }
   footer_.add(updateStatus_, form::kControlGap);
   footer_.add(updateBox_, form::kControlGap);
+  footer_.add(installBox_, form::kControlGap);
   footer_.add(websiteBox_, form::kControlGap);
   footer_.add(version_, form::kControlGap);
-  update_.onClick = [&updates] { updates.act(); };
+  update_.onClick = [&updates] { updates.downloadOrCancel(); };
+  install_.onClick = [&updates] { updates.install(); };
   website_.onClick = [&updates] {
     if (const auto& u = updates.update()) juce::URL(u->url).launchInDefaultBrowser();
   };
@@ -464,10 +468,13 @@ void PluginSettingsPage::syncFooter() {
     update_.setLabel(updates.nativeOffer() ? updates.actionLabel() : "Update to v" + update->version);
     status = "Version " + update->version + " available." + (status.isEmpty() ? juce::String() : " " + status);
   }
-  if (!update && (update_.hasKeyboardFocus(false) || website_.hasKeyboardFocus(false))) check_.grabKeyboardFocus();
+  if ((!update && (update_.hasKeyboardFocus(false) || website_.hasKeyboardFocus(false))) ||
+      (install_.hasKeyboardFocus(false) && !updates.ready()) ||
+      (update_.hasKeyboardFocus(false) && updates.ready())) check_.grabKeyboardFocus();
   updateStatus_.setText(status);
   footer_.setShown(updateStatus_, status.isNotEmpty());
-  footer_.setShown(updateBox_, update.has_value());
+  footer_.setShown(updateBox_, update.has_value() && !updates.ready());
+  footer_.setShown(installBox_, updates.ready());
   footer_.setShown(websiteBox_, updates.nativeOffer());
   version_.setText("TONE3000 v" + version);
   footer_.setShown(version_, version.isNotEmpty());

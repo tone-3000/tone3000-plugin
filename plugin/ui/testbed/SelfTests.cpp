@@ -2251,7 +2251,7 @@ struct FocusPolicyTests : juce::UnitTest {
 // window could not take focus (a run from a terminal or CI may not be
 // allowed to); the test logs that and returns.
 struct LiveScenario {
-  LiveScenario(juce::UnitTest& test, const juce::String& scenarioId)
+  LiveScenario(juce::UnitTest& test, const juce::String& scenarioId, UpdateInstaller::Download testDownload = {})
       : fixtures(Fixtures::load(fixturesDir().getChildFile("scenarios.json"))), scenario(fixtures.find(scenarioId)) {
     if (scenario == nullptr) {
       test.expect(false, scenarioId + " scenario missing");
@@ -2259,7 +2259,7 @@ struct LiveScenario {
     }
     backend = std::make_unique<MockBackend>(scenario->data);
     window = std::make_unique<juce::DocumentWindow>(scenarioId, juce::Colours::black, 0);
-    host = std::make_unique<ScaledHost>(*backend, *scenario, fixtures.root);
+    host = std::make_unique<ScaledHost>(*backend, *scenario, fixtures.root, std::move(testDownload));
     window->setContentNonOwned(host.get(), true);
     showTestWindow(*window);
     pump(400);
@@ -2407,8 +2407,7 @@ struct UpdateWorkflowTests : juce::UnitTest {
                                 "1.2.3-beta", "1.2.3/extra", "1.2.3?asset", "1.2.65536"})
       expect(!UpdateCheck::stableVersion(invalid), invalid);
 
-    auto package = std::make_shared<Package>();
-    UpdateInstaller::Download source = [package](const auto&, const auto&) { return package; };
+    const auto source = [](const auto&, const auto&) { return std::make_shared<Package>(); };
     beginTest("the build flag wins over saved preferences, session changes and Check now");
     {
       UiPrefs prefs;
@@ -2445,57 +2444,127 @@ struct UpdateWorkflowTests : juce::UnitTest {
       session.offer("1.0.0");
       expect(!checks.update() && checks.status().contains("up to date"));
     }
-    beginTest("manual download needs a separate Install press and cancelled elevation keeps the app open");
+    beginTest("Check now joins a background check and reports its result");
     {
       UiPrefs prefs;
       Session session;
-      UpdateCheck checks(session, prefs, "1.0.0", true, source);
+      UpdateCheck checks(session, prefs, "1.0.0", true);
+      expect(LiveScenario::until([&] { return session.calls == 1; }));
+      checks.checkNow();
+      session.offer("1.0.0");
+      expectEquals(session.calls, 1);
+      expect(checks.status().contains("up to date"));
+    }
+    beginTest("manual download needs a separate Install press and a failed launch keeps the app open");
+    {
+      UiPrefs prefs;
+      Session session;
+      auto package = std::make_shared<Package>();
+      UpdateCheck checks(session, prefs, "1.0.0", true, [package](const auto&, const auto&) { return package; });
       int quits = 0;
       checks.quitAfterLaunch = [&] { ++quits; };
       checks.checkNow();
       session.offer();
       expect(!checks.autoDownload() && !checks.autoInstall() && !checks.downloading());
-      checks.act();
+      checks.downloadOrCancel();
       expect(LiveScenario::until([&] { return checks.ready(); }));
-      checks.onAppQuit();
-      expectEquals(package->onExit, 0);
+      checks.downloadOrCancel(); // A pending mouse-up on Cancel after the worker completed.
+      expectEquals(package->interactive, 0);
+      expectEquals(quits, 0);
       package->accepted = false;
-      checks.act();
+      checks.install();
       expect(!checks.ready() && checks.status().contains("did not start") && quits == 0);
       package->accepted = true;
-      checks.act();
+      checks.downloadOrCancel();
       expect(LiveScenario::until([&] { return checks.ready(); }));
-      checks.act();
+      checks.install();
       expectEquals(quits, 1);
       expectEquals(package->interactive, 2);
     }
-    beginTest("an opted-in install runs once on quit and only after verification");
+    beginTest("only a verified automatic download runs once after application shutdown");
     {
       UiPrefs prefs;
       Session session;
-      UpdateCheck checks(session, prefs, "1.0.0", true, source);
+      auto package = std::make_shared<Package>();
+      UpdateCheck checks(session, prefs, "1.0.0", true, [package](const auto&, const auto&) { return package; });
       checks.setAutoDownload(true);
       checks.setAutoInstall(true);
       expect(LiveScenario::until([&] { return session.calls > 0; }));
       session.offer();
       expect(!checks.notice(), "Automatic installation stays out of the way until quit");
-      checks.onAppQuit();
-      expectEquals(package->onExit, 0);
       expect(LiveScenario::until([&] { return checks.ready(); }));
-      checks.onAppQuit();
-      checks.onAppQuit();
+      auto task = checks.prepareToQuit();
+      expect(!checks.prepareToQuit());
+      expectEquals(package->onExit, 0);
+      task.reset();
       expectEquals(package->onExit, 1);
+    }
+    beginTest("quit does not promote an unfinished or manual download to an automatic install");
+    for (bool automatic : {true, false}) {
+      UiPrefs prefs;
+      Session session;
+      auto package = std::make_shared<Package>();
+      UpdateCheck checks(session, prefs, "1.0.0", true, [package](const auto&, const auto&) { return package; });
+      checks.setAutoDownload(automatic);
+      checks.setAutoInstall(automatic);
+      checks.checkNow();
+      session.offer();
+      if (!automatic) {
+        checks.downloadOrCancel();
+        expect(LiveScenario::until([&] { return checks.ready(); }));
+        checks.setAutoDownload(true);
+        checks.setAutoInstall(true);
+      }
+      checks.prepareToQuit().reset();
+      LiveScenario::pump(20);
+      expect(!checks.ready());
+      expectEquals(package->onExit, 0);
+    }
+    beginTest("installation needs current consent both in this editor and on disk");
+    for (const auto& change : {"revoked", "stale", "unreadable", "unchanged"}) {
+      juce::TemporaryFile temp;
+      const auto& file = temp.getFile();
+      juce::PropertiesFile::Options options;
+      options.millisecondsBeforeSaving = -1;
+      juce::PropertiesFile props(file, options);
+      UiPrefs prefs(&props, nullptr);
+      Session session;
+      auto package = std::make_shared<Package>();
+      UpdateCheck checks(session, prefs, "1.0.0", true, [package](const auto&, const auto&) { return package; });
+      checks.setAutoDownload(true);
+      checks.setAutoInstall(true);
+      checks.checkNow();
+      session.offer();
+      expect(LiveScenario::until([&] { return checks.ready(); }));
+      const juce::String scenario(change);
+      if (scenario == "revoked") {
+        juce::PropertiesFile other(file, options);
+        other.setValue(UiPrefs::kInstallUpdates, "false");
+        expect(other.save());
+      } else if (scenario == "stale") {
+        juce::MemoryBlock previous;
+        expect(file.loadFileAsData(previous));
+        checks.setAutoInstall(false);
+        expect(file.replaceWithData(previous.getData(), previous.getSize()));
+        prefs.sync();
+        expect(!checks.autoInstall());
+      } else if (scenario == "unreadable") {
+        expect(file.replaceWithText("incomplete"));
+      }
+      checks.prepareToQuit().reset();
+      expectEquals(package->onExit, scenario == "unchanged" ? 1 : 0, scenario);
     }
     beginTest("snooze, revocation, a superseded offer and logout disarm installation");
     {
       UiPrefs prefs;
       Session session;
-      UpdateCheck checks(session, prefs, "1.0.0", true, source);
+      auto package = std::make_shared<Package>();
+      UpdateCheck checks(session, prefs, "1.0.0", true, [package](const auto&, const auto&) { return package; });
       checks.setAutoDownload(true);
       checks.setAutoInstall(true);
       checks.checkNow();
       session.offer();
-      checks.act(); // Cancel even if the worker has already posted its reply.
+      checks.downloadOrCancel(); // Cancel even if the worker has already posted its reply.
       LiveScenario::pump(50);
       expect(!checks.downloading() && !checks.ready());
       checks.checkNow();
@@ -2511,10 +2580,11 @@ struct UpdateWorkflowTests : juce::UnitTest {
       session.offer("1.4.0");
       expect(LiveScenario::until([&] { return checks.ready(); }));
       checks.setAutoInstall(false);
-      checks.onAppQuit();
+      expect(checks.ready() && !checks.autoInstall());
       checks.setAutoInstall(true);
       checks.remindLater(7);
-      checks.onAppQuit();
+      expect(!checks.ready());
+      checks.prepareToQuit().reset();
       checks.checkNow();
       session.offer();
       expect(checks.update() && !checks.ready() && !checks.downloading());
@@ -2523,7 +2593,7 @@ struct UpdateWorkflowTests : juce::UnitTest {
       checks.setAutomatic(false);
       checks.setAutomatic(true);
       expect(!checks.autoDownload() && !checks.autoInstall());
-      expectEquals(package->onExit, 1);
+      expectEquals(package->onExit, 0);
     }
     beginTest("Continue playing keeps downloads alive while the modal closes");
     {
@@ -2533,7 +2603,7 @@ struct UpdateWorkflowTests : juce::UnitTest {
       expect(LiveScenario::until([&] { return session.calls == 1; }));
       session.offer();
       expect(checks.notice().has_value());
-      checks.act();
+      checks.downloadOrCancel();
       checks.continuePlaying();
       expect(!checks.notice() && checks.downloading());
       expect(LiveScenario::until([&] { return checks.ready(); }));
@@ -2545,9 +2615,39 @@ struct UpdateWorkflowTests : juce::UnitTest {
       UpdateCheck checks(session, prefs, "1.0.0", true, [](const auto&, const auto&) { return nullptr; });
       checks.checkNow();
       session.offer();
-      checks.act();
+      checks.downloadOrCancel();
       expect(LiveScenario::until([&] { return !checks.downloading(); }));
       expect(!checks.ready() && checks.status().contains("verify"));
+    }
+    beginTest("releasing Cancel over a finished download cannot launch setup");
+    {
+      auto package = std::make_shared<Package>();
+      juce::WaitableEvent finish;
+      LiveScenario live(*this, "load-update-windows", [&](const auto&, const auto&) {
+        return finish.wait(5000) ? package : nullptr;
+      });
+      if (!live.ok) return;
+      auto& checks = live.root().services().updates;
+      int quits = 0;
+      checks.quitAfterLaunch = [&] { ++quits; };
+      auto* download = drive::buttonNamed(live.root(), "Download update");
+      expect(download != nullptr);
+      if (!download) return;
+      auto pointer = live.mouse();
+      pointer.click(live.centre(*download));
+      expect(checks.downloading());
+      const auto pos = live.centre(*download);
+      pointer.at(pos, true);
+      finish.signal();
+      expect(LiveScenario::until([&] { return checks.ready(); }));
+      pointer.at(pos, false);
+      expectEquals(package->interactive, 0);
+      expectEquals(quits, 0);
+      auto* install = drive::buttonNamed(live.root(), "Install and quit");
+      expect(install != nullptr && install != download);
+      if (install) pointer.click(live.centre(*install));
+      expectEquals(package->interactive, 1);
+      expectEquals(quits, 1);
     }
     beginTest("the standalone dialog reports failed downloads and can close without snoozing");
     {

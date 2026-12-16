@@ -189,7 +189,7 @@ private:
     file_ = CreateFileW(path.toWideCharPointer(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file_ == INVALID_HANDLE_VALUE || cancel || setup_.isSymbolicLink() || directory_.isSymbolicLink()) return false;
-    return juce::SHA256(setup_).toHexString() == release.sha256 && !cancel && trusted(path, file_) &&
+    return juce::SHA256(setup_).toHexString() == release.sha256 && !cancel && trusted(path, file_) && !cancel &&
            versionMatches(path, version) && !cancel;
   }
 
