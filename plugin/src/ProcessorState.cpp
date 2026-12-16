@@ -46,11 +46,37 @@ public:
   int read(void* dest, int bytes) override {
     const int count = MemoryInputStream::read(dest, bytes);
     if (count != bytes)
-      truncated = true;
+      invalid = true;
     return count;
   }
 
-  bool truncated = false;
+  // The only compressed integers in a ValueTree are sizes and counts.
+  // JUCE can interpret a negative child count as a complete leaf and an
+  // oversized length as an empty value. Reject both before applying the rig.
+  int readCompressedInt() override {
+    if (invalid || isExhausted() ||
+        static_cast<const juce::uint8*>(getData())[getPosition()] > 4) {
+      invalid = true;
+      return 0;
+    }
+    const int count = MemoryInputStream::readCompressedInt();
+    if (count < 0 || count > getNumBytesRemaining()) {
+      invalid = true;
+      return 0;
+    }
+    return count;
+  }
+
+  // ValueTree uses readString for node and property names. String values
+  // have a separate, length-prefixed representation and may be empty.
+  juce::String readString() override {
+    auto name = invalid ? juce::String{} : MemoryInputStream::readString();
+    if (name.isEmpty())
+      invalid = true;
+    return name;
+  }
+
+  bool invalid = false;
 };
 
 juce::PropertiesFile::Options userSettingsOptions() {
@@ -358,7 +384,7 @@ bool TONE3000Processor::trySetStateInformation(const void* data, size_t sizeInBy
                      sizeInBytes - sizeof(kStateMagic), false);
     state = juce::ValueTree::readFromStream(input);
     // Older hosts may pad a state chunk after the tree.
-    if (input.truncated)
+    if (input.invalid)
       state = {};
   }
 
@@ -410,8 +436,9 @@ bool TONE3000Processor::trySetStateInformation(const void* data, size_t sizeInBy
   // Default matches the UI's default-visible hint bar (see Processor.h).
   editorExtraHeight.store(static_cast<int>(state.getProperty("editorExtraHeight", 36)));
 
-  // A missing child clears the map; a project without mappings must not
-  // inherit the previous session's.
+  // Only an accepted session supersedes queued program selections.
+  pendingHostProgram.store(-1);
+  // A session without a MIDI map clears the previous one too.
   midiMapper.restoreFromValueTree(midiState);
 
   // A project load is a reconciling restore: matching blocks keep their

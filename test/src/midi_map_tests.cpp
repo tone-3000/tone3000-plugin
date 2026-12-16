@@ -164,6 +164,33 @@ TEST(MidiMapperTest, CcOnContinuousParameterIsAbsolute) {
               proc.parameters.getParameter("inputLevel")->convertFrom0to1(0.0f), 1e-4f);
 }
 
+TEST(MidiMapperTest, SessionRestoreDropsCommandsForThePreviousRig) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  learn(proc, "block1Power", ccEvent(30, 127));
+  learn(proc, "rightBlock2Power", ccEvent(31, 127));
+  learn(proc, "stereoEnabled", ccEvent(32, 127));
+  learn(proc, "presetNext", ccEvent(33, 127));
+  const auto saved = mapper.toValueTree();
+
+  int commands = 0;
+  mapper.onBlockPowerToggle = [&](int, bool) { ++commands; };
+  mapper.onStereoToggle = [&] { ++commands; };
+  mapper.onPresetStep = [&](int) { ++commands; };
+  const auto press = [&] {
+    for (int cc = 30; cc <= 33; ++cc)
+      mapper.processMidi(ccEvent(cc, 127));
+  };
+
+  press();
+  mapper.restoreFromValueTree(saved);
+  pumpMessages();
+  EXPECT_EQ(commands, 0);
+  press();
+  pumpMessages();
+  EXPECT_EQ(commands, 4);
+}
+
 TEST(MidiMapperTest, BlockPowerTargetsRouteToTheirLane) {
   // "blockNPower" is the Left lane, "rightBlockNPower" the Right lane;
   // deliveries must carry both the position and the lane.

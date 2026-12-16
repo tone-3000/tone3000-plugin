@@ -317,6 +317,17 @@ TEST(HostProgramTest, RejectedStatePreservesTheCurrentRigAndUndoHistory) {
   reject("magic only", juce::MemoryBlock(saved.getData(), 4));
   // JUCE still returns a well-formed looking tree without the last byte.
   reject("missing final child count", juce::MemoryBlock(saved.getData(), saved.getSize() - 1));
+  auto badCount = saved;
+  auto* last = static_cast<juce::uint8*>(badCount.getData()) + badCount.getSize() - 1;
+  ASSERT_EQ(*last, 0);
+  *last = 0x81;
+  badCount.append("\x01", 1);
+  reject("negative final child count", badCount);
+  // A child is declared but its name is empty. Padding alone is legal.
+  auto missingChild = saved;
+  missingChild.setSize(saved.getSize() - 1);
+  missingChild.append("\x01\x01\x00", 3);
+  reject("unnamed final child", missingChild);
   juce::ValueTree preset("T3KPreset");
   preset.appendChild(snapshot.createCopy(), nullptr);
   reject("legacy preset, same magic", frameSession(preset));
@@ -331,6 +342,42 @@ TEST(HostProgramTest, RejectedStatePreservesTheCurrentRigAndUndoHistory) {
   reject("missing snapshot", frameSession(tree));
   EXPECT_TRUE(proc.undoChain());
   EXPECT_FALSE(proc.isStereoMode());
+}
+
+TEST(HostProgramTest, OnlyAnAcceptedSessionClearsOlderProgramSelections) {
+  for (bool rawMidi : {false, true}) {
+    SCOPED_TRACE(rawMidi ? "MIDI Program Change" : "deferred host program");
+    TempPresetDir tmp;
+    TONE3000Processor proc;
+    proc.setPresetStoreForTesting(tmp.dir);
+    savePresetWithBass(proc, "Alpha", 1.0f);
+    savePresetWithBass(proc, "Beta", 9.0f);
+    juce::MemoryBlock saved;
+    proc.getStateInformation(saved);
+
+    const auto queueAlpha = [&] {
+      if (rawMidi) {
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::programChange(1, 0), 0);
+        proc.midiMapper.processMidi(midi);
+      } else {
+        std::thread worker([&] { proc.setCurrentProgram(0); });
+        worker.join();
+      }
+    };
+
+    queueAlpha();
+    ASSERT_TRUE(proc.trySetStateInformation(saved.getData(), saved.getSize()));
+    pumpMessages();
+    EXPECT_EQ(proc.getCurrentProgram(), 1);
+    EXPECT_NEAR(toneBass(proc), 9.0f, 0.01f);
+
+    queueAlpha();
+    ASSERT_FALSE(proc.trySetStateInformation(saved.getData(), saved.getSize() - 1));
+    pumpMessages();
+    EXPECT_EQ(proc.getCurrentProgram(), 0);
+    EXPECT_NEAR(toneBass(proc), 1.0f, 0.01f);
+  }
 }
 
 TEST(HostProgramTest, CheckedRestoreAcceptsCurrentAndLegacySessions) {
