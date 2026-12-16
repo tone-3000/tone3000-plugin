@@ -781,9 +781,10 @@ private:
     ~ChainEditFade() {
       // An entire move can fit between callbacks. Never send a repeat from
       // the old signal path through the newly ordered blocks.
-      p.resetEffects.store(true);
-      if (!deferred)
+      if (!deferred) {
+        p.resetEffects.store(true);
         p.chainEditFadePending.store(false);
+      }
     }
     void releaseWhenChainLoadsSettle() {
       deferred = true;

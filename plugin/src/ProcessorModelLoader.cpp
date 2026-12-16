@@ -1436,6 +1436,9 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
     static void release(TONE3000Processor& processor, int generation, bool loadsQueued) {
       juce::ScopedLock lock(processor.chainMutex);
       if (processor.chainEditFadeHoldGeneration.load() == generation) {
+        // The host may already render during its program-change notification.
+        // Reset before releasing this rig, never after its first note.
+        processor.resetEffects.store(true);
         processor.chainEditFadePending.store(false);
         // Request-to-release time of this restore's mute (see
         // getLastChainEditMute).

@@ -134,18 +134,59 @@ TEST(TimeEffectsProcessorTest, RepeatedPrepareStartsThePitchTrackerAtTheSameResa
   // that fractional position changes the waveform the pitch tracker sees.
   auto input = makeNoise(16384, 23, 0.25f);
   input.insert(input.begin(), 8192, 0.0f);
-  const auto render = [&](int block) {
-    proc.releaseResources();
-    prepare(proc, block, 2, 44100);
-    return processStereo(proc, input, block).first;
-  };
-  const auto first = render(64);
-  ASSERT_GT(settledMaxChannelDiff(first, std::vector<float>(first.size()), 0), 0.01f);
-  EXPECT_EQ(first, render(64));
-  // The host can advertise a shorter block than the boundary's prefill.
-  const auto small = render(16);
-  EXPECT_EQ(small, render(16));
-  EXPECT_LT(settledMaxChannelDiff(first, small, 0), 1.0e-5f);
+  for (const int rate : {44100, 96000}) {
+    SCOPED_TRACE(rate);
+    const auto render = [&](int block) {
+      proc.releaseResources();
+      prepare(proc, block, 2, rate);
+      return processStereo(proc, input, block).first;
+    };
+    const auto first = render(64);
+    ASSERT_GT(settledMaxChannelDiff(first, std::vector<float>(first.size()), 0), 0.01f);
+    EXPECT_EQ(first, render(64));
+    // The host can advertise a shorter block than the boundary's prefill.
+    const auto shortBlocks = render(16);
+    EXPECT_EQ(shortBlocks, render(16));
+    EXPECT_LT(settledMaxChannelDiff(first, shortBlocks, 0), 1.0e-5f);
+  }
+}
+
+TEST(TimeEffectsProcessorTest, FirstNoteAfterRestoreSurvivesTheHostNotification) {
+  ChainTestProcessor source;
+  prepare(source, 64);
+  delay(source, 50);
+  juce::MemoryBlock state;
+  source.getStateInformation(state);
+
+  // The host can render the first block as soon as the program notification
+  // arrives. Model that interleaving without sleeps or a racing test thread.
+  struct Host final : juce::AudioProcessorListener {
+    bool played = false;
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged(juce::AudioProcessor* processor,
+                               const juce::AudioProcessorListener::ChangeDetails& details) override {
+      if (!details.programChanged || played)
+        return;
+      auto& player = *static_cast<ChainTestProcessor*>(processor);
+      if (player.isChainEditFadeHeld())
+        return;
+      played = true;
+      // Let the wet fade settle while the notification is still in flight.
+      processStereo(player, std::vector<float>(4096), 64);
+      std::vector<float> note(64);
+      note.front() = 0.5f;
+      processStereo(player, note, 64);
+    }
+  } host;
+
+  ChainTestProcessor player;
+  prepare(player, 64);
+  player.addListener(&host);
+  player.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+  player.removeListener(&host);
+  ASSERT_TRUE(host.played);
+  const auto tail = processStereo(player, std::vector<float>(4096), 64).first;
+  EXPECT_NEAR(tail[50 * 48 - 64], 0.5f, 0.001f);
 }
 
 TEST(TimeEffectsProcessorTest, EffectOnlyStateStartsOnTheFirstCallbackWithoutWaitingForAWorker) {
