@@ -425,6 +425,8 @@ bool TONE3000Processor::trySetStateInformation(const void* data, size_t sizeInBy
     DBG("Parameters restored from state");
   }
 
+  // Only an accepted session supersedes queued program selections.
+  pendingHostProgram.store(-1);
   inputMode.store(static_cast<int>(
       inputModeFromString(state.getProperty("inputMode").toString())));
 
@@ -436,9 +438,8 @@ bool TONE3000Processor::trySetStateInformation(const void* data, size_t sizeInBy
   // Default matches the UI's default-visible hint bar (see Processor.h).
   editorExtraHeight.store(static_cast<int>(state.getProperty("editorExtraHeight", 36)));
 
-  // Only an accepted session supersedes queued program selections.
-  pendingHostProgram.store(-1);
-  // A session without a MIDI map clears the previous one too.
+  // A missing child clears the map; a project without mappings must not
+  // inherit the previous session's.
   midiMapper.restoreFromValueTree(midiState);
 
   // A project load is a reconciling restore: matching blocks keep their

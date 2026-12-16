@@ -847,11 +847,11 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // PREPARATIONS BEFORE RT THREAD
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+  hostSampleRate = sampleRate;
   // Without a host hint, prepare a normal scratch block. Larger callbacks
   // still run in bounded slices, without falling back to one frame per pass.
   if (samplesPerBlock <= 0)
     samplesPerBlock = 512;
-  hostSampleRate = sampleRate;
   maxBlockSize = samplesPerBlock;
 
   tuner.prepare(sampleRate);
