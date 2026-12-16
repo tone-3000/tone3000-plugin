@@ -2934,6 +2934,7 @@ struct PointerLeavesFocusAloneTests : juce::UnitTest {
   PointerLeavesFocusAloneTests() : juce::UnitTest("Pointer leaves focus alone", "ui") {}
   void runTest() override {
     {
+      beginTest("a knob's type-in opened with a double click leaves nothing focused when it closes");
       LiveScenario live(*this, "main-stereo");
       if (!live.ok) return;
       auto& root = live.root();
@@ -2942,8 +2943,6 @@ struct PointerLeavesFocusAloneTests : juce::UnitTest {
       }));
       expect(knob != nullptr);
       if (knob == nullptr) return;
-
-      beginTest("a knob's type-in opened with a double click leaves nothing focused when it closes");
       for (const int closeKey : {juce::KeyPress::returnKey, juce::KeyPress::escapeKey}) {
         FocusPolicyTests::click(*live.peer, *knob);
         FocusPolicyTests::click(*live.peer, *knob);
@@ -3784,6 +3783,7 @@ struct SettingsKeyboardTests : juce::UnitTest {
   SettingsKeyboardTests() : juce::UnitTest("Settings keyboard", "ui") {}
 
   void runTest() override {
+    beginTest("with nothing focused, arrows, Page and Home / End scroll the page");
     using KP = juce::KeyPress;
     LiveScenario live(*this, "settings-system");  // standalone: the long System page
     if (!live.ok) return;
@@ -3802,8 +3802,6 @@ struct SettingsKeyboardTests : juce::UnitTest {
       const juce::Rectangle<int> visible(0, view.getViewPositionY(), page->getWidth(), view.getMaximumVisibleHeight());
       return visible.contains(box) || box.getHeight() > visible.getHeight();
     };
-
-    beginTest("with nothing focused, arrows, Page and Home / End scroll the page");
     expect(live.focused() == nullptr);
     expect(live.key(KP::downKey));
     expectEquals(view.getViewPositionY(), DragScroller::kKeyLineStep);
@@ -4143,6 +4141,7 @@ struct TouchScrollTests : juce::UnitTest {
   };
 
   void runTest() override {
+    beginTest("a tap picks the card");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("browser-search");
     if (scenario == nullptr) {
@@ -4164,8 +4163,6 @@ struct TouchScrollTests : juce::UnitTest {
     card->onClick = [&] { ++picks; };
     Pointer pointer{*peer};
     const auto centre = peer->getComponent().getLocalPoint(card, card->getLocalBounds().getCentre().toFloat());
-
-    beginTest("a tap picks the card");
     pointer.at(centre, true);
     pointer.at(centre, false);
     expectEquals(picks, 1);
@@ -4415,6 +4412,7 @@ struct PresetReorderTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("open the browser in reorder mode");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("chrome-preset-browse");  // two user presets, three factory
     if (scenario == nullptr) {
@@ -4429,8 +4427,6 @@ struct PresetReorderTests : juce::UnitTest {
     expect(peer != nullptr);
     if (peer == nullptr) return;
     auto& root = host.pluginRoot();
-
-    beginTest("open the browser in reorder mode");
     drive::clickByHelp(root, "Presets:");
     pump(300);
     drive::clickByHelp(root, "Reorder:");
@@ -4508,6 +4504,7 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("the dragged tile survives the crossing and keeps the gesture");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-stereo");  // L: l1 l2 ins / R: r1 r2 ins
     if (scenario == nullptr) {
@@ -4532,8 +4529,6 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
     expect(leftLane != nullptr && rightLane != nullptr && leftLane != rightLane);
     const int overlayIdle = root.overlayLayer().getNumChildComponents();
     juce::Component::SafePointer<GalleryTile> dragged(l1);
-
-    beginTest("the dragged tile survives the crossing and keeps the gesture");
     Pointer pointer{*peer};
     const auto& top = peer->getComponent();
     const auto start = top.getLocalPoint(l1, l1->getLocalBounds().getCentre().toFloat());
@@ -4609,6 +4604,7 @@ struct BlockSizeToggleTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("the toggle appears with the per-block setting");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-detail");
     if (scenario == nullptr) {
@@ -4628,8 +4624,6 @@ struct BlockSizeToggleTests : juce::UnitTest {
         if (item.blockId == "blk-2") return item.params.slimSize;
       return -1.0;
     };
-
-    beginTest("the toggle appears with the per-block setting");
     expect(cell(root, "FULL") == nullptr);
     root.services().prefs.setBool(UiPrefs::kShowBlockSizeControl, true);
     pump(30);
@@ -5146,6 +5140,7 @@ struct KnobReadoutTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("a drag to the end of travel floats the readout past the column");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-stereo");
     if (scenario == nullptr) {
@@ -5177,8 +5172,6 @@ struct KnobReadoutTests : juce::UnitTest {
     };
     const int idle = sides(host.createComponentSnapshot(host.getLocalBounds()));
     expect(floatingReadout(root, *knob) == nullptr);
-
-    beginTest("a drag to the end of travel floats the readout past the column");
     auto time = juce::Time::currentTimeMillis();
     const auto at = [&](juce::Point<float> knobPos, bool down) {
       const auto pos = peer->getComponent().getLocalPoint(knob, knobPos);
@@ -6086,6 +6079,7 @@ struct AccessibilitySettingsTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("Show Info Bar is a named toggle that hides and shows the hint bar");
     LiveScenario live(*this, "settings-system");  // standalone: both Settings tabs
     if (!live.ok) return;
     auto& root = live.root();
@@ -6097,8 +6091,6 @@ struct AccessibilitySettingsTests : juce::UnitTest {
     auto* settings = root.settings();
     expect(settings != nullptr);
     if (settings == nullptr) return;
-
-    beginTest("Show Info Bar is a named toggle that hides and shows the hint bar");
     if (auto* infoBar = speech::titled(*settings, "Show Info Bar"); infoBar != nullptr) {
       expect(infoBar->getAccessibilityHandler()->getRole() == juce::AccessibilityRole::toggleButton);
       expect(checked(*infoBar));
