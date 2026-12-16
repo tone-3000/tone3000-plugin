@@ -127,6 +127,7 @@ public:
   bool removeMidiMapping(const juce::String& targetId) override;
   bool setMidiCcMapping(const juce::String& targetId, int cc) override;
 
+  GateLearn* gateLearn() override { return &gateLearn_; }
   juce::var getMeterLevels() override;
   // As the processor: closing the tuner clears the mute.
   void setTunerEnabled(bool enabled) override {
@@ -157,6 +158,7 @@ public:
 private:
   static juce::var okResult();
   void bumpChain();
+  GateLearn gateLearn_;
   void notifyMidiMapChanged();
   // Set or clear the "branch" / "merge" routing.
   bool setRouting(const juce::String& routing, const juce::String& side, const std::string& after);

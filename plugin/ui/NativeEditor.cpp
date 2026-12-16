@@ -90,7 +90,7 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
       processor_(owner),
       kiosk_(design::kIos && owner.wrapperType == Wrapper::wrapperType_Standalone),
       backend_(owner, *this),
-      prefs_(&prefsFile_->file, &prefsFile_->lock),
+      prefs_(&prefsFile_->file, &prefsFile_->lock, &prefsFile_->listeners),
       session_(backend_, prefs_, http_, sessionConfig(owner.wrapperType)),
       services_(backend_, session_, *this, prefs_),
       root_(services_) {

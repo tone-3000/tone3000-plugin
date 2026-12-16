@@ -9,11 +9,13 @@
 //    less leaves the floor audible, a downward expander for clean tones.
 // Plain knobs, no power switches: a gate without a release or a range is not
 // a thing, and the defaults are the tuning the gate shipped with. Same
-// footprint and geometry as the stereo-image deck so the two panels read as
-// one family.
+// footprint and geometry as the stereo-image deck. Advanced tools adds a
+// noise-floor measurement above the knobs without moving them.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+
+#include <memory>
 
 #include "services/Services.h"
 #include "widgets/ParamControls.h"
@@ -21,7 +23,7 @@
 
 namespace t3k::ui {
 
-class GateDeckPanel : public Popover {
+class GateDeckPanel : public Popover, private UiPrefs::Listener {
 public:
   // Three bare knobs (no power switches), so the columns run narrower than
   // the stereo-image deck's; see the layout constants in the .cpp.
@@ -31,6 +33,7 @@ public:
   static constexpr int kGap = 6;
 
   explicit GateDeckPanel(Services& services);
+  ~GateDeckPanel() override;
 
   // Restores the whole deck to its defaults (Alt/Option-click on the Gate
   // knob resets the gate, not just the threshold).
@@ -40,7 +43,13 @@ public:
   void resized() override;
 
 private:
+  void prefChanged(const juce::String& key) override;
+  void parentHierarchyChanged() override;
+
+  class LearnRow;
+  Services& services_;
   ParamKnob release_, hold_, range_;
+  std::unique_ptr<LearnRow> learn_;
 };
 
 }  // namespace t3k::ui
