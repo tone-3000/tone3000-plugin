@@ -231,8 +231,8 @@ std::map<Key, String> buildTable() {
   t[Key::splitButton] =
       U("Frequency Split: open the crossover controls. Power sends lows to the upper chain and highs to the lower chain.");
   t[Key::splitPower] =
-      U("Split: on, a crossover sends the lows to the Left chain and the highs to the Right. Off: both chains get the whole signal.");
-  t[Key::splitFrequency] = knobDesktop("Frequency", "where the lows (Left chain) part from the highs (Right chain), 40 Hz–8 kHz.");
+      U("Split: on, lows go to the upper chain and highs to the lower chain. Off, both chains get the whole signal.");
+  t[Key::splitFrequency] = knobDesktop("Frequency", "where the lows (upper chain) part from the highs (lower chain), 40 Hz–8 kHz.");
   t[Key::splitSlope12] = U("12 dB/oct: the gentlest split, the bands overlap the most.");
   t[Key::splitSlope24] = U("24 dB/oct: the standard split.");
   t[Key::splitSlope48] = U("48 dB/oct: the steepest split, the bands overlap the least.");

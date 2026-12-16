@@ -202,6 +202,32 @@ TEST(ChainSplitTest, NeedsABranchedRigInStereoMode) {
   EXPECT_TRUE(proc.setChainSplit("full"));
 }
 
+TEST(ChainSplitTest, BrowserKeepsTheHighBandAcrossAMonoRoundTrip) {
+  ChainTestProcessor proc;
+  proc.restoreFromTree(branchedRig({makeIrBlockTree("low", 1, 10)}, {makeIrBlockTree("high", 2, 20)},
+                                   "crossover", true));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  proc.setActiveEditChain("right");  // Add to high band, no explicit slot before the merge
+  proc.setStereoMode(false);
+  EXPECT_EQ(proc.getChainState(-1)["activeSide"].toString(), "left");
+  proc.setStereoMode(true);
+  EXPECT_EQ(proc.getChainState(-1)["activeSide"].toString(), "right");
+
+  const auto tone = juce::String(R"({"id":3,"title":"Cab","format":"ir","models":[{"id":30,"name":"IR","model_url":)") +
+                    juce::JSON::toString(juce::var(juce::URL(testFile("cab-ir-test-2.wav")).toString(false))) + "}]}";
+  ASSERT_TRUE(proc.beginAudition(tone, {}));
+  const auto audition = proc.getChainState(-1);
+  const auto id = audition["auditionBlockId"].toString().toStdString();
+  ASSERT_FALSE(id.empty());
+  EXPECT_EQ(laneOf(audition, "chainRight"), (LaneIds{"high", id}));
+  ASSERT_TRUE(proc.cancelAudition());
+  const auto placed = proc.loadTone(tone, {});
+  ASSERT_FALSE(placed.empty());
+  const auto after = proc.getChainState(-1);
+  EXPECT_EQ(laneOf(after, "chain"), LaneIds{"low"});
+  EXPECT_EQ(laneOf(after, "chainRight"), (LaneIds{"high", placed}));
+}
+
 TEST(ChainSplitTest, IsOneUndoStepAndTravelsWithTheRig) {
   ChainTestProcessor proc;
   seedStereoChains(proc, {"blk-a", "blk-b"}, {"blk-r"});

@@ -120,7 +120,9 @@ void Popover::targetMoved() {
   auto* target = target_ != nullptr ? target_->getComponent() : nullptr;
   auto* overlay = getParentComponent();
   if (target == nullptr || overlay == nullptr) return;
-  if (scrolledAway(*target, *overlay)) {
+  // A MIDI tuner takeover can hide the fork without an outside press.
+  const bool hiddenFork = placement_ == Placement::beside && overlay->isShowing() && !target->isShowing();
+  if (hiddenFork || scrolledAway(*target, *overlay)) {
     // Not from inside the watcher's own callback: dismissing deletes it.
     juce::Component::SafePointer<Popover> self(this);
     juce::MessageManager::callAsync([self] {

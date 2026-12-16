@@ -3074,7 +3074,7 @@ struct SplitTests : juce::UnitTest {
       expect(dot != nullptr && dot->hasKeyboardFocus(false));
     }
 
-    beginTest("the menu selects the intended lane, even when both lanes have no empty slots");
+    beginTest("the menu passes the selected lane to the browser without a swap target");
     {
       LiveScenario live(*this, "main-stereo-branch-merge");
       expect(live.ok);
@@ -3105,6 +3105,31 @@ struct SplitTests : juce::UnitTest {
       expect(selected == std::vector<ChainSide>{ChainSide::left, ChainSide::right, ChainSide::left, ChainSide::right});
       expect(root.services().chain.state().splitBands());
       gallery->onSelectTone = nullptr;
+    }
+
+    beginTest("the MIDI tuner dismisses both the branch menu and the crossover panel");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      if (!live.ok) return;
+      auto& root = live.root();
+      auto* button = shownOf<BranchButton>(root);
+      expect(button != nullptr);
+      if (button == nullptr) return;
+      for (bool panel : {false, true}) {
+        press(*button);
+        expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Frequency split") != nullptr; }));
+        if (panel) {
+          if (auto* split = drive::buttonNamed(root, "Frequency split")) press(*split);
+          expect(LiveScenario::until([&] { return shownOf<SplitPanel>(root) != nullptr; }));
+        }
+        live.backend->fireTunerToggle();
+        expect(LiveScenario::until([&] {
+          return root.tunerShown() && RoutingTests::menuRows(root).isEmpty() && !shownOf<SplitPanel>(root);
+        }));
+        live.backend->fireTunerToggle();
+        expect(LiveScenario::until([&] { return button->isShowing() && !root.tunerShown(); }));
+        expect(button->crossover());
+      }
     }
 
     beginTest("a recalled split stays editable and removing the branch closes its menu");
@@ -5463,6 +5488,7 @@ struct KnobReadoutTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("a drag to the end of travel floats the readout past the column");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-stereo");
     if (scenario == nullptr) {
@@ -5497,7 +5523,6 @@ struct KnobReadoutTests : juce::UnitTest {
     const int idle = sides(host.createComponentSnapshot(host.getLocalBounds()));
     expect(floatingReadout(root, *knob) == nullptr);
 
-    beginTest("a drag to the end of travel floats the readout past the column");
     auto time = juce::Time::currentTimeMillis();
     const auto at = [&](juce::Point<float> knobPos, bool down) {
       const auto pos = peer->getComponent().getLocalPoint(knob, knobPos);

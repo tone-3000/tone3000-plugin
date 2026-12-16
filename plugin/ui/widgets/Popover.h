@@ -94,7 +94,7 @@ private:
         : juce::ComponentMovementWatcher(&target), owner_(owner) {}
     void componentMovedOrResized(bool, bool) override { owner_.targetMoved(); }
     void componentPeerChanged() override {}
-    void componentVisibilityChanged() override {}
+    void componentVisibilityChanged() override { owner_.targetMoved(); }
 
   private:
     Popover& owner_;

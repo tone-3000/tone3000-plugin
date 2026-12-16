@@ -1529,8 +1529,8 @@ void TONE3000Processor::setStereoMode(bool enabled) {
   auto& right = lane(ChainSide::Right);
   stereoEnabled.store(enabled);
 
-  if (!enabled)
-    pendingAddSide = ChainSide::Left;
+  // activeEditSide() falls back to Left while Right is dormant. Preserve
+  // the browser's destination if stereo returns before the pick lands.
 
   // The routing and the shared lanes stay as they are: mono mode plays the
   // Left path through the same rig. The tail's baseline counts the chains
