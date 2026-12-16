@@ -25,6 +25,7 @@ void Spread::prepare(double newSampleRate, int maxBlockSize) {
 
   wobbleDepth.reset(sampleRate, kDeckFadeSeconds);
   wetGain.reset(sampleRate, kDeckFadeSeconds);
+  sourceMix.reset(sampleRate, kDeckFadeSeconds);
   crossoverMix.reset(sampleRate, kDeckFadeSeconds);
   diffuseMix.reset(sampleRate, kDeckFadeSeconds);
 
@@ -83,16 +84,22 @@ void Spread::process(juce::AudioBuffer<float>& buffer, bool useMid) {
   auto* l = buffer.getWritePointer(0);
   auto* r = buffer.getWritePointer(1);
 
+  const float rightWeight = useMid ? 0.5f : 0.0f;
+  if (wetGain.getCurrentValue() == 0.0f)
+    sourceMix.setCurrentAndTargetValue(rightWeight);
+  else
+    sourceMix.setTargetValue(rightWeight);
+  const bool leftOnly = !useMid && !sourceMix.isSmoothing();
+
   for (int i = 0; i < numSamples; ++i) {
-    // The deck is seeded from channel 0 (the mono chain output). With a true
-    // stereo source in mono chain mode the channels differ, so each bypass
+    // With a stereo source the channels differ, so each bypass
     // crossfade endpoint is that channel's own untouched signal; the fade
     // must land exactly on the input, never hard-copy ch0 onto ch1.
     const float xl = l[i];
     const float xr = r[i];
     // Ping-pong repeats can sit on either side. Preserve both in the
     // double and keep each original channel untouched for the dry fade.
-    const float source = useMid ? (xl + xr) * 0.5f : xl;
+    const float source = leftOnly ? xl : xl + sourceMix.getNextValue() * (xr - xl);
 
     // Crossover, blended toward its bypass (low = 0, high = the full band;
     // the filter keeps running so re-engaging blends into warm state).

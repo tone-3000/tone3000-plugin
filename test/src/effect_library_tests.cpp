@@ -160,6 +160,22 @@ TEST(EffectLibraryTest, EditingOnePedalPreservesOtherPendingControllerMoves) {
   EXPECT_FLOAT_EQ(static_cast<float>(state["chain"][1]["params"]["fxPedal"]), 1.0f);
 }
 
+TEST(EffectLibraryTest, UndoDoesNotInheritAnUnrenderedPedalMove) {
+  ChainTestProcessor proc;
+  startRig(proc);
+  const auto id = proc.addEffect(ChainEffect::whammy);
+  ASSERT_TRUE(proc.setBlockParam(id, "fxPedal", 0.25));
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("block1Pedal", 11));
+  juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 0);
+  proc.midiMapper.processMidi(midi);
+  ASSERT_TRUE(proc.undoChain());
+  processStereo(proc, std::vector<float>(1024), 128);
+  const auto state = proc.getChainState(-1);
+  ASSERT_EQ(state["chain"][0]["blockId"].toString().toStdString(), id);
+  EXPECT_FLOAT_EQ(static_cast<float>(state["chain"][0]["params"]["fxPedal"]), 0.0f);
+}
+
 TEST(EffectLibraryTest, ExpressionFollowsAHeadPositionAndDoesNotCreateUndoSteps) {
   ChainTestProcessor proc;
   startRig(proc);

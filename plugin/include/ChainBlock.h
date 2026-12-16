@@ -355,6 +355,8 @@ struct ChainBlock {
   juce::LinearSmoothedValue<float> outputGainSmoother;
   float mixNormalized{1.0f};  // 0 = dry, 1 = wet
   juce::LinearSmoothedValue<float> mixSmoother;
+  // Fade a stereo return from mid to separate inputs when Pre's NAM voice wakes.
+  juce::LinearSmoothedValue<float> fxInputWidth;
 
   // Per-block meter levels (dB, -60 floor). Written by the audio thread every
   // block, read by the UI via getMeterLevels(). Input is measured post

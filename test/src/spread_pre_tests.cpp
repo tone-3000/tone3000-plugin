@@ -386,6 +386,77 @@ TEST(SpreadPreTest, StereoIrKeepsItsImage) {
   EXPECT_GT(settledDiff(l, r), 1e-3f) << "a stereo IR should decorrelate the channels";
 }
 
+TEST(SpreadPreTest, PostSourceIsUnchangedWithADryEffectAfterAStereoIr) {
+  const auto state = makeAmpCabState(false, "reverb-ir-stereo-test.wav");
+  auto reference = makeRig(state);
+  auto dry = makeRig(state);
+  const auto id = dry->addEffect(ChainEffect::delay);
+  ASSERT_TRUE(dry->setBlockParam(id, "mix", 0.0));
+  for (auto* proc : {reference.get(), dry.get()}) {
+    proc->setNonRealtime(true);
+    setSpread(*proc, true, 0.5f);
+    processStereo(*proc, std::vector<float>(96 * kBlock), kBlock);
+  }
+  const auto plain = processStereo(*reference, take());
+  const auto withFx = processStereo(*dry, take());
+  EXPECT_GT(settledPeak(plain.first), 0.001f);
+  EXPECT_LT(settledDiff(plain.first, withFx.first), 1.0e-5f);
+  EXPECT_LT(settledDiff(plain.second, withFx.second), 1.0e-5f);
+}
+
+TEST(SpreadPreTest, MonoAmpEndsTheStereoReturnBeforeAStereoCab) {
+  const auto state = makeAmpCabState(false, "reverb-ir-stereo-test.wav");
+  auto reference = makeRig(state);
+  auto pre = makeRig(state);
+  const auto id = pre->addEffect(ChainEffect::whammy);  // unison, fully wet
+  ASSERT_FALSE(id.empty());
+  const auto rig = pre->getChainState(-1);
+  std::vector<std::string> order{id};
+  for (const auto& item : *rig["chain"].getArray()) {
+    const auto slot = item["blockId"].toString().toStdString();
+    if (slot != id)
+      order.push_back(slot);
+  }
+  ASSERT_TRUE(pre->reorderChainBlocks(order));
+  for (auto* proc : {reference.get(), pre.get()}) {
+    proc->setNonRealtime(true);
+    setSpread(*proc, true, 0.5f);
+    processStereo(*proc, std::vector<float>(96 * kBlock), kBlock);
+  }
+  const auto plain = processStereo(*reference, take());
+  const auto withFx = processStereo(*pre, take());
+  EXPECT_GT(settledPeak(plain.first), 0.001f);
+  EXPECT_LT(settledDiff(plain.first, withFx.first), 1.0e-5f);
+  EXPECT_LT(settledDiff(plain.second, withFx.second), 1.0e-5f);
+}
+
+TEST(SpreadPreTest, ChangingPostSourceDoesNotStepAtTheBufferBoundary) {
+  Spread deck;
+  deck.prepare(kFs, kBlock);
+  SpreadParams params;
+  params.offsetMs = 0;
+  params.crossoverOn = false;
+  params.wobbleDepth = 0;
+  deck.setTarget(params, true);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  auto last = 0.0f;
+  for (int block = 0; block < 24; ++block) {
+    std::fill_n(buffer.getWritePointer(0), kBlock, 0.5f);
+    std::fill_n(buffer.getWritePointer(1), kBlock, -0.5f);
+    deck.process(buffer, block >= 8 && block < 16);
+    for (int i = 0; i < kBlock; ++i) {
+      const auto sample = buffer.getSample(0, i);
+      if (block >= 8)
+        ASSERT_LT(std::abs(sample - last), 0.001f);
+      last = sample;
+    }
+    if (block == 7 || block == 23)
+      EXPECT_NEAR(last, 0.5f, 1.0e-6f);
+    if (block == 15)
+      EXPECT_NEAR(last, 0.0f, 1.0e-6f);
+  }
+}
+
 // The meter reads the chain output: 1 while the Spread is idle, below it
 // once the double is heard, and 1 again after switching off.
 TEST(SpreadPreTest, MeterReadsTheChainOutput) {

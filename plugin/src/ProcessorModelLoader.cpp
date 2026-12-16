@@ -1618,6 +1618,8 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   block.inputGainSmoother.reset(chainSampleRate(), 0.05f);
   block.outputGainSmoother.reset(chainSampleRate(), 0.05f);
   block.mixSmoother.reset(chainSampleRate(), 0.05f);
+  block.fxInputWidth.reset(chainSampleRate(), kWetFadeSeconds);
+  block.fxInputWidth.setCurrentAndTargetValue(0.0f);
   block.mixSmoother.setCurrentAndTargetValue(block.mixNormalized);
 
   // Splice-in fade: the new engine enters from silence instead of jumping

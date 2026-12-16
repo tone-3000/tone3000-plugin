@@ -72,8 +72,8 @@ Pitch voices use overlapping, waveform-matched taps. Try a short **Window** for 
 - In **MIDI Mapping**, learn **Block N Power** for a footswitch. For a Pitch Pedal, select its position and move a continuous MIDI CC pedal. Values 0 and 127 reach heel and toe. The last CC per position in an audio block wins. A sweep does not fill the undo history.
 - Mappings follow positions along each path, including the shared head and tail. Check them after a move. The editor offers Power for the first 12 positions and expression wherever a Pitch Pedal occupies one of the first 64. Block settings stay in the rig. They add no global automation parameters.
 - Drag, duplicate or paste like other blocks. Try one delay before a branch, a different effect in each lane, or a room after the merge. Each copy starts with empty history.
-- In a branched stereo rig the shared head and each parallel lane carry one channel. Use the shared tail for a stereo return. A single-voice amp after an effect receives both sides summed at half gain per side. Post-chain Spread also uses the centre of a stereo effect return.
-- **Dual Mono** keeps two players independent. Each side has its own pitch analysis, room and duck detector. Bounce and stereo phase offsets are inactive. A mono device also plays the mono version.
+- In a branched stereo rig the shared head and each parallel lane carry one channel. Use the shared tail for a stereo return. A single-voice amp after an effect receives both sides summed at half gain per side. Post-chain Spread fades to the centre of a stereo effect return. A fully wet mono amp ends that return, so a stereo cabinet after the amp keeps its usual left-channel feed into Spread.
+- **Dual Mono** keeps two players independent. Each side has its own pitch analysis, room and duck detector. Bounce and stereo phase offsets are inactive. With a single output, each channel runs independently and only the mono output is heard.
 
 ## Saving and host behaviour
 

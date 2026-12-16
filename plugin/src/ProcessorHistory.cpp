@@ -239,6 +239,9 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   if (!stored.isValid())
     return retired;
   const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
+  // A move awaiting render belonged to the old rig, even if the new
+  // snapshot happens to have a pedal at the same position.
+  midiMapper.discardPendingPedals([](const auto&) { return true; });
   // The restored chain is the whole truth: an audition ends here, its block
   // reconciled like any other the snapshot does not hold.
   audition.reset();

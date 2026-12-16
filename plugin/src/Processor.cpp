@@ -706,6 +706,8 @@ void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block, bool prepari
   block.inputGainSmoother.reset(chainRate, 0.05f);
   block.outputGainSmoother.reset(chainRate, 0.05f);
   block.mixSmoother.reset(chainRate, 0.05f);
+  block.fxInputWidth.reset(chainRate, kWetFadeSeconds);
+  block.fxInputWidth.setCurrentAndTargetValue(0.0f);
   block.namNormalizationSmoother.reset(chainRate, 0.05f);
   // Model gains follow the existing ramp on first process. An effect is
   // ready immediately, including when a saved rig restores a non-unity trim.
@@ -1254,6 +1256,30 @@ void TONE3000Processor::updateCachedParameters() {
 // ##########################
 // RT PROCESS A SINGLE CHAIN
 // ##########################
+// Warming feeds both NAM voices from channel 0. Start with the same mid
+// signal as a single voice, then open the image with Spread. The block's
+// dry copy stays intact for mix and bypass fades.
+static void feedEffectReturn(juce::AudioBuffer<float>& buffer, juce::LinearSmoothedValue<float>& width,
+                             bool twoVoices, bool spreadActive) {
+  auto* left = buffer.getWritePointer(0);
+  auto* right = buffer.getWritePointer(1);
+  const int count = buffer.getNumSamples();
+  if (!twoVoices) {
+    width.setCurrentAndTargetValue(0.0f);
+    juce::FloatVectorOperations::add(left, right, count);
+    juce::FloatVectorOperations::multiply(left, 0.5f, count);
+    return;
+  }
+  width.setTargetValue(spreadActive ? 1.0f : 0.0f);
+  if (!width.isSmoothing() && spreadActive)
+    return;
+  for (int i = 0; i < count; ++i) {
+    const float side = 0.5f * (left[i] - right[i]) * (1.0f - width.getNextValue());
+    left[i] -= side;
+    right[i] += side;
+  }
+}
+
 // Runs the per-block chain loop on `buffer`. The buffer may be mono (a single side in stereo
 // mode) or 1-2 channels (mono mode). All per-channel work is keyed on buffer.getNumChannels().
 // Must be called while holding chainMutex.
@@ -1361,7 +1387,8 @@ bool TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       // running so a fully wet effect cannot leak dry audio on resume.
       if (!rtSkipEffects) {
         block->effect->process(buffer, block->effectParams, rtHostBpm, rtDualMono || !rtStereoRig);
-        stereoFx = numChannels == 2;
+        if (numChannels == 2 && (block->mixNormalized > 0 || block->mixSmoother.getCurrentValue() > 0))
+          stereoFx = true;
       }
     } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
@@ -1373,14 +1400,9 @@ bool TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
           continue;
         }
 
-        // A single NAM voice reads only the left channel. Feed it the mid
-        // signal so alternating echoes keep both repeats and the same drive.
-        // Leave the stereo dry copy alone for partial Mix and bypass fades.
-        if (stereoFx && rtNamVoices == NamEngine::Voices::One) {
-          auto* mono = buffer.getWritePointer(0);
-          juce::FloatVectorOperations::add(mono, buffer.getReadPointer(1), numSamples);
-          juce::FloatVectorOperations::multiply(mono, 0.5f, numSamples);
-        }
+        const bool two = rtNamVoices == NamEngine::Voices::Two && block->namEngine->getVoiceCount() > 1;
+        if (stereoFx && !rtDualMono)
+          feedEffectReturn(buffer, block->fxInputWidth, two, rtTwoVoices);
 
         // Calculate additional calibration gain for this specific NAM block
         float calibrationGain = 1.0f;
@@ -1407,6 +1429,13 @@ bool TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         // nest: they only run in mono chain mode, which has no lane fork).
         // Null = instances run serially on this thread.
         block->namEngine->process(buffer, rtPhasePool, rtNamVoices);
+        // After a fully wet mono amp the return no longer carries stereo
+        // information. A later stereo IR keeps its usual left-channel feed
+        // into post-chain Spread, just as it does without the effect.
+        if (stereoFx && !two && block->mixNormalized == 1.0f &&
+            block->mixSmoother.getCurrentValue() == 1.0f && wantsWet &&
+            block->wetFadeGain.getCurrentValue() == 1.0f)
+          stereoFx = false;
 
         // Post-model gain: calibrated hand-off OR loudness normalization,
         // never both; they have contradictory goals (reproduce the capture

@@ -125,6 +125,40 @@ TEST(TimeEffectsProcessorTest, StereoBounceFeedsBothRepeatsToASingleAmpVoice) {
   EXPECT_GT(settledMaxChannelDiff(wide.first, wide.second, 8192), 0.01f);
 }
 
+TEST(TimeEffectsProcessorTest, RightEchoReachesTheAmpWhileSpreadPreWarmsUp) {
+  constexpr int start = 16384, frames = 128;
+  const auto render = [](bool engage) {
+    ChainTestProcessor proc;
+    prepare(proc, frames);
+    juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks");
+    rig.setProperty("spreadPre", true, nullptr);
+    left.appendChild(makeNamBlockTree("amp", 1, 101), nullptr);
+    rig.appendChild(left, nullptr);
+    proc.restoreFromTree(rig);
+    EXPECT_TRUE(waitForChainLoaded(proc));
+    const auto id = delay(proc, 50);
+    EXPECT_TRUE(proc.setBlockParam(id, "fxFeedback", 0.6));
+    EXPECT_TRUE(proc.setBlockParam(id, "fxPingPong", 1));
+    auto order = slots(proc);
+    std::swap(order.at(0), order.at(1));
+    EXPECT_TRUE(proc.reorderChainBlocks(order));
+    proc.prepareToPlay(48000, frames);
+    auto* power = proc.parameters.getParameter("spreadEnabled");
+    power->setValueNotifyingHost(0);
+    // The second tap starts exactly on the first warm-up callback.
+    std::vector<float> phrase(start);
+    const auto note = makeSine(960, 440.0, 0.2f);
+    std::copy(note.begin(), note.end(), phrase.begin() + start - 4800);
+    processStereo(proc, phrase, frames);
+    if (engage)
+      power->setValueNotifyingHost(1);
+    return processStereo(proc, std::vector<float>(frames), frames).first;
+  };
+  const auto control = render(false);
+  EXPECT_GT(*std::max_element(control.begin(), control.end()), 1.0e-3f);
+  EXPECT_LT(settledMaxChannelDiff(control, render(true), 0), 1.0e-5f);
+}
+
 TEST(TimeEffectsProcessorTest, MonoDeviceAndPostSpreadKeepBothSidesOfBounce) {
   const auto render = [](bool spread, double bounce) {
     ChainTestProcessor proc;
