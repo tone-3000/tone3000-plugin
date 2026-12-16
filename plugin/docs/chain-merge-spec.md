@@ -247,10 +247,11 @@ lane a drag has emptied shows one bare slot, so it keeps its place.
   hint bar and the accessible names carry the words. The dots stay put
   across state updates that leave their gaps alone, so an open menu and the
   keyboard focus survive them.
-- **Junction dots.** The dot on the branch point removes the branch, the
-  dot on the merge point removes the merge. One click.
-- **Split button.** The crossover glyph on the branch point's vertical
-  rail, between the top row and the dot, opens the split panel (§9).
+- **Junction dots.** By default, click a dot to remove its branch or merge.
+- **Branch tools.** Enable **Advanced Routing** in Plugin Settings to
+  replace the branch dot with **+**. Choose **Frequency split** for the
+  crossover panel (§9), add a tone to either chain, swap the chains or
+  remove the branch. The merge dot stays in place.
 - **Drag.** The target lane is picked by the dragged tile's centre: ahead of
   the branch point the Head, past the merge point the Tail, between them
   the chain whose row it is in.
@@ -259,12 +260,11 @@ lane a drag has emptied shows one bare slot, so it keeps its place.
   up in (the Left chain for a block picked up in a shared lane). Up and Down
   cross between the chains, and leave a shared lane for the Left or the
   Right chain.
-- **Focus.** Tab walks the rig in signal order: Head, branch point, split
-  button, Left, Right, merge point, Tail. A routing made from the keyboard leaves the
-  focus on the dot that removes it; removing it leaves the focus on the
-  routing dot of the gap it was at.
+- **Focus.** Tab visits Head, branch point, Left, Right, merge point and
+  Tail in signal order. Creating a routing focuses its dot or **+**.
+  Removing it returns focus to the routing dot at the original gap.
 
-Routing dots and the split button are hidden while a drag is in flight and
+Routing dots and the branch button are hidden while a drag is in flight and
 in mono mode.
 
 ### The rest of the plate
@@ -281,7 +281,7 @@ Accessible names (`laneName`): lanes "Left chain", "Right chain" ("Chain"
 in mono mode; "Left chain, low band" and "Right chain, high band" on a
 split rig), "Shared chain before the branch", "Shared chain after the
 merge"; dots "Routing after <title>", "Remove branch", "Remove merge"; the
-split button "Frequency split", described by what the split does now.
+branch button "Branch tools", described by what the split does now.
 Announcements name the lane whenever more than one is live, mono mode
 included.
 
@@ -384,7 +384,7 @@ and in the MIDI map's catalog. They act only while the split is on.
   the same full-range audio. A delayed reflection could add 6 dB even
   after a long fade. During the routing mute, `resetBandInputs` clears
   the Left and Right IR histories (including reverbs) and their oversampling
-  filters without reloading the models. This applies to the split button,
+  filters without reloading the models. This applies to split power,
   returning from mono mode and restoring a preset, project or undo step.
   Shared Head and Tail histories survive, as do the parallel tails when
   recalling the same split with the same engines.
@@ -432,10 +432,18 @@ crossover frequency, where both carry the signal:
 
 ### UI
 
-`SplitButton` sits on the branch point's vertical rail, between the top
-row and the junction dot; it shows with the dot (stereo mode, no drag in
-flight), is filled while the split is on, and opens `SplitPanel` below it.
-On a split rig the branch point labels its rows LO and HI.
+`BranchButton` sits at the midpoint of the fork. The display preference
+`t3k.branchTools` defaults to off and has no effect on routing or sound.
+A saved split keeps **+** visible until the split is off and the panel
+closes. Its yellow ring, the check beside **Frequency split**, LO above
+the upper rail and HI below the lower rail all identify an active split.
+
+Enter opens the menu. Use Up or Down to choose an action and Enter to
+select it. Adding a tone opens the normal browser on the requested side.
+The first empty slot receives the tone. A full chain grows by one.
+Swapping exchanges the blocks while LO and HI keep their positions.
+Opening **Frequency split** leaves both chains as they are until the
+player changes power or a parameter.
 
 The panel follows the image decks: a power button (the mode), the
 response preview (both bands' analog prototype on a log axis, the crossover frequency

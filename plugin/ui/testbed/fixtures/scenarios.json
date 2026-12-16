@@ -6303,10 +6303,32 @@
    "hasDrive": false
   },
   {
+   "id": "main-stereo-branch-tools",
+   "section": "main",
+   "title": "Signal chain - branch tools",
+   "description": "Advanced Routing enabled. The plus at the fork opens the menu without changing either signal.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": true,
+    "stereoInput": true,
+    "stereoOutput": true,
+    "branch": {"split": "full"},
+    "chainHead": [{"blockId": "ins-h0", "kind": "insert"}],
+    "chain": [{"blockId": "ins-l0", "kind": "insert"}],
+    "chainRight": [{"blockId": "ins-r0", "kind": "insert"}],
+    "chainTail": [{"blockId": "ins-t0", "kind": "insert"}],
+    "merge": {"mono": false}
+   },
+   "hints": true,
+   "banner": false,
+   "auth": false,
+   "hasDrive": true
+  },
+  {
    "id": "main-stereo-split",
    "section": "main",
    "title": "Signal chain - stereo, frequency split",
-   "description": "A branch split into bands at the input: the lows feed the Left chain (a clean amp), the highs the Right (fuzz into a high-gain amp), and both bands sum back at the merge into a shared cab. The branch point carries the filled split button and names the band on each row (LO, HI); the pans rest behind the MONO chip because the bands sum to one signal.",
+   "description": "An active split keeps the branch tools available. LO above the upper rail feeds a clean amp. HI below the lower rail feeds fuzz and a high-gain amp. The bands sum into a shared cab.",
    "chain": {
     "revision": 1,
     "canUndo": true,
@@ -6444,7 +6466,7 @@
    "id": "main-stereo-split-panel",
    "section": "main",
    "title": "Signal chain - stereo, frequency split panel",
-   "description": "The split button pressed: the panel under the branch point. Power (the split on or off), the response (the Left chain's low band, the Right chain's high band, their flat sum, the crossover frequency marked), the Frequency knob (40 Hz to 8 kHz) and the slope (12, 24 or 48 dB/oct, Linkwitz-Riley). Here at 250 Hz, 24 dB/oct.",
+   "description": "Frequency split selected from the branch menu. Power, response, Frequency and Linkwitz-Riley slope at 250 Hz and 24 dB/oct.",
    "chain": {
     "revision": 1,
     "canUndo": true,

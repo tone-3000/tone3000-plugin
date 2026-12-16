@@ -157,8 +157,20 @@ const std::map<juce::String, Drive>& drives() {
       // main-detail drives only wait, leaving no hover behind.
       {"main-stereo-routing-menu",
        [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
+      {"main-stereo-branch-tools",
+       [](PluginRoot& root, MockBackend&) {
+         root.services().prefs.setBool(UiPrefs::kBranchTools, true);
+         clickByHelp(root, "Branch Tools:");
+         unhover(root);
+         wait(200);
+       }},
       {"main-stereo-split-panel",
-       [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Frequency Split:"); wait(300); }},
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Branch Tools:");
+         clickByHelp(root, "Frequency Split:");
+         unhover(root);
+         wait(300);
+       }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-stretched", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-local", [](PluginRoot&, MockBackend&) { wait(300); }},

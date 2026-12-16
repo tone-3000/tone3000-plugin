@@ -1,10 +1,9 @@
 // The branch's frequency split (see setChainSplit in Processor.h and the
 // split section of plugin/docs/chain-merge-spec.md), in two pieces:
 //
-//  - SplitButton: the crossover glyph on the branch point, where the rails
-//    part for the two chains. Filled while the split is on; a click opens
-//    the panel. Its accessible description says what the split does now.
-//  - SplitPanel: the popover it opens, laid out like the image decks:
+//  - BranchButton: the + between the chains opens the routing menu.
+//    Its accessible description says what the split does now.
+//  - SplitPanel: the menu's Frequency split panel, laid out like the image decks:
 //      [power] [response] [Frequency knob] [Slope 12|24|48]
 //    The power turns the split on (crossover) or off (full band): chain
 //    routing, one undo step. Frequency and slope are host parameters
@@ -46,10 +45,11 @@ double bandGain(double hz, double crossoverHz, int slope, bool high);
 juce::String describe(bool crossover, double crossoverHz, int slope);
 }  // namespace split
 
-class SplitButton : public ChromeIconButton {
+class BranchButton : public Clickable {
 public:
-  explicit SplitButton(Services& services);
+  explicit BranchButton(Services& services);
   void paintButton(juce::Graphics&, bool, bool) override;
+  void setOpen(bool open);
 
   // The branch splits into bands (the crossover) or not.
   void setCrossover(bool crossover);
@@ -60,6 +60,7 @@ private:
 
   ParamBinding frequency_, slope_;
   bool crossover_ = false;
+  bool open_ = false;
 };
 
 class SplitPanel : public Popover, private ChainStore::Listener {
@@ -72,7 +73,7 @@ public:
   static constexpr int kWidth = 2 * kBorder + 2 * kPadSide + theme::kIconBoxSize + kLeadGap + kResponseWidth +
                                 2 * (kSectionGap + kSectionWidth);
   static constexpr int kHeight = 85;
-  // Gap between the panel and its anchor (the split button).
+  // Gap between the panel and the branch button.
   static constexpr int kGap = 8;
 
   explicit SplitPanel(Services& services);

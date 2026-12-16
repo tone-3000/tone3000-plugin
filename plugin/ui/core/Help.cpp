@@ -226,8 +226,10 @@ std::map<Key, String> buildTable() {
       U("Wobble, Crossover, Diffuse: off while the chains are merged or split into bands. Only the Align delay acts where they meet.");
   t[Key::panMerged] =
       U("Pan: unavailable, the amp after the merge sums the chains to mono (see MONO).");
+  t[Key::branchTools] = U("Branch Tools: open frequency split, add a tone, swap chains or remove the branch.");
+  t[Key::addToChain] = U("Add Tone: browse for a tone for the first empty slot in this chain, or append one if all slots are full.");
   t[Key::splitButton] =
-      U("Frequency Split: send the lows to the Left chain and the highs to the Right; they sum back where the chains meet. Click: settings.");
+      U("Frequency Split: open the crossover controls. Power sends lows to the upper chain and highs to the lower chain.");
   t[Key::splitPower] =
       U("Split: on, a crossover sends the lows to the Left chain and the highs to the Right. Off: both chains get the whole signal.");
   t[Key::splitFrequency] = knobDesktop("Frequency", "where the lows (Left chain) part from the highs (Right chain), 40 Hz–8 kHz.");

@@ -25,12 +25,13 @@
 #include "StereoPanRail.h"
 #include "services/ChainStore.h"
 #include "services/Services.h"
+#include "widgets/ContextMenu.h"
 #include "widgets/DragScroller.h"
 #include "widgets/AccessibleGroup.h"
 
 namespace t3k::ui {
 
-class ChainView : public juce::Component, public TileDragHost, private ChainStore::Listener {
+class ChainView : public juce::Component, public TileDragHost, private ChainStore::Listener, private UiPrefs::Listener {
 public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::ignoredHandler(*this); }
   // Shared 24px under the header and above the faceplate (Plugin.tsx).
@@ -74,6 +75,7 @@ private:
     std::vector<ChainItem>& of(ChainSide side) { return items[static_cast<size_t>(side)]; }
     const std::vector<ChainItem>& of(ChainSide side) const { return items[static_cast<size_t>(side)]; }
     std::optional<ChainSide> sideOf(const std::string& id) const;
+    std::string lastTone(ChainSide side) const;
     const ChainItem* find(ChainSide side, const std::string& id) const;
   };
   // A branch or merge point: the dot that removes it (GalleryLane::
@@ -105,8 +107,11 @@ private:
   // The keyboard focus is on a routing dot.
   bool routingFocused() const;
   void focusRouting(const Junction& point, const std::vector<std::string>& ahead);
-  // The branch's frequency split panel, opened from the split button.
-  void toggleSplitPanel();
+  void prefChanged(const juce::String& key) override;
+  void updateBranchControl();
+  void toggleBranchMenu();
+  void openAtBranch(Popover& panel);
+  void removeBranch();
   bool stereo() const { return live(ChainSide::right); }
   int tileSize() const;
 
@@ -137,9 +142,8 @@ private:
   bool restorePending_ = true;
   std::array<std::unique_ptr<GalleryLane>, kNumLanes> laneViews_;  // by ChainSide
   Junction branchPoint_, mergePoint_;
-  // On the branch point, between the top row and its dot: the frequency
-  // split's button and the panel it opens.
-  std::unique_ptr<SplitButton> splitButton_;
+  std::unique_ptr<BranchButton> branchButton_;
+  std::unique_ptr<ContextMenu> branchMenu_;
   std::unique_ptr<SplitPanel> splitPanel_;
   std::unique_ptr<Ghost> ghost_;
   juce::Point<int> grabOffset_;

@@ -55,9 +55,5 @@ inline constexpr const char* kRouteBranch =
     R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h8"/><path d="M21 6H11v12h10"/></svg>)svg";
 inline constexpr const char* kRouteMerge =
     R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h10v12H3"/><path d="M13 12h8"/></svg>)svg";
-// The frequency split at a branch point: a low-pass and a high-pass curve
-// crossing, the picture of a two-band crossover.
-inline constexpr const char* kSplitCrossover =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h6c3 0 4 4 5 11"/><path d="M21 7h-6c-3 0-4 4-5 11"/></svg>)svg";
 
 }  // namespace t3k::ui::custom_icons

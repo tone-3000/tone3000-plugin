@@ -2,7 +2,7 @@
 
 #include <cmath>
 
-#include "core/CustomIcons.h"
+#include "core/Icons.h"
 #include "core/Fonts.h"
 #include "core/Help.h"
 #include "core/KnobScale.h"
@@ -59,31 +59,43 @@ Knob::Options frequencyKnob() {
 }  // namespace
 
 // Button
-SplitButton::SplitButton(Services& services)
-    : ChromeIconButton(custom_icons::kSplitCrossover, Tone::plain, help::Key::splitButton),
-      frequency_(services.backend, "splitFrequency"),
+BranchButton::BranchButton(Services& services)
+    : frequency_(services.backend, "splitFrequency"),
       slope_(services.backend, "splitSlope") {
-  setTitle("Frequency split");
+  setTitle("Branch tools");
+  setHelpText(help::text(help::Key::branchTools));
+  setMouseCursor(juce::MouseCursor::PointingHandCursor);
+  setSize(40, 40);
   frequency_.onChange = [this] { describeState(); };
   slope_.onChange = [this] { describeState(); };
   describeState();
 }
 
-void SplitButton::paintButton(juce::Graphics& g, bool hover, bool down) {
-  // The branch wire runs under this button. Keep it out of the glyph
-  // even when the standard chrome fill is transparent.
-  paint::fill(g, getLocalBounds().toFloat(), theme::kIconBoxRadius, theme::kBlack);
-  ChromeIconButton::paintButton(g, hover, down);
+void BranchButton::paintButton(juce::Graphics& g, bool hover, bool down) {
+  const auto ring = getLocalBounds().toFloat().reduced(7.0f);
+  const auto ink = crossover_ ? theme::kBrandYellow : theme::kWhite;
+  const bool filled = hover || down || open_;
+  g.setColour(filled ? ink : theme::kBlack);
+  g.fillEllipse(ring);
+  g.setColour(ink);
+  g.drawEllipse(ring, 1.5f);
+  Icons::draw(g, Icon::Plus, ring.reduced(5.0f), filled ? theme::kBlack : ink);
 }
 
-void SplitButton::setCrossover(bool crossover) {
+void BranchButton::setOpen(bool open) {
+  if (open_ == open) return;
+  open_ = open;
+  repaint();
+}
+
+void BranchButton::setCrossover(bool crossover) {
   if (crossover_ == crossover) return;
   crossover_ = crossover;
-  setFilled(crossover);
+  repaint();
   describeState();
 }
 
-void SplitButton::describeState() {
+void BranchButton::describeState() {
   setDescription(split::describe(crossover_, scales::splitHz().toDisplay(frequency_.normalised()),
                                  split::slopeIndex(slope_.normalised())));
 }
