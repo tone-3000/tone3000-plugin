@@ -125,6 +125,27 @@ TEST(TimeEffectsProcessorTest, StereoBounceFeedsBothRepeatsToASingleAmpVoice) {
   EXPECT_GT(settledMaxChannelDiff(wide.first, wide.second, 8192), 0.01f);
 }
 
+TEST(TimeEffectsProcessorTest, EffectOnlyStateStartsOnTheFirstCallbackWithoutWaitingForAWorker) {
+  ChainTestProcessor source;
+  prepare(source, 64);
+  ASSERT_FALSE(source.addEffect(ChainEffect::tremolo).empty());
+  juce::MemoryBlock state;
+  source.getStateInformation(state);
+
+  const auto input = makeNoise(16384, 83, 0.2f);
+  const auto restore = [&] {
+    ChainTestProcessor player;
+    player.setPlayConfigDetails(2, 2, 48000, 64);
+    player.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    EXPECT_FALSE(player.isChainEditFadeHeld());
+    player.prepareToPlay(48000, 64);
+    return processStereo(player, input, 64).first;
+  };
+  const auto first = restore();
+  EXPECT_GT(settledMaxChannelDiff(first, std::vector<float>(first.size()), 0), 0.01f);
+  EXPECT_EQ(first, restore());
+}
+
 TEST(TimeEffectsProcessorTest, UnisonPedalCannotCollapseAnAlreadyWideSpreadPre) {
   const auto render = [](bool raiseMix) {
     constexpr int frames = 128;

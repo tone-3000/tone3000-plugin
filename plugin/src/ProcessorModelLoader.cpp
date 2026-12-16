@@ -1366,12 +1366,14 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
   // a fast cached load could land before the job's first scan, and its
   // splice-in entry still needs the grace period below.
   bool loadsQueued = false;
+  bool hasEffects = false;
   {
     juce::ScopedLock lock(chainMutex);
     for (const auto& l : lanes)
-      for (const auto& b : l)
-        if (b->modelLoading)
-          loadsQueued = true;
+      for (const auto& b : l) {
+        loadsQueued |= b->modelLoading;
+        hasEffects |= b->effect != nullptr;
+      }
   }
 
   struct ReleaseJob : public juce::ThreadPoolJob {
@@ -1427,6 +1429,11 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
       if (loadsQueued)
         juce::Thread::sleep(60);
 
+      release(processor, generation, loadsQueued);
+      return jobHasFinished;
+    }
+
+    static void release(TONE3000Processor& processor, int generation, bool loadsQueued) {
       juce::ScopedLock lock(processor.chainMutex);
       if (processor.chainEditFadeHoldGeneration.load() == generation) {
         processor.chainEditFadePending.store(false);
@@ -1439,11 +1446,16 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
         juce::Logger::writeToLog("[ChainEdit] Output muted for " + juce::String(mutedMs) +
                                  " ms" + (loadsQueued ? " (waited on model loads)" : ""));
       }
-      return jobHasFinished;
     }
   };
 
-  loadingThreadPool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
+  // A prepared effect needs no loader. Otherwise a host rendering immediately
+  // after setStateInformation can advance a variable number of muted buffers
+  // before the worker releases the edit and the LFOs start their clocks.
+  if (hasEffects && !loadsQueued)
+    ReleaseJob::release(*this, generation, false);
+  else
+    loadingThreadPool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
 }
 
 void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,
