@@ -25,6 +25,8 @@ juce::String fileName(const juce::String& url) {
 
 void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, bool local,
                         int glyphSize) {
+  // Chain updates also reach tiles whose artwork has not changed.
+  if (imageUrl == url_ && gear == gear_ && local == local_ && glyphSize == glyphSize_) return;
   gear_ = gear;
   local_ = local;
   glyphSize_ = glyphSize;

@@ -535,6 +535,27 @@ struct ToneImageTests : juce::UnitTest {
     settle(moved);
     expect(showsArt());
 
+    beginTest("refreshing an unchanged tile keeps its paint cache");
+    {
+      struct Cache : juce::CachedComponentImage {
+        int invalidations = 0;
+        bool invalidateAll() override { ++invalidations; return true; }
+        bool invalidate(const juce::Rectangle<int>&) override { return invalidateAll(); }
+        void paint(juce::Graphics&) override {}
+        void releaseResources() override {}
+      };
+      ToneImage tile(loader);
+      tile.setSize(64, 64);
+      tile.setTone({}, "amp", true, 32);
+      auto* cache = new Cache();
+      tile.setCachedComponentImage(cache);
+      const auto initial = cache->invalidations;
+      tile.setTone({}, "amp", true, 32);
+      expectEquals(cache->invalidations, initial);
+      tile.setTone({}, "cab", true, 32);
+      expect(cache->invalidations > initial);
+    }
+
     beginTest("a different picture clears it at once");
     const juce::String other = "https://assets.test/cab.jpg";
     image.setTone(other, "amp", false);
@@ -3207,6 +3228,23 @@ struct SwapBrowserViewTests : juce::UnitTest {
 struct ToneInfoKeyboardTests : juce::UnitTest {
   ToneInfoKeyboardTests() : juce::UnitTest("Tone Info keyboard", "ui") {}
   void runTest() override {
+    beginTest("More and Less keep focus through both description layouts");
+    {
+      LiveScenario live(*this, "main-detail-info");
+      if (live.ok) {
+        live.drive();
+        auto* more = drive::buttonNamed(live.root(), "More");
+        expect(more != nullptr);
+        if (more != nullptr) {
+          LiveScenario::focus(*more);
+          for (const auto* label : {"Less", "More"}) {
+            expect(live.key(juce::KeyPress::returnKey));
+            expect(LiveScenario::until([&] { return more->getButtonText() == label; }));
+            expect(more->hasKeyboardFocus(false));
+          }
+        }
+      }
+    }
     beginTest("Favorites toggles with Enter and keeps focus");
     {
       LiveScenario live(*this, "main-detail");
