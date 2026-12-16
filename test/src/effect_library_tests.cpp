@@ -139,6 +139,27 @@ TEST(EffectLibraryTest, ManualMoveAfterAMidiOnlyCallbackWinsOnResume) {
   EXPECT_FLOAT_EQ(static_cast<float>(proc.getChainState(-1)["chain"][0]["params"]["fxPedal"]), 0.25f);
 }
 
+TEST(EffectLibraryTest, EditingOnePedalPreservesOtherPendingControllerMoves) {
+  ChainTestProcessor proc;
+  startRig(proc);
+  const auto id = proc.addEffect(ChainEffect::whammy);
+  ASSERT_FALSE(proc.addEffect(ChainEffect::whammy).empty());
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("block1Pedal", 11));
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("block2Pedal", 11));
+  juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 0);
+  // A splice held the chain. MIDI arrived but no render could consume it.
+  proc.midiMapper.processMidi(midi);
+  ASSERT_TRUE(proc.setBlockParam(id, "fxPedal", 0.25));
+  midi.clear();
+  juce::AudioBuffer<float> audio(2, 128);
+  audio.clear();
+  proc.processBlock(audio, midi);
+  const auto state = proc.getChainState(-1);
+  EXPECT_FLOAT_EQ(static_cast<float>(state["chain"][0]["params"]["fxPedal"]), 0.25f);
+  EXPECT_FLOAT_EQ(static_cast<float>(state["chain"][1]["params"]["fxPedal"]), 1.0f);
+}
+
 TEST(EffectLibraryTest, ExpressionFollowsAHeadPositionAndDoesNotCreateUndoSteps) {
   ChainTestProcessor proc;
   startRig(proc);

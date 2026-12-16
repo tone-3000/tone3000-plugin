@@ -1835,6 +1835,10 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
                                 : juce::String());
 
   if (editEffect) {
+    if (param == "fxPedal")
+      midiMapper.discardPendingPedals([&](const MidiMapper::PitchPedalMove& move) {
+        return blockAtPosition(move.blockIndex, move.rightLane) == block;
+      });
     block->effectParams = settings;
     refreshEffectTailLength();
   } else if (param == "enabled") {

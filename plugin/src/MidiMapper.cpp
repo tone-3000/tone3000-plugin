@@ -92,6 +92,12 @@ std::span<const MidiMapper::PitchPedalMove> MidiMapper::takePitchPedalMoves() no
   return moves;
 }
 
+void MidiMapper::discardPendingPedals(const std::function<bool(const PitchPedalMove&)>& matches) {
+  const juce::SpinLock::ScopedLockType lock(mapLock);
+  auto* first = pedalMoves.data();
+  pedalMoveCount = static_cast<size_t>(std::remove_if(first, first + pedalMoveCount, matches) - first);
+}
+
 void MidiMapper::discardPedalMove(int blockIndex, bool rightLane) noexcept {
   auto* end = pedalMoves.data() + pedalMoveCount;
   auto* prior = std::find_if(pedalMoves.data(), end, [&](const PitchPedalMove& move) {

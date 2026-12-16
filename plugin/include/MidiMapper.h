@@ -78,11 +78,14 @@ public:
     bool rightLane;
     float value;
   };
-  /** Consume the latest CC per position in event order. A zero-sample
-      callback leaves the moves pending. Valid until the next processMidi. */
+  /** Consume the latest CC per position in event order when the chain is
+      available. The span is valid until the next processMidi. */
   std::span<const PitchPedalMove> takePitchPedalMoves() noexcept;
 
   // Message thread (the UI's calls).
+  /** A manual edit supersedes any controller values still waiting for that
+      block. A shared block can have a different position in each lane. */
+  void discardPendingPedals(const std::function<bool(const PitchPedalMove&)>& matches);
   /** { channel, learnTargetId, mappings: [{ targetId, source, number }] } */
   juce::var getState() const;
   /** Global channel filter: 0 = omni, 1-16 = that channel only. */
