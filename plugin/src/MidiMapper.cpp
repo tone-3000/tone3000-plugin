@@ -27,6 +27,10 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
   if (midi.isEmpty())
     return;
 
+  const juce::SpinLock::ScopedTryLockType tryLock(mapLock);
+  if (!tryLock.isLocked())
+    return;  // rare contended edit: drop one buffer of MIDI, never block audio
+
   const int channel = channelFilter.load(std::memory_order_relaxed);
 
   if (learnArmed.load(std::memory_order_relaxed)) {
@@ -39,8 +43,7 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
         continue;
       if (!msg.isController() && !msg.isNoteOn())
         continue;
-      if (!learnArmed.exchange(false))
-        break;  // another callback captured first
+      learnArmed.store(false);
       capturedSource.store(static_cast<int>(msg.isController() ? Source::cc : Source::note));
       capturedNumber.store(msg.isController() ? msg.getControllerNumber() : msg.getNoteNumber());
       triggerAsyncUpdate();
@@ -48,10 +51,6 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
     }
     return;
   }
-
-  const juce::SpinLock::ScopedTryLockType tryLock(mapLock);
-  if (!tryLock.isLocked())
-    return;  // rare contended edit: drop one buffer of MIDI, never block audio
 
   for (const auto metadata : midi) {
     const auto msg = metadata.getMessage();
@@ -160,17 +159,22 @@ void MidiMapper::setChannelFilter(int channel) {
 void MidiMapper::startLearn(const juce::String& targetId) {
   if (!isValidTarget(targetId))
     return;
-  learnArmed.store(false);  // quiesce the audio thread while re-targeting
-  capturedNumber.store(-1);
-  learnTargetId = targetId;
-  learnArmed.store(true);
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    capturedNumber.store(-1);
+    learnTargetId = targetId;
+    learnArmed.store(true);
+  }
   notifyChanged();
 }
 
 void MidiMapper::cancelLearn() {
-  learnArmed.store(false);
-  capturedNumber.store(-1);
-  learnTargetId.clear();
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    learnArmed.store(false);
+    capturedNumber.store(-1);
+    learnTargetId.clear();
+  }
   notifyChanged();
 }
 
@@ -195,14 +199,12 @@ bool MidiMapper::setCcMapping(const juce::String& targetId, int ccNumber) {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     std::erase_if(mappings, [&](const Mapping& m) { return m.targetId == targetId; });
     mappings.push_back(std::move(mapping));
-  }
-  // Typing supersedes a listen on the same target, including a capture
-  // already waiting for its async commit; a learn armed for another target
-  // keeps listening.
-  if (learnTargetId == targetId) {
-    learnArmed.store(false);
-    capturedNumber.store(-1);
-    learnTargetId.clear();
+    // Typing supersedes a listen or undelivered capture on this target.
+    if (learnTargetId == targetId) {
+      learnArmed.store(false);
+      capturedNumber.store(-1);
+      learnTargetId.clear();
+    }
   }
   notifyChanged();
   return true;
@@ -233,14 +235,17 @@ void MidiMapper::notifyChanged() {
 
 void MidiMapper::handleAsyncUpdate() {
   // 1. Commit a pending learn capture.
-  const int number = capturedNumber.exchange(-1);
+  const int number = capturedNumber.load();
   if (number >= 0 && learnTargetId.isNotEmpty()) {
     const auto source = static_cast<Source>(capturedSource.load());
     if (isValidTarget(learnTargetId)) {
       auto mapping = makeMapping(learnTargetId, source, number);
       const juce::SpinLock::ScopedLockType lock(mapLock);
-      std::erase_if(mappings, [&](const Mapping& m) { return m.targetId == learnTargetId; });
-      mappings.push_back(std::move(mapping));
+      // A host restore may have cancelled this capture while we built the mapping.
+      if (capturedNumber.exchange(-1) >= 0) {
+        std::erase_if(mappings, [&](const Mapping& m) { return m.targetId == learnTargetId; });
+        mappings.push_back(std::move(mapping));
+      }
     }
     learnTargetId.clear();
     mapDirty.store(true);
@@ -312,9 +317,12 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
     }
   }
 
-  channelFilter.store(channel);
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
+    // learnTargetId stays on the message thread. Disarm both stages of Learn.
+    learnArmed.store(false);
+    capturedNumber.store(-1);
+    channelFilter.store(channel);
     mappings = std::move(restored);
     // Drop queued edits for the old rig. The tuner is independent of it.
     pendingProgram.store(-1);

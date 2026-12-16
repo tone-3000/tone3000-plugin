@@ -164,6 +164,36 @@ TEST(MidiMapperTest, CcOnContinuousParameterIsAbsolute) {
               proc.parameters.getParameter("inputLevel")->convertFrom0to1(0.0f), 1e-4f);
 }
 
+TEST(MidiMapperTest, AcceptedSessionCancelsAnArmedOrUndeliveredLearn) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  ASSERT_TRUE(mapper.setCcMapping("gateEnabled", 46));
+  juce::MemoryBlock saved;
+  proc.getStateInformation(saved);
+
+  for (bool captured : {false, true}) {
+    SCOPED_TRACE(captured ? "waiting for delivery" : "waiting for CC");
+    mapper.startLearn("gateEnabled");
+    if (captured)
+      mapper.processMidi(ccEvent(24, 127));
+    ASSERT_TRUE(proc.trySetStateInformation(saved.getData(), saved.getSize()));
+    mapper.processMidi(ccEvent(25, 127));
+    pumpMessages();
+    const auto state = mapper.getState();
+    EXPECT_TRUE(state["learnTargetId"].toString().isEmpty());
+    ASSERT_EQ(state["mappings"].size(), 1);
+    EXPECT_EQ(static_cast<int>(state["mappings"][0]["number"]), 46);
+  }
+
+  mapper.startLearn("gateEnabled");
+  mapper.processMidi(ccEvent(24, 127));
+  EXPECT_FALSE(proc.trySetStateInformation(saved.getData(), saved.getSize() - 1));
+  pumpMessages();
+  const auto after = mapper.getState();
+  ASSERT_EQ(after["mappings"].size(), 1);
+  EXPECT_EQ(static_cast<int>(after["mappings"][0]["number"]), 24);
+}
+
 TEST(MidiMapperTest, SessionRestoreDropsCommandsForThePreviousRig) {
   TONE3000Processor proc;
   auto& mapper = proc.midiMapper;

@@ -402,11 +402,11 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   preset, the MIDI map, input mode and the window size. The standalone app
   saves this same blob on quit and restores it on launch, which is why it
   remembers the whole session and a DAW instance remembers nothing on its own.
-  An accepted restore clears queued preset selections and rig edits from
-  the previous session. A missing chain snapshot, malformed count,
-  truncated stream or unsupported schema leaves
-  the current session intact. CLAP reports a failed load to the host in
-  these cases. Older sessions without a version field still load as version 1.
+  An accepted restore cancels MIDI Learn, preset selections and rig edits
+  queued in the previous session. A missing chain snapshot, malformed count,
+  truncated stream or unsupported schema leaves the current session intact.
+  CLAP reports a failed load to the host in these cases. Older sessions
+  without a version field still load as version 1.
 - **Presets** (files in the user presets folder; `plugin/src/ProcessorPresets.cpp`).
   The chain plus the faceplate parameters that are *tone*: levels, tone
   stack, gate, pitch shift, spread, align, pan, polarity. Deliberately not in
