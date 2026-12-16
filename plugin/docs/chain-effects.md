@@ -45,7 +45,7 @@ Each block also uses the existing In, Out, six-band EQ, meters and power control
 - Drag an effect like any other block. Use a shared head for a repeat that feeds both branches, either side for one path, or a shared tail for the sound after the merge.
 - Copy and paste or duplicate a block for a second independent effect. Settings copy, recorded audio does not. Try a short delay on the left and a longer one on the right.
 - In **MIDI Mapping**, learn the **Block N Power** target for the desired path. The mapping follows the position, so check it after reordering. Shared blocks count in signal order. The effect knobs are per-block settings, outside the global host parameter list.
-- Power fades to bypass and clears the repeats. Moves and rig recalls also clear old audio. Play the new path after the edit. Auto-align bypasses the entire FX block, including its EQ and trims, while measuring the direct path.
+- Power fades to bypass and clears the repeats. Moves and rig recalls also clear old audio. Play the new path after the edit. Auto-align skips the echoes and sweep while measuring the direct path. The EQ and gain controls stay in the circuit.
 
 ## Presets and older versions
 

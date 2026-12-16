@@ -1299,7 +1299,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       block->effect->reset();
       block->effectGeneration = rtEffectGeneration;
     }
-    if (!block->loaded || (!wantsWet && wetSilent) || (block->effect && rtSkipEffects)) {
+    if (!block->loaded || (!wantsWet && wetSilent)) {
       // Not processing: park the block's meters at the floor. The EQ view can
       // still be open, so keep its analyzer fed with the pass-through audio.
       block->inputMeterDb.store(-60.0f);
@@ -1358,7 +1358,10 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     }
 
     if (block->effect) {
-      block->effect->process(buffer, block->effectParams);
+      // Auto-align needs the direct path. Keep the EQ, gains and ramps
+      // running so a fully wet effect cannot leak dry audio on resume.
+      if (!rtSkipEffects)
+        block->effect->process(buffer, block->effectParams);
     } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
       try {
@@ -2104,8 +2107,6 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   const bool muteTuner = tunerMuteActive();
   const bool wasMuted = outputGainSmoother.getCurrentValue() == 0.0f;
   const bool splicing = chainEditFadePending.load() && chainEditFadeDone.load();
-  // Only a measurement bypasses blocks. While a mute is held, downstream
-  // models and reverbs must still receive the right wet/dry blend.
   rtSkipEffects = measuring;
   const bool requestedReset = resetEffects.load() && resetEffects.exchange(false);
   if (requestedReset || wasMuted || measuring || splicing)
