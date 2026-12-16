@@ -88,7 +88,7 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
     : AudioProcessorEditor(&owner),
       trace_(owner),
       processor_(owner),
-      kiosk_(design::kIos && owner.wrapperType == Wrapper::wrapperType_Standalone),
+      kiosk_((design::kIos || JUCE_ANDROID) && owner.wrapperType == Wrapper::wrapperType_Standalone),
       backend_(owner, *this),
       prefs_(&prefsFile_->file, &prefsFile_->lock),
       session_(backend_, prefs_, http_, sessionConfig(owner.wrapperType)),
@@ -268,6 +268,15 @@ void NativeEditor::visibilityChanged() { services_.clock.wake(); }
 void NativeEditor::parentHierarchyChanged() {
   services_.clock.wake();
   logPeerAttached();
+#if JUCE_ANDROID
+  // Unlike UIKit, Android's peer keeps whatever size we ask for, so the
+  // constructor's design-size guess would stick. The displays aren't known
+  // at construction time but are once we're parented; the window's own
+  // bounds aren't reliable yet (they can still be a placeholder).
+  if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+    setSize(juce::roundToInt(display->userBounds.getWidth()),
+            juce::roundToInt(display->userBounds.getHeight()));
+#endif
   if (kiosk_) return;  // the kiosk window has no title bar to flip
   if (auto* window = dynamic_cast<juce::DocumentWindow*>(getTopLevelComponent())) {
     // Flipping the native title bar on relayouts the window's content split
