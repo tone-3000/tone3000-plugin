@@ -45,7 +45,7 @@ private:
   ImageLoader& loader_;
   ImageLoader::Request request_;
   juce::String url_, gear_;
-  const char* effectGlyph_ = nullptr;
+  const char* effectPath_ = nullptr;
   juce::String effectName_, effectValue_;
   bool local_ = false;
   int glyphSize_ = 0;

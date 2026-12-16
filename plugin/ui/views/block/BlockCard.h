@@ -3,7 +3,7 @@
 // trash) over a body that shows one of four views:
 //   tone:  In rail | artwork + ToneMeta over the model picker | Mix | Out rail
 //          (the Out rail carries NAM normalize or an IR's stereo/mono state)
-//   effect: same rails and Mix, with effect artwork and its parameter knobs
+//   effect: same rails and Mix, with artwork and basic or advanced controls
 //   eq:    BlockEqView, edge to edge
 //   info:  smaller artwork + ToneMeta with BlockInfoPanel; grows past the
 //          fixed height and the owner scrolls it.
@@ -81,7 +81,7 @@ private:
   enum class Body { tone, eq, info };
   class Indicator;
   class IrImageButton;
-  class EffectKnob;
+  class EffectSlot;
 
   // ToneSession::Listener / UiPrefs::Listener / ToneIdentity::Listener
   void sessionChanged() override;
@@ -90,7 +90,8 @@ private:
 
   void buildHeader();
   void buildBody();
-  void buildEffectKnobs();
+  void buildEffectControls();
+  void syncEffectControls();
   void layoutHeader(juce::Rectangle<int> header);
   void layoutToneBody(juce::Rectangle<int> body);
   int layoutInfoBody(juce::Rectangle<int> body);
@@ -139,6 +140,7 @@ private:
   std::unique_ptr<SegmentedText> size_;
   int sizeSignature_ = -1;
   std::unique_ptr<Indicator> calibration_;
+  std::unique_ptr<ChromeTextButton> advanced_;
   a11y::AccessibleGroup eqPill_{"EQ"};
   ChromeIconButton eqPower_{Icon::Power, ChromeIconButton::Tone::power, help::Key::eqPower};
   DimGroup preGroup_;
@@ -155,7 +157,7 @@ private:
   LiveDotMeter inMeter_, outMeter_;
   LiveDotMeter outMeterR_;  // a stereo IR's right side; outMeter_ then shows the left
   Knob in_, out_, mix_;
-  std::vector<std::unique_ptr<EffectKnob>> effectKnobs_;
+  std::vector<std::unique_ptr<EffectSlot>> effectSlots_;
   juce::Component normalizeWrap_;
   ChromeIconButton normalize_{Icon::Equal, ChromeIconButton::Tone::power, help::Key::blockNormalize};
   std::unique_ptr<IrImageButton> irImage_;

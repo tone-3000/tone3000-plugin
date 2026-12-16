@@ -1,6 +1,6 @@
 // Display catalog for the MIDI mapping UI (port of midiCatalog.ts): which
 // targets are mappable and how to present them. The native engine accepts
-// any APVTS parameter id (or block-power id); this list is the UI's curation
+// any APVTS parameter id (or positional block id); this list is the UI's curation
 // (setup-domain params like calibration stay out; they describe the rig, not
 // something you perform with).
 #pragma once
@@ -19,7 +19,7 @@ namespace t3k::ui::midi {
 enum class TargetKind { continuous, toggle, trigger };
 
 struct MappableTarget {
-  // APVTS parameter id, positional block power ("block1Power"), or a
+  // APVTS parameter id, positional block control ("block1Pedal"), or a
   // virtual action id ("presetNext").
   juce::String id;
   juce::String name;
@@ -28,22 +28,22 @@ struct MappableTarget {
   TargetKind kind;
 };
 
-// Block-power targets are positional ("Block 1" is a lane's first tone block
+// Block targets are positional ("Block 1" is a lane's first tone block
 // whatever it currently holds), so a mapping survives tone swaps and preset
 // loads, like switches on a pedalboard. Display-only cap (the engine takes
 // up to 64): enough for any realistic pedalboard without burying the picker.
-inline constexpr int kBlockPowerTargets = 12;
+inline constexpr int kBlockTargetsPerLane = 12;
 
 const std::vector<MappableTarget>& mappableTargets();
 const MappableTarget* targetById(const juce::String& id);
 
-// "block3Power" → {2, left}, "rightBlock3Power" → {2, right}; nullopt for
-// anything else (mirrors the native parse).
-struct BlockPowerTarget {
-  int index;
+// Position along a lane's signal path, including any shared head and tail.
+struct BlockTarget {
+  size_t index;
   bool right;
+  bool pedal;
 };
-std::optional<BlockPowerTarget> blockPowerTarget(const juce::String& targetId);
+std::optional<BlockTarget> blockTarget(const juce::String& targetId);
 
 // 60 → "C4" (scientific pitch, middle C = C4).
 juce::String noteName(int note);

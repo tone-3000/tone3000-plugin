@@ -5,12 +5,15 @@
 #include <algorithm>
 
 #include "core/CustomIcons.h"
+#include "core/EffectScale.h"
+#include "core/Fonts.h"
 #include "core/Icons.h"
 #include "core/KnobScale.h"
 #include "core/Paint.h"
 #include "T3kConfig.h"
 #include "core/Theme.h"
 #include "core/EqMath.h"
+#include "widgets/form/SelectField.h"
 
 namespace t3k::ui {
 
@@ -48,45 +51,98 @@ void pinBottom(juce::Component& child, int columnX, int columnW, int bottom) {
 }
 }  // namespace
 
-// Unlike the normalised trims, each effect setting is stored in its own
-// units. Keep the conversions for edits, restore and reset together.
-class BlockCard::EffectKnob final : public Knob {
+// A slot owns the scale its knob points to. Named choices use the native
+// picker so a beat division is always visible and never entered as a number.
+class BlockCard::EffectSlot final : public juce::Component {
 public:
-  using Field = float EffectParams::*;
-
-  EffectKnob(BlockCard& card, const char* label, help::Key hint, const char* key,
-             Field field, const KnobScale& scale, double units, bool bipolar = false)
-      : Knob(options(label, hint, scale, (defaultEffectParams(card.effect()).*field) * units, bipolar)),
-        field_(field), scale_(scale), units_(units) {
-    onChange = [this, &card, key](float normalised) {
-      const auto value = scale_.toDisplay(normalised) / units_;
-      auto& block = card.block_;
-      // The chain revision is deferred until the gesture settles. Keep the
-      // value on the artwork in step with the knob during a drag.
-      block.params.effectParams.*field_ = static_cast<float>(value);
-      if (field_ == &EffectParams::fxTime || field_ == &EffectParams::fxRate) card.image_.setEffect(block);
-      card.services_.chain.setBlockParam(block.blockId, key, value);
-    };
+  EffectSlot(BlockCard& card, const EffectControl& c) : card_(card), control_(c) {
+    if (c.member == &EffectParams::fxSync || c.member == &EffectParams::fxHost) {
+      choice_ = std::make_unique<SelectField>(c.label);
+      std::vector<SelectField::Option> options;
+      for (int i = juce::roundToInt(c.min); i <= juce::roundToInt(c.max); ++i)
+        options.push_back({juce::String(i), effectValueText(c, static_cast<float>(i)), {}});
+      choice_->setOptions(std::move(options));
+      choice_->setComponentID(c.key);
+      choice_->setHelpText(juce::String::fromUTF8(c.hint));
+      choice_->onChange = [this](const juce::String& value) { change(value.getIntValue()); };
+      addAndMakeVisible(*choice_);
+    } else {
+      scale_ = effectKnobScale(c);
+      Knob::Options o;
+      o.label = c.label;
+      o.scale = &scale_;
+      o.defaultValue = normalise(c.initial);
+      if (c.min < 0 && juce::approximatelyEqual(-c.min, c.max)) o.variant = Knob::Variant::bipolar;
+      if (c.step > 0) o.steps = 1 + juce::roundToInt((c.max - c.min) / c.step);
+      knob_ = std::make_unique<Knob>(o);
+      knob_->setComponentID(c.key);
+      knob_->setHelpText(help::effectKnob(c.label, c.hint));
+      knob_->onChange = [this](float n) { change(scale_.toDisplay(n) / effectUnits(control_)); };
+      addAndMakeVisible(*knob_);
+    }
   }
 
+  bool advanced() const { return control_.advanced; }
+  bool isSync() const { return control_.member == &EffectParams::fxSync; }
+
   void sync(const EffectParams& params) {
-    setValue(static_cast<float>(scale_.fromDisplay((params.*field_) * units_)));
+    const auto value = params.*control_.member;
+    if (choice_) {
+      choice_->setValue(juce::String(juce::roundToInt(value)));
+      return;
+    }
+    knob_->setValue(normalise(value));
+    if (control_.member != &EffectParams::fxTime) return;
+
+    // Sync temporarily takes over from Time. Keep the free time intact.
+    const bool manual = params.fxSync < 1;
+    knob_->setEnabled(manual);
+    knob_->setInterceptsMouseClicks(manual, manual);
+    knob_->setAlpha(manual ? 1.0f : theme::kDisabledOpacity);
+    setHelpText(manual ? juce::String() : help::text(help::Key::fxTimeSynced));
+  }
+
+  void visibilityChanged() override {
+    if (knob_) knob_->setVisible(isVisible());
+    if (choice_ && !isVisible()) choice_->close();
+  }
+
+  void resized() override {
+    if (knob_) knob_->setBounds(getLocalBounds());
+    if (choice_) {
+      const auto face = getLocalBounds().removeFromTop(theme::kKnobSizePrimary);
+      choice_->setBounds(face.withSizeKeepingCentre(104, 32));
+    }
+  }
+
+  void paint(juce::Graphics& g) override {
+    if (!choice_) return;
+    g.setFont(Fonts::sans(Knob::kLabelSize));
+    g.setColour(theme::kGray);
+    const auto slot = getLocalBounds().withTrimmedBottom(Knob::kEditorOverflow).removeFromBottom(Knob::kLabelSlot);
+    g.drawText(control_.label, slot, juce::Justification::centred, false);
   }
 
 private:
-  static Options options(const char* label, help::Key hint, const KnobScale& scale, double initial, bool bipolar) {
-    Options o;
-    o.label = label;
-    o.help = hint;
-    o.scale = &scale;
-    o.defaultValue = static_cast<float>(scale.fromDisplay(initial));
-    if (bipolar) o.variant = Variant::bipolar;
-    return o;
+  float normalise(float value) const {
+    return static_cast<float>(scale_.fromDisplay(value * effectUnits(control_)));
   }
 
-  Field field_;
-  const KnobScale& scale_;
-  double units_;
+  void change(double value) {
+    auto& block = card_.block_;
+    auto& params = block.params.effectParams;
+    if (!setEffectParam(params, block.effect, control_.key, value)) return;
+    // The chain revision is deferred until the gesture settles.
+    if (choice_) card_.syncEffectControls();
+    else card_.image_.setEffect(block);
+    card_.services_.chain.setBlockParam(block.blockId, control_.key, static_cast<double>(params.*control_.member));
+  }
+
+  BlockCard& card_;
+  const EffectControl& control_;
+  KnobScale scale_;
+  std::unique_ptr<Knob> knob_;
+  std::unique_ptr<SelectField> choice_;
 };
 
 // Calibration gauge: an indicator, not a button. White when the loaded
@@ -282,7 +338,7 @@ void BlockCard::buildBody() {
   imageFrame_.addAndMakeVisible(image_);
   body_.addAndMakeVisible(imageFrame_);
   if (block_.isEffect()) {
-    buildEffectKnobs();
+    buildEffectControls();
     return;
   }
 
@@ -325,27 +381,27 @@ void BlockCard::buildBody() {
   body_.addChildComponent(infoBusy_);
 }
 
-void BlockCard::buildEffectKnobs() {
-  using P = EffectParams;
-  constexpr auto limit = P::kMaxFeedback * 100.0f;
-  const bool flanger = effect() == ChainEffect::flanger;
-  if (flanger) {
-    static const auto rate = scales::logarithmic(P::kMinRate, P::kMaxRate, "Hz", 2);
-    effectKnobs_.push_back(std::make_unique<EffectKnob>(
-        *this, "Rate", help::Key::flangerRate, "fxRate", &P::fxRate, rate, 1));
-    effectKnobs_.push_back(std::make_unique<EffectKnob>(
-        *this, "Depth", help::Key::flangerDepth, "fxDepth", &P::fxDepth, scales::percent(), 100));
-  } else {
-    static const auto time = scales::logarithmic(P::kMinTime, P::kMaxTime, "ms", 0);
-    effectKnobs_.push_back(std::make_unique<EffectKnob>(
-        *this, "Time", help::Key::delayTime, "fxTime", &P::fxTime, time, 1));
+void BlockCard::buildEffectControls() {
+  for (const auto& c : effectControls(effect())) {
+    auto& slot = effectSlots_.emplace_back(std::make_unique<EffectSlot>(*this, c));
+    body_.addChildComponent(*slot);
+    slot->setVisible(!c.advanced);
   }
-  static const auto signedFeedback = scales::linear(-limit, limit, "%", 0);
-  static const auto feedback = scales::linear(0, limit, "%", 0);
-  effectKnobs_.push_back(std::make_unique<EffectKnob>(
-      *this, "Feedback", flanger ? help::Key::flangerFeedback : help::Key::delayFeedback,
-      "fxFeedback", &P::fxFeedback, flanger ? signedFeedback : feedback, 100, flanger));
-  for (auto& knob : effectKnobs_) body_.addAndMakeVisible(*knob);
+  advanced_ = std::make_unique<ChromeTextButton>("ADVANCED", help::Key::fxAdvanced);
+  advanced_->setComponentID("fxAdvanced");
+  advanced_->setTitle("Advanced");
+  advanced_->setToggleable(true);
+  advanced_->onClick = [this] {
+    advanced_->setOpen(!advanced_->isOpen());
+    advanced_->setToggleState(advanced_->isOpen(), juce::dontSendNotification);
+    setBodyView();
+  };
+  addAndMakeVisible(*advanced_);
+}
+
+void BlockCard::syncEffectControls() {
+  for (auto& slot : effectSlots_) slot->sync(block_.params.effectParams);
+  image_.setEffect(block_);
 }
 
 // Sync from native
@@ -406,8 +462,7 @@ void BlockCard::syncFromBlock() {
   }
 
   if (block_.isEffect()) {
-    for (auto& knob : effectKnobs_) knob->sync(block_.params.effectParams);
-    image_.setEffect(block_);
+    syncEffectControls();
     syncHeader();
     return;
   }
@@ -652,7 +707,9 @@ void BlockCard::setBodyView() {
     c->setVisible(view == Body::tone);
   imageFrame_.setVisible(view != Body::eq);
   if (block_.isEffect()) {
-    for (auto& knob : effectKnobs_) knob->setVisible(view == Body::tone);
+    advanced_->setVisible(view == Body::tone);
+    for (auto& slot : effectSlots_)
+      slot->setVisible(view == Body::tone && slot->advanced() == advanced_->isOpen());
   } else {
     selectWrap_.setVisible(view == Body::tone);
     normalizeWrap_.setVisible(showsNormalize());
@@ -730,6 +787,7 @@ void BlockCard::layoutHeader(juce::Rectangle<int> header) {
   } else {
     eqPill_.setBounds(right - eq_.getWidth(), cy - eq_.getHeight() / 2, eq_.getWidth(), eq_.getHeight());
     eq_.setTopLeftPosition(0, 0);
+    if (advanced_) centreAt(*advanced_, eqPill_.getX() - kHeaderGap - advanced_->getWidth());
   }
   eqPill_.repaint();
 }
@@ -772,17 +830,31 @@ void BlockCard::layoutToneBody(juce::Rectangle<int> body) {
   // Centre column: artwork with either effect controls or model details.
   const int centreX = x + knobW + kBodyGap;
   const int centreW = mixX - kBodyGap - centreX;
-  if (!effectKnobs_.empty()) {
+  if (block_.isEffect()) {
+    if (showEq_) return;
     const int cy = content.getCentreY();
     imageFrame_.setBounds(centreX, cy - kImageSize / 2, kImageSize, kImageSize);
     image_.setBounds(imageFrame_.getLocalBounds());
     const int left = imageFrame_.getRight() + kBodyGap;
-    const int width = (centreX + centreW - left) / static_cast<int>(effectKnobs_.size());
-    int cx = left + width / 2;
-    for (auto& knob : effectKnobs_) {
-      knob->setSize(width - kBodyGap, knob->getHeight());
-      knob->setCentrePosition(cx, cy);
-      cx += width;
+    int count = 0, lift = 0;
+    for (const auto& slot : effectSlots_) {
+      if (!slot->isVisible()) continue;
+      ++count;
+      // Leave room for Sync's dropdown below the row, even with hints hidden.
+      if (slot->isSync()) lift = theme::kKnobLabelGap;
+    }
+    const int rows = count > 3 ? 2 : 1;
+    const int columns = (count + rows - 1) / rows;
+    const int height = Knob::heightFor(theme::kKnobSizePrimary);
+    const int pitch = height + kBodyGap;
+    const int top = cy - (height + (rows - 1) * pitch) / 2 - lift;
+    int i = 0;
+    for (auto& slot : effectSlots_) {
+      if (!slot->isVisible()) continue;
+      const int row = i / columns;
+      const int width = (centreX + centreW - left) / std::min(columns, count - row * columns);
+      slot->setBounds(left + (i % columns) * width, top + row * pitch, width, height);
+      ++i;
     }
     return;
   }

@@ -42,7 +42,7 @@ enum class Key {
   branchHere, mergeHere, mergedSum, panMerged, alignDeckMerged,
   // Block card
   blockIn, blockOut, blockOutIr, blockMix, blockNormalize, blockNormalizeOverridden, blockSize,
-  delayTime, delayFeedback, flangerRate, flangerDepth, flangerFeedback,
+  fxAdvanced, fxTimeSynced,
   irStereo, irMonoUser, irMonoFile, irMonoNamAfter, irMonoStereoChains, irMonoDualMono, irMonoOutput,
   irMonoSpread,
   blockSizeChip, blockCalibrated, blockUncalibrated, eqToggle, toneInfo, toneInfoLogin, viewOnT3k,
@@ -58,6 +58,9 @@ enum class Key {
 
 // The (touch-reworded when applicable) copy for a key.
 const juce::String& text(Key key);
+
+// Effect descriptions live with their parameter ranges in ChainEffect.h.
+juce::String effectKnob(const char* label, const char* hint);
 
 // Gallery tile: leads with the block's own name.
 juce::String toneTile(const juce::String& title, bool effect);

@@ -84,10 +84,16 @@ juce::var MockSignal::meters(const juce::var& chain) {
     float level = shared ? std::max(outL, outR) : name == "chain" ? outL : outR;
     size_t k = 0;
     for (const auto& item : *items) {
-      if (item["kind"].toString() == "insert") continue;
+      const auto kind = item["kind"].toString();
+      if (kind != "tone" && kind != "effect") continue;
       const float in = level;
-      float out = in + kBlockGainDb[k++ % std::size(kBlockGainDb)] + jitter(0.4f);
-      if (!hot) out = std::min(out, -1.0f);
+      // Effects pass the mock signal through without shifting the drive,
+      // amp and cabinet gains assigned to the surrounding tone blocks.
+      float out = in;
+      if (kind == "tone") {
+        out += kBlockGainDb[k++ % std::size(kBlockGainDb)] + jitter(0.4f);
+        if (!hot) out = std::min(out, -1.0f);
+      }
       blocks->setProperty(item["blockId"].toString(), obj({{"in", in}, {"out", out}}));
       level = out;
     }

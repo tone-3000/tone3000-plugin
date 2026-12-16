@@ -126,9 +126,9 @@ BlockParams parseParams(const juce::var& v, ChainEffect effect) {
   p.mix = num(v, "mix", defaultEffectMix(effect));
   if (effect != ChainEffect::none) {
     p.effectParams = defaultEffectParams(effect);
-    for (const auto* key : {"fxTime", "fxRate", "fxDepth", "fxFeedback"})
-      if (const auto value = optNum(v, key))
-        setEffectParam(p.effectParams, effect, key, *value);
+    for (const auto& control : effectControls(effect))
+      if (const auto value = optNum(v, control.key))
+        setEffectParam(p.effectParams, effect, control.key, *value);
   }
   const auto& eq = v["eq"];
   p.eq.enabled = boolean(eq, "enabled", false);
@@ -174,7 +174,7 @@ ChainItem parseItem(const juce::var& v) {
   item.params = parseParams(v["params"], item.effect);
   if (item.isEffect()) {
     // Reuse the tile's label and accessibility text without a catalog identity.
-    item.tone.title = item.effect == ChainEffect::delay ? "Delay" : "Flanger";
+    item.tone.title = effectTitle(item.effect);
     item.tone.format = effectToString(item.effect);
     item.tone.local = true;
     item.loaded = true;

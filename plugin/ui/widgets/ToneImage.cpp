@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/Bitmap.h"
+#include "core/EffectScale.h"
 #include "core/GearGlyphs.h"
 #include "core/Icons.h"
 #include "core/Paint.h"
@@ -19,15 +20,47 @@ ToneImage::ToneImage(ImageLoader& loader) : loader_(loader) {
 }
 
 namespace {
-// A train of fading repeats and two offset waves, in the same line weight
-// as the gear glyphs. Rasterise each glyph with its title just once.
-constexpr auto kDelay =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 40"><path d="M4 3v34 M16 9v22 M28 13v14 M40 16v8 M52 18v4" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>)svg";
-constexpr auto kFlanger =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 40"><path d="M2 20C10 0 20 0 28 20S46 40 54 20 M2 32C10 32 12 8 24 8S39 32 50 32H54" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/></svg>)svg";
+// SVG paths on a shared 56 x 40 grid. The tile and card rasterise the
+// glyph with its title once, independently of the changing value below.
+const char* effectPath(ChainEffect effect) {
+  switch (effect) {
+    case ChainEffect::delay:
+      return "M4 3v34 M16 9v22 M28 13v14 M40 16v8 M52 18v4";
+    case ChainEffect::echo:
+      return "M25 14A11 11 0 1 1 3 14A11 11 0 1 1 25 14Z M53 14A11 11 0 1 1 31 14A11 11 0 1 1 53 14Z "
+             "M14 8v2M9 17l2 -1M19 17l-2 -1 M42 8v2M37 17l2 -1M47 17l-2 -1 M5 20L17 35H39L51 20 M22 30h12";
+    case ChainEffect::reverb:
+      return "M5 4H51V36H5Z M5 4L18 13H38L51 4 M5 36L18 27H38L51 36 M18 13V27 M38 13V27";
+    case ChainEffect::chorus:
+      return "M3 11C11 1 19 1 28 11S45 21 53 11 M3 20C11 10 19 10 28 20S45 30 53 20 "
+             "M3 29C11 19 19 19 28 29S45 39 53 29";
+    case ChainEffect::flanger:
+      return "M2 20C10 0 20 0 28 20S46 40 54 20 M2 32C10 32 12 8 24 8S39 32 50 32H54";
+    case ChainEffect::phaser:
+      return "M35 20A15 15 0 1 1 5 20A15 15 0 1 1 35 20Z M51 20A15 15 0 1 1 21 20A15 15 0 1 1 51 20Z M10 20H16 "
+             "M13 17v6 M40 20H46";
+    case ChainEffect::tremolo:
+      return "M3 14v12 M8 8v24 M13 4v32 M18 8v24 M23 14v12 M28 18v4 M33 14v12 M38 8v24 M43 4v32 M48 8v24 M53 14v12";
+    case ChainEffect::rotary:
+      return "M51 18C49 1 17 -2 6 16 M6 6V16H16 M5 22C7 39 39 42 50 24 M50 34V24H40 "
+             "M33 20A5 5 0 1 1 23 20A5 5 0 1 1 33 20Z";
+    case ChainEffect::octaver:
+      return "M3 11C7 1 11 1 15.5 11S24 21 28 11S36 1 40.5 11S49 21 53 11 M3 29C11 18 20 18 28 29S45 40 53 29";
+    case ChainEffect::harmonizer:
+      return "M15 31A5 4 0 1 1 5 31A5 4 0 1 1 15 31V13L51 4V22A5 4 0 1 1 41 22A5 4 0 1 1 51 22 "
+             "M33 8.5V26.5A5 4 0 1 1 23 26.5A5 4 0 1 1 33 26.5";
+    case ChainEffect::whammy:
+      return "M5 21L47 4L50 11L8 28Z M4 35H52V29H16 M21 29L27 20L34 29 M9 3V13 M4 8L9 13L14 8";
+    case ChainEffect::envelope:
+      return "M3 35L15 4C18 23 25 24 35 24H43L53 35 M16 35H39";
+    case ChainEffect::none: break;
+  }
+  return nullptr;
+}
 
 juce::Rectangle<int> effectLabel(juce::Rectangle<int> bounds) {
-  return bounds.withSizeKeepingCentre(104, 90);
+  // Fits "Envelope Filter" with a 12 px margin on the smallest stereo tile.
+  return bounds.withSizeKeepingCentre(136, 90);
 }
 
 juce::Rectangle<int> effectValueBox(juce::Rectangle<int> bounds) {
@@ -42,7 +75,7 @@ juce::String fileName(const juce::String& url) {
 
 void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, bool local,
                         int glyphSize) {
-  effectGlyph_ = nullptr;
+  effectPath_ = nullptr;
   gear_ = gear;
   local_ = local;
   glyphSize_ = glyphSize;
@@ -69,17 +102,29 @@ void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, 
 }
 
 juce::String ToneImage::effectReadout(const ChainItem& block) {
+  const auto controls = effectControls(block.effect);
+  if (controls.empty()) return {};
   const auto& params = block.params.effectParams;
-  return block.effect == ChainEffect::delay ? juce::String(juce::roundToInt(params.fxTime)) + " ms"
-                                            : juce::String(params.fxRate, 2) + " Hz";
+  // The first knob is the main setting. With Sync on, the beat division
+  // replaces Time. A blended harmony can have two audible intervals.
+  const auto& primary = controls.front();
+  if (primary.member == &EffectParams::fxTime && params.fxSync > 0)
+    for (const auto& c : controls)
+      if (c.member == &EffectParams::fxSync) return effectValueText(c, params.fxSync);
+  const auto value = effectValueText(primary, params.*primary.member);
+  if (block.effect == ChainEffect::harmonizer && params.fxBlend > 0) {
+    const auto second = effectValueText(primary, params.fxSecond);
+    return params.fxBlend >= 1 ? second : value + " / " + second;
+  }
+  return value;
 }
 
 void ToneImage::setEffect(const ChainItem& block) {
   jassert(block.isEffect());
-  const auto* glyph = block.effect == ChainEffect::delay ? kDelay : kFlanger;
+  const auto* path = effectPath(block.effect);
   const auto value = effectReadout(block);
-  if (effectGlyph_ == glyph && effectName_ == block.tone.title) {
-    // Keep the cached art and glow during a time or rate drag.
+  if (effectPath_ == path && effectName_ == block.tone.title) {
+    // Keep the cached art and glow during a knob drag.
     if (effectValue_ != value) {
       effectValue_ = value;
       repaint(effectValueBox(getLocalBounds()));
@@ -87,7 +132,7 @@ void ToneImage::setEffect(const ChainItem& block) {
     return;
   }
   if (url_.isNotEmpty()) setTone({}, {}, false);  // retire any artwork request from the previous block
-  effectGlyph_ = glyph;
+  effectPath_ = path;
   effectName_ = block.tone.title;
   effectValue_ = value;
   base_ = {};
@@ -142,9 +187,13 @@ void ToneImage::rebuildBase(float scale) {
   const auto box = getLocalBounds().toFloat();
   g.setColour(theme::kSurface);
   g.fillRect(box);
-  if (effectGlyph_ != nullptr) {
+  if (effectPath_ != nullptr) {
     auto label = effectLabel(getLocalBounds());
-    Icons::draw(g, effectGlyph_, label.removeFromTop(40).toFloat(), theme::kGray);
+    const auto glyph = label.removeFromTop(40).withSizeKeepingCentre(56, 40).toFloat();
+    g.setColour(theme::kGray);
+    g.strokePath(juce::Drawable::parseSVGPath(effectPath_),
+                 juce::PathStrokeType(2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                 juce::AffineTransform::translation(glyph.getX(), glyph.getY()));
     label.removeFromTop(8);
     label.removeFromBottom(18);
     paint::text(g, effectName_, label, Fonts::sans(18, true), theme::kWhite,
@@ -181,7 +230,7 @@ void ToneImage::paint(juce::Graphics& g) {
     compositedGlow_ = glow_;
   }
   bitmap::draw(g, lit ? composited_ : base_, getLocalBounds());
-  if (effectGlyph_ != nullptr) {
+  if (effectPath_ != nullptr) {
     const auto box = effectValueBox(getLocalBounds());
     if (g.clipRegionIntersects(box))
       paint::text(g, effectValue_, box, Fonts::mono(13), theme::kMuted, juce::Justification::centred);

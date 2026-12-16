@@ -379,7 +379,8 @@ ChainBlock& TONE3000Processor::placeToneBlock(std::unique_ptr<ChainBlock> block,
 }
 
 std::string TONE3000Processor::addEffect(ChainEffect effect, const std::string& targetInsertId) {
-  if (effect != ChainEffect::delay && effect != ChainEffect::flanger)
+  const auto type = effectBlockType(effect);
+  if (type == ChainBlockType::INSERT)
     return {};
 
   // An open browser may outlive its insert (undo, preset switch, mono).
@@ -401,7 +402,6 @@ std::string TONE3000Processor::addEffect(ChainEffect effect, const std::string& 
       return {};
   }
 
-  const auto type = effect == ChainEffect::delay ? ChainBlockType::DELAY : ChainBlockType::FLANGER;
   const auto id = juce::Uuid().toString().toStdString();
   auto block = std::make_unique<ChainBlock>(id, type);
   // Size the delay line before taking the splice lock. The helper below
@@ -1433,15 +1433,8 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
       params->setProperty("outputGain", row.outputGain);
       params->setProperty("mix", row.mix);
       params->setProperty("eq", row.eq);
-      if (row.effect != ChainEffect::none) {
-        if (row.effect == ChainEffect::delay)
-          params->setProperty("fxTime", row.effectParams.fxTime);
-        else {
-          params->setProperty("fxRate", row.effectParams.fxRate);
-          params->setProperty("fxDepth", row.effectParams.fxDepth);
-        }
-        params->setProperty("fxFeedback", row.effectParams.fxFeedback);
-      }
+      for (const auto& c : effectControls(row.effect))
+        params->setProperty(c.key, row.effectParams.*c.member);
       item->setProperty("params", juce::var(params.get()));
 
       chainArray.add(juce::var(item.get()));
@@ -1929,6 +1922,15 @@ bool TONE3000Processor::setBlockIrStereo(const std::string& blockId, bool stereo
   return true;
 }
 
+ChainBlock* TONE3000Processor::blockAtPosition(int position, bool rightLane) {
+  int seen = 0;
+  for (const auto side : {ChainSide::Head, rightLane ? ChainSide::Right : ChainSide::Left, ChainSide::Tail})
+    for (const auto& block : lane(side))
+      if (block->type != ChainBlockType::INSERT && seen++ == position)
+        return block.get();
+  return nullptr;
+}
+
 bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {
   // The Right chain only processes in stereo mode; a mapped right-block
   // stomp outside it must not edit chain state the user can't see.
@@ -1943,15 +1945,9 @@ bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {
   bool enabled = false;
   {
     juce::ScopedLock lock(chainMutex);
-    int seen = 0;
-    for (const ChainSide side :
-         {ChainSide::Head, rightLane ? ChainSide::Right : ChainSide::Left, ChainSide::Tail}) {
-      for (const auto& block : lane(side)) {
-        if (block->type == ChainBlockType::INSERT || seen++ != position)
-          continue;
-        blockId = block->id;
-        enabled = block->enabled;
-      }
+    if (auto* block = blockAtPosition(position, rightLane)) {
+      blockId = block->id;
+      enabled = block->enabled;
     }
   }
   if (blockId.empty())

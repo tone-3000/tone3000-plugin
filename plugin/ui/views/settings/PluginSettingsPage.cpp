@@ -93,7 +93,8 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
                  "Transpose your instrument up or down without retuning or use a MIDI expression pedal for "
                  "whammy-style effects."),
       showChainEffects_("Show T3K FX",
-                        "Add Delay and Flanger from the + menu. Existing blocks stay editable when hidden."),
+                        "Choose T3K FX from the + menu to add built-in effects, even offline. "
+                        "Existing effects stay editable when this is off."),
       namSize_("NAM A2 Size",
                "Default size for new NAM blocks. Existing blocks keep their own, so presets load as saved."),
       lite_("A2-Lite", "Sounds great and uses less CPU"),

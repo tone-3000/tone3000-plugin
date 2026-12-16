@@ -200,13 +200,8 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   blockState.setProperty("mix", block.mixNormalized, nullptr);
 
   if (isEffect(block.type)) {
-    if (block.type == ChainBlockType::DELAY) {
-      blockState.setProperty("fxTime", block.effectParams.fxTime, nullptr);
-    } else {
-      blockState.setProperty("fxRate", block.effectParams.fxRate, nullptr);
-      blockState.setProperty("fxDepth", block.effectParams.fxDepth, nullptr);
-    }
-    blockState.setProperty("fxFeedback", block.effectParams.fxFeedback, nullptr);
+    for (const auto& c : effectControls(chainEffect(block.type)))
+      blockState.setProperty(c.key, block.effectParams.*c.member, nullptr);
   } else if (isModel(block.type)) {
     blockState.setProperty("toneId", block.toneId, nullptr);
     blockState.setProperty("toneJson", block.toneJson, nullptr);
@@ -233,7 +228,8 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
     // A reused effect starts with the same defaults as a new one. Missing
     // or malformed fields must never inherit the previous preset's values.
     block.effectParams = defaultEffectParams(kind);
-    for (const auto* key : {"fxTime", "fxRate", "fxDepth", "fxFeedback"}) {
+    for (const auto& c : effectControls(kind)) {
+      const auto* key = c.key;
       const auto value = blockState.getProperty(key);
       if (value.isDouble() || value.isInt() || value.isInt64())
         setEffectParam(block.effectParams, kind, key, static_cast<double>(value));

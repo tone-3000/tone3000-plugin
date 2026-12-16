@@ -234,11 +234,8 @@ std::map<Key, String> buildTable() {
   t[Key::blockOut] = knobDesktop("Out", "block output gain, ±24 dB.");
   t[Key::blockOutIr] = knobDesktop("Out", "block output gain, ±24 dB (IR pre-trimmed -18 dB).");
   t[Key::blockMix] = knobDesktop("Mix", "dry/wet blend.");
-  t[Key::delayTime] = knobDesktop("Time", "space between echoes, 10–2000 ms.");
-  t[Key::delayFeedback] = knobDesktop("Feedback", "how much of each echo repeats, 0–90%.");
-  t[Key::flangerRate] = knobDesktop("Rate", "sweep speed, 0.05–5 Hz.");
-  t[Key::flangerDepth] = knobDesktop("Depth", "how far the flanger sweeps.");
-  t[Key::flangerFeedback] = knobDesktop("Feedback", "resonance, ±90%. Negative values invert the feedback.");
+  t[Key::fxAdvanced] = U("Advanced switches between basic and advanced effect controls.");
+  t[Key::fxTimeSynced] = U("Turn Sync off to set the delay time in milliseconds.");
   t[Key::blockNormalize] = U("Normalize: level this block’s loudness. Off: raw capture level.");
   t[Key::blockNormalizeOverridden] =
       U("Normalize: overridden. Calibration hands this model’s true output level to the next NAM block.");
@@ -309,6 +306,8 @@ const String& text(Key key) {
   static const String empty;
   return it == t.end() ? empty : it->second;
 }
+
+String effectKnob(const char* label, const char* hint) { return touchify(knobDesktop(label, hint)); }
 
 String toneTile(const String& title, bool effect) {
   return kTouch ? title + U(". Tap: open · drag: reorder · touch and hold: menu.")

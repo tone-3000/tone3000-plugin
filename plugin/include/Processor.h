@@ -1032,6 +1032,7 @@ private:
   // slots skipped). Positional so mappings survive tone swaps and preset
   // loads. No-op when the lane is shorter than N, and for the Right lane
   // outside stereo mode, so an inert lane is never edited invisibly.
+  ChainBlock* blockAtPosition(int position, bool rightLane);  // requires chainMutex
   bool toggleBlockPower(int position, bool rightLane);
 
   // Preset internals (ProcessorPresets.cpp).
@@ -1184,6 +1185,8 @@ private:
   std::atomic<bool> resetEffects{false};
   uint64_t rtEffectGeneration = 1;
   bool rtSkipEffects = false;
+  bool needsEffectTempo = false;  // protected by chainMutex
+  double rtHostBpm = 0;          // read-only while the two lanes run
   juce::AudioBuffer<float> mergeProbeTailScratch;
 
   // Global chain-edit fade (see ChainEditFade / requestChainEditFadeAndWait).

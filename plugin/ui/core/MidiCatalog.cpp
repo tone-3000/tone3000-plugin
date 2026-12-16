@@ -56,11 +56,15 @@ const std::vector<MappableTarget>& mappableTargets() {
         {"chainInvertLeft", "Invert L", "Stereo", K::toggle},
         {"chainInvertRight", "Invert R", "Stereo", K::toggle},
     };
-    for (int i = 1; i <= kBlockPowerTargets; ++i)
-      t.push_back({"block" + juce::String(i) + "Power", "Block " + juce::String(i) + " Power", "Chain", K::toggle});
-    for (int i = 1; i <= kBlockPowerTargets; ++i)
-      t.push_back({"rightBlock" + juce::String(i) + "Power", "Block " + juce::String(i) + " Power", "Chain R",
-                   K::toggle});
+    for (const bool right : {false, true}) {
+      const auto* group = right ? "Chain R" : "Chain";
+      for (int i = 1; i <= kBlockTargetsPerLane; ++i) {
+        const auto id = (right ? "rightBlock" : "block") + juce::String(i);
+        const auto name = "Block " + juce::String(i);
+        t.push_back({id + "Power", name + " Power", group, K::toggle});
+        t.push_back({id + "Pedal", name + " Pedal", group, K::continuous});
+      }
+    }
     return t;
   }();
   return table;
@@ -72,14 +76,15 @@ const MappableTarget* targetById(const juce::String& id) {
   return nullptr;
 }
 
-std::optional<BlockPowerTarget> blockPowerTarget(const juce::String& targetId) {
-  // ^(right)?[bB]lock(\d+)Power$
-  const bool right = targetId.startsWith("right");
-  auto rest = right ? targetId.substring(5) : targetId;
-  if (!(rest.startsWith("block") || rest.startsWith("Block")) || !rest.endsWith("Power")) return std::nullopt;
-  const auto digits = rest.substring(5, rest.length() - 5);
-  if (digits.isEmpty() || !digits.containsOnly("0123456789")) return std::nullopt;
-  return BlockPowerTarget{digits.getIntValue() - 1, right};
+std::optional<BlockTarget> blockTarget(const juce::String& targetId) {
+  const bool right = targetId.startsWith("rightBlock");
+  const bool pedal = targetId.endsWith("Pedal");
+  if ((!right && !targetId.startsWith("block")) || (!pedal && !targetId.endsWith("Power"))) return std::nullopt;
+  const auto digits = targetId.substring(right ? 10 : 5, targetId.length() - 5);
+  if (digits.isEmpty() || digits.length() > 2 || !digits.containsOnly("0123456789")) return std::nullopt;
+  const int position = digits.getIntValue();
+  if (position < 1 || position > 64) return std::nullopt;
+  return BlockTarget{static_cast<size_t>(position - 1), right, pedal};
 }
 
 juce::String noteName(int note) {

@@ -6,6 +6,8 @@
 #include "core/Help.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
+#include "widgets/MenuRow.h"
+#include "widgets/Popover.h"
 
 namespace t3k::ui {
 
@@ -37,31 +39,86 @@ std::unique_ptr<PillButton> makeFilledButton(const juce::String& label) {
 
 // Built-ins are actions on the selected slot, independent of the catalog
 // page, search filters and sign-in state.
-class ToneBrowser::EffectChoices : public a11y::AccessibleGroup {
+class ToneBrowser::EffectChoices : public PillButton {
 public:
-  explicit EffectChoices(ToneBrowser& browser) : AccessibleGroup("T3K FX") {
-    auto add = [&](PillButton& button, ChainEffect effect, const char* hint) {
-      button.setLeadingIcon(Icon::Plus, 14);
-      button.setTitle("Add " + button.getButtonText());
-      button.setComponentID("add" + button.getButtonText());
-      button.setHelpText(hint);
-      button.onClick = [&browser, effect] { browser.pickEffect(effect); };
-      addAndMakeVisible(button);
+  explicit EffectChoices(ToneBrowser& browser) : PillButton("T3K FX", Style::outline), menu_(browser) {
+    setLeadingIcon(Icon::Plus, 14);
+    setTitle(getButtonText());
+    setComponentID("t3kFx");
+    setExplicitFocusOrder(2);  // after Back, before the counter-scaled body
+    setHelpText("T3K FX: Add a built-in effect at this point in the chain. Works offline.");
+    onClick = [this] {
+      if (menu_.isOpen()) close();
+      else menu_.open(*this, Popover::Align::right, 8);
     };
-    add(delay_, ChainEffect::delay, "Add Delay: Repeat the signal at this point in the chain.");
-    add(flanger_, ChainEffect::flanger, "Add Flanger: Sweep a short delay at this point in the chain.");
-    delay_.setTopLeftPosition(juce::roundToInt(Fonts::width(Fonts::mono(13), getTitle())) + 16, 0);
-    flanger_.setTopLeftPosition(delay_.getRight() + 8, 0);
-    setSize(flanger_.getRight(), flanger_.getHeight());
   }
+  ~EffectChoices() override { close(); }
 
-  void paint(juce::Graphics& g) override {
-    paint::text(g, getTitle(), getLocalBounds().withWidth(delay_.getX()), Fonts::mono(13), theme::kMuted);
-  }
+  void close() { menu_.close(); }
 
 private:
-  PillButton delay_{"Delay", PillButton::Style::outline};
-  PillButton flanger_{"Flanger", PillButton::Style::outline};
+  // One column per category, in registry order. The menu takes the scale
+  // of the header, so its geometry stays fixed even as the browser zooms.
+  class Menu : public Popover {
+  public:
+    explicit Menu(ToneBrowser& browser) {
+      int bottom = 0;
+      for (const auto effect : allEffects) {
+        const auto category = juce::String::fromUTF8(effectCategory(effect));
+        if (columns_.empty() || columns_.back()->getTitle() != category) {
+          const int x = columns_.empty() ? kInset : columns_.back()->getRight() + kGap;
+          auto column = std::make_unique<a11y::AccessibleGroup>(category);
+          column->setBounds(x, kInset, kCategoryWidth, kHeading);
+          addAndMakeVisible(*column);
+          columns_.push_back(std::move(column));
+        }
+        auto& column = *columns_.back();
+        const auto title = juce::String::fromUTF8(effectTitle(effect));
+        auto row = std::make_unique<MenuRow>(title, std::nullopt);
+        row->setTitle("Add " + title);
+        row->setComponentID("add" + title.removeCharacters(" "));
+        row->setHelpText(row->getTitle() + ": " + juce::String::fromUTF8(effectHint(effect)));
+        row->onClick = [this, &browser, effect] {
+          if (!isOpen()) return;
+          close();
+          browser.pickEffect(effect);
+        };
+        row->setBounds(0, column.getHeight(), kCategoryWidth, MenuRow::kHeight);
+        column.setSize(kCategoryWidth, row->getBottom());
+        column.addAndMakeVisible(*row);
+        rows_.push_back(std::move(row));
+        bottom = std::max(bottom, column.getBottom());
+      }
+      setSize(columns_.back()->getRight() + kInset, bottom + kInset);
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override {
+      if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
+        return a11y::moveToGroup(*this, key == juce::KeyPress::rightKey) != nullptr;
+      return Popover::keyPressed(key);
+    }
+
+    void paint(juce::Graphics& g) override {
+      const auto box = getLocalBounds().toFloat();
+      paint::fill(g, box, theme::kPanelCorner, theme::kPanelBg);
+      paint::border(g, box, theme::kPanelCorner, theme::kBorder);
+      for (const auto& column : columns_) {
+        const auto heading = column->getBounds().withHeight(kHeading).reduced(MenuRow::kDropdown.padX, 0);
+        paint::text(g, column->getTitle().toUpperCase(), heading, Fonts::mono(12), theme::kMuted);
+        if (column != columns_.front()) {
+          g.setColour(theme::kBorder);
+          g.fillRect(column->getX() - kGap / 2, kInset, 1, getHeight() - 2 * kInset);
+        }
+      }
+    }
+
+  private:
+    static constexpr int kInset = kBorder + 8, kGap = 16, kCategoryWidth = 156, kHeading = 30;
+    std::vector<std::unique_ptr<a11y::AccessibleGroup>> columns_;
+    std::vector<std::unique_ptr<MenuRow>> rows_;
+  };
+
+  Menu menu_;
 };
 
 // Everything under the ← row, at 1x whatever the window zoom.
@@ -103,7 +160,7 @@ ToneBrowser::ToneBrowser(Services& services)
   back_.onClick = [this] {
     if (onClose) onClose();
   };
-  back_.setExplicitFocusOrder(1);  // the taller FX pills start a few pixels higher
+  back_.setExplicitFocusOrder(1);  // the taller FX pill starts a few pixels higher
   addAndMakeVisible(back_);
   signInBack_.onClick = [this] { setSignInPageShown(false); };
   addChildComponent(signInBack_);
@@ -183,10 +240,16 @@ void ToneBrowser::syncEffects() {
       effects_ = std::make_unique<EffectChoices>(*this);
       addChildComponent(*effects_);
     }
-  } else {
-    if (effects_ && effects_->hasKeyboardFocus(true)) back_.grabKeyboardFocus();
+  } else if (effects_) {
+    effects_->close();
+    if (effects_->hasKeyboardFocus(true)) back_.grabKeyboardFocus();
     effects_.reset();
   }
+}
+
+void ToneBrowser::visibilityChanged() {
+  // The menu lives on the root overlay, above takeovers such as the tuner.
+  if (!isVisible() && effects_) effects_->close();
 }
 
 void ToneBrowser::prefChanged(const juce::String& key) {
@@ -369,6 +432,7 @@ void ToneBrowser::pick(const Tone& tone) {
   // landing closes the browser, and this is still inside the card's click.
   if (services_.audition.status(tone.id) != ToneAudition::Status::off) {
     juce::MessageManager::callAsync(scope_.wrap([this, tone] {
+      if (pickingId_) return;
       if (!services_.loadFlow.pickAuditioned(tone)) select(tone);
     }));
     return;
@@ -389,14 +453,14 @@ void ToneBrowser::select(const Tone& tone) {
   pickError_.clear();
   pickingId_ = tone.id;
   rebuildBody();
-  // On success the parent closes the browser; the scope guards the reply.
-  services_.session.selectTone(tone.id, scope_.wrap([this](const juce::String& error) {
-    if (error.isEmpty()) return;
-    pickError_ = kPickError;
+  // A landed pick closes the browser. If the lookup succeeded but no
+  // compatible model remained, the load flow announced it and stayed here.
+  services_.session.selectTone(tone.id, scope_, [this](const juce::String& error) {
+    pickError_ = error.isEmpty() ? "This tone has no compatible models. Try another." : kPickError;
     pickingId_.reset();
     rebuildBody();
-    help::announce(pickError_);
-  }));
+    if (error.isNotEmpty()) help::announce(pickError_);
+  });
 }
 
 void ToneBrowser::setSignInPageShown(bool shown) {
@@ -461,6 +525,7 @@ void ToneBrowser::rebuildBody() {
   back_.setVisible(!signInPage);
   signInBack_.setVisible(signInPage);
   if (effects_) {
+    if (signInPage || pickingId_) effects_->close();
     effects_->setVisible(!signInPage);
     effects_->setEnabled(!pickingId_);
   }

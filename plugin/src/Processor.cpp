@@ -618,16 +618,14 @@ double TONE3000Processor::getTailLengthSeconds() const {
 // routes while rendering never shortens a bounce. Stop counting at -80 dB.
 void TONE3000Processor::refreshEffectTailLength() {
   double seconds = 0.0;
+  needsEffectTempo = false;
   for (const auto& blocks : lanes) {
     for (const auto& block : blocks) {
       if (!block->effect || !block->enabled)
         continue;
       const auto& p = block->effectParams;
-      const double feedback = std::abs(p.fxFeedback);
-      const double repeats = feedback > 0.0 ? 1.0 + std::ceil(std::log(0.0001) / std::log(feedback))
-                                            : 1.0;
-      const double ms = block->type == ChainBlockType::DELAY ? p.fxTime : TimeEffects::kMaxFlangerMs;
-      seconds += 0.001 * ms * repeats;
+      needsEffectTempo |= p.fxSync > 0 && p.fxHost > 0;
+      seconds += TimeEffects::tailSeconds(chainEffect(block->type), p);
     }
   }
   effectTailSeconds.store(static_cast<float>(seconds));
@@ -1361,7 +1359,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       // Auto-align needs the direct path. Keep the EQ, gains and ramps
       // running so a fully wet effect cannot leak dry audio on resume.
       if (!rtSkipEffects)
-        block->effect->process(buffer, block->effectParams);
+        block->effect->process(buffer, block->effectParams, rtHostBpm);
     } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
       try {
@@ -2139,6 +2137,25 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.
     rtStereoChains = stereoEnabled.load();
+    // Read host tempo once, before dispatching either lane. A missing
+    // tempo selects the saved BPM of each synchronised block.
+    rtHostBpm = 0;
+    if (needsEffectTempo)
+      if (auto* playHead = getPlayHead())
+        if (const auto pos = playHead->getPosition())
+          rtHostBpm = pos->getBpm().orFallback(0.0);
+
+    // Performance gestures never create undo entries. Resolve the same
+    // positional target as Block Power, including the shared head and tail.
+    for (const auto& move : midiMapper.pitchPedalMoves()) {
+      if (move.rightLane && !rtStereoChains)
+        continue;
+      auto* block = blockAtPosition(move.blockIndex, move.rightLane);
+      if (block && block->type == ChainBlockType::WHAMMY && block->effectParams.fxPedal != move.value) {
+        block->effectParams.fxPedal = move.value;
+        deferredRevisionBump();
+      }
+    }
     rtChainChannels = juce::jmin(numChannels, 2);
     rtStereoRig = stereoRig;
     // rtDualMono was resolved up front, with the input fold.

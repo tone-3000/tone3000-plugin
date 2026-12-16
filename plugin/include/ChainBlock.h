@@ -16,12 +16,34 @@
 #include "IrTail.h"
 #include "NamEngine.h"
 
-// Chain block types
-enum class ChainBlockType { NAM, IR, INSERT, DELAY, FLANGER };
+// Only the string keys are persisted. Give each effect a distinct live
+// type so preset staging never reuses a different engine at the same ID.
+enum class ChainBlockType { NAM, IR, INSERT, DELAY, ECHO, REVERB, CHORUS, FLANGER, PHASER,
+                            TREMOLO, ROTARY, OCTAVER, HARMONIZER, WHAMMY, ENVELOPE };
 
-inline ChainEffect chainEffect(ChainBlockType type) {
-  if (type == ChainBlockType::DELAY) return ChainEffect::delay;
-  if (type == ChainBlockType::FLANGER) return ChainEffect::flanger;
+inline constexpr ChainBlockType effectBlockType(ChainEffect kind) {
+  switch (kind) {
+    case ChainEffect::delay: return ChainBlockType::DELAY;
+    case ChainEffect::echo: return ChainBlockType::ECHO;
+    case ChainEffect::reverb: return ChainBlockType::REVERB;
+    case ChainEffect::chorus: return ChainBlockType::CHORUS;
+    case ChainEffect::flanger: return ChainBlockType::FLANGER;
+    case ChainEffect::phaser: return ChainBlockType::PHASER;
+    case ChainEffect::tremolo: return ChainBlockType::TREMOLO;
+    case ChainEffect::rotary: return ChainBlockType::ROTARY;
+    case ChainEffect::octaver: return ChainBlockType::OCTAVER;
+    case ChainEffect::harmonizer: return ChainBlockType::HARMONIZER;
+    case ChainEffect::whammy: return ChainBlockType::WHAMMY;
+    case ChainEffect::envelope: return ChainBlockType::ENVELOPE;
+    case ChainEffect::none: break;
+  }
+  return ChainBlockType::INSERT;
+}
+
+inline constexpr ChainEffect chainEffect(ChainBlockType type) {
+  for (auto kind : allEffects)
+    if (type == effectBlockType(kind))
+      return kind;
   return ChainEffect::none;
 }
 
@@ -31,22 +53,17 @@ inline bool isModel(ChainBlockType type) {
 }
 
 inline juce::String chainBlockTypeToString(ChainBlockType type) {
-  switch (type) {
-    case ChainBlockType::NAM: return "nam";
-    case ChainBlockType::INSERT: return "insert";
-    case ChainBlockType::DELAY:
-    case ChainBlockType::FLANGER: return effectToString(chainEffect(type));
-    case ChainBlockType::IR: break;
-  }
-  return "ir";
+  if (type == ChainBlockType::NAM) return "nam";
+  if (type == ChainBlockType::IR) return "ir";
+  if (type == ChainBlockType::INSERT) return "insert";
+  return effectToString(chainEffect(type));
 }
 
 inline ChainBlockType chainBlockTypeFromString(const juce::String& s) {
-  if (s == "delay") return ChainBlockType::DELAY;
-  if (s == "flanger") return ChainBlockType::FLANGER;
   if (s == "nam") return ChainBlockType::NAM;
   if (s == "insert") return ChainBlockType::INSERT;
-  return ChainBlockType::IR;
+  const auto effect = effectFromString(s);
+  return effect == ChainEffect::none ? ChainBlockType::IR : effectBlockType(effect);
 }
 
 // The lanes of the chain, in signal order: Head, then Left and Right side by

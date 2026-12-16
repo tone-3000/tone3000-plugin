@@ -6,8 +6,8 @@
 // filter row and last page live in the BrowserState so the screen comes
 // back as it was left.
 //
-// An insert can also offer T3K FX on the header row. Those choices do
-// not need a session or a network, and stay separate from search results.
+// An insert can also offer the T3K FX menu on the header row. Its columns
+// group the built-in effects by category, even offline or signed out.
 //
 // The ← SELECT TONE row zooms with the window like everything else; the
 // body under it does not. It is counter-scaled by the window zoom and laid
@@ -106,6 +106,7 @@ public:
 
   void paint(juce::Graphics& g) override;
   void resized() override;
+  void visibilityChanged() override;
 
 private:
   class Body;

@@ -374,9 +374,9 @@ std::string MockBackend::addEffect(ChainEffect effect, const std::string& target
     while (target.index < target.lane->size() && !isInsert(target.item())) ++target.index;
   }
   const auto fx = defaultEffectParams(effect);
-  const auto params = obj({{"enabled", true}, {"normalize", false}, {"mix", defaultEffectMix(effect)},
-                           {"fxTime", fx.fxTime}, {"fxRate", fx.fxRate}, {"fxDepth", fx.fxDepth},
-                           {"fxFeedback", fx.fxFeedback}});
+  const auto params = obj({{"enabled", true}, {"normalize", false}, {"mix", defaultEffectMix(effect)}});
+  for (const auto& control : effectControls(effect))
+    params.getDynamicObject()->setProperty(control.key, fx.*control.member);
   return placeBlock(obj({{"kind", "effect"}, {"effect", effectToString(effect)}, {"params", params}}),
                     target.lane, target.index);
 }
@@ -386,17 +386,16 @@ bool MockBackend::setBlockParam(const std::string& blockId, const juce::String& 
   if (!block.isObject() || isInsert(block) || !std::isfinite(value)) return false;
   auto* params = block["params"].getDynamicObject();
   if (params == nullptr) return false;
-  if (param == "enabled" || param == "normalize")
+  if (param == "enabled" || (param == "normalize" && block["kind"].toString() == "tone"))
     params->setProperty(param, value > 0.5);
   else if (param == "mix" || param == "inputGain" || param == "outputGain")
     params->setProperty(param, juce::jlimit(0.0, 1.0, value));
   else {
+    const auto effect = effectFromString(block["effect"].toString());
     EffectParams fx;
-    if (!setEffectParam(fx, effectFromString(block["effect"].toString()), param, value)) return false;
-    if (param == "fxTime") params->setProperty(param, fx.fxTime);
-    if (param == "fxRate") params->setProperty(param, fx.fxRate);
-    if (param == "fxDepth") params->setProperty(param, fx.fxDepth);
-    if (param == "fxFeedback") params->setProperty(param, fx.fxFeedback);
+    if (!setEffectParam(fx, effect, param, value)) return false;
+    for (const auto& control : effectControls(effect))
+      if (param == control.key) params->setProperty(param, fx.*control.member);
   }
   bumpChain();
   return true;

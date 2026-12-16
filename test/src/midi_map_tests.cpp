@@ -13,11 +13,13 @@
 //   - note-ons always toggle,
 //   - CC on a continuous parameter tracks absolutely,
 //   - block-power targets deliver their position and lane (left / right),
+//   - Pitch Pedal learns only CCs and delivers the latest value per position
+//     in the current audio callback,
 //   - preset prev/next virtual targets deliver coalesced step deltas,
 //   - the tuner target delivers one toggle per stomp,
 //   - program changes deliver their program number unmapped.
 //
-// The mapper defers non-parameter work to the message thread via
+// The mapper defers learn and discrete actions to the message thread via
 // AsyncUpdater, so these tests pump the dispatch loop (the test target
 // builds with JUCE_MODAL_LOOPS_PERMITTED=1 for runDispatchLoopUntil).
 #include "Processor.h"
@@ -183,6 +185,86 @@ TEST(MidiMapperTest, BlockPowerTargetsRouteToTheirLane) {
   ASSERT_EQ(toggles.size(), 2u);
   EXPECT_EQ(toggles[0], std::make_pair(0, false));
   EXPECT_EQ(toggles[1], std::make_pair(1, true));
+}
+
+TEST(MidiMapperTest, PitchPedalLearnsOnlyCcAndSweepsWithoutMapNotifications) {
+  int notifications = 0;
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  mapper.setChannelFilter(2);
+  mapper.startLearn("rightBlock3Pedal");
+  mapper.processMidi(noteOnEvent(40, 2));
+  mapper.processMidi(ccEvent(11, 64, 1));
+  pumpMessages();
+  EXPECT_EQ(mapper.getState()["learnTargetId"].toString(), "rightBlock3Pedal");
+
+  mapper.processMidi(ccEvent(11, 64, 2));
+  EXPECT_TRUE(mapper.pitchPedalMoves().empty());  // the learn event never drives the pedal
+  pumpMessages();
+  EXPECT_TRUE(mapper.getState()["learnTargetId"].toString().isEmpty());
+  mapper.onChanged = [&] { ++notifications; };
+  for (const int value : {0, 64, 127, 1}) {
+    mapper.processMidi(ccEvent(11, value, 2));
+    const auto moves = mapper.pitchPedalMoves();
+    ASSERT_EQ(moves.size(), 1u);
+    EXPECT_EQ(moves.front().blockIndex, 2);
+    EXPECT_TRUE(moves.front().rightLane);
+    EXPECT_FLOAT_EQ(moves.front().value, static_cast<float>(value) / 127.0f);
+  }
+  mapper.processMidi(juce::MidiBuffer{});
+  EXPECT_TRUE(mapper.pitchPedalMoves().empty());
+  mapper.processMidi(ccEvent(11, 127, 1));
+  EXPECT_TRUE(mapper.pitchPedalMoves().empty());
+  pumpMessages();
+  EXPECT_EQ(notifications, 0);
+}
+
+TEST(MidiMapperTest, RestoredPitchPedalsKeepFinalMovesInEventOrder) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  ASSERT_TRUE(mapper.setCcMapping("block2Pedal", 11));
+  ASSERT_TRUE(mapper.setCcMapping("rightBlock2Pedal", 12));
+  auto saved = mapper.toValueTree();
+  ASSERT_TRUE(mapper.removeMapping("block2Pedal"));
+  mapper.restoreFromValueTree(saved);
+
+  // Both positions could resolve to the same shared tail. The final left
+  // move must follow the right one, although left was mapped first.
+  auto sweep = ccEvent(11, 127);
+  sweep.addEvent(juce::MidiMessage::controllerEvent(1, 12, 72), 1);
+  sweep.addEvent(juce::MidiMessage::controllerEvent(1, 11, 0), 2);
+  mapper.processMidi(sweep);
+  const auto moves = mapper.pitchPedalMoves();
+  ASSERT_EQ(moves.size(), 2u);
+  EXPECT_TRUE(moves[0].rightLane);
+  EXPECT_FLOAT_EQ(moves[0].value, 72.0f / 127.0f);
+  EXPECT_FALSE(moves[1].rightLane);
+  EXPECT_FLOAT_EQ(moves[1].value, 0.0f);
+
+  // A malformed session cannot turn an expression target into a note toggle.
+  saved.getChild(0).setProperty("source", "note", nullptr);
+  mapper.restoreFromValueTree(saved);
+  EXPECT_EQ(mapper.toValueTree().getNumChildren(), 1);
+  mapper.processMidi(noteOnEvent(11));
+  EXPECT_TRUE(mapper.pitchPedalMoves().empty());
+}
+
+TEST(MidiMapperTest, PitchPedalStorageCoversAllValidPositionsOnBothLanes) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  EXPECT_FALSE(mapper.setCcMapping("block0Pedal", 11));
+  EXPECT_FALSE(mapper.setCcMapping("rightBlock65Pedal", 11));
+  EXPECT_FALSE(mapper.setCcMapping("block1xPedal", 11));
+  for (int position = 1; position <= 64; ++position) {
+    ASSERT_TRUE(mapper.setCcMapping("block" + juce::String(position) + "Pedal", 11));
+    ASSERT_TRUE(mapper.setCcMapping("rightBlock" + juce::String(position) + "Pedal", 11));
+  }
+  auto sweep = ccEvent(11, 0);
+  sweep.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 1);
+  mapper.processMidi(sweep);
+  ASSERT_EQ(mapper.pitchPedalMoves().size(), 128u);
+  for (const auto& move : mapper.pitchPedalMoves())
+    EXPECT_FLOAT_EQ(move.value, 1.0f);
 }
 
 TEST(MidiMapperTest, PresetStepTargetsDeliverCoalescedDeltas) {

@@ -5,7 +5,7 @@
 // gives up an armed learn after kLearnTimeoutMs unless the user is typing a
 // CC number into the listening row.
 //
-// Block-power targets are positional, so rows and the picker name each
+// Block power and pedal targets are positional, so rows and the picker name each
 // chain slot after the tone currently in it (from the chain state).
 #pragma once
 
@@ -42,7 +42,7 @@ private:
   void midiMapChanged() override { rebuild(); }
   void chainChanged(const ChainState&) override { rebuild(); }
   void rebuild();
-  // Row / picker subtitle: group, plus lane and live tone title for block powers.
+  // Row / picker subtitle: group, plus lane and live tone title for block targets.
   juce::String targetContext(const juce::String& targetId) const;
   void armTimeout();
   void commitCc();
