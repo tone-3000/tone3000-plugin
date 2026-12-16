@@ -1451,6 +1451,194 @@
    "hasDrive": false
   },
   {
+   "id": "fx-browser",
+   "section": "main",
+   "title": "T3K FX in the tone browser",
+   "description": "Add a built-in effect from an empty slot alongside the normal tone search.",
+   "nativeOnly": true,
+   "chain": {
+    "revision": 1,
+    "activeSide": "left",
+    "chain": [
+     {"blockId": "ins-1", "kind": "insert"},
+     {"blockId": "ins-2", "kind": "insert"},
+     {"blockId": "ins-3", "kind": "insert"},
+     {"blockId": "ins-4", "kind": "insert"},
+     {"blockId": "ins-5", "kind": "insert"}
+    ]
+   },
+   "localStorage": {
+    "t3k.showChainEffects": "true"
+   },
+   "auth": true,
+   "hasDrive": true
+  },
+  {
+   "id": "fx-browser-offline",
+   "section": "main",
+   "title": "T3K FX offline",
+   "description": "The same built-ins stay available when the catalog cannot be reached.",
+   "nativeOnly": true,
+   "chain": {
+    "revision": 1,
+    "activeSide": "left",
+    "chain": [
+     {"blockId": "ins-1", "kind": "insert"},
+     {"blockId": "ins-2", "kind": "insert"},
+     {"blockId": "ins-3", "kind": "insert"},
+     {"blockId": "ins-4", "kind": "insert"},
+     {"blockId": "ins-5", "kind": "insert"}
+    ]
+   },
+   "localStorage": {
+    "t3k.showChainEffects": "true"
+   },
+   "offlineAfterLoad": true,
+   "hasDrive": true
+  },
+  {
+   "id": "fx-delay-before",
+   "section": "main",
+   "title": "Delay before the amp",
+   "description": "Each repeat runs through the amp and cabinet.",
+   "nativeOnly": true,
+   "chain": {
+    "revision": 1,
+    "activeSide": "left",
+    "chain": [
+     {"blockId": "delay", "kind": "effect", "effect": "delay", "params": {"enabled": true, "normalize": false}},
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 101,
+       "title": "'02 Vox AC30/6 Top Boost",
+       "format": "nam",
+       "gear": "amp",
+       "images": ["https://t3k-fixtures.local/img/amp-vox"],
+       "models": [{"id": 1101, "name": "AC30-6 TB Brl 3"}]
+      },
+      "activeModelId": 1101,
+      "loaded": true
+     },
+     {
+      "blockId": "blk-3",
+      "kind": "tone",
+      "tone": {
+       "id": 103,
+       "title": "UK Greenback - Marshall 1960TV 4x12 M201",
+       "format": "ir",
+       "gear": "cab",
+       "images": ["https://t3k-fixtures.local/img/cab-412"],
+       "models": [{"id": 1103, "name": "M201 Cap Edge"}]
+      },
+      "activeModelId": 1103,
+      "loaded": true
+     },
+     {"blockId": "flanger", "kind": "effect", "effect": "flanger", "params": {"enabled": true, "normalize": false}},
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "localStorage": {
+    "t3k.showChainEffects": "true"
+   }
+  },
+  {
+   "id": "fx-delay-after",
+   "section": "main",
+   "title": "Delay after the amp",
+   "description": "Move the same Delay past the amp so it repeats the amplified signal.",
+   "nativeOnly": true,
+   "chain": {
+    "revision": 1,
+    "activeSide": "left",
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 101,
+       "title": "'02 Vox AC30/6 Top Boost",
+       "format": "nam",
+       "gear": "amp",
+       "images": ["https://t3k-fixtures.local/img/amp-vox"],
+       "models": [{"id": 1101, "name": "AC30-6 TB Brl 3"}]
+      },
+      "activeModelId": 1101,
+      "loaded": true
+     },
+     {"blockId": "delay", "kind": "effect", "effect": "delay", "params": {"enabled": true, "normalize": false}},
+     {
+      "blockId": "blk-3",
+      "kind": "tone",
+      "tone": {
+       "id": 103,
+       "title": "UK Greenback - Marshall 1960TV 4x12 M201",
+       "format": "ir",
+       "gear": "cab",
+       "images": ["https://t3k-fixtures.local/img/cab-412"],
+       "models": [{"id": 1103, "name": "M201 Cap Edge"}]
+      },
+      "activeModelId": 1103,
+      "loaded": true
+     },
+     {"blockId": "flanger", "kind": "effect", "effect": "flanger", "params": {"enabled": true, "normalize": false}},
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "localStorage": {
+    "t3k.showChainEffects": "true"
+   }
+  },
+  {
+   "id": "fx-delay-detail",
+   "section": "main",
+   "title": "Delay controls",
+   "description": "Time, feedback and mix on a built-in block.",
+   "nativeOnly": true,
+   "chain": {
+    "revision": 1,
+    "activeSide": "left",
+    "chain": [
+     {"blockId": "delay", "kind": "effect", "effect": "delay", "params": {"enabled": true, "normalize": false}},
+     {"blockId": "ins-1", "kind": "insert"},
+     {"blockId": "ins-2", "kind": "insert"},
+     {"blockId": "ins-3", "kind": "insert"},
+     {"blockId": "ins-4", "kind": "insert"}
+    ]
+   },
+   "localStorage": {
+    "t3k.showChainEffects": "true"
+   },
+   "sessionStorage": {
+    "t3k.detailBlockId": "delay"
+   }
+  },
+  {
+   "id": "fx-flanger-detail",
+   "section": "main",
+   "title": "Flanger controls",
+   "description": "Rate, depth, signed feedback and mix on a built-in block.",
+   "nativeOnly": true,
+   "chain": {
+    "revision": 1,
+    "activeSide": "left",
+    "chain": [
+     {"blockId": "flanger", "kind": "effect", "effect": "flanger", "params": {"enabled": true, "normalize": false}},
+     {"blockId": "ins-1", "kind": "insert"},
+     {"blockId": "ins-2", "kind": "insert"},
+     {"blockId": "ins-3", "kind": "insert"},
+     {"blockId": "ins-4", "kind": "insert"}
+    ]
+   },
+   "localStorage": {
+    "t3k.showChainEffects": "true"
+   },
+   "sessionStorage": {
+    "t3k.detailBlockId": "flanger"
+   }
+  },
+  {
    "id": "main-detail",
    "section": "main",
    "title": "Block detail card",

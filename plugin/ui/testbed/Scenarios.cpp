@@ -206,6 +206,8 @@ const std::map<juce::String, Drive>& drives() {
       {"main-tuner-flat", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
       {"main-tuner-sharp", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
       {"main-tuner-accidental", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
+      {"fx-browser", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Add Tone or Effect"); unhover(root); }},
+      {"fx-browser-offline", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Add Tone or Effect"); unhover(root); }},
       {"load-offline-modal",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Add Tone");

@@ -4426,6 +4426,139 @@ struct PresetReorderTests : juce::UnitTest {
   }
 };
 
+// Start with an ordinary rig and its normal + menu. Turning off the
+// preference hides the menu choices, never the effects already in a rig.
+struct ChainEffectTests : juce::UnitTest {
+  ChainEffectTests() : juce::UnitTest("Chain effects", "ui") {}
+
+  static juce::Component* choice(PluginRoot& root, const juce::String& id) {
+    return drive::find(root, [&](juce::Component& c) { return c.isShowing() && c.getComponentID() == id; });
+  }
+
+  static ToneTile* tile(PluginRoot& root, ChainEffect kind) {
+    return dynamic_cast<ToneTile*>(drive::find(root, [&](juce::Component& c) {
+      auto* t = dynamic_cast<ToneTile*>(&c);
+      return t != nullptr && t->isShowing() && t->block().effect == kind;
+    }));
+  }
+
+  static juce::Component* knob(PluginRoot& root, const juce::String& name) {
+    return drive::find(root, [&](juce::Component& c) {
+      return c.isShowing() && c.getTitle() == name && dynamic_cast<Knob*>(&c) != nullptr &&
+             c.findParentComponentOfClass<BlockCard>() != nullptr;
+    });
+  }
+
+  bool pick(PluginRoot& root, const juce::String& id) {
+    auto* button = choice(root, id);
+    expect(button != nullptr && button->isEnabled(), id);
+    if (button == nullptr) return false;
+    const auto centre = root.getLocalPoint(button, button->getLocalBounds().getCentre());
+    expect(root.getComponentAt(centre) == button, id + " accepts a click at its centre");
+    drive::click(root, *button);
+    const bool closed = LiveScenario::until([&] { return !root.browserShown(); });
+    expect(closed, "a successful pick returns to the chain");
+    return closed;
+  }
+
+  void runTest() override {
+    using KP = juce::KeyPress;
+    beginTest("Show T3K FX is opt-in and a pick fills the selected slot");
+    {
+      LiveScenario live(*this, "main-mono");
+      if (live.peer == nullptr) return;
+      auto& root = live.root();
+      auto& chain = root.services().chain;
+      auto* slot = drive::find(root, [](juce::Component& c) {
+        auto* t = dynamic_cast<AddTile*>(&c);
+        return t != nullptr && t->blockId() == "ins-2";
+      });
+      expect(slot != nullptr && slot->getTitle() == "Add Tone");
+      if (slot == nullptr) return;
+      drive::click(root, *slot);
+      expect(root.browserShown());
+      expect(!choice(root, "addDelay") && !choice(root, "addFlanger"));
+
+      root.openSettings(SettingsScreen::Tab::plugin);
+      auto* toggle = drive::buttonNamed(root, "Show T3K FX");
+      expect(toggle != nullptr);
+      if (toggle == nullptr) return;
+      drive::click(root, *toggle);
+      expect(root.services().prefs.getBool(UiPrefs::kShowChainEffects, false));
+      root.closeSettings();
+      expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+      if (!pick(root, "addDelay")) return;
+      auto* delay = tile(root, ChainEffect::delay);
+      expect(delay != nullptr);
+      if (delay == nullptr) return;
+      const auto id = delay->blockId();
+      const auto& lane = chain.state().chain;
+      expect(lane.size() == 5 && lane[3].isInsert && lane[4].blockId == id);
+      expect(delay->getDescription().contains("375 ms"));
+      expect(chain.addEffect(ChainEffect::flanger, "ins-2").empty(), "a stale slot cannot retarget another insert");
+
+      beginTest("move Delay before the amp, then edit it even when the choices are hidden");
+      root.services().prefs.setBool(UiPrefs::kShowChainEffects, false);
+      for (int key : {KP::spaceKey, KP::leftKey, KP::leftKey, KP::leftKey, KP::returnKey}) {
+        delay = tile(root, ChainEffect::delay);
+        if (delay == nullptr || !delay->keyPressed(KP(key))) {
+          expect(false, "Delay supports keyboard sorting");
+          return;
+        }
+      }
+      expect(lane.size() == 5 && lane[1].blockId == id && lane[2].blockId == "blk-2");
+      delay = tile(root, ChainEffect::delay);
+      expect(delay != nullptr && !delay->travelling());
+      if (delay == nullptr) return;
+      drive::click(root, *delay);
+      auto* time = knob(root, "Time");
+      expect(time && knob(root, "Feedback") && knob(root, "Mix") && !knob(root, "Rate"));
+      if (!time) return;
+      expect(time->keyPressed(KP(KP::endKey)));
+      chain.refresh();
+      const auto* edited = chain.state().findBlock(id);
+      expect(edited && std::abs(edited->params.effectParams.fxTime - EffectParams::kMaxTime) < 0.01f);
+      drive::clickByHelp(root, "Power:");
+      chain.refresh();
+      const auto* bypassed = chain.state().findBlock(id);
+      expect(bypassed && !bypassed->params.enabled);
+      const auto copyId = chain.duplicateBlock(id, ChainSide::left, 4);
+      const auto* copy = chain.state().findBlock(copyId);
+      expect(copy && copyId != id && copy->effect == ChainEffect::delay && !copy->params.enabled &&
+             std::abs(copy->params.effectParams.fxTime - EffectParams::kMaxTime) < 0.01f);
+    }
+
+    beginTest("offline, a signed-out player can add Flanger and set negative feedback");
+    LiveScenario live(*this, "fx-browser-offline");
+    if (live.peer == nullptr) return;
+    auto& root = live.root();
+    live.drive();
+    expect(!root.services().session.online() && !root.services().session.authenticated());
+    expect(root.browserShown() && drive::buttonNamed(root, "Try again") != nullptr);
+    if (!pick(root, "addFlanger")) return;
+    auto* flanger = tile(root, ChainEffect::flanger);
+    expect(flanger != nullptr);
+    if (flanger == nullptr) return;
+    const auto id = flanger->blockId();
+    drive::click(root, *flanger);
+    auto* feedback = knob(root, "Feedback");
+    expect(feedback && knob(root, "Rate") && knob(root, "Depth") && !knob(root, "Time"));
+    if (!feedback) return;
+    expect(feedback->keyPressed(KP(KP::homeKey)));
+    auto& chain = root.services().chain;
+    chain.refresh();
+    const auto* edited = chain.state().findBlock(id);
+    expect(edited && std::abs(edited->params.effectParams.fxFeedback + EffectParams::kMaxFeedback) < 0.001f);
+    if (live.ok) {
+      LiveScenario::focus(*feedback);
+      expect(live.key(KP::deleteKey));
+      chain.refresh();
+      const auto* reset = chain.state().findBlock(id);
+      expect(reset && std::abs(reset->params.effectParams.fxFeedback - 0.25f) < 0.001f);
+    }
+  }
+};
+
 // Dragging a gallery tile across the stereo seam, through the peer. The tile
 // under the pointer is the component JUCE delivers the drag to, and the live
 // cross-lane reflow rebuilds both lanes: it must carry that tile over rather
@@ -5705,6 +5838,7 @@ PopoverFollowTests popoverFollowTests;
 PointerTests pointerTests;
 GlowCornerTests glowCornerTests;
 PresetReorderTests presetReorderTests;
+ChainEffectTests chainEffectTests;
 ChainCrossLaneDragTests chainCrossLaneDragTests;
 BlockSizeToggleTests blockSizeToggleTests;
 BlockNormalizeControlTests blockNormalizeControlTests;

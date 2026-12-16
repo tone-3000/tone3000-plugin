@@ -366,6 +366,7 @@ std::string MockBackend::addEffect(ChainEffect effect, const std::string& target
   if (effect == ChainEffect::none) return {};
   auto target = findSlot(chain_, targetInsertId);
   if (target.lane == nullptr || !isInsert(target.item())) {
+    if (!targetInsertId.empty()) return {};
     target.lane = chain_[laneKey(chain_["activeSide"].toString())].getArray();
     if (target.lane == nullptr) target.lane = chain_["chain"].getArray();
     if (target.lane == nullptr) return {};
