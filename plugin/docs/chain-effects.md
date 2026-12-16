@@ -81,7 +81,22 @@ Presets, DAW sessions and undo store settings, power, EQ and order. The audio in
 
 Power fades to bypass and clears the effect history once silent. Chain edits and recalls can cut tails. Host reset and bypass callbacks, a fully muted tuner and the alignment measurement clear the histories. Auto-align measures the direct path with the block gains and EQ. A host that stops sending audio without a reset or bypass callback can leave history in memory.
 
-The effects run at the chain rate, 48 kHz times the existing oversampling factor. They add no reported host latency. Delay and pitch taps introduce intentional timing differences in the wet signal. A two-second delay uses about 750 KiB for sample history at 1× and 11.7 MiB at 16×. Multiple blocks and high oversampling increase CPU and memory use. For coupled algorithms, the engine prepares a second instance for independent inputs before audio starts.
+### CPU and memory
+
+Start with **Oversampling** off (48 kHz inside the chain). **Plugin Settings → Audio processing** offers 2×, 4× and 8×. These rates apply to the whole chain. Check the CPU meter with your busiest preset before playing live. The effects add no reported host latency. Delay and pitch taps intentionally shift the timing of the wet signal.
+
+Each Delay reserves space for two seconds of stereo audio, even when set to a short slapback. These figures cover the sample history alone. Each copy needs its own buffer.
+
+| Oversampling | Chain rate | History per Delay |
+| --- | ---: | ---: |
+| Off | 48 kHz | 750 KiB |
+| 2× | 96 kHz | 1.46 MiB |
+| 4× | 192 kHz | 2.93 MiB |
+| 8× | 384 kHz | 5.86 MiB |
+
+Reverb and the three pitch effects prepare a second engine so Dual Mono can keep two players independent without allocating memory during playback.
+
+### Render length
 
 The host tail estimate sums enabled effects conservatively, including parallel paths. It counts repeats down to −80 dB. A 2 s delay with 90% feedback can add 178 s to a bounce. Host sync reserves the longest possible tap because tempo can change. Turn down feedback or disable unused blocks for a shorter render.
 
