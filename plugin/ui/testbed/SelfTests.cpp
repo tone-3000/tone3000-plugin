@@ -1514,6 +1514,16 @@ struct KnobWheelTests : juce::UnitTest {
       expectEquals(changes, 13);
     }
 
+    beginTest("a turn from an off-grid Balance can land on centre and then leave it");
+    for (const float direction : {-1.0f, 1.0f}) {
+      Knob k(balanceOptions());
+      k.setValue(0.5f - direction * 0.003f);
+      wheelTo(k, faceCentre(k), direction * kNotch);
+      expectEquals(k.value(), 0.5f);
+      wheelTo(k, faceCentre(k), direction * kNotch);
+      expectWithinAbsoluteError(k.value(), 0.5f + direction * 0.01f, 1.0e-6f);
+    }
+
     beginTest("a coarse drag still sticks at centre and the wheel starts from that value");
     {
       Knob k(balanceOptions());

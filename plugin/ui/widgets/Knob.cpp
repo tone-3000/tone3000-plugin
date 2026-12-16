@@ -322,6 +322,12 @@ void Knob::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetai
     target += static_cast<float>(unit * static_cast<double>(notches));
   } else {
     target += forward * kWheelSensitivity * (fine ? 1.0f / kFineFactor : 1.0f);
+    // Land exactly on centre when crossing it from an off-grid value.
+    // A turn starting at centre must always be free to leave it.
+    if (!fine && options_.variant == Variant::bipolar &&
+        ((emitted_ < 0.5f && target >= 0.5f) || (emitted_ > 0.5f && target <= 0.5f) ||
+         juce::approximatelyEqual(target, 0.5f)))
+      target = 0.5f;
   }
 
   // Nothing to write (already at an end, or the notch lands on the detent the
