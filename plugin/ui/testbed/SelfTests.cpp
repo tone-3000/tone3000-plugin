@@ -535,6 +535,28 @@ struct ToneImageTests : juce::UnitTest {
     settle(moved);
     expect(showsArt());
 
+    beginTest("refreshing an unchanged tile keeps its paint cache");
+    {
+      struct Cache : juce::CachedComponentImage {
+        int invalidations = 0;
+        bool invalidateAll() override { ++invalidations; return true; }
+        bool invalidate(const juce::Rectangle<int>&) override { return invalidateAll(); }
+        void paint(juce::Graphics&) override {}
+        void releaseResources() override {}
+      };
+      ToneImage tile(loader);
+      tile.setSize(64, 64);
+      tile.setVisible(true);  // JUCE skips repaint requests on hidden components.
+      tile.setTone({}, "amp", true, 32);
+      auto* cache = new Cache();
+      tile.setCachedComponentImage(cache);
+      const auto initial = cache->invalidations;
+      tile.setTone({}, "amp", true, 32);
+      expectEquals(cache->invalidations, initial);
+      tile.setTone({}, "cab", true, 32);
+      expect(cache->invalidations > initial);
+    }
+
     beginTest("a different picture clears it at once");
     const juce::String other = "https://assets.test/cab.jpg";
     image.setTone(other, "amp", false);
@@ -2246,6 +2268,33 @@ struct FocusPolicyTests : juce::UnitTest {
   }
 };
 
+// A fresh editor and backend per scenario, but only one native window for
+// the run. Detach the non-owned content before its fixture goes out of scope.
+// If another scenario mounts before the next dispatch, leave the window up.
+struct TestPeer final : juce::DocumentWindow, private juce::AsyncUpdater {
+  TestPeer() : DocumentWindow("TONE3000 UI tests", juce::Colours::black, 0) {}
+
+  void detach() {
+    clearContentComponent();
+    triggerAsyncUpdate();
+  }
+
+  void handleAsyncUpdate() override {
+    if (getContentComponent() == nullptr) setVisible(false);
+  }
+};
+
+struct MountedHost {
+  explicit MountedHost(juce::Component& host) {
+    jassert(window->getContentComponent() == nullptr);
+    window->setContentNonOwned(&host, true);
+    showTestWindow(*window);
+  }
+
+  ~MountedHost() { window->detach(); }
+  juce::SharedResourcePointer<TestPeer> window;
+};
+
 // A scenario in a real window that has OS focus, for tests that drive
 // input through the peer as the OS delivers it. `ok` is false where the
 // window could not take focus (a run from a terminal or CI may not be
@@ -2258,10 +2307,8 @@ struct LiveScenario {
       return;
     }
     backend = std::make_unique<MockBackend>(scenario->data);
-    window = std::make_unique<juce::DocumentWindow>(scenarioId, juce::Colours::black, 0);
     host = std::make_unique<ScaledHost>(*backend, *scenario, fixtures.root);
-    window->setContentNonOwned(host.get(), true);
-    showTestWindow(*window);
+    mount.emplace(*host);
     pump(400);
     peer = host->getPeer();
     if (peer == nullptr) {
@@ -2270,14 +2317,11 @@ struct LiveScenario {
     }
     // JUCE grants keyboard focus only once the OS has focused the window.
     juce::Process::makeForegroundProcess();
-    window->toFront(true);
+    mount->window->toFront(true);
     peer->grabFocus();
     for (int i = 0; i < 20 && !peer->isFocused(); ++i) pump(50);
     ok = peer->isFocused();
     if (!ok) test.logMessage("the window could not take OS focus here; " + scenarioId + " not exercised");
-  }
-  ~LiveScenario() {
-    if (window != nullptr) window->setVisible(false);
   }
 
   PluginRoot& root() { return host->pluginRoot(); }
@@ -2364,8 +2408,8 @@ struct LiveScenario {
   Fixtures fixtures;
   const Scenario* scenario = nullptr;
   std::unique_ptr<MockBackend> backend;
-  std::unique_ptr<juce::DocumentWindow> window;
   std::unique_ptr<ScaledHost> host;
+  std::optional<MountedHost> mount;
   juce::ComponentPeer* peer = nullptr;
   bool ok = false;
 };
@@ -2890,6 +2934,7 @@ struct PointerLeavesFocusAloneTests : juce::UnitTest {
   PointerLeavesFocusAloneTests() : juce::UnitTest("Pointer leaves focus alone", "ui") {}
   void runTest() override {
     {
+      beginTest("a knob's type-in opened with a double click leaves nothing focused when it closes");
       LiveScenario live(*this, "main-stereo");
       if (!live.ok) return;
       auto& root = live.root();
@@ -2898,8 +2943,6 @@ struct PointerLeavesFocusAloneTests : juce::UnitTest {
       }));
       expect(knob != nullptr);
       if (knob == nullptr) return;
-
-      beginTest("a knob's type-in opened with a double click leaves nothing focused when it closes");
       for (const int closeKey : {juce::KeyPress::returnKey, juce::KeyPress::escapeKey}) {
         FocusPolicyTests::click(*live.peer, *knob);
         FocusPolicyTests::click(*live.peer, *knob);
@@ -3207,6 +3250,23 @@ struct SwapBrowserViewTests : juce::UnitTest {
 struct ToneInfoKeyboardTests : juce::UnitTest {
   ToneInfoKeyboardTests() : juce::UnitTest("Tone Info keyboard", "ui") {}
   void runTest() override {
+    beginTest("More and Less keep focus through both description layouts");
+    {
+      LiveScenario live(*this, "main-detail-info");
+      if (live.ok) {
+        live.drive();
+        auto* more = drive::buttonNamed(live.root(), "More");
+        expect(more != nullptr);
+        if (more != nullptr) {
+          LiveScenario::focus(*more);
+          for (const auto* label : {"Less", "More"}) {
+            expect(live.key(juce::KeyPress::returnKey));
+            expect(LiveScenario::until([&] { return more->getButtonText() == label; }));
+            expect(more->hasKeyboardFocus(false));
+          }
+        }
+      }
+    }
     beginTest("Favorites toggles with Enter and keeps focus");
     {
       LiveScenario live(*this, "main-detail");
@@ -3434,16 +3494,17 @@ struct DialogAccessibilityTests : juce::UnitTest {
       modal->giveAwayKeyboardFocus();
       expect(LiveScenario::until([&] { return modal->hasKeyboardFocus(true); }),
              "Active host reacquires dialog focus after native activation clears it");
-      live.window->grabKeyboardFocus();
+      auto& window = *live.mount->window;
+      window.grabKeyboardFocus();
       expect(LiveScenario::until([&] { return modal->hasKeyboardFocus(true); }),
              "Dialog takes focus when its parent host window holds it");
-      live.window->setVisible(false);
+      window.setVisible(false);
       modal->giveAwayKeyboardFocus();
       modal->takeFocus();
       LiveScenario::pump(100);
       expect(!modal->hasKeyboardFocus(true), "Hidden editor waits for host focus");
-      showTestWindow(*live.window);
-      live.window->toFront(true);
+      showTestWindow(window);
+      window.toFront(true);
       live.peer->grabFocus();
       expect(LiveScenario::until([&] { return modal->hasKeyboardFocus(true); }),
              "Existing dialog receives focus when the host activates the editor");
@@ -3722,6 +3783,7 @@ struct SettingsKeyboardTests : juce::UnitTest {
   SettingsKeyboardTests() : juce::UnitTest("Settings keyboard", "ui") {}
 
   void runTest() override {
+    beginTest("with nothing focused, arrows, Page and Home / End scroll the page");
     using KP = juce::KeyPress;
     LiveScenario live(*this, "settings-system");  // standalone: the long System page
     if (!live.ok) return;
@@ -3740,8 +3802,6 @@ struct SettingsKeyboardTests : juce::UnitTest {
       const juce::Rectangle<int> visible(0, view.getViewPositionY(), page->getWidth(), view.getMaximumVisibleHeight());
       return visible.contains(box) || box.getHeight() > visible.getHeight();
     };
-
-    beginTest("with nothing focused, arrows, Page and Home / End scroll the page");
     expect(live.focused() == nullptr);
     expect(live.key(KP::downKey));
     expectEquals(view.getViewPositionY(), DragScroller::kKeyLineStep);
@@ -4081,6 +4141,7 @@ struct TouchScrollTests : juce::UnitTest {
   };
 
   void runTest() override {
+    beginTest("a tap picks the card");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("browser-search");
     if (scenario == nullptr) {
@@ -4088,10 +4149,8 @@ struct TouchScrollTests : juce::UnitTest {
       return;
     }
     MockBackend backend(scenario->data);
-    juce::DocumentWindow window("touch scroll", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
-    window.setContentNonOwned(&host, true);
-    showTestWindow(window);
+    MountedHost mount(host);
     pump(400);
     auto* peer = host.getPeer();
     auto* card = dynamic_cast<ToneCard*>(drive::find(host.pluginRoot(), [](juce::Component& c) {
@@ -4104,8 +4163,6 @@ struct TouchScrollTests : juce::UnitTest {
     card->onClick = [&] { ++picks; };
     Pointer pointer{*peer};
     const auto centre = peer->getComponent().getLocalPoint(card, card->getLocalBounds().getCentre().toFloat());
-
-    beginTest("a tap picks the card");
     pointer.at(centre, true);
     pointer.at(centre, false);
     expectEquals(picks, 1);
@@ -4118,7 +4175,6 @@ struct TouchScrollTests : juce::UnitTest {
     pointer.at(centre.translated(0, -90.0f), false);
     expectEquals(picks, 1);
     expect(scroller->getViewPositionY() > 0);
-    window.setVisible(false);
   }
 };
 
@@ -4262,9 +4318,7 @@ struct PointerTests : juce::UnitTest {
     // under the pointer, the peers' pointer-leave handling), so a move must
     // not take the affordances away from a finger; a press does.
     beginTest("the tracker follows presses, not moves");
-    juce::DocumentWindow window("pointer", juce::Colours::black, 0);
-    window.setContentNonOwned(&host, true);
-    showTestWindow(window);
+    MountedHost mount(host);
     pump(300);
     auto* peer = host.getPeer();
     expect(peer != nullptr);
@@ -4283,7 +4337,6 @@ struct PointerTests : juce::UnitTest {
       pump(50);
       expect(!tracked.coarse(), "a mouse press hands over");
     }
-    window.setVisible(false);
   }
 };
 
@@ -4359,6 +4412,7 @@ struct PresetReorderTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("open the browser in reorder mode");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("chrome-preset-browse");  // two user presets, three factory
     if (scenario == nullptr) {
@@ -4366,17 +4420,13 @@ struct PresetReorderTests : juce::UnitTest {
       return;
     }
     MockBackend backend(scenario->data);
-    juce::DocumentWindow window("preset reorder", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
-    window.setContentNonOwned(&host, true);
-    showTestWindow(window);
+    MountedHost mount(host);
     pump(400);
     auto* peer = host.getPeer();
     expect(peer != nullptr);
     if (peer == nullptr) return;
     auto& root = host.pluginRoot();
-
-    beginTest("open the browser in reorder mode");
     drive::clickByHelp(root, "Presets:");
     pump(300);
     drive::clickByHelp(root, "Reorder:");
@@ -4422,7 +4472,6 @@ struct PresetReorderTests : juce::UnitTest {
     expectEquals(list[0]["name"].toString(), juce::String("Church Sunday"));
     expectEquals(list[1]["name"].toString(), juce::String("My Lead Tone"));
     expectEquals(list[2]["name"].toString(), juce::String("Crunch Rhythm"));
-    window.setVisible(false);
   }
 };
 
@@ -4455,6 +4504,7 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("the dragged tile survives the crossing and keeps the gesture");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-stereo");  // L: l1 l2 ins / R: r1 r2 ins
     if (scenario == nullptr) {
@@ -4462,10 +4512,8 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
       return;
     }
     MockBackend backend(scenario->data);
-    juce::DocumentWindow window("cross-lane drag", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
-    window.setContentNonOwned(&host, true);
-    showTestWindow(window);
+    MountedHost mount(host);
     pump(400);
     auto* peer = host.getPeer();
     expect(peer != nullptr);
@@ -4481,8 +4529,6 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
     expect(leftLane != nullptr && rightLane != nullptr && leftLane != rightLane);
     const int overlayIdle = root.overlayLayer().getNumChildComponents();
     juce::Component::SafePointer<GalleryTile> dragged(l1);
-
-    beginTest("the dragged tile survives the crossing and keeps the gesture");
     Pointer pointer{*peer};
     const auto& top = peer->getComponent();
     const auto start = top.getLocalPoint(l1, l1->getLocalBounds().getCentre().toFloat());
@@ -4528,7 +4574,6 @@ struct ChainCrossLaneDragTests : juce::UnitTest {
       expect(moved->getX() > r1->getX(), "sits after r1");
       expect(tile(root, "blk-l2") != nullptr && tile(root, "blk-l2")->getX() == 0, "left lane closed the gap");
     }
-    window.setVisible(false);
   }
 };
 
@@ -4559,6 +4604,7 @@ struct BlockSizeToggleTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("the toggle appears with the per-block setting");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-detail");
     if (scenario == nullptr) {
@@ -4566,10 +4612,8 @@ struct BlockSizeToggleTests : juce::UnitTest {
       return;
     }
     MockBackend backend(scenario->data);
-    juce::DocumentWindow window("block size", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
-    window.setContentNonOwned(&host, true);
-    showTestWindow(window);
+    MountedHost mount(host);
     pump(400);
     auto* peer = host.getPeer();
     auto& root = host.pluginRoot();
@@ -4580,8 +4624,6 @@ struct BlockSizeToggleTests : juce::UnitTest {
         if (item.blockId == "blk-2") return item.params.slimSize;
       return -1.0;
     };
-
-    beginTest("the toggle appears with the per-block setting");
     expect(cell(root, "FULL") == nullptr);
     root.services().prefs.setBool(UiPrefs::kShowBlockSizeControl, true);
     pump(30);
@@ -4605,7 +4647,6 @@ struct BlockSizeToggleTests : juce::UnitTest {
     expect(toggle != nullptr);
     if (toggle == nullptr) return;
     expect(toggle->isOn(0) && !toggle->isOn(1));
-    window.setVisible(false);
   }
 };
 
@@ -4645,10 +4686,8 @@ struct BlockNormalizeControlTests : juce::UnitTest {
     beginTest("a card opened with the setting on shows the button, beside the Out knob");
     {
       MockBackend backend(detail->data);
-      juce::DocumentWindow window("block normalize", juce::Colours::black, 0);
       ScaledHost host(backend, withSetting(*detail, true), fixtures.root);
-      window.setContentNonOwned(&host, true);
-      window.setVisible(true);
+      MountedHost mount(host);
       pump(400);
       auto& root = host.pluginRoot();
       auto* card = dynamic_cast<BlockCard*>(
@@ -4687,21 +4726,17 @@ struct BlockNormalizeControlTests : juce::UnitTest {
       drive::click(root, *eq);
       pump(30);
       expect(button(root) != nullptr);
-      window.setVisible(false);
     }
 
     beginTest("a card opened with the setting off has no button");
     {
       MockBackend backend(detail->data);
-      juce::DocumentWindow window("block normalize", juce::Colours::black, 0);
       ScaledHost host(backend, withSetting(*detail, false), fixtures.root);
-      window.setContentNonOwned(&host, true);
-      window.setVisible(true);
+      MountedHost mount(host);
       pump(400);
       auto& root = host.pluginRoot();
       expect(named(root, "EQ") != nullptr);  // the card is up
       expect(button(root) == nullptr);
-      window.setVisible(false);
     }
   }
 };
@@ -4773,10 +4808,8 @@ struct IrImageTests : juce::UnitTest {
     {
       const auto scenario = opened(*detail, "blk-3", "stereo");
       MockBackend backend(scenario.data);
-      juce::DocumentWindow window("ir stereo", juce::Colours::black, 0);
       ScaledHost host(backend, scenario, fixtures.root);
-      window.setContentNonOwned(&host, true);
-      window.setVisible(true);
+      MountedHost mount(host);
       pump(400);
       auto& root = host.pluginRoot();
 
@@ -4842,7 +4875,6 @@ struct IrImageTests : juce::UnitTest {
         expectEquals(reported(backend), juce::String(image));
         expect(!meterSplit(root), image);
       }
-      window.setVisible(false);
     }
 
     beginTest("a block's output level parses per channel, or as one value for both");
@@ -4861,15 +4893,12 @@ struct IrImageTests : juce::UnitTest {
     {
       const auto scenario = opened(*detail, "blk-2", "stereo");
       MockBackend backend(scenario.data);
-      juce::DocumentWindow window("ir stereo", juce::Colours::black, 0);
       ScaledHost host(backend, scenario, fixtures.root);
-      window.setContentNonOwned(&host, true);
-      window.setVisible(true);
+      MountedHost mount(host);
       pump(400);
       auto& root = host.pluginRoot();
       expect(drive::find(root, [](juce::Component& c) { return dynamic_cast<BlockCard*>(&c) != nullptr; }) != nullptr);
       expect(button(root) == nullptr);
-      window.setVisible(false);
     }
   }
 };
@@ -4895,10 +4924,8 @@ struct MidiMapCommitTests : juce::UnitTest {
       return;
     }
     MockBackend backend(scenario->data);
-    juce::DocumentWindow window("midi commit", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
-    window.setContentNonOwned(&host, true);
-    window.setVisible(true);
+    MountedHost mount(host);
     pump(400);
     auto& root = host.pluginRoot();
     drive::openSettings(root);
@@ -4947,7 +4974,6 @@ struct MidiMapCommitTests : juce::UnitTest {
     expect(remove == nullptr);
     expect(state && state->mappings.empty());
     expect(named(root, "Remove") == nullptr);
-    window.setVisible(false);
   }
 };
 
@@ -4972,10 +4998,8 @@ struct TunerMuteTests : juce::UnitTest {
       return;
     }
     MockBackend backend(scenario->data);
-    juce::DocumentWindow window("tuner mute", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
-    window.setContentNonOwned(&host, true);
-    window.setVisible(true);
+    MountedHost mount(host);
     pump(400);
     auto& root = host.pluginRoot();
     root.setTunerShown(true);
@@ -5020,7 +5044,6 @@ struct TunerMuteTests : juce::UnitTest {
     pump(100);
     expect(!backend.tunerMuted());
     expect(named(root, "Mute output") != nullptr);
-    window.setVisible(false);
 
     beginTest("a new editor opens the tuner muted too");
     Scenario saved{scenario->id, scenario->data.clone(), scenario->hasDrive};
@@ -5117,6 +5140,7 @@ struct KnobReadoutTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("a drag to the end of travel floats the readout past the column");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-stereo");
     if (scenario == nullptr) {
@@ -5124,10 +5148,8 @@ struct KnobReadoutTests : juce::UnitTest {
       return;
     }
     MockBackend backend(scenario->data);
-    juce::DocumentWindow window("knob readout", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
-    window.setContentNonOwned(&host, true);
-    showTestWindow(window);
+    MountedHost mount(host);
     pump(400);
     auto* peer = host.getPeer();
     auto& root = host.pluginRoot();
@@ -5150,8 +5172,6 @@ struct KnobReadoutTests : juce::UnitTest {
     };
     const int idle = sides(host.createComponentSnapshot(host.getLocalBounds()));
     expect(floatingReadout(root, *knob) == nullptr);
-
-    beginTest("a drag to the end of travel floats the readout past the column");
     auto time = juce::Time::currentTimeMillis();
     const auto at = [&](juce::Point<float> knobPos, bool down) {
       const auto pos = peer->getComponent().getLocalPoint(knob, knobPos);
@@ -5180,7 +5200,6 @@ struct KnobReadoutTests : juce::UnitTest {
     pump(400);  // past the hold
     expect(floatingReadout(root, *knob) == nullptr);
     expectEquals(sides(host.createComponentSnapshot(host.getLocalBounds())), idle);
-    window.setVisible(false);
   }
 };
 
@@ -5212,10 +5231,8 @@ struct FaceplateEffectsTests : juce::UnitTest {
       return;
     }
     MockBackend backend(scenario->data);
-    juce::DocumentWindow window("faceplate effects", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
-    window.setContentNonOwned(&host, true);
-    showTestWindow(window);
+    MountedHost mount(host);
     pump(400);
     auto& root = host.pluginRoot();
     auto& prefs = root.services().prefs;
@@ -5271,7 +5288,6 @@ struct FaceplateEffectsTests : juce::UnitTest {
     pump(30);
     expect(knob(root, "Gate") != nullptr);
     expectEquals(toneX(root), gateOnly);
-    window.setVisible(false);
   }
 };
 
@@ -5361,10 +5377,8 @@ struct FaceplateDualMonoTests : juce::UnitTest {
         return;
       }
       MockBackend backend(scenario->data);
-      juce::DocumentWindow window("faceplate dual mono", juce::Colours::black, 0);
       ScaledHost host(backend, *scenario, fixtures.root);
-      window.setContentNonOwned(&host, true);
-      showTestWindow(window);
+      MountedHost mount(host);
       pump(400);
       auto& root = host.pluginRoot();
 
@@ -5417,7 +5431,6 @@ struct FaceplateDualMonoTests : juce::UnitTest {
       expect(!static_cast<bool>(backend.getChainState(-1)["dualMonoActive"]));
       in = meter(root, "input meter");
       expect(in != nullptr && in->stereo());
-      window.setVisible(false);
     }
 
     {
@@ -5428,10 +5441,8 @@ struct FaceplateDualMonoTests : juce::UnitTest {
       }
       MockBackend backend(scenario->data);
       backend.setInputMode("dual");  // a stale session value: stereo chains have no dual mono
-      juce::DocumentWindow window("faceplate dual mono (stereo chains)", juce::Colours::black, 0);
       ScaledHost host(backend, *scenario, fixtures.root);
-      window.setContentNonOwned(&host, true);
-      showTestWindow(window);
+      MountedHost mount(host);
       pump(400);
       auto& root = host.pluginRoot();
 
@@ -5446,7 +5457,6 @@ struct FaceplateDualMonoTests : juce::UnitTest {
       expect(knob(root, "Bal") != nullptr, "two chains always have a balance");
       auto* spread = spreadGroup(root);
       expect(spread != nullptr && !spread->isOff(), "Spread stays live for stereo chains");
-      window.setVisible(false);
     }
   }
 };
@@ -6069,6 +6079,7 @@ struct AccessibilitySettingsTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("Show Info Bar is a named toggle that hides and shows the hint bar");
     LiveScenario live(*this, "settings-system");  // standalone: both Settings tabs
     if (!live.ok) return;
     auto& root = live.root();
@@ -6080,8 +6091,6 @@ struct AccessibilitySettingsTests : juce::UnitTest {
     auto* settings = root.settings();
     expect(settings != nullptr);
     if (settings == nullptr) return;
-
-    beginTest("Show Info Bar is a named toggle that hides and shows the hint bar");
     if (auto* infoBar = speech::titled(*settings, "Show Info Bar"); infoBar != nullptr) {
       expect(infoBar->getAccessibilityHandler()->getRole() == juce::AccessibilityRole::toggleButton);
       expect(checked(*infoBar));
@@ -6610,6 +6619,7 @@ int runSelfTests() {
   struct ReportingRunner : juce::UnitTestRunner {
     void logMessage(const juce::String& message) override { std::cout << message << std::endl; }
   } runner;
+  juce::SharedResourcePointer<TestPeer> peer;
   runner.setAssertOnFailure(false);
   help::observeAnnouncements([](const juce::String& text) { announcementLog().add(text); });
   const auto filter = juce::SystemStats::getEnvironmentVariable("T3K_UI_TEST_FILTER", "");
