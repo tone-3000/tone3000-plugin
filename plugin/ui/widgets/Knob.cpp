@@ -173,12 +173,12 @@ void Knob::applyLive(float next, bool fine) {
   emit(v);
 }
 
-// The value applyLive would emit for `raw`: clamped, with the bipolar centre
-// detent and the detents applied. Pure, so the wheel can ask "would this
-// change anything?" before opening a gesture.
+// Only a coarse drag sticks at centre. A wheel click, like an arrow press,
+// is smaller than the centre window and must be able to leave it.
 float Knob::effectiveValue(float raw, bool fine) const {
   const float c = juce::jlimit(options_.min, options_.max, raw);
-  const bool snap = options_.variant == Variant::bipolar && !fine && std::abs(c - 0.5f) < kDetent;
+  const bool snap = dragging_ && !fine && options_.variant == Variant::bipolar &&
+                    std::abs(c - 0.5f) < kDetent;
   return snapToStep(snap ? 0.5f : c);
 }
 
@@ -303,7 +303,9 @@ void Knob::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetai
   // its detents, as in keyPressed.
   const bool fine = e.mods.isShiftDown() && !detented;
 
-  float target = live_;
+  // Start at the displayed value. A drag can leave live_ between steps or
+  // off centre while the readout still shows zero.
+  float target = emitted_;
   if (detented) {
     // One detent per notch whatever the event's magnitude; a fractional notch
     // carries, so a slow trackpad gesture still steps exactly once.
@@ -317,11 +319,15 @@ void Knob::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetai
                                                             : wheelNotch_ - kNotchEpsilon);
     if (notches == 0) return;
     wheelNotch_ -= static_cast<double>(notches);
-    // Step from the emitted value, which always sits on a detent; stepping
-    // from the raw accumulator would emit twice, settling then stepping.
-    target = emitted_ + static_cast<float>(unit * static_cast<double>(notches));
+    target += static_cast<float>(unit * static_cast<double>(notches));
   } else {
-    target = live_ + forward * kWheelSensitivity * (fine ? 1.0f / kFineFactor : 1.0f);
+    target += forward * kWheelSensitivity * (fine ? 1.0f / kFineFactor : 1.0f);
+    // Land exactly on centre when crossing it from an off-grid value.
+    // A turn starting at centre must always be free to leave it.
+    if (!fine && options_.variant == Variant::bipolar &&
+        ((emitted_ < 0.5f && target >= 0.5f) || (emitted_ > 0.5f && target <= 0.5f) ||
+         juce::approximatelyEqual(target, 0.5f)))
+      target = 0.5f;
   }
 
   // Nothing to write (already at an end, or the notch lands on the detent the
