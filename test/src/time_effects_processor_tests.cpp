@@ -125,6 +125,29 @@ TEST(TimeEffectsProcessorTest, StereoBounceFeedsBothRepeatsToASingleAmpVoice) {
   EXPECT_GT(settledMaxChannelDiff(wide.first, wide.second, 8192), 0.01f);
 }
 
+TEST(TimeEffectsProcessorTest, RepeatedPrepareStartsThePitchTrackerAtTheSameResamplerPhase) {
+  ChainTestProcessor proc;
+  prepare(proc, 64, 2, 44100);
+  ASSERT_FALSE(proc.addEffect(ChainEffect::octaver).empty());
+
+  // A non-integral number of 48 kHz frames elapses between starts. Reusing
+  // that fractional position changes the waveform the pitch tracker sees.
+  auto input = makeNoise(16384, 23, 0.25f);
+  input.insert(input.begin(), 8192, 0.0f);
+  const auto render = [&](int block) {
+    proc.releaseResources();
+    prepare(proc, block, 2, 44100);
+    return processStereo(proc, input, block).first;
+  };
+  const auto first = render(64);
+  ASSERT_GT(settledMaxChannelDiff(first, std::vector<float>(first.size()), 0), 0.01f);
+  EXPECT_EQ(first, render(64));
+  // The host can advertise a shorter block than the boundary's prefill.
+  const auto small = render(16);
+  EXPECT_EQ(small, render(16));
+  EXPECT_LT(settledMaxChannelDiff(first, small, 0), 1.0e-5f);
+}
+
 TEST(TimeEffectsProcessorTest, EffectOnlyStateStartsOnTheFirstCallbackWithoutWaitingForAWorker) {
   ChainTestProcessor source;
   prepare(source, 64);

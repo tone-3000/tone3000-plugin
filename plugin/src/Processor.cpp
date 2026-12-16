@@ -960,15 +960,24 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   // chain edits never trigger a PDC change. At a 48k host the boundary is
   // dropped entirely and the chain stage runs directly on the host buffer.
   const bool boundaryNeeded = std::abs(sampleRate - kChainBaseSampleRate) > 0.1;
+  // Reset with unchanged dimensions clears the previous samples but keeps
+  // the fractional sample position. A fresh transport must start at the
+  // same phase, especially for waveform matching in the pitch effects.
+  chainBoundary.reset();
   if (boundaryNeeded) {
-    if (chainBoundary == nullptr)
-      chainBoundary = std::make_unique<ChainBoundaryResampler>(kChainBaseSampleRate);
-    chainBoundary->Reset(sampleRate, juce::jmax(1, samplesPerBlock));
-    // Not GetLatency(): that under-reports by the Lanczos kernels' group
-    // delay, and hosts align dry paths against this number.
-    chainBoundaryLatency = measureChainBoundaryLatency(sampleRate, juce::jmax(1, samplesPerBlock));
+    const double ratio = sampleRate / kChainBaseSampleRate;
+    // Reset primes both resamplers using block-sized scratch. At startup
+    // GetNumSamplesRequiredFor(n) needs at most A + 2 + n * inRate / outRate
+    // samples per stage. Work back from one host output, even for tiny blocks.
+    const int warmup =
+        static_cast<int>(std::ceil(1.0 + (kBoundaryFilterSize + 2) * (1.0 + ratio)));
+    const int capacity = juce::jmax(samplesPerBlock, warmup);
+    // GetLatency omits the Lanczos group delay. Use the same safe scratch
+    // size for the impulse probe and the live resampler.
+    chainBoundaryLatency = measureChainBoundaryLatency(sampleRate, capacity);
+    chainBoundary = std::make_unique<ChainBoundaryResampler>(kChainBaseSampleRate);
+    chainBoundary->Reset(sampleRate, capacity);
   } else {
-    chainBoundary.reset();
     chainBoundaryLatency = 0;
   }
   // The oversampler is minimum-phase (zero reported latency), so the boundary
