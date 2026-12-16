@@ -6,7 +6,9 @@
 #include "core/Bitmap.h"
 #include "core/GearGlyphs.h"
 #include "core/Icons.h"
+#include "core/Paint.h"
 #include "core/Theme.h"
+#include "model/ChainState.h"
 
 namespace t3k::ui {
 
@@ -17,6 +19,21 @@ ToneImage::ToneImage(ImageLoader& loader) : loader_(loader) {
 }
 
 namespace {
+// A train of fading repeats and two offset waves, in the same line weight
+// as the gear glyphs. Rasterise each glyph with its title just once.
+constexpr auto kDelay =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 40"><path d="M4 3v34 M16 9v22 M28 13v14 M40 16v8 M52 18v4" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>)svg";
+constexpr auto kFlanger =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 40"><path d="M2 20C10 0 20 0 28 20S46 40 54 20 M2 32C10 32 12 8 24 8S39 32 50 32H54" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/></svg>)svg";
+
+juce::Rectangle<int> effectLabel(juce::Rectangle<int> bounds) {
+  return bounds.withSizeKeepingCentre(104, 90);
+}
+
+juce::Rectangle<int> effectValueBox(juce::Rectangle<int> bounds) {
+  return effectLabel(bounds).removeFromBottom(18);
+}
+
 // The stored file a URL names: its last path segment, without the query.
 juce::String fileName(const juce::String& url) {
   return url.upToFirstOccurrenceOf("?", false, false).fromLastOccurrenceOf("/", false, false);
@@ -25,6 +42,7 @@ juce::String fileName(const juce::String& url) {
 
 void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, bool local,
                         int glyphSize) {
+  effectGlyph_ = nullptr;
   gear_ = gear;
   local_ = local;
   glyphSize_ = glyphSize;
@@ -46,6 +64,32 @@ void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, 
     else
       request_.cancel();
   }
+  base_ = {};
+  repaint();
+}
+
+juce::String ToneImage::effectReadout(const ChainItem& block) {
+  const auto& params = block.params.effectParams;
+  return block.effect == ChainEffect::delay ? juce::String(juce::roundToInt(params.fxTime)) + " ms"
+                                            : juce::String(params.fxRate, 2) + " Hz";
+}
+
+void ToneImage::setEffect(const ChainItem& block) {
+  jassert(block.isEffect());
+  const auto* glyph = block.effect == ChainEffect::delay ? kDelay : kFlanger;
+  const auto value = effectReadout(block);
+  if (effectGlyph_ == glyph && effectName_ == block.tone.title) {
+    // Keep the cached art and glow during a time or rate drag.
+    if (effectValue_ != value) {
+      effectValue_ = value;
+      repaint(effectValueBox(getLocalBounds()));
+    }
+    return;
+  }
+  if (url_.isNotEmpty()) setTone({}, {}, false);  // retire any artwork request from the previous block
+  effectGlyph_ = glyph;
+  effectName_ = block.tone.title;
+  effectValue_ = value;
   base_ = {};
   repaint();
 }
@@ -98,6 +142,15 @@ void ToneImage::rebuildBase(float scale) {
   const auto box = getLocalBounds().toFloat();
   g.setColour(theme::kSurface);
   g.fillRect(box);
+  if (effectGlyph_ != nullptr) {
+    auto label = effectLabel(getLocalBounds());
+    Icons::draw(g, effectGlyph_, label.removeFromTop(40).toFloat(), theme::kGray);
+    label.removeFromTop(8);
+    label.removeFromBottom(18);
+    paint::text(g, effectName_, label, Fonts::sans(18, true), theme::kWhite,
+                juce::Justification::centred);
+    return;
+  }
   const float size = glyphSize_ > 0 ? static_cast<float>(glyphSize_)
                                     : static_cast<float>(juce::roundToInt(box.getWidth() * 0.4f));
   // A local file has a gear when it matches a TONE3000 tone or native could
@@ -116,13 +169,10 @@ void ToneImage::paint(juce::Graphics& g) {
     clip.addRoundedRectangle(getLocalBounds().toFloat(), corner_);
     g.reduceClipRegion(clip);
   }
-  if (glow_.alpha <= 0.0f) {
-    bitmap::draw(g, base_, getLocalBounds());
-    return;
-  }
   // Re-blend only when the glow moved; a repaint for any other reason
   // (hover chrome, LED) reuses the last composite.
-  if (!composited_.isValid() || compositedGlow_ != glow_) {
+  const bool lit = glow_.alpha > 0.0f;
+  if (lit && (!composited_.isValid() || compositedGlow_ != glow_)) {
     // The buffer is reused across glow ticks; only the pixels are refreshed.
     if (composited_.getBounds() != base_.getBounds())
       composited_ = juce::Image(juce::Image::ARGB, base_.getWidth(), base_.getHeight(), false);
@@ -130,7 +180,12 @@ void ToneImage::paint(juce::Graphics& g) {
     glow_.compositeInto(composited_, scale, corner_);
     compositedGlow_ = glow_;
   }
-  bitmap::draw(g, composited_, getLocalBounds());
+  bitmap::draw(g, lit ? composited_ : base_, getLocalBounds());
+  if (effectGlyph_ != nullptr) {
+    const auto box = effectValueBox(getLocalBounds());
+    if (g.clipRegionIntersects(box))
+      paint::text(g, effectValue_, box, Fonts::mono(13), theme::kMuted, juce::Justification::centred);
+  }
 }
 
 }  // namespace t3k::ui

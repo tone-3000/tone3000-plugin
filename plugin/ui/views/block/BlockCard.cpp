@@ -48,6 +48,47 @@ void pinBottom(juce::Component& child, int columnX, int columnW, int bottom) {
 }
 }  // namespace
 
+// Unlike the normalised trims, each effect setting is stored in its own
+// units. Keep the conversions for edits, restore and reset together.
+class BlockCard::EffectKnob final : public Knob {
+public:
+  using Field = float EffectParams::*;
+
+  EffectKnob(BlockCard& card, const char* label, help::Key hint, const char* key,
+             Field field, const KnobScale& scale, double units, bool bipolar = false)
+      : Knob(options(label, hint, scale, (defaultEffectParams(card.effect()).*field) * units, bipolar)),
+        field_(field), scale_(scale), units_(units) {
+    onChange = [this, &card, key](float normalised) {
+      const auto value = scale_.toDisplay(normalised) / units_;
+      auto& block = card.block_;
+      // The chain revision is deferred until the gesture settles. Keep the
+      // value on the artwork in step with the knob during a drag.
+      block.params.effectParams.*field_ = static_cast<float>(value);
+      if (field_ == &EffectParams::fxTime || field_ == &EffectParams::fxRate) card.image_.setEffect(block);
+      card.services_.chain.setBlockParam(block.blockId, key, value);
+    };
+  }
+
+  void sync(const EffectParams& params) {
+    setValue(static_cast<float>(scale_.fromDisplay((params.*field_) * units_)));
+  }
+
+private:
+  static Options options(const char* label, help::Key hint, const KnobScale& scale, double initial, bool bipolar) {
+    Options o;
+    o.label = label;
+    o.help = hint;
+    o.scale = &scale;
+    o.defaultValue = static_cast<float>(scale.fromDisplay(initial));
+    if (bipolar) o.variant = Variant::bipolar;
+    return o;
+  }
+
+  Field field_;
+  const KnobScale& scale_;
+  double units_;
+};
+
 // Calibration gauge: an indicator, not a button. White when the loaded
 // model carries calibration data, GRAY when it doesn't.
 class BlockCard::Indicator : public juce::Component {
@@ -123,18 +164,20 @@ BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstr
                  /*vertical=*/true),
       in_(trimKnob("In", scales::gainDb(), 0.5f, help::Key::blockIn)),
       out_(trimKnob("Out", scales::gainDb(), 0.5f, help::Key::blockOut)),
-      mix_(trimKnob("Mix", scales::percent(), 1.0f, help::Key::blockMix)),
+      mix_(trimKnob("Mix", scales::percent(), defaultEffectMix(block.effect), help::Key::blockMix)),
       image_(services.images),
       meta_(services.images) {
   setOpaque(false);
   buildHeader();
   buildBody();
 
-  calibrateInput_.onChange = [this] { syncHeader(); };
-  spreadEnabled_.onChange = [this] { syncFromBlock(); };
-  services_.session.addListener(this);
-  services_.prefs.addListener(this);
-  services_.identity.addListener(this);
+  if (!block_.isEffect()) {
+    calibrateInput_.onChange = [this] { syncHeader(); };
+    spreadEnabled_.onChange = [this] { syncFromBlock(); };
+    services_.session.addListener(this);
+    services_.prefs.addListener(this);
+    services_.identity.addListener(this);
+  }
 
   // Optimistic control values start from the block; native converges.
   enabled_ = block_.params.enabled;
@@ -146,13 +189,16 @@ BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstr
 
   // Expand: orphan nothing yet, fetch the latest tone in the background
   // (metadata re-sync + info pre-warm).
-  if (inCatalog() && authenticated()) fetchInfo(/*background=*/true);
-  fetchModels();
+  if (!block_.isEffect()) {
+    if (inCatalog() && authenticated()) fetchInfo(/*background=*/true);
+    fetchModels();
+  }
 
   setSize(kWidth, kHeight);
 }
 
 BlockCard::~BlockCard() {
+  if (block_.isEffect()) return;
   services_.identity.removeListener(this);
   services_.prefs.removeListener(this);
   services_.session.removeListener(this);
@@ -215,7 +261,7 @@ void BlockCard::buildHeader() {
   swap_.onClick = [this] {
     if (onSwap) onSwap();
   };
-  addAndMakeVisible(swap_);
+  if (!block_.isEffect()) addAndMakeVisible(swap_);
   remove_.onClick = [this] { services_.chain.removeBlock(block_.blockId); };
   addAndMakeVisible(remove_);
 }
@@ -232,6 +278,14 @@ void BlockCard::buildBody() {
   mix_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "mix", static_cast<double>(v)); };
   for (auto* knob : {&in_, &out_, &mix_}) body_.addAndMakeVisible(*knob);
 
+  image_.setCornerRadius(kImageRadius);
+  imageFrame_.addAndMakeVisible(image_);
+  body_.addAndMakeVisible(imageFrame_);
+  if (block_.isEffect()) {
+    buildEffectKnobs();
+    return;
+  }
+
   normalize_.onClick = [this] {
     normalizeOn_ = !normalizeOn_;
     services_.chain.setBlockParam(block_.blockId, "normalize", normalizeOn_);
@@ -247,12 +301,9 @@ void BlockCard::buildBody() {
   };
   body_.addChildComponent(*irImage_);
 
-  image_.setCornerRadius(kImageRadius);
-  imageFrame_.addAndMakeVisible(image_);
   imageFrame_.addChildComponent(loading_);
   retry_.onRetry = [this] { services_.modelLoads.retry(block_.blockId); };
   imageFrame_.addChildComponent(retry_);
-  body_.addAndMakeVisible(imageFrame_);
 
   meta_.onToggleFavorite = [this] { toggleFavorite(); };
   meta_.onHeightChanged = [this] { setSize(kWidth, preferredHeight()); };
@@ -274,12 +325,40 @@ void BlockCard::buildBody() {
   body_.addChildComponent(infoBusy_);
 }
 
+void BlockCard::buildEffectKnobs() {
+  using P = EffectParams;
+  constexpr auto limit = P::kMaxFeedback * 100.0f;
+  const bool flanger = effect() == ChainEffect::flanger;
+  if (flanger) {
+    static const auto rate = scales::logarithmic(P::kMinRate, P::kMaxRate, "Hz", 2);
+    effectKnobs_.push_back(std::make_unique<EffectKnob>(
+        *this, "Rate", help::Key::flangerRate, "fxRate", &P::fxRate, rate, 1));
+    effectKnobs_.push_back(std::make_unique<EffectKnob>(
+        *this, "Depth", help::Key::flangerDepth, "fxDepth", &P::fxDepth, scales::percent(), 100));
+  } else {
+    static const auto time = scales::logarithmic(P::kMinTime, P::kMaxTime, "ms", 0);
+    effectKnobs_.push_back(std::make_unique<EffectKnob>(
+        *this, "Time", help::Key::delayTime, "fxTime", &P::fxTime, time, 1));
+  }
+  static const auto signedFeedback = scales::linear(-limit, limit, "%", 0);
+  static const auto feedback = scales::linear(0, limit, "%", 0);
+  effectKnobs_.push_back(std::make_unique<EffectKnob>(
+      *this, "Feedback", flanger ? help::Key::flangerFeedback : help::Key::delayFeedback,
+      "fxFeedback", &P::fxFeedback, flanger ? signedFeedback : feedback, 100, flanger));
+  for (auto& knob : effectKnobs_) body_.addAndMakeVisible(*knob);
+}
+
 // Sync from native
 void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
+  // An identity notification may precede the chain notification. Leave a
+  // change of block kind to BlockDetail, which replaces the whole card.
+  if (raw.effect != effect()) return;
+
   // A local file wears the TONE3000 tone it matches, so finding that tone
   // (or losing it at sign-out) is a tone change like any swap.
   const ChainItem block = services_.identity.shown(raw);
-  const bool toneChanged = block.tone.id != block_.tone.id || block.tone.local != block_.tone.local;
+  const bool toneChanged = !block.isEffect() &&
+                           (block.tone.id != block_.tone.id || block.tone.local != block_.tone.local);
   block_ = block;
   namDownstream_ = namDownstream;
 
@@ -320,6 +399,19 @@ void BlockCard::syncFromBlock() {
   in_.setValue(static_cast<float>(block_.params.inputGain));
   out_.setValue(static_cast<float>(block_.params.outputGain));
   mix_.setValue(static_cast<float>(block_.params.mix));
+  if (eqEditor_) {
+    eqEditor_->setBands(block_.params.eq.bands);
+    eqEditor_->setEqEnabled(eqOn_);
+    eqEditor_->setSampleRate(services_.chain.state().sampleRate);
+  }
+
+  if (block_.isEffect()) {
+    for (auto& knob : effectKnobs_) knob->sync(block_.params.effectParams);
+    image_.setEffect(block_);
+    syncHeader();
+    return;
+  }
+
   out_.setHelpText(help::text(isNam() || block_.irLong ? help::Key::blockOut : help::Key::blockOutIr));
 
   // Long (reverb-like) IRs load half wet; Alt-click reset on Mix must agree.
@@ -354,12 +446,6 @@ void BlockCard::syncFromBlock() {
   image_.setAlpha(busy ? kImageBusyOpacity : 1.0f);
   loading_.setVisible(busy && !block_.loadFailed);
   retry_.setVisible(block_.loadFailed);
-
-  if (eqEditor_) {
-    eqEditor_->setBands(block_.params.eq.bands);
-    eqEditor_->setEqEnabled(eqOn_);
-    eqEditor_->setSampleRate(services_.chain.state().sampleRate);
-  }
 
   syncHeader();
   syncMeta();
@@ -562,15 +648,20 @@ void BlockCard::setShowInfo(bool show) {
 void BlockCard::setBodyView() {
   const auto view = body();
   if (eqEditor_) eqEditor_->setVisible(view == Body::eq);
-  for (auto* c : std::initializer_list<juce::Component*>{&inMeter_, &outMeter_, &in_, &out_, &mix_, &selectWrap_})
+  for (auto* c : std::initializer_list<juce::Component*>{&inMeter_, &outMeter_, &in_, &out_, &mix_})
     c->setVisible(view == Body::tone);
-  normalizeWrap_.setVisible(showsNormalize());
-  irImage_->setVisible(showsIrImage());
-  outMeterR_.setVisible(view == Body::tone && irRunsStereo());
   imageFrame_.setVisible(view != Body::eq);
-  meta_.setVisible(view != Body::eq);
+  if (block_.isEffect()) {
+    for (auto& knob : effectKnobs_) knob->setVisible(view == Body::tone);
+  } else {
+    selectWrap_.setVisible(view == Body::tone);
+    normalizeWrap_.setVisible(showsNormalize());
+    irImage_->setVisible(showsIrImage());
+    outMeterR_.setVisible(view == Body::tone && irRunsStereo());
+    meta_.setVisible(view != Body::eq);
+    syncMeta();
+  }
   syncHeader();
-  syncMeta();
   setSize(kWidth, preferredHeight());
   resized();
 }
@@ -658,7 +749,7 @@ void BlockCard::layoutToneBody(juce::Rectangle<int> body) {
   // not a button (NAM normalize, or an IR's stereo/mono) widens the bottom
   // row to its left.
   const bool normalize = normalizeWrap_.isVisible();
-  const bool irImage = irImage_->isVisible();
+  const bool irImage = irImage_ && irImage_->isVisible();
   const int outRailW = knobW + (normalize || irImage ? theme::kIconBoxSize + kNormalizeGap : 0);
   const int outX = content.getRight() - outRailW;
   pinBottom(out_, content.getRight() - knobW, knobW, bottom);
@@ -678,9 +769,24 @@ void BlockCard::layoutToneBody(juce::Rectangle<int> body) {
   const int mixX = outX - kBodyGap - knobW;
   pinBottom(mix_, mixX, knobW, bottom);
 
-  // Centre column: artwork + meta on top, the picker spanning the bottom.
+  // Centre column: artwork with either effect controls or model details.
   const int centreX = x + knobW + kBodyGap;
   const int centreW = mixX - kBodyGap - centreX;
+  if (!effectKnobs_.empty()) {
+    const int cy = content.getCentreY();
+    imageFrame_.setBounds(centreX, cy - kImageSize / 2, kImageSize, kImageSize);
+    image_.setBounds(imageFrame_.getLocalBounds());
+    const int left = imageFrame_.getRight() + kBodyGap;
+    const int width = (centreX + centreW - left) / static_cast<int>(effectKnobs_.size());
+    int cx = left + width / 2;
+    for (auto& knob : effectKnobs_) {
+      knob->setSize(width - kBodyGap, knob->getHeight());
+      knob->setCentrePosition(cx, cy);
+      cx += width;
+    }
+    return;
+  }
+
   selectWrap_.setBounds(centreX, bottom - kSelectHeight, centreW, kSelectHeight);
   select_.setBounds(selectWrap_.getLocalBounds());
 

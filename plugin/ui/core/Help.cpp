@@ -189,14 +189,16 @@ std::map<Key, String> buildTable() {
   // Chain gallery
   t[Key::addTile] =
       U("Add Tone: browse TONE3000 for this slot, or drop a .nam or IR .wav file (or a folder of them). Right-click: paste / load file · drag: move.");
+  t[Key::addTileWithEffects] =
+      U("Add Tone or Effect: browse tones or choose a T3K FX block. Drop a .nam or IR .wav file here. Right-click: paste / load file · drag: move.");
   t[Key::closeToneBrowser] = U("Close: back to the chain.");
-  t[Key::copyBlock] = U("Copy: copy this block (tone, model and all settings).");
+  t[Key::copyBlock] = U("Copy: copy this block with all its settings.");
   t[Key::pasteBlock] = U("Paste: add a copy of the copied block in this slot.");
   t[Key::loadFileTile] =
       U("Load File: pick a local .nam or IR .wav file to load here. No account needed.");
   t[Key::loadFolderTile] =
       U("Load Folder: pick a folder of .nam or .wav files; loads as one multi-model block.");
-  t[Key::blockPower] = U("Power: bypass this block.");
+  t[Key::blockPower] = U("Power: enable or bypass this block.");
   t[Key::retryLoad] = U("Retry: re-download this model.");
   t[Key::swapTone] = U("Swap: replace this tone, keeping its slot.");
   t[Key::removeBlock] = U("Remove: delete this block.");
@@ -232,6 +234,11 @@ std::map<Key, String> buildTable() {
   t[Key::blockOut] = knobDesktop("Out", "block output gain, ±24 dB.");
   t[Key::blockOutIr] = knobDesktop("Out", "block output gain, ±24 dB (IR pre-trimmed -18 dB).");
   t[Key::blockMix] = knobDesktop("Mix", "dry/wet blend.");
+  t[Key::delayTime] = knobDesktop("Time", "space between echoes, 10–2000 ms.");
+  t[Key::delayFeedback] = knobDesktop("Feedback", "how much of each echo repeats, 0–90%.");
+  t[Key::flangerRate] = knobDesktop("Rate", "sweep speed, 0.05–5 Hz.");
+  t[Key::flangerDepth] = knobDesktop("Depth", "how far the flanger sweeps.");
+  t[Key::flangerFeedback] = knobDesktop("Feedback", "resonance, ±90%. Negative values invert the feedback.");
   t[Key::blockNormalize] = U("Normalize: level this block’s loudness. Off: raw capture level.");
   t[Key::blockNormalizeOverridden] =
       U("Normalize: overridden. Calibration hands this model’s true output level to the next NAM block.");
@@ -258,7 +265,7 @@ std::map<Key, String> buildTable() {
   t[Key::eqSlidersView] = U("Sliders: gain-only fader view.");
   t[Key::eqCurveView] = U("Curve: parametric freq/gain/Q editor.");
   t[Key::eqReset] = U("Reset EQ: all bands flat, position post.");
-  t[Key::eqPre] = U("PRE: EQ before the model. Off: after the model (wet only).");
+  t[Key::eqPre] = U("PRE: EQ before processing. Off: EQ on the wet output only.");
   t[Key::eqPower] = U("EQ Power: bypass EQ, keep settings.");
   t[Key::shareTone] = U("Share: copy TONE3000 link.");
   t[Key::modelSelectSignedOut] = U("Models: sign in to TONE3000 to switch models.");
@@ -303,10 +310,10 @@ const String& text(Key key) {
   return it == t.end() ? empty : it->second;
 }
 
-String toneTile(const String& title) {
+String toneTile(const String& title, bool effect) {
   return kTouch ? title + U(". Tap: open · drag: reorder · touch and hold: menu.")
                 : title + U(". Click: open · drag: reorder · ") + alt("drag") +
-                      ": duplicate · right-click: copy / load file.";
+                      (effect ? U(": duplicate · right-click: menu.") : U(": duplicate · right-click: copy / load file."));
 }
 
 String bandType(const String& label) { return label + ": band curve shape."; }

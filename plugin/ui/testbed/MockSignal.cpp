@@ -84,7 +84,7 @@ juce::var MockSignal::meters(const juce::var& chain) {
     float level = shared ? std::max(outL, outR) : name == "chain" ? outL : outR;
     size_t k = 0;
     for (const auto& item : *items) {
-      if (item["kind"].toString() != "tone") continue;
+      if (item["kind"].toString() == "insert") continue;
       const float in = level;
       float out = in + kBlockGainDb[k++ % std::size(kBlockGainDb)] + jitter(0.4f);
       if (!hot) out = std::min(out, -1.0f);

@@ -6,6 +6,9 @@
 // filter row and last page live in the BrowserState so the screen comes
 // back as it was left.
 //
+// An insert can also offer T3K FX on the header row. Those choices do
+// not need a session or a network, and stay separate from search results.
+//
 // The ← SELECT TONE row zooms with the window like everything else; the
 // body under it does not. It is counter-scaled by the window zoom and laid
 // out in screen pixels, so a bigger window shows more rather than bigger:
@@ -64,6 +67,7 @@ namespace t3k::ui {
 class ToneBrowser : public juce::Component,
                     private ToneSession::Listener,
                     private ToneAudition::Listener,
+                    private UiPrefs::Listener,
                     private Zoom::Listener {
 public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::groupHandler(*this); }
@@ -106,6 +110,7 @@ public:
 private:
   class Body;
   class Content;
+  class EffectChoices;
   static constexpr int kHeaderGap = 16;  // header row → search → filters
   // Filters → first row, and last row → paginator (or the bottom).
   static constexpr int kContentPadTop = 24, kContentPadBottom = 24;
@@ -117,6 +122,8 @@ private:
   void sessionChanged() override;
   void authFlowChanged() override;
   void auditionChanged() override;
+  void prefChanged(const juce::String& key) override;
+  void syncEffects();
   void zoomChanged() override { resized(); }
 
   bool signedOut() const { return !services_.session.authenticated(); }
@@ -141,6 +148,7 @@ private:
   void pageLoaded(TonePage page);
   void pageFailed();
   void pick(const Tone& tone);
+  void pickEffect(ChainEffect effect);
   // A card's play button and glow, from the audition.
   void syncAudition(ToneCard& card);
   // Resolve a pick through the session; the load flow lands it.
@@ -164,12 +172,14 @@ private:
   // This visit's state; the rest is in state_.
   bool loading_ = true;
   bool error_ = false;
+  bool offline_ = false;
   bool signInPage_ = false;  // the preview's card-click page
   std::optional<int> pickingId_;
   juce::String pickError_;
 
   BackLink back_;         // ← SELECT TONE: closes the browser
   BackLink signInBack_;   // the sign-in page's bare ←: back to the cards
+  std::unique_ptr<EffectChoices> effects_;
 
   // The 1x body: pinned search box and filter row, the scrolled column, the
   // paginator pinned under it.

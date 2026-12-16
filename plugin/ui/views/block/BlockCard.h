@@ -1,8 +1,9 @@
 // The bordered detail card (port of ChainBlock.tsx minus the ← BLOCK row):
 // a 45px chrome header (power, size/calibration, EQ menu, info, share, swap,
-// trash) over a body that shows one of three views:
+// trash) over a body that shows one of four views:
 //   tone:  In rail | artwork + ToneMeta over the model picker | Mix | Out rail
 //          (the Out rail carries NAM normalize or an IR's stereo/mono state)
+//   effect: same rails and Mix, with effect artwork and its parameter knobs
 //   eq:    BlockEqView, edge to edge
 //   info:  smaller artwork + ToneMeta with BlockInfoPanel; grows past the
 //          fixed height and the owner scrolls it.
@@ -62,6 +63,7 @@ public:
   // A chain resync: same block, fresher fields.
   void setBlock(const ChainItem& block, bool namDownstream);
   const std::string& blockId() const { return block_.blockId; }
+  ChainEffect effect() const { return block_.effect; }
 
   // Info view open/closed: the owner drops the meter-band pads so the card
   // can scroll to the faceplate, and lets the card grow.
@@ -79,6 +81,7 @@ private:
   enum class Body { tone, eq, info };
   class Indicator;
   class IrImageButton;
+  class EffectKnob;
 
   // ToneSession::Listener / UiPrefs::Listener / ToneIdentity::Listener
   void sessionChanged() override;
@@ -87,6 +90,7 @@ private:
 
   void buildHeader();
   void buildBody();
+  void buildEffectKnobs();
   void layoutHeader(juce::Rectangle<int> header);
   void layoutToneBody(juce::Rectangle<int> body);
   int layoutInfoBody(juce::Rectangle<int> body);
@@ -104,7 +108,7 @@ private:
   // downloads); a local tone can still be a TONE3000 tone (inCatalog).
   bool isLocal() const { return block_.tone.local; }
   // The tone has a TONE3000 page: info, share and favorite apply.
-  bool inCatalog() const { return block_.tone.inCatalog(); }
+  bool inCatalog() const { return !block_.isEffect() && block_.tone.inCatalog(); }
   bool authenticated() const { return services_.session.authenticated(); }
   bool modelBusy() const { return block_.modelLoading || (!block_.loaded && !block_.loadFailed); }
   bool showsNormalize() const;
@@ -151,6 +155,7 @@ private:
   LiveDotMeter inMeter_, outMeter_;
   LiveDotMeter outMeterR_;  // a stereo IR's right side; outMeter_ then shows the left
   Knob in_, out_, mix_;
+  std::vector<std::unique_ptr<EffectKnob>> effectKnobs_;
   juce::Component normalizeWrap_;
   ChromeIconButton normalize_{Icon::Equal, ChromeIconButton::Tone::power, help::Key::blockNormalize};
   std::unique_ptr<IrImageButton> irImage_;

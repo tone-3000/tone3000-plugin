@@ -16,6 +16,7 @@ constexpr const char* kTrendingFooterCopy = "Discover a zillion more tones.";
 constexpr const char* kSignInHeading = "Sign in to see your tones and discover a zillion new ones.";
 constexpr const char* kSignInLabel = "Sign in or create free account";
 constexpr const char* kFetchError = "Failed to load tones from TONE3000.";
+constexpr const char* kOffline = "T3K FX work offline. Connect to browse tones.";
 constexpr const char* kAudioEmptyCopy = "No close matches. Try a different clip or fewer filters.";
 constexpr const char* kAudioFailed = "Search failed.";
 constexpr const char* kPickError = "Failed to load that tone. Please try again.";
@@ -33,6 +34,35 @@ std::unique_ptr<PillButton> makeFilledButton(const juce::String& label) {
   return std::make_unique<PillButton>(label, PillButton::Style::filled);
 }
 }  // namespace
+
+// Built-ins are actions on the selected slot, independent of the catalog
+// page, search filters and sign-in state.
+class ToneBrowser::EffectChoices : public a11y::AccessibleGroup {
+public:
+  explicit EffectChoices(ToneBrowser& browser) : AccessibleGroup("T3K FX") {
+    auto add = [&](PillButton& button, ChainEffect effect, const char* hint) {
+      button.setLeadingIcon(Icon::Plus, 14);
+      button.setTitle("Add " + button.getButtonText());
+      button.setComponentID("add" + button.getButtonText());
+      button.setHelpText(hint);
+      button.onClick = [&browser, effect] { browser.pickEffect(effect); };
+      addAndMakeVisible(button);
+    };
+    add(delay_, ChainEffect::delay, "Add Delay: Repeat the signal at this point in the chain.");
+    add(flanger_, ChainEffect::flanger, "Add Flanger: Sweep a short delay at this point in the chain.");
+    delay_.setTopLeftPosition(juce::roundToInt(Fonts::width(Fonts::mono(13), getTitle())) + 16, 0);
+    flanger_.setTopLeftPosition(delay_.getRight() + 8, 0);
+    setSize(flanger_.getRight(), flanger_.getHeight());
+  }
+
+  void paint(juce::Graphics& g) override {
+    paint::text(g, getTitle(), getLocalBounds().withWidth(delay_.getX()), Fonts::mono(13), theme::kMuted);
+  }
+
+private:
+  PillButton delay_{"Delay", PillButton::Style::outline};
+  PillButton flanger_{"Flanger", PillButton::Style::outline};
+};
 
 // Everything under the ← row, at 1x whatever the window zoom.
 class ToneBrowser::Body : public juce::Component {
@@ -73,6 +103,7 @@ ToneBrowser::ToneBrowser(Services& services)
   back_.onClick = [this] {
     if (onClose) onClose();
   };
+  back_.setExplicitFocusOrder(1);  // the taller FX pills start a few pixels higher
   addAndMakeVisible(back_);
   signInBack_.onClick = [this] { setSignInPageShown(false); };
   addChildComponent(signInBack_);
@@ -118,12 +149,18 @@ ToneBrowser::ToneBrowser(Services& services)
 
   services_.session.addListener(this);
   services_.audition.addListener(this);
+  services_.prefs.addListener(this);
   services_.zoom.addListener(this);
+  syncEffects();
   if (signedOut() && !authPending()) state_.audio.reset();  // it went with the session
   // Back to the page this screen was left on, so long as it is the same
   // kind of page (a signed-in search page, or the signed-out trending feed);
   // a fresh visit, or one across a sign-in / out, fetches.
-  if (state_.result && state_.resultIsTrending == signedOut() && !authPending()) {
+  if (effects_ && !services_.session.online()) {
+    offline_ = true;
+    loading_ = false;
+    rebuildBody();
+  } else if (state_.result && state_.resultIsTrending == signedOut() && !authPending()) {
     loading_ = false;
     rebuildCards();
     rebuildBody();
@@ -134,11 +171,30 @@ ToneBrowser::ToneBrowser(Services& services)
 
 ToneBrowser::~ToneBrowser() {
   services_.zoom.removeListener(this);
+  services_.prefs.removeListener(this);
   services_.audition.removeListener(this);
   services_.session.removeListener(this);
 }
 
 // State
+void ToneBrowser::syncEffects() {
+  if (services_.loadFlow.hasInsertTarget() && services_.prefs.getBool(UiPrefs::kShowChainEffects, false)) {
+    if (!effects_) {
+      effects_ = std::make_unique<EffectChoices>(*this);
+      addChildComponent(*effects_);
+    }
+  } else {
+    if (effects_ && effects_->hasKeyboardFocus(true)) back_.grabKeyboardFocus();
+    effects_.reset();
+  }
+}
+
+void ToneBrowser::prefChanged(const juce::String& key) {
+  if (key != UiPrefs::kShowChainEffects) return;
+  syncEffects();
+  rebuildBody();
+}
+
 void ToneBrowser::sessionChanged() {
   // Signed in from the sign-in page: it is done with; signed out: the
   // preview starts on its cards, and a search by audio goes with the session.
@@ -174,6 +230,14 @@ void ToneBrowser::fetch() {
   // so we don't yet know whether to render the gate or fetch. Keep the
   // loading state; authFlowChanged reruns this once it clears.
   if (authPending()) return;
+  if (offline_) {
+    if (!services_.session.online()) {
+      services_.toast.show("Still offline. Connect to browse tones.");
+      return;
+    }
+    offline_ = false;
+    filters_.refresh();
+  }
 
   // Signed out: the trending preview (a search would only fail with
   // not_authenticated and trip the client's re-auth callback).
@@ -260,7 +324,7 @@ void ToneBrowser::removeAudioSearch() {
 // The box holds text or a clip, never both: typed text swaps the button for
 // the field's ×.
 void ToneBrowser::syncAudioButton() {
-  const bool show = !preview() && !signInPage_ && (byAudio() || search_.text().isEmpty());
+  const bool show = !offline_ && !preview() && !signInPage_ && (byAudio() || search_.text().isEmpty());
   if (show != audioButton_.isVisible()) audioButton_.setVisible(show);
 }
 
@@ -310,6 +374,15 @@ void ToneBrowser::pick(const Tone& tone) {
     return;
   }
   select(tone);
+}
+
+void ToneBrowser::pickEffect(ChainEffect effect) {
+  // Like keeping an audition, a successful pick destroys this browser.
+  juce::MessageManager::callAsync(scope_.wrap([this, effect] {
+    if (!effects_ || pickingId_) return;
+    if (!services_.loadFlow.pickEffect(effect))
+      services_.toast.show("Could not add the effect. Choose an empty slot and try again.");
+  }));
 }
 
 void ToneBrowser::select(const Tone& tone) {
@@ -378,27 +451,33 @@ void ToneBrowser::rebuildBody() {
   const bool previewing = preview();
   if (!previewing) signInPage_ = false;  // the page belongs to the preview
   const bool signInPage = signInPage_;
-  const bool showError = error_ && !loading_;
-  const bool hasCards = state_.result && !state_.result->data.empty();
+  const bool showError = offline_ || (error_ && !loading_);
+  // A visit that began offline has no mounted cards, even if an earlier
+  // visit left a cached result. Show the loading dots while reconnecting.
+  const bool hasCards = !cards_.empty();
 
   // The header row: ← SELECT TONE closes the browser; the sign-in page has
   // the bare ← back to the cards instead.
   back_.setVisible(!signInPage);
   signInBack_.setVisible(signInPage);
+  if (effects_) {
+    effects_->setVisible(!signInPage);
+    effects_->setEnabled(!pickingId_);
+  }
 
   // The search box exists only for a session; signed out the filter row is
   // the gear chips alone (the trending feed's one filter). A profile
   // filter's stream searches titles alone.
   const bool audio = byAudio();
-  search_.setVisible(!previewing && !audio);
-  audioField_.setVisible(!previewing && audio);
+  search_.setVisible(!offline_ && !previewing && !audio);
+  audioField_.setVisible(!offline_ && !previewing && audio);
   if (audio)
     audioField_.setClip(state_.audio->clipName,
                         state_.audio->failed ? AudioSearchField::State::failed : AudioSearchField::State::ready);
   syncAudioButton();
   filters_.setGearOnly(previewing);
   filters_.setAudioMode(audio);
-  filters_.setVisible(!signInPage);
+  filters_.setVisible(!offline_ && !signInPage);
   search_.setHelpText(help::text(filters_.profileLocked() ? help::Key::browserSearchProfile : help::Key::browserSearch));
 
   // Body prompt: the sign-in page, or the fetch error with Try again.
@@ -409,7 +488,8 @@ void ToneBrowser::rebuildBody() {
       if (onSignIn) onSignIn();
     };
   } else if (showError) {
-    bodyPrompt_ = std::make_unique<BrowserPrompt>(false, kFetchError, kErrorMaxWidth, makeFilledButton("Try again"));
+    const auto* copy = offline_ ? (effects_ ? kOffline : "Connect to browse tones.") : kFetchError;
+    bodyPrompt_ = std::make_unique<BrowserPrompt>(false, copy, kErrorMaxWidth, makeFilledButton("Try again"));
     bodyPrompt_->button().onClick = [this] { fetch(); };
   }
   if (bodyPrompt_) content_->addAndMakeVisible(*bodyPrompt_);
@@ -452,7 +532,7 @@ void ToneBrowser::rebuildBody() {
     gridBusy_.reset();
   }
 
-  const bool paginate = !signInPage && !error_ && state_.result && state_.result->totalPages > 1;
+  const bool paginate = !signInPage && !showError && state_.result && state_.result->totalPages > 1;
   paginator_.setVisible(paginate);
   if (paginate) {
     paginator_.set(state_.page, state_.result->totalPages);
@@ -473,6 +553,9 @@ void ToneBrowser::resized() {
   const int colW = std::min(kColumnWidth, w);
   back_.setTopLeftPosition((w - colW) / 2, kPadTop);
   signInBack_.setTopLeftPosition((w - colW) / 2, kPadTop);
+  if (effects_)
+    effects_->setTopLeftPosition(back_.getX() + colW - effects_->getWidth(),
+                                kPadTop + (BackLink::kHeight - effects_->getHeight()) / 2);
   const int top = kPadTop + BackLink::kHeight;
   const int h = std::max(0, getHeight() - top);
 
