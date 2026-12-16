@@ -546,6 +546,7 @@ struct ToneImageTests : juce::UnitTest {
       };
       ToneImage tile(loader);
       tile.setSize(64, 64);
+      tile.setVisible(true);  // JUCE skips repaint requests on hidden components.
       tile.setTone({}, "amp", true, 32);
       auto* cache = new Cache();
       tile.setCachedComponentImage(cache);
