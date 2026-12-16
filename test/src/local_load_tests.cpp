@@ -527,6 +527,41 @@ TEST(LocalLoadTest, ADelayedDocumentCannotFollowAResetOrReplaceADifferentBlock) 
   EXPECT_TRUE(firstToneBlock(proc).isVoid());
 }
 
+TEST(LocalLoadTest, DocumentSelectionDoesNotOverrideModelChangesOrPresetRecall) {
+  juce::TemporaryFile temp;
+  TONE3000Processor proc;
+  proc.setPresetStoreForTesting(temp.getFile().getChildFile("Presets"));
+  const auto group = proc.loadLocalTone("Pack", filesOf({
+      testFileEntry("a2-amp-test.nam"), testFileEntry("a2-amp-cab-test.nam")}));
+  const auto id = group["blockId"].toString().toStdString();
+  ASSERT_FALSE(id.empty());
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto beforeSwitch = proc.localToneTarget(id);
+  ASSERT_TRUE(beforeSwitch);
+  const juce::var other = firstToneBlock(proc)["tone"]["models"][1];
+  ASSERT_TRUE(proc.switchModel(id, static_cast<int>(other["id"]), other));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto files = TONE3000Processor::readLocalToneUrls({juce::URL(testFile("cab-ir-test.wav"))});
+  ASSERT_EQ(files.models.size(), 1);
+  EXPECT_TRUE(proc.applyLocalToneFiles(files, *beforeSwitch)["error"].toString().isNotEmpty());
+
+  // Even the same preset can be recalled while Files is open. The block
+  // and model IDs still match, but the new rig owns the destination.
+  const auto presetId = proc.savePreset("Document target")["id"].toString();
+  ASSERT_TRUE(presetId.isNotEmpty());
+  const auto beforeRecall = proc.localToneTarget(id);
+  ASSERT_TRUE(beforeRecall);
+  ASSERT_EQ(beforeRecall->modelId, static_cast<int>(other["id"]));
+  ASSERT_TRUE(proc.loadPreset(presetId));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto afterRecall = proc.localToneTarget(id);
+  ASSERT_TRUE(afterRecall);
+  EXPECT_EQ(beforeRecall->modelId, afterRecall->modelId);
+  EXPECT_NE(beforeRecall->generation, afterRecall->generation);
+  EXPECT_TRUE(proc.applyLocalToneFiles(files, *beforeRecall)["error"].toString().isNotEmpty());
+  EXPECT_EQ(firstToneBlock(proc)["tone"]["title"].toString(), juce::String("Pack"));
+}
+
 TEST(LocalLoadTest, UrlsSingleFileTitlesFromNameAndRejectBadInputs) {
   TONE3000Processor proc;
 

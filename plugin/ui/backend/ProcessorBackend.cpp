@@ -64,13 +64,13 @@ juce::var ProcessorBackend::loadLocalTonePath(const juce::File& source,
 Backend::LocalToneLoader ProcessorBackend::localToneLoader(const std::string& targetInsertId) {
   juce::WeakReference<ProcessorBackend> self(this);
 #if JUCE_ANDROID
-  const auto target = processor_.localToneTarget(targetInsertId);
-  if (!target) return {};
-  return [self, target = *target](const juce::Array<juce::URL>& sources, LocalToneDone done) {
+  const auto destination = processor_.localToneTarget(targetInsertId);
+  if (!destination) return {};
+  return [self, target = *destination](const juce::Array<juce::URL>& sources, LocalToneDone done) {
     if (self == nullptr) return;
     if (!juce::Thread::launch([self, target, sources, done] {
-          auto files = TONE3000Processor::readLocalToneUrls(sources);
-          juce::MessageManager::callAsync([self, target, files = std::move(files), done] {
+          auto selection = TONE3000Processor::readLocalToneUrls(sources);
+          juce::MessageManager::callAsync([self, target, files = std::move(selection), done] {
             if (self != nullptr) done(self->processor_.applyLocalToneFiles(files, target));
           });
         }))
