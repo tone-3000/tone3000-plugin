@@ -156,6 +156,55 @@ void expectHit(const std::vector<float>& out, int sample) {
   EXPECT_LT(leak, 0.001f);
 }
 
+TEST(TimeEffectsProcessorTest, DualMonoKeepsEachPlayersEffectsIndependent) {
+  constexpr int frames = 64 * 512;
+  const auto bass = makeSine(frames, 82.41, 0.3f);
+  const auto guitar = makeSine(frames, 369.99, 0.12f);
+  const std::vector<float> silence(frames);
+
+  const auto render = [](ChainEffect kind, const auto& left, const auto& right) {
+    ChainTestProcessor proc;
+    prepare(proc);
+    proc.setInputMode(TONE3000Processor::InputMode::DualMono);
+    if (kind != ChainEffect::none) {
+      const auto id = proc.addEffect(kind);
+      EXPECT_TRUE(proc.setBlockParam(id, "mix", 1));
+      if (kind == ChainEffect::delay || kind == ChainEffect::echo)
+        EXPECT_TRUE(proc.setBlockParam(id, "fxTime", 40));
+      if (kind == ChainEffect::delay) {
+        EXPECT_TRUE(proc.setBlockParam(id, "fxPingPong", 1));
+        EXPECT_TRUE(proc.setBlockParam(id, "fxDuck", 0.8));
+      }
+      if (kind == ChainEffect::whammy)
+        EXPECT_TRUE(proc.setBlockParam(id, "fxPedal", 1));
+      for (const auto& control : effectControls(kind))
+        if (control.member == &EffectParams::fxStereo)
+          EXPECT_TRUE(proc.setBlockParam(id, control.key, 90));
+    }
+    proc.prepareToPlay(kFs, 512);  // prime the image matrix for Dual Mono
+    EXPECT_TRUE(proc.dualMonoEngaged());
+    return processStereoLR(proc, left, right);
+  };
+
+  const auto dry = render(ChainEffect::none, bass, guitar);
+  for (auto kind : allEffects) {
+    SCOPED_TRACE(effectTitle(kind));
+    // Both solos use the left jack. The right jack must give the same mono
+    // phase, and neither player's pitch or level may steer the other.
+    const auto [bassOnly, quiet] = render(kind, bass, silence);
+    const auto guitarOnly = render(kind, guitar, silence).first;
+    const auto [left, right] = render(kind, bass, guitar);
+    EXPECT_TRUE(quiet == silence);
+    EXPECT_TRUE(left == bassOnly);
+    EXPECT_TRUE(right == guitarOnly);
+    constexpr size_t settled = 8192;
+    EXPECT_GT(settledMaxChannelDiff(left, silence, settled), 1e-3f);
+    EXPECT_GT(settledMaxChannelDiff(right, silence, settled), 1e-3f);
+    EXPECT_GT(settledMaxChannelDiff(left, dry.first, settled), 1e-3f);
+    EXPECT_GT(settledMaxChannelDiff(right, dry.second, settled), 1e-3f);
+  }
+}
+
 TEST(TimeEffectsProcessorTest, SharedHeadAndTailSurroundIndependentLanes) {
   ChainTestProcessor proc;
   prepare(proc);

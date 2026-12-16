@@ -14,7 +14,7 @@
 //   - CC on a continuous parameter tracks absolutely,
 //   - block-power targets deliver their position and lane (left / right),
 //   - Pitch Pedal learns only CCs and delivers the latest value per position
-//     in the current audio callback,
+//     when the processor renders a nonempty audio block,
 //   - preset prev/next virtual targets deliver coalesced step deltas,
 //   - the tuner target delivers one toggle per stomp,
 //   - program changes deliver their program number unmapped.
@@ -110,6 +110,33 @@ TEST(MidiMapperTest, SetCcMappingValidatesAndSupersedesLearn) {
   EXPECT_NE(paramValue(proc, "gateEnabled"), initial);
 }
 
+TEST(MidiMapperTest, PendingCaptureCannotFollowLearnToAnotherTargetOrSession) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  // Retarget before the previous capture's AsyncUpdater runs. Both targets
+  // have the same learn mode, so checking the mode alone is insufficient.
+  mapper.startLearn("block1Pedal");
+  mapper.processMidi(ccEvent(11, 64));
+  mapper.startLearn("block2Pedal");
+  pumpMessages();
+  EXPECT_EQ(mapper.getState()["learnTargetId"].toString(), "block2Pedal");
+  EXPECT_EQ(mapper.toValueTree().getNumChildren(), 0);
+
+  mapper.processMidi(ccEvent(12, 64));
+  pumpMessages();
+  const auto saved = mapper.toValueTree();
+  ASSERT_EQ(saved.getNumChildren(), 1);
+  EXPECT_EQ(saved.getChild(0).getProperty("targetId").toString(), "block2Pedal");
+  EXPECT_EQ(static_cast<int>(saved.getChild(0).getProperty("number")), 12);
+
+  mapper.startLearn("block2Pedal");
+  mapper.processMidi(ccEvent(13, 64));
+  mapper.restoreFromValueTree(saved);
+  pumpMessages();
+  EXPECT_EQ(static_cast<int>(mapper.toValueTree().getChild(0).getProperty("number")), 12);
+  EXPECT_TRUE(mapper.getState()["learnTargetId"].toString().isEmpty());
+}
+
 TEST(MidiMapperTest, LowValueOnlyCcFiresEveryPress) {
   // A footswitch programmed to send only low values (value 0 per press) must
   // toggle on every message; a plain "value ≥ 64" press gate drops all of
@@ -199,24 +226,62 @@ TEST(MidiMapperTest, PitchPedalLearnsOnlyCcAndSweepsWithoutMapNotifications) {
   EXPECT_EQ(mapper.getState()["learnTargetId"].toString(), "rightBlock3Pedal");
 
   mapper.processMidi(ccEvent(11, 64, 2));
-  EXPECT_TRUE(mapper.pitchPedalMoves().empty());  // the learn event never drives the pedal
+  EXPECT_TRUE(mapper.takePitchPedalMoves().empty());  // the learn event never drives the pedal
   pumpMessages();
   EXPECT_TRUE(mapper.getState()["learnTargetId"].toString().isEmpty());
   mapper.onChanged = [&] { ++notifications; };
   for (const int value : {0, 64, 127, 1}) {
     mapper.processMidi(ccEvent(11, value, 2));
-    const auto moves = mapper.pitchPedalMoves();
+    const auto moves = mapper.takePitchPedalMoves();
     ASSERT_EQ(moves.size(), 1u);
     EXPECT_EQ(moves.front().blockIndex, 2);
     EXPECT_TRUE(moves.front().rightLane);
     EXPECT_FLOAT_EQ(moves.front().value, static_cast<float>(value) / 127.0f);
   }
   mapper.processMidi(juce::MidiBuffer{});
-  EXPECT_TRUE(mapper.pitchPedalMoves().empty());
+  EXPECT_TRUE(mapper.takePitchPedalMoves().empty());
   mapper.processMidi(ccEvent(11, 127, 1));
-  EXPECT_TRUE(mapper.pitchPedalMoves().empty());
+  EXPECT_TRUE(mapper.takePitchPedalMoves().empty());
   pumpMessages();
   EXPECT_EQ(notifications, 0);
+}
+
+TEST(MidiMapperTest, PitchPedalMovesWaitForRenderAndAreConsumedOnce) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  ASSERT_TRUE(mapper.setCcMapping("block64Pedal", 11));
+  ASSERT_TRUE(mapper.setCcMapping("rightBlock1Pedal", 12));
+  // A host can send MIDI in a callback with no audio to render.
+  mapper.processMidi(ccEvent(11, 127));
+  mapper.processMidi(ccEvent(12, 32));
+  mapper.processMidi(ccEvent(11, 0));
+  mapper.processMidi(juce::MidiBuffer{});
+  const auto moves = mapper.takePitchPedalMoves();
+  ASSERT_EQ(moves.size(), 2u);
+  EXPECT_TRUE(moves[0].rightLane);
+  EXPECT_FLOAT_EQ(moves[0].value, 32.0f / 127.0f);
+  EXPECT_EQ(moves[1].blockIndex, 63);
+  EXPECT_FLOAT_EQ(moves[1].value, 0.0f);
+  EXPECT_TRUE(mapper.takePitchPedalMoves().empty());
+}
+
+TEST(MidiMapperTest, PitchPedalEditsDiscardOnlySupersededMoves) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  ASSERT_TRUE(mapper.setCcMapping("block1Pedal", 11));
+  ASSERT_TRUE(mapper.setCcMapping("rightBlock1Pedal", 11));
+  mapper.processMidi(ccEvent(11, 127));
+  ASSERT_TRUE(mapper.removeMapping("block1Pedal"));
+  const auto moves = mapper.takePitchPedalMoves();
+  ASSERT_EQ(moves.size(), 1u);
+  EXPECT_TRUE(moves.front().rightLane);
+
+  mapper.processMidi(ccEvent(11, 0));
+  ASSERT_TRUE(mapper.setCcMapping("rightBlock1Pedal", 12));
+  EXPECT_TRUE(mapper.takePitchPedalMoves().empty());
+  mapper.processMidi(ccEvent(12, 127));
+  mapper.restoreFromValueTree(mapper.toValueTree());
+  EXPECT_TRUE(mapper.takePitchPedalMoves().empty());
 }
 
 TEST(MidiMapperTest, RestoredPitchPedalsKeepFinalMovesInEventOrder) {
@@ -234,7 +299,7 @@ TEST(MidiMapperTest, RestoredPitchPedalsKeepFinalMovesInEventOrder) {
   sweep.addEvent(juce::MidiMessage::controllerEvent(1, 12, 72), 1);
   sweep.addEvent(juce::MidiMessage::controllerEvent(1, 11, 0), 2);
   mapper.processMidi(sweep);
-  const auto moves = mapper.pitchPedalMoves();
+  const auto moves = mapper.takePitchPedalMoves();
   ASSERT_EQ(moves.size(), 2u);
   EXPECT_TRUE(moves[0].rightLane);
   EXPECT_FLOAT_EQ(moves[0].value, 72.0f / 127.0f);
@@ -246,7 +311,7 @@ TEST(MidiMapperTest, RestoredPitchPedalsKeepFinalMovesInEventOrder) {
   mapper.restoreFromValueTree(saved);
   EXPECT_EQ(mapper.toValueTree().getNumChildren(), 1);
   mapper.processMidi(noteOnEvent(11));
-  EXPECT_TRUE(mapper.pitchPedalMoves().empty());
+  EXPECT_TRUE(mapper.takePitchPedalMoves().empty());
 }
 
 TEST(MidiMapperTest, PitchPedalStorageCoversAllValidPositionsOnBothLanes) {
@@ -262,8 +327,9 @@ TEST(MidiMapperTest, PitchPedalStorageCoversAllValidPositionsOnBothLanes) {
   auto sweep = ccEvent(11, 0);
   sweep.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 1);
   mapper.processMidi(sweep);
-  ASSERT_EQ(mapper.pitchPedalMoves().size(), 128u);
-  for (const auto& move : mapper.pitchPedalMoves())
+  const auto moves = mapper.takePitchPedalMoves();
+  ASSERT_EQ(moves.size(), 128u);
+  for (const auto& move : moves)
     EXPECT_FLOAT_EQ(move.value, 1.0f);
 }
 

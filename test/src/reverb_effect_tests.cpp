@@ -55,7 +55,7 @@ TEST(ReverbEffectTest, LowBandLosesSixtyDecibelsInTheRequestedDecayTime) {
     // low band because the damping filter deliberately shortens treble decay.
     constexpr int start = 6720, window = 4800;
     const auto audio = impulse(p, start + window + decay);
-    const double k = 1.0 - std::exp(-juce::MathConstants<double>::twoPi * 500.0 / 48000.0);
+    const double k = 1.0 - std::exp(-juce::MathConstants<double>::twoPi * 300.0 / 48000.0);
     double before = 0.0, after = 0.0;
     for (int c = 0; c < 2; ++c) {
       double lp1 = 0.0, lp2 = 0.0;

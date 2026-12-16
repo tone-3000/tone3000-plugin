@@ -39,7 +39,7 @@ public:
     window.reset(rate, 0.050);
     level.reset(rate, 0.012);
     for (auto& v : voices)
-      v.shifted.reset(rate, 0.006);
+      v.shifted.reset(rate, 0.018);
   }
 
   void reset() noexcept {
@@ -89,7 +89,18 @@ public:
       }
       const auto width = window.getNextValue();
       const auto second = static_cast<float>(level.getNextValue());
-      updateLag(width);
+      // A parked pedal needs valid input history when it moves, but no
+      // waveform search while it is passing exact unison. Drop an unfinished
+      // search because its reference will age out of the ring.
+      if (pedal && first == 0.0 && voices[0].shifted.getCurrentValue() == 0.0f &&
+          !voices[0].ratio.isSmoothing()) {
+        if (search.next || lag != 0.0) {
+          search = {};
+          lag = confidence = 0.0;
+        }
+      } else {
+        updateLag(width);
+      }
       render(voices[0], width, octave ? 1.0f : 1.0f - second, audio, i);
       if (!pedal)
         render(voices[1], width, second, audio, i);
@@ -233,16 +244,22 @@ private:
     const auto& hi = kernels->data[b + 1];
     const int first = n + 1 - kTaps / 2;
     const int length = juce::jmin(kTaps, valid - first + 1);
-    for (int ch = 0; ch < channels; ++ch) {
-      const auto* ring = history.getReadPointer(ch);
-      float sum = 0.0f;
-      for (int t = 0; t < length; ++t) {
-        const float a = lo[p][t] + f * (lo[p + 1][t] - lo[p][t]);
-        const float c = hi[p][t] + f * (hi[p + 1][t] - hi[p][t]);
-        sum += (a + g * (c - a)) * ring[(head - first - t) & mask];
-      }
-      audio[ch][frame] += gain * sum;
+    // Stereo shares the fractional phase and anti-aliasing kernel.
+    const auto* left = history.getReadPointer(0);
+    const auto* right = history.getReadPointer(1);
+    float l = 0.0f, r = 0.0f;
+    for (int t = 0; t < length; ++t) {
+      const float a = lo[p][t] + f * (lo[p + 1][t] - lo[p][t]);
+      const float c = hi[p][t] + f * (hi[p + 1][t] - hi[p][t]);
+      const float k = a + g * (c - a);
+      const auto pos = (head - first - t) & mask;
+      l += k * left[pos];
+      if (channels == 2)
+        r += k * right[pos];
     }
+    audio[0][frame] += gain * l;
+    if (channels == 2)
+      audio[1][frame] += gain * r;
   }
 
   void render(Voice& v, double width, float levelGain, float* const* audio, int frame) noexcept {
@@ -251,6 +268,10 @@ private:
     // At rest unison is sample-aligned with the chain. Crossfade only after
     // the glide back reaches unity so the pitched tail is still audible.
     v.shifted.setTargetValue(ratio == 1.0 && !v.ratio.isSmoothing() ? 0.0f : 1.0f);
+    // A downward move can start beside the dry tap and travel into the
+    // history. Upward bends need more runway before their first splice.
+    if (ratio < 1.0 && v.shifted.getCurrentValue() == 0.0f)
+      v.delay = kTaps / 2;
     const auto shift = v.shifted.getNextValue();
     if (shift < 1.0f)
       for (int ch = 0; ch < channels; ++ch)

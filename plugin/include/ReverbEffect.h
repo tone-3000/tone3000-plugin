@@ -70,7 +70,7 @@ public:
         fade.setTargetValue(1.0f);
         pending = false;
       }
-      const float t = fade.getNextValue();
+      const float t = static_cast<float>(fade.getNextValue());
       const float highPass = blend(previous.highPass, current.highPass, t);
       const float earlyL = diffuse(inputs[0], left[frame], highPass, t);
       const float earlyR = diffuse(inputs[1], right ? right[frame] : left[frame], highPass, t);
@@ -242,5 +242,5 @@ private:
   std::array<double, 2> phase{}, phaseStep{};
   Field damped{};
   Room current{}, previous{};
-  juce::LinearSmoothedValue<float> fade;
+  juce::LinearSmoothedValue<double> fade;
 };

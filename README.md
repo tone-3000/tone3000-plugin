@@ -191,13 +191,16 @@ The plugin is a JUCE processor running a chain of NAM and IR blocks, anchored
 at 48 kHz (a Lanczos resampler wraps the chain when the host rate differs,
 bypassed at 48 kHz).
 
-### Built-in Delay and Flanger
+### Built-in effects
 
-Enable **Show T3K FX** under **Plugin Settings → Display**, then click an
-empty **+** and choose **Delay** or **Flanger**. Drag the same Delay from
-before your amp to after it to hear how the repeats change. Each block has
-its own controls and can run offline. Hiding the menu keeps existing blocks
-audible and editable. [Signal paths, controls and preset compatibility](plugin/docs/chain-effects.md).
+Enable **Show T3K FX** in **Plugin Settings → Display**. Open an empty
+**+** and choose **T3K FX**. Try **Delay** before your amp, then drag it
+after the amp to hear how the repeats change. Open the block to adjust
+the main controls. **Advanced** reveals finer settings for that effect.
+
+The [12 built-in effects](plugin/docs/chain-effects.md) cover time,
+modulation, pitch and envelope tracking. All work offline. Hiding the
+menu keeps your existing blocks audible and editable.
 
 ### Signal flow
 

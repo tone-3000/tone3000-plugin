@@ -11,7 +11,8 @@ public:
   ~TimeEffects();
   void prepare(ChainEffect kind, double rate);
   void reset() noexcept;
-  void process(juce::AudioBuffer<float>&, const EffectParams&, double hostBpm = 0) noexcept;
+  void process(juce::AudioBuffer<float>&, const EffectParams&, double hostBpm = 0,
+               bool dualMono = false) noexcept;
   static double tailSeconds(ChainEffect kind, const EffectParams&) noexcept;
 
 private:

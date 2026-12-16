@@ -1359,7 +1359,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       // Auto-align needs the direct path. Keep the EQ, gains and ramps
       // running so a fully wet effect cannot leak dry audio on resume.
       if (!rtSkipEffects)
-        block->effect->process(buffer, block->effectParams, rtHostBpm);
+        block->effect->process(buffer, block->effectParams, rtHostBpm, rtDualMono);
     } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
       try {
@@ -2147,13 +2147,13 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
     // Performance gestures never create undo entries. Resolve the same
     // positional target as Block Power, including the shared head and tail.
-    for (const auto& move : midiMapper.pitchPedalMoves()) {
+    for (const auto& move : midiMapper.takePitchPedalMoves()) {
       if (move.rightLane && !rtStereoChains)
         continue;
       auto* block = blockAtPosition(move.blockIndex, move.rightLane);
       if (block && block->type == ChainBlockType::WHAMMY && block->effectParams.fxPedal != move.value) {
         block->effectParams.fxPedal = move.value;
-        deferredRevisionBump();
+        pitchPedalChanged.store(true, std::memory_order_relaxed);
       }
     }
     rtChainChannels = juce::jmin(numChannels, 2);

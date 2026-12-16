@@ -1209,6 +1209,15 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 // check converges everyone on the final values with a single full resync.
 // Called by the editor's push timer and by getChainState.
 juce::uint32 TONE3000Processor::getCurrentChainRevision() const {
+  // A continuous pedal sweep never settles like a local knob gesture.
+  // Show its position up to ten times a second, with no clock on the audio thread.
+  if (pitchPedalChanged.load(std::memory_order_relaxed)) {
+    const auto now = juce::Time::getMillisecondCounter();
+    if (now - lastPedalUpdateMs.load() >= 100 && pitchPedalChanged.exchange(false)) {
+      lastPedalUpdateMs.store(now);
+      bumpChainRevision();
+    }
+  }
   if (const auto pendingAt = pendingParamBumpAt.load(); pendingAt != 0 &&
       juce::Time::currentTimeMillis() - pendingAt >= kGestureSettleMs) {
     pendingParamBumpAt.store(0);

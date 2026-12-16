@@ -92,7 +92,7 @@ inline constexpr C window{"fxWindow", "Window", "ms", &EffectParams::fxWindow, 2
 inline constexpr C delay[]{
     time, feedback(0.35f, false), sync, host, tempo, lowCut, highCut(),
     {"fxPingPong", "Bounce", "%", &EffectParams::fxPingPong, 0, 1, 0, 0, false, true,
-     "Send feedback to the opposite channel. Pan the input to hear alternating repeats."},
+     "Pan centred repeats left, then pass them between sides. Requires a stereo path."},
     {"fxDuck", "Duck", "%", &EffectParams::fxDuck, 0, 1, 0, 0, false, true,
      "Lower the repeats while you play and bring them back in the gaps."}};
 inline constexpr C echo[]{

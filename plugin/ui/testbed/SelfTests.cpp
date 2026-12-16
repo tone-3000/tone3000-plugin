@@ -5310,6 +5310,19 @@ struct MidiMapCommitTests : juce::UnitTest {
     expect(context("block1Power").endsWith("Delay") && context("block2Power").endsWith("Pitch Pedal"));
     expect(context("rightBlock1Power").isEmpty() && context("rightBlock2Power").isEmpty());
     expect(context("block2Pedal").contains("Pitch Pedal") && context("rightBlock2Pedal").isEmpty());
+
+    beginTest("a pedal at the last addressable position can still be learned");
+    juce::Array<juce::var> path;
+    for (int i = 0; i < 62; ++i) {
+      auto block = chain["chainHead"][0].clone();
+      block.getDynamicObject()->setProperty("blockId", "delay-" + juce::String(i));
+      path.add(block);
+    }
+    chain.getDynamicObject()->setProperty("chain", path);
+    backend.setChain(chain);
+    root.services().chain.refresh(true);
+    expect(context("block64Pedal").contains("Pitch Pedal") && context("block63Pedal").isEmpty());
+    expect(context("block12Power").endsWith("Delay") && context("block13Power").isEmpty());
     window.setVisible(false);
   }
 };

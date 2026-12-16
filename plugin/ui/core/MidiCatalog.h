@@ -30,9 +30,10 @@ struct MappableTarget {
 
 // Block targets are positional ("Block 1" is a lane's first tone block
 // whatever it currently holds), so a mapping survives tone swaps and preset
-// loads, like switches on a pedalboard. Display-only cap (the engine takes
-// up to 64): enough for any realistic pedalboard without burying the picker.
-inline constexpr int kBlockTargetsPerLane = 12;
+// loads, like switches on a pedalboard. Limit the list of ordinary power
+// switches, but offer a Pitch Pedal wherever it sits on the path.
+inline constexpr int kBlockPowerTargets = 12;
+inline constexpr int kBlockTargetsPerLane = 64;
 
 const std::vector<MappableTarget>& mappableTargets();
 const MappableTarget* targetById(const juce::String& id);

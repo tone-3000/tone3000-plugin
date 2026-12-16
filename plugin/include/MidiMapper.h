@@ -57,8 +57,8 @@
  * Threading: the audio thread applies mappings under a SpinLock try-lock
  * (skipping one buffer on the rare contended edit) and never mutates the map.
  * Parameter writes go through setValueNotifyingHost, the standard MIDI-learn
- * path, which hosts accept from the processing callback. The processor reads
- * pedal moves in the same callback, under its existing chain lock. Other work is
+ * path, which hosts accept from the processing callback. The processor takes
+ * pedal moves at the next chain render, under its existing chain lock. Other work is
  * deferred to the message thread via AsyncUpdater: learn captures, program
  * changes, preset steps, and block-power / stereo toggles (chain edits take
  * the chain lock and are undoable, so they must never run on the audio
@@ -78,10 +78,9 @@ public:
     bool rightLane;
     float value;
   };
-  /** Latest CC per position, in event order. Valid until the next processMidi. */
-  std::span<const PitchPedalMove> pitchPedalMoves() const noexcept {
-    return {pedalMoves.data(), pedalMoveCount};
-  }
+  /** Consume the latest CC per position in event order. A zero-sample
+      callback leaves the moves pending. Valid until the next processMidi. */
+  std::span<const PitchPedalMove> takePitchPedalMoves() noexcept;
 
   // Message thread (the UI's calls).
   /** { channel, learnTargetId, mappings: [{ targetId, source, number }] } */
@@ -182,6 +181,10 @@ private:
 
   Mapping makeMapping(const juce::String& targetId, Source source, int number) const;
   void applyEvent(Mapping& mapping, const juce::MidiMessage& msg);
+  // Caller holds mapLock.
+  void clearLearn();
+  void discardPedalMove(int blockIndex, bool rightLane) noexcept;
+  bool eraseMappingAndPendingMoves(const juce::String& targetId);
 
   /** All deferred work lands here on the message thread: commit a pending
       learn capture, deliver program changes and block toggles, and fire
@@ -198,15 +201,15 @@ private:
 
   std::atomic<int> channelFilter{0};  // 0 = omni
 
-  // Learn handshake. The audio thread disarms on first capture and records
-  // the source into the atomics; handleAsyncUpdate turns them into a mapping.
-  // learnTargetId is message-thread-only (set before arming, read on commit).
-  std::atomic<LearnMode> learnMode{LearnMode::off};
-  std::atomic<int> capturedSource{0};
-  std::atomic<int> capturedNumber{-1};  // -1 = nothing captured
+  // mapLock keeps each capture with its armed target through retarget,
+  // cancellation, typed assignment and session restore. The audio thread
+  // only touches the mode and captured MIDI data, never the string.
+  LearnMode learnMode = LearnMode::off;
+  Source capturedSource = Source::cc;
+  int capturedNumber = -1;
   juce::String learnTargetId;
 
-  // Audio-thread scratch only. No map references escape the try-lock.
+  // mapLock protects the pending prefix. Only processMidi can grow it.
   std::array<PitchPedalMove, 2 * kPositionsPerLane> pedalMoves{};
   size_t pedalMoveCount = 0;
 

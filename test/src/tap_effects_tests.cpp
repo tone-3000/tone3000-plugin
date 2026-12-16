@@ -8,11 +8,12 @@ namespace {
 
 using Audio = juce::AudioBuffer<float>;
 
-void stream(TapEffects& fx, Audio& audio, const EffectParams& p, int blockSize = 127) {
+void stream(TapEffects& fx, Audio& audio, const EffectParams& p, int blockSize = 127,
+            bool dualMono = false) {
   for (int i = 0; i < audio.getNumSamples(); i += blockSize) {
     Audio block(audio.getArrayOfWritePointers(), audio.getNumChannels(), i,
                 juce::jmin(blockSize, audio.getNumSamples() - i));
-    fx.process(block, p);
+    fx.process(block, p, dualMono);
   }
 }
 
@@ -106,6 +107,43 @@ TEST(TapEffectsTest, BounceCrossFeedsBothDirectionsAndPreservesMono) {
   }
 }
 
+TEST(TapEffectsTest, BounceAlternatesDuplicatedGuitarAndPreservesTheMonoSum) {
+  for (auto kind : {ChainEffect::delay, ChainEffect::echo}) {
+    TapEffects fx;
+    fx.prepare(kind, 48000);
+    EffectParams p;
+    p.fxTime = 10.0f;
+    p.fxFeedback = 0.5f;
+    for (float cross : {0.0f, 0.5f, 1.0f}) {
+      fx.reset();
+      p.fxPingPong = cross;
+      Audio audio(2, 1441);
+      audio.clear();
+      audio.setSample(0, 0, 0.25f);
+      audio.setSample(1, 0, 0.25f);
+      stream(fx, audio, p, 31);
+      EXPECT_EQ(audio.getSample(0, 480), 0.25f * (1.0f + cross));
+      EXPECT_EQ(audio.getSample(1, 480), 0.25f * (1.0f - cross));
+      EXPECT_EQ(audio.getSample(0, 960) + audio.getSample(1, 960), 0.25f);
+      EXPECT_EQ(audio.getSample(0, 1440) + audio.getSample(1, 1440), 0.125f);
+      if (cross == 1.0f) {
+        EXPECT_EQ(audio.getSample(1, 960), 0.25f);
+        EXPECT_EQ(audio.getSample(0, 1440), 0.125f);
+      }
+    }
+
+    // An input on the right alone must still start on the right.
+    fx.reset();
+    Audio right(2, 961);
+    right.clear();
+    right.setSample(1, 0, 0.5f);
+    stream(fx, right, p);
+    EXPECT_EQ(right.getSample(0, 480), 0.0f);
+    EXPECT_EQ(right.getSample(1, 480), 0.5f);
+    EXPECT_EQ(right.getSample(0, 960), 0.25f);
+  }
+}
+
 TEST(TapEffectsTest, PlayingOnTheRightDucksTheLeftReturnWithoutErasingItsTail) {
   for (auto kind : {ChainEffect::delay, ChainEffect::echo}) {
     TapEffects fx;
@@ -123,6 +161,44 @@ TEST(TapEffectsTest, PlayingOnTheRightDucksTheLeftReturnWithoutErasingItsTail) {
     EXPECT_LT(audio.getSample(0, 24000), 0.15f);
     EXPECT_GT(audio.getSample(0, 48000), 0.30f);
     EXPECT_NEAR(audio.getSample(0, 72000), 0.25f, 0.01f);
+  }
+}
+
+TEST(TapEffectsTest, DualMonoMatchesTwoIndependentMonoInstancesAfterStereo) {
+  for (auto kind : {ChainEffect::delay, ChainEffect::echo, ChainEffect::flanger,
+                    ChainEffect::chorus}) {
+    SCOPED_TRACE(effectToString(kind).toStdString());
+    auto p = defaultEffectParams(kind);
+    p.fxTime = 10.0f;
+    p.fxFeedback = 0.5f;
+    p.fxPingPong = p.fxDuck = p.fxDepth = 1.0f;
+    p.fxStereo = 180.0f;
+    Audio audio(2, 4096);
+    audio.clear();
+    audio.setSample(0, 0, 1.0f);
+    // The right input overlaps the left repeats. Stereo would duck them
+    // and feed them across, or offset the right sweep by half a cycle.
+    for (int i = 100; i < 1600; ++i)
+      audio.setSample(1, i, 0.8f);
+
+    Audio expected(audio);
+    for (int c = 0; c < 2; ++c) {
+      auto* channel = expected.getWritePointer(c);
+      Audio mono(&channel, 1, expected.getNumSamples());
+      TapEffects reference;
+      reference.prepare(kind, 48000);
+      stream(reference, mono, p);
+      ASSERT_GT(mono.getMagnitude(0, mono.getNumSamples()), 0.01f);
+    }
+
+    TapEffects pair;
+    pair.prepare(kind, 48000);
+    Audio previous(audio);
+    stream(pair, previous, p);
+    stream(pair, audio, p, 61, true);
+    for (int c = 0; c < 2; ++c)
+      for (int i = 0; i < audio.getNumSamples(); ++i)
+        ASSERT_FLOAT_EQ(audio.getSample(c, i), expected.getSample(c, i));
   }
 }
 

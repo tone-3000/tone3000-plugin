@@ -1302,6 +1302,8 @@ private:
   // so the UI can cheaply skip resyncs when nothing changed. Mutable + const:
   // getChainState() promotes settled gesture edits into a bump (see below).
   mutable std::atomic<juce::uint32> chainRevision{1};
+  mutable std::atomic<bool> pitchPedalChanged{false};
+  mutable std::atomic<juce::uint32> lastPedalUpdateMs{0};
   void bumpChainRevision() const { chainRevision.fetch_add(1); }
 
   // Deferred revision bump for continuous gestures (knob/EQ drags). Bumping

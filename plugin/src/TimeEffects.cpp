@@ -3,11 +3,17 @@
 #include "PitchEffects.h"
 #include "ReverbEffect.h"
 #include "TapEffects.h"
+#include <numbers>
 #include <variant>
 
 struct TimeEffects::Engine {
   ChainEffect kind = ChainEffect::none;
   std::variant<TapEffects, ReverbEffect, ModulationEffects, PitchEffects> dsp;
+
+  // Only coupled algorithms need a second instance. Prepare it here so
+  // switching the input to Dual Mono never allocates in processBlock.
+  std::unique_ptr<Engine> right;
+  bool separated = false;
 
   template <typename T>
   T& use() {
@@ -27,7 +33,10 @@ void TimeEffects::prepare(ChainEffect kind, double rate) {
   }
   if (!engine)
     engine = std::make_unique<Engine>();
+  if (engine->kind != kind)
+    engine->right.reset();
   engine->kind = kind;
+  engine->separated = false;
   switch (kind) {
     case ChainEffect::delay:
     case ChainEffect::echo:
@@ -44,10 +53,16 @@ void TimeEffects::prepare(ChainEffect kind, double rate) {
     case ChainEffect::octaver:
     case ChainEffect::harmonizer:
     case ChainEffect::whammy:
+      if (!engine->right)
+        engine->right = std::make_unique<Engine>();
       engine->use<PitchEffects>().prepare(kind, rate);
+      engine->right->use<PitchEffects>().prepare(kind, rate);
       break;
     case ChainEffect::reverb:
+      if (!engine->right)
+        engine->right = std::make_unique<Engine>();
       engine->use<ReverbEffect>().prepare(rate);
+      engine->right->use<ReverbEffect>().prepare(rate);
       break;
     case ChainEffect::none:
       break;
@@ -55,20 +70,41 @@ void TimeEffects::prepare(ChainEffect kind, double rate) {
 }
 
 void TimeEffects::reset() noexcept {
-  if (engine)
-    std::visit([](auto& dsp) { dsp.reset(); }, engine->dsp);
+  if (!engine)
+    return;
+  const auto clear = [](auto& dsp) { dsp.reset(); };
+  std::visit(clear, engine->dsp);
+  if (engine->right)
+    std::visit(clear, engine->right->dsp);
 }
 
-void TimeEffects::process(juce::AudioBuffer<float>& buffer, const EffectParams& p, double hostBpm) noexcept {
+void TimeEffects::process(juce::AudioBuffer<float>& buffer, const EffectParams& p,
+                          double hostBpm, bool dualMono) noexcept {
   if (!engine || !buffer.getNumChannels() || !buffer.getNumSamples())
     return;
-  if (engine->kind == ChainEffect::delay || engine->kind == ChainEffect::echo) {
+  const bool separate = dualMono && buffer.getNumChannels() == 2;
+  if (separate != engine->separated) {
+    reset();
+    engine->separated = separate;
+  }
+  if (auto* taps = std::get_if<TapEffects>(&engine->dsp)) {
     auto timed = p;
     timed.fxTime = delayTimeMs(p, hostBpm);
-    std::get<TapEffects>(engine->dsp).process(buffer, timed);
-    return;
+    taps->process(buffer, timed, separate);
+  } else if (separate && engine->right) {
+    // Each side gets its own reverb field or pitch correlation search.
+    for (int c = 0; c < 2; ++c) {
+      auto* channel = buffer.getWritePointer(c);
+      juce::AudioBuffer<float> mono(&channel, 1, buffer.getNumSamples());
+      auto& side = c == 0 ? *engine : *engine->right;
+      std::visit([&](auto& dsp) { dsp.process(mono, p); }, side.dsp);
+    }
+  } else {
+    auto settings = p;
+    if (separate)
+      settings.fxStereo = 0;
+    std::visit([&](auto& dsp) { dsp.process(buffer, settings); }, engine->dsp);
   }
-  std::visit([&](auto& dsp) { dsp.process(buffer, p); }, engine->dsp);
 }
 
 double TimeEffects::tailSeconds(ChainEffect kind, const EffectParams& p) noexcept {
@@ -89,9 +125,16 @@ double TimeEffects::tailSeconds(ChainEffect kind, const EffectParams& p) noexcep
     case ChainEffect::harmonizer:
     case ChainEffect::octaver:
     case ChainEffect::whammy: return 0.001 * p.fxWindow + 0.05;
-    case ChainEffect::phaser: return 1.0;
-    case ChainEffect::rotary:
-    case ChainEffect::envelope: return 0.5;
+    case ChainEffect::phaser: {
+      // Bound the loop by the group delay at the bottom of the sweep.
+      const double low = p.fxCentre * std::exp2(-2.0 * p.fxDepth);
+      return juce::jmax(1.0, p.fxStages * repeats() / (std::numbers::pi * low));
+    }
+    case ChainEffect::envelope: {
+      const double low = p.fxCutoff * std::exp2(juce::jmin(0.0, double(p.fxRange)));
+      return juce::jmax(0.5, -std::log(0.0001) * p.fxResonance / (std::numbers::pi * low));
+    }
+    case ChainEffect::rotary: return 0.5;
     case ChainEffect::none:
     case ChainEffect::tremolo: return 0.0;
   }

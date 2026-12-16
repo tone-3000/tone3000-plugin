@@ -37,10 +37,13 @@ public:
       history.setSize(2, frames);
       history.clear();
     }
-    for (auto* ramp : {&feedback, &lfoRate, &depth, &centre, &stereo, &tapBlend, &pingPong,
+    for (auto* ramp : {&feedback, &lfoRate, &depth, &stereo, &tapBlend, &pingPong,
                        &duck, &drive, &flutter, &lowCut.coeff, &lowCut.mix, &highCut.coeff,
                        &highCut.mix})
       ramp->reset(rate, kFadeSeconds);
+    // Moving a 22 ms chorus tap over the ordinary 25 ms knob ramp
+    // would nearly stop playback of the wet voice.
+    centre.reset(rate, 0.25);
     attack = static_cast<float>(1.0 - std::exp(-1.0 / (rate * 0.004)));
     release = static_cast<float>(1.0 - std::exp(-1.0 / (rate * 0.180)));
   }
@@ -51,18 +54,22 @@ public:
     head = valid = channels = 0;
     phase = 0.0;
     secondPhase = 0.25;
-    envelope = 0.0f;
+    envelope[0] = envelope[1] = 0.0f;
+    midPower = sidePower = 0.0;
     lowCut.reset();
     highCut.reset();
   }
 
-  void process(juce::AudioBuffer<float>& buffer, const EffectParams& params) noexcept {
+  void process(juce::AudioBuffer<float>& buffer, const EffectParams& params,
+               bool dualMono = false) noexcept {
     const int count = juce::jmin(buffer.getNumChannels(), 2);
     if (kind == ChainEffect::none || count == 0 || buffer.getNumSamples() == 0)
       return;
-    if (channels != count) {
+    const bool stereoPair = count == 2 && !dualMono;
+    if (channels != count || linked != stereoPair) {
       reset();
       channels = count;
+      linked = stereoPair;
     }
 
     const bool repeats = kind == ChainEffect::delay || kind == ChainEffect::echo;
@@ -161,12 +168,28 @@ private:
            d * read(ring, n + 2);
   }
 
+  // Cross-feedback alone cannot move a mono guitar copied to both inputs.
+  // Estimate the stereo width over several milliseconds so isolated equal
+  // samples in a stereo track don't cause a pan jump. With the side signal
+  // 18 dB below the mid or louder, keep the original first-repeat image.
+  float bounceOffset(float left, float right, float cross) noexcept {
+    if (!std::isfinite(left) || !std::isfinite(right))
+      return 0.0f;
+    const double mid = 0.5 * (static_cast<double>(left) + right);
+    const double side = 0.5 * (static_cast<double>(left) - right);
+    midPower += attack * (mid * mid - midPower);
+    sidePower += attack * (side * side - sidePower);
+    if (midPower <= 64.0 * sidePower)
+      return 0.0f;
+    return static_cast<float>(cross * mid * (1.0 - 64.0 * sidePower / midPower));
+  }
+
   template <typename ReadTap>
   void tick(float* const* audio, int frame, ReadTap readTap, float cross = 0.0f,
             float ducking = 0.0f, float saturation = 0.0f) noexcept {
     // Both taps must be read before either channel feeds the other.
     float wet[2]{};
-    float peak = 0.0f;
+    float peak[2]{};
     for (int c = 0; c < channels; ++c) {
       float sample = readTap(history.getReadPointer(c), c);
       if (saturation > 0.0f) {
@@ -177,24 +200,34 @@ private:
       }
       wet[c] = std::isfinite(sample) ? sample : 0.0f;
       if (ducking > 0.0f && std::isfinite(audio[c][frame]))
-        peak = juce::jmax(peak, std::abs(audio[c][frame]));
+        peak[c] = std::abs(audio[c][frame]);
     }
     lowCut.process(wet, channels, true);
     highCut.process(wet, channels, false);
 
-    // Stereo-linked input follower. Duck the return only so the stored
-    // repeats recover naturally when the player leaves space.
+    // Duck only the return. Stereo uses one detector for the pair, while
+    // Dual Mono must let each player leave space independently.
+    if (linked)
+      peak[0] = juce::jmax(peak[0], peak[1]);
     float outputGain = 1.0f;
-    if (ducking > 0.0f) {
-      envelope += (peak > envelope ? attack : release) * (peak - envelope);
-      outputGain = 1.0f / (1.0f + 8.0f * ducking * envelope);
-    } else {
-      envelope = 0.0f;
-    }
+    // Steer only the fresh input. Equal and opposite offsets preserve its
+    // mono sum while previous repeats continue crossing between channels.
+    const float offset = linked && cross > 0.0f
+                             ? bounceOffset(audio[0][frame], audio[1][frame], cross)
+                             : 0.0f;
     const float gain = nextFloat(feedback);
     for (int c = 0; c < channels; ++c) {
-      const float echo = (1.0f - cross) * wet[c] + cross * wet[channels - 1 - c];
-      const float input = audio[c][frame] + gain * echo;
+      if (ducking > 0.0f) {
+        if (c == 0 || !linked) {
+          auto& level = envelope[c];
+          level += (peak[c] > level ? attack : release) * (peak[c] - level);
+          outputGain = 1.0f / (1.0f + 8.0f * ducking * level);
+        }
+      } else {
+        envelope[c] = 0.0f;
+      }
+      const float echo = linked ? (1.0f - cross) * wet[c] + cross * wet[1 - c] : wet[c];
+      const float input = audio[c][frame] + (c == 0 ? offset : -offset) + gain * echo;
       history.getWritePointer(c)[head] = std::isfinite(input) ? input : 0.0f;
       audio[c][frame] = wet[c] * outputGain;
     }
@@ -222,7 +255,7 @@ private:
     smooth(lfoRate, params.fxRate, EffectParams::kMinRate, EffectParams::kMaxRate);
     smooth(depth, params.fxDepth);
     smooth(centre, params.fxCentre, chorus ? 8.0f : 0.5f, chorus ? 30.0f : 10.0f);
-    smooth(stereo, params.fxStereo, 0.0f, 180.0f);
+    smooth(stereo, linked ? params.fxStereo : 0.0f, 0.0f, 180.0f);
     const double secondsPerSample = 1.0 / sampleRate;
     auto* const* audio = buffer.getArrayOfWritePointers();
     for (int i = 0; i < buffer.getNumSamples(); ++i) {
@@ -248,7 +281,9 @@ private:
 
   void processDelay(juce::AudioBuffer<float>& buffer, const EffectParams& params) noexcept {
     const bool tape = kind == ChainEffect::echo;
-    smooth(pingPong, channels == 2 ? params.fxPingPong : 0.0f);
+    smooth(pingPong, linked ? params.fxPingPong : 0.0f);
+    if (pingPong.getCurrentValue() == 0.0)
+      midPower = sidePower = 0.0;
     smooth(duck, params.fxDuck);
     smooth(drive, tape ? params.fxDrive : 0.0f);
     smooth(flutter, tape ? params.fxFlutter : 0.0f);
@@ -295,9 +330,11 @@ private:
   double sampleRate = 0.0;
   juce::AudioBuffer<float> history;
   int channels = 0, head = 0, valid = 0;
+  bool linked = false;
   Ramp feedback, lfoRate, depth, centre, stereo, tapBlend, pingPong, duck, drive, flutter;
   Cut lowCut, highCut;
-  float envelope = 0.0f, attack = 0.0f, release = 0.0f;
+  float envelope[2]{}, attack = 0.0f, release = 0.0f;
+  double midPower = 0.0, sidePower = 0.0;
   double phase = 0.0, secondPhase = 0.25;
   int tap = 0, oldTap = 0;
 };

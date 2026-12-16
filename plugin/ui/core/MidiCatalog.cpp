@@ -61,7 +61,8 @@ const std::vector<MappableTarget>& mappableTargets() {
       for (int i = 1; i <= kBlockTargetsPerLane; ++i) {
         const auto id = (right ? "rightBlock" : "block") + juce::String(i);
         const auto name = "Block " + juce::String(i);
-        t.push_back({id + "Power", name + " Power", group, K::toggle});
+        if (i <= kBlockPowerTargets)
+          t.push_back({id + "Power", name + " Power", group, K::toggle});
         t.push_back({id + "Pedal", name + " Pedal", group, K::continuous});
       }
     }
@@ -83,7 +84,7 @@ std::optional<BlockTarget> blockTarget(const juce::String& targetId) {
   const auto digits = targetId.substring(right ? 10 : 5, targetId.length() - 5);
   if (digits.isEmpty() || digits.length() > 2 || !digits.containsOnly("0123456789")) return std::nullopt;
   const int position = digits.getIntValue();
-  if (position < 1 || position > 64) return std::nullopt;
+  if (position < 1 || position > kBlockTargetsPerLane) return std::nullopt;
   return BlockTarget{static_cast<size_t>(position - 1), right, pedal};
 }
 
