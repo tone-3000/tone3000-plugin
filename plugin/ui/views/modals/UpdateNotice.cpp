@@ -40,10 +40,12 @@ private:
 };
 }  // namespace
 
-class UpdateNotice::Card : public juce::Component {
+class UpdateNotice::Card : public juce::Component, private UpdateCheck::Listener {
 public:
-  Card(UpdateNotice& owner, const UpdateInfo& info)
+  Card(UpdateNotice& owner, const UpdateInfo& info, UpdateCheck* updates)
       : owner_(owner),
+        updates_(updates),
+        info_(info),
         title_("Update available: v" + info.version),
         message_(kMessagePx, kMessageLineHeight, theme::kMuted, juce::Justification::centred),
         download_("Download update", PillButton::Style::filled),
@@ -51,9 +53,10 @@ public:
     setOpaque(false);
     message_.setText(Html::toRichText(info.messageHtml));
     message_.onLink = [](const juce::String& href) { juce::URL(href).launchInDefaultBrowser(); };
-    download_.onClick = [url = info.url] {
+    download_.onClick = [this, url = info.url] {
       if (url.isEmpty()) help::announce("Test dialog: no update will be downloaded.");
-      else juce::URL(url).launchInDefaultBrowser();
+      else if (updates_ && updates_->update() == info_) updates_->act();
+      else if (!updates_) juce::URL(url).launchInDefaultBrowser();
     };
     close_.setActive(false);
     close_.setName("Close");
@@ -69,8 +72,33 @@ public:
     }
     addAndMakeVisible(message_);
     addAndMakeVisible(download_);
+    if (updates_ && updates_->nativeOffer()) {
+      keepPlaying_.onClick = [this] { updates_->continuePlaying(); };
+      addAndMakeVisible(keepPlaying_);
+    }
     addAndMakeVisible(close_);
+    if (updates_) updates_->addListener(this);
+    updateStatusChanged();
+  }
+
+  ~Card() override {
+    if (updates_) updates_->removeListener(this);
+  }
+
+  void updateNoticeChanged() override {}  // PluginRoot replaces the modal when the offer changes.
+  void updateStatusChanged() override {
+    if (updates_ && updates_->nativeOffer() && updates_->update() == info_) {
+      auto text = Html::toRichText(info_.messageHtml);
+      const auto status = updates_->status();
+      if (status.isNotEmpty()) text.push_back(TextRun::plain("\n\n" + status));
+      message_.setText(text);
+      owner_.setDescription(plainText(text));
+      download_.setLabel(updates_->actionLabel());
+      download_.setName(updates_->actionLabel());
+      if (isShowing() && status.isNotEmpty()) help::announce(status);
+    }
     layout();
+    resized();
   }
 
   // Content-driven height: 1px border, 24px padding, 16px gaps.
@@ -91,7 +119,9 @@ public:
     column.removeFromTop(kGap);
     message_.setTopLeftPosition(column.getCentreX() - message_.getWidth() / 2, column.getY());
     column.removeFromTop(message_.getHeight() + kGap);
-    download_.setTopLeftPosition(column.getCentreX() - download_.getWidth() / 2, column.getY());
+    const int extra = keepPlaying_.isVisible() ? keepPlaying_.getWidth() + kGap : 0;
+    download_.setTopLeftPosition(column.getCentreX() - (download_.getWidth() + extra) / 2, column.getY());
+    keepPlaying_.setTopLeftPosition(download_.getRight() + kGap, download_.getY());
     column.removeFromTop(download_.getHeight() + kGap);
     // "Remind me in" + three links, 10px apart, centred as one row.
     const auto remindFont = Fonts::sans(kRemindPx);
@@ -129,20 +159,23 @@ private:
   static constexpr const char* kRemindLabel = "Remind me in";
 
   UpdateNotice& owner_;
+  UpdateCheck* updates_;
+  UpdateInfo info_;
   juce::String title_;
   RichTextView message_;
   PillButton download_;
+  PillButton keepPlaying_{"Continue playing", PillButton::Style::outline};
   IconButton close_;
   std::vector<std::unique_ptr<LinkButton>> remind_;
   juce::Rectangle<int> titleBox_, remindRow_;
   int remindLabelW_ = 0;
 };
 
-UpdateNotice::UpdateNotice(Backdrop backdrop, const UpdateInfo& info)
-    : ModalLayer(std::move(backdrop)), card_(std::make_unique<Card>(*this, info)) {
+UpdateNotice::UpdateNotice(Backdrop backdrop, const UpdateInfo& info, UpdateCheck* updates)
+    : ModalLayer(std::move(backdrop)), card_(std::make_unique<Card>(*this, info, updates)) {
   setName("update notice");
   setTitle("Update available: v" + info.version);
-  setDescription(plainText(Html::toRichText(info.messageHtml)));
+  if (getDescription().isEmpty()) setDescription(plainText(Html::toRichText(info.messageHtml)));
   onEscape = [this] { remind(kDismissDays); };
   setContent(*card_);
 }

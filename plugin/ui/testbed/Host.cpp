@@ -64,7 +64,10 @@ ScaledHost::ScaledHost(Backend& backend, const Scenario& scenario, const juce::v
     : zoom_(scenario.zoom()),
       stretch_(scenario.stretch()),
       session(scenario.data, fixtures),
-      services(backend, session, *this, prefs, /*updateNotice=*/true) {
+      services(backend, session, *this, prefs, /*updateNotice=*/true,
+               static_cast<bool>(scenario.data["windowsUpdates"])
+                   ? UpdateInstaller::Download([](const auto&, const auto&) { return nullptr; })
+                   : nullptr) {
   seedPrefs(prefs, scenario, fixtures);
   // Artwork comes from fixtures/img (real gear photos) instead of the
   // network, and every fetch fails under `imagesOffline`.

@@ -303,7 +303,7 @@ void PluginRoot::updateNoticeChanged() {
     self->updateNotice_.reset();
     if (!notice) { self->restackModals(); return; }
     auto& s = self->services_;
-    auto modal = self->openModal<UpdateNotice>(*notice);
+    auto modal = self->openModal<UpdateNotice>(*notice, &s.updates);
     modal->onRemindLater = [&s](int days) { s.updates.remindLater(days); };
     self->updateNotice_ = std::move(modal);
     self->restackModals();

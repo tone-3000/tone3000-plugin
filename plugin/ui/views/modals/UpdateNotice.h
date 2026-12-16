@@ -30,7 +30,7 @@ public:
   static constexpr int kRemindGap = 10, kCloseInset = 12;
   static constexpr int kDismissDays = 1;
 
-  UpdateNotice(Backdrop backdrop, const UpdateInfo& info);
+  UpdateNotice(Backdrop backdrop, const UpdateInfo& info, UpdateCheck* updates = nullptr);
   ~UpdateNotice() override;
 
   std::function<void(int days)> onRemindLater;

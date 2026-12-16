@@ -572,6 +572,10 @@ const std::map<juce::String, Drive>& drives() {
 
       // Settings
       {"settings-plugin", [](PluginRoot& root, MockBackend&) { openSettings(root); }},
+      {"settings-updates", [](PluginRoot& root, MockBackend&) {
+         openSettings(root);
+         scrollSettingsTo(root, "Check for Updates");
+       }},
       {"settings-advanced",
        [](PluginRoot& root, MockBackend&) {
          openSettings(root);
