@@ -111,15 +111,26 @@ public:
   // name. Same return contract as loadLocalTone.
   juce::var loadLocalTonePath(const juce::File& source, const std::string& targetInsertId = {});
 
-  /** URL sibling of loadLocalTonePath, for the iOS document picker.
-      Files chosen from the Files app live outside the app sandbox and are
-      readable only through the security scope JUCE's FileChooser bookmarked,
-      so the bytes have to come through juce::URL rather than the raw path.
-      Takes 1..N URLs because multi-select stands in for the folder route on
-      iOS (a security-scoped directory cannot be enumerated through
-      juce::URL); see LocalFiles::pick. Same return contract as
-      loadLocalTone. Compiled on every platform so the DSP suite can test it;
-      only the iOS editor calls it. */
+  // Mobile pickers grant access to URLs, which need not have usable paths.
+  // A slow provider can be read without holding a processor or editor alive.
+  struct LocalToneFiles {
+    juce::String title;
+    juce::Array<juce::var> models;
+    juce::String firstError;
+    int count = 0;
+  };
+  static LocalToneFiles readLocalToneUrls(const juce::Array<juce::URL>& sources);
+  // Capture before the OS picker opens. Only a new rig or a different
+  // destination invalidates a pick, not every change to the editor.
+  struct LocalToneTarget {
+    std::string blockId;
+    int generation = 0;
+    int toneId = 0;
+    int modelId = 0;
+    bool operator==(const LocalToneTarget&) const = default;
+  };
+  std::optional<LocalToneTarget> localToneTarget(const std::string& blockId);
+  juce::var applyLocalToneFiles(const LocalToneFiles& files, const LocalToneTarget& target);
   juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,
                               const std::string& targetInsertId = {});
   // Age out local-model stash files unused for a week (runs once per

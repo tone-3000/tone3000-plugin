@@ -1,6 +1,7 @@
 #include "Processor.h"
 #include "AppData.h"
 #include "ContentHash.h"
+#include "PickerDocument.h"
 #include "json.hpp"
 #include "NAM/standard/a2/model.h"
 #include <algorithm>
@@ -329,27 +330,22 @@ juce::var stashLocalFileFromDisk(const juce::File& file, juce::String& error) {
   return stashLocalBytes(file.getFileName(), bytes, error);
 }
 
-// A file the OS document picker handed us as a security-scoped URL.
-//
-// iOS is the reason this exists, and iOS is the only caller (see
-// LocalFiles::pick); it is compiled everywhere so the DSP suite, which does
-// not build for iOS, can exercise the same code the iPad runs. Everything the
-// picker returns from the Files app lives outside the app sandbox (an iCloud /
-// file-provider container), and
-// the app is only allowed to touch it through the security scope JUCE's
-// FileChooser opened and stored as a bookmark. Reading the raw path with a
-// FileInputStream, which is what stashLocalFileFromDisk does and what every
-// desktop build correctly does, is refused by the sandbox and surfaces as
-// "Couldn't read the file". juce::URL::createInputStream goes through the
-// bookmark and the scope, so it reads the same bytes the user actually picked.
-juce::var stashLocalFileFromUrl(const juce::URL& url, juce::String& error) {
-  const juce::String filename = TONE3000Processor::localFileNameFromUrl(url);
+// The Android picker can return any type. Reject unrelated selections
+// before opening a stream and enforce the desktop limit even without a size.
+juce::var stashLocalFileFromUrl(const juce::URL& url, const juce::String& filename, juce::String& error) {
+  if (!filename.endsWithIgnoreCase(".nam") && !filename.endsWithIgnoreCase(".wav")) {
+    error = "Only .nam and .wav files are supported";
+    return {};
+  }
   juce::MemoryOutputStream bytes;
-  const auto in = url.createInputStream(
-      juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
-  if (in == nullptr || bytes.writeFromInputStream(*in, -1) <= 0) {
+  const auto in = t3k::picker::open(url);
+  if (in == nullptr || bytes.writeFromInputStream(*in, kMaxLocalFileBytes + 1) <= 0) {
     juce::Logger::writeToLog("[LocalLoad] " + filename + ": Couldn't read the file");
     error = "Couldn't read the file";
+    return {};
+  }
+  if (bytes.getDataSize() > kMaxLocalFileBytes) {
+    error = "File is too large";
     return {};
   }
   return stashLocalBytes(filename, bytes, error);
@@ -576,38 +572,58 @@ juce::var TONE3000Processor::loadLocalTonePath(const juce::File& source,
 
 juce::var TONE3000Processor::loadLocalToneUrls(const juce::Array<juce::URL>& sources,
                                                const std::string& targetInsertId) {
-  // Multi-select stands in for the folder route on iOS: the document picker
-  // can hand back a folder URL, but a security-scoped directory cannot be
-  // enumerated through juce::URL (there is no listing API behind the
-  // bookmark), so "Load Folder" asks for the files themselves instead. See
-  // LocalFiles::pick. Not gated on JUCE_IOS so the DSP suite can run it;
-  // the editor only reaches it on iOS and Android.
+  const auto files = readLocalToneUrls(sources);
+  return finishLocalToneLoad(files.title, files.models, files.firstError, files.count, targetInsertId);
+}
+
+std::optional<TONE3000Processor::LocalToneTarget> TONE3000Processor::localToneTarget(const std::string& blockId) {
+  juce::ScopedLock lock(chainMutex);
+  if (pendingPresetId.isNotEmpty()) return {};
+  LocalToneTarget target{blockId, presetStageGeneration.load()};
+  if (!blockId.empty()) {
+    const auto* block = findBlockById(blockId);
+    if (block == nullptr) return {};
+    target.toneId = block->toneId;
+    target.modelId = block->activeModelId;
+  }
+  return target;
+}
+
+juce::var TONE3000Processor::applyLocalToneFiles(const LocalToneFiles& files, const LocalToneTarget& target) {
+  if (localToneTarget(target.blockId) != target)
+    return localToneError(files.title, "The rig changed. Choose the files again.");
+  return finishLocalToneLoad(files.title, files.models, files.firstError, files.count, target.blockId);
+}
+
+TONE3000Processor::LocalToneFiles TONE3000Processor::readLocalToneUrls(const juce::Array<juce::URL>& sources) {
   if (sources.isEmpty())
-    return localToneError("Load Files", "Nothing to load");
+    return {"Load Files", {}, "Nothing to load"};
 
-  const juce::String title =
-      sources.size() == 1
-          ? localFileNameFromUrl(sources.getReference(0)).upToLastOccurrenceOf(".", false, false)
-          : juce::String(sources.size()) + " files";
-
+  const auto groupTitle = juce::String(sources.size()) + " files";
   if (sources.size() > kMaxFolderModels)
-    return localToneError(
-        title, "Too many files (max " + juce::String(kMaxFolderModels) + ")");
+    return {groupTitle, {}, "Too many files (max " + juce::String(kMaxFolderModels) + ")"};
 
   // Natural name order, matching the folder and drop paths, so the model list
   // is stable regardless of the order the picker reports.
-  juce::Array<juce::URL> picked(sources);
-  std::sort(picked.begin(), picked.end(), [](const juce::URL& a, const juce::URL& b) {
-    return localFileNameFromUrl(a).compareNatural(localFileNameFromUrl(b)) < 0;
+  // Looking up a display name can call a remote document provider.
+  struct Pick {
+    juce::String name;
+    int index;
+  };
+  std::vector<Pick> picked;
+  picked.reserve(static_cast<size_t>(sources.size()));
+  for (int i = 0; i < sources.size(); ++i)
+    picked.push_back({localFileNameFromUrl(sources.getReference(i)), i});
+  std::stable_sort(picked.begin(), picked.end(), [](const Pick& a, const Pick& b) {
+    return a.name.compareNatural(b.name) < 0;
   });
+  const auto title = sources.size() == 1 ? picked.front().name.upToLastOccurrenceOf(".", false, false) : groupTitle;
 
   juce::Array<juce::var> models;
   juce::String firstError;
-  // No extension check here: stashLocalBytes rejects anything but .nam and
-  // .wav by name before it looks at the bytes, with the same message.
-  for (const auto& url : picked) {
+  for (const auto& pick : picked) {
     juce::String error;
-    const juce::var model = stashLocalFileFromUrl(url, error);
+    const juce::var model = stashLocalFileFromUrl(sources.getReference(pick.index), pick.name, error);
     if (!model.isObject()) {
       if (firstError.isEmpty())
         firstError = error;
@@ -616,10 +632,7 @@ juce::var TONE3000Processor::loadLocalToneUrls(const juce::Array<juce::URL>& sou
     models.add(model);
   }
 
-  if (models.isEmpty())
-    return localToneError(title, firstError.isEmpty() ? "Couldn't read the file" : firstError);
-
-  return finishLocalToneLoad(title, models, firstError, picked.size(), targetInsertId);
+  return {title, std::move(models), firstError, sources.size()};
 }
 
 juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
@@ -796,6 +809,10 @@ int TONE3000Processor::sweepLeakedIrTempFiles(const juce::File& tempDir) {
 }
 
 juce::String TONE3000Processor::localFileNameFromUrl(const juce::URL& url) {
+#if JUCE_ANDROID
+  // JUCE queries DISPLAY_NAME for content URIs. It is already decoded.
+  if (url.getScheme() == "content") return url.getFileName();
+#endif
   // A file:// URL knows its own local file, which carries the decoded name;
   // anything else only has the escaped path component to unescape.
   if (url.isLocalFile())

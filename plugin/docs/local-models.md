@@ -11,8 +11,11 @@ state), and the code branches on "local" in only a handful of places.
 Entry points: both the drop and the picker land in
 `plugin/ui/services/LocalFiles` (`drop` / `pick`), which hands a path to
 `TONE3000Processor::loadLocalTonePath` in
-`plugin/src/ProcessorModelLoader.cpp` (on iOS, security-scoped URLs to
-`loadLocalToneUrls`; see `docs/ios.md`). Behavior is pinned by
+`plugin/src/ProcessorModelLoader.cpp`. On iOS the picker hands security-scoped
+URLs to `loadLocalToneUrls` (see [iOS](../../docs/ios.md)). On Android a
+worker reads provider documents with `readLocalToneUrls`. The message thread
+checks the original preset and tile before applying the selection
+(see [Android](../../docs/android.md#local-models-and-backups)). Behavior is pinned by
 `test/src/local_load_tests.cpp`, which drives the byte-array sibling
 `loadLocalTone` ({ name, base64 data } entries: the shape the UI used before
 it had file paths, kept because the tests feed files that way).

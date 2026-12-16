@@ -13,6 +13,7 @@
 #include "chain_test_helpers.h"
 
 #include <gtest/gtest.h>
+#include <future>
 
 #if !JUCE_WINDOWS
 #include <sys/stat.h>  // chmod, for the unwritable-directory heal test
@@ -490,6 +491,77 @@ TEST(LocalLoadTest, UrlsLoadMultiSelectInNaturalOrderSkippingBadFiles) {
   dir.deleteRecursively();
 }
 
+TEST(LocalLoadTest, ADelayedDocumentCannotFollowAResetOrReplaceADifferentBlock) {
+  TONE3000Processor proc;
+  proc.setStereoMode(true);
+  const auto target = proc.localToneTarget({});
+  ASSERT_TRUE(target);
+  const auto file = testFile("a2-amp-test.nam");
+  auto read = std::async(std::launch::async, [file] {
+    return TONE3000Processor::readLocalToneUrls({juce::URL(file)});
+  });
+  ASSERT_TRUE(proc.resetToDefault());
+  const auto files = read.get();
+  ASSERT_EQ(files.models.size(), 1);
+  const auto stale = proc.applyLocalToneFiles(files, *target);
+  EXPECT_EQ(stale["error"].toString(), juce::String("The rig changed. Choose the files again."));
+  EXPECT_TRUE(firstToneBlock(proc).isVoid());
+
+  const auto fresh = proc.localToneTarget({});
+  ASSERT_TRUE(fresh);
+  const auto applied = proc.applyLocalToneFiles(files, *fresh);
+  ASSERT_TRUE(applied["blockId"].toString().isNotEmpty());
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_EQ(firstToneBlock(proc)["tone"]["title"].toString(), juce::String("a2-amp-test"));
+
+  const auto id = applied["blockId"].toString().toStdString();
+  const auto replace = proc.localToneTarget(id);
+  ASSERT_TRUE(replace);
+  // Clipboard changes bump the display revision, but leave the target intact.
+  ASSERT_TRUE(proc.copyChainBlock(id));
+  EXPECT_EQ(proc.applyLocalToneFiles(files, *replace)["blockId"].toString(), applied["blockId"].toString());
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.removeChainBlock(id));
+  EXPECT_FALSE(proc.localToneTarget(id));
+  EXPECT_TRUE(proc.applyLocalToneFiles(files, *replace)["error"].toString().isNotEmpty());
+  EXPECT_TRUE(firstToneBlock(proc).isVoid());
+}
+
+TEST(LocalLoadTest, DocumentSelectionDoesNotOverrideModelChangesOrPresetRecall) {
+  juce::TemporaryFile temp;
+  TONE3000Processor proc;
+  proc.setPresetStoreForTesting(temp.getFile().getChildFile("Presets"));
+  const auto group = proc.loadLocalTone("Pack", filesOf({
+      testFileEntry("a2-amp-test.nam"), testFileEntry("a2-amp-cab-test.nam")}));
+  const auto id = group["blockId"].toString().toStdString();
+  ASSERT_FALSE(id.empty());
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto beforeSwitch = proc.localToneTarget(id);
+  ASSERT_TRUE(beforeSwitch);
+  const juce::var other = firstToneBlock(proc)["tone"]["models"][1];
+  ASSERT_TRUE(proc.switchModel(id, static_cast<int>(other["id"]), other));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto files = TONE3000Processor::readLocalToneUrls({juce::URL(testFile("cab-ir-test.wav"))});
+  ASSERT_EQ(files.models.size(), 1);
+  EXPECT_TRUE(proc.applyLocalToneFiles(files, *beforeSwitch)["error"].toString().isNotEmpty());
+
+  // Even the same preset can be recalled while Files is open. The block
+  // and model IDs still match, but the new rig owns the destination.
+  const auto presetId = proc.savePreset("Document target")["id"].toString();
+  ASSERT_TRUE(presetId.isNotEmpty());
+  const auto beforeRecall = proc.localToneTarget(id);
+  ASSERT_TRUE(beforeRecall);
+  ASSERT_EQ(beforeRecall->modelId, static_cast<int>(other["id"]));
+  ASSERT_TRUE(proc.loadPreset(presetId));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto afterRecall = proc.localToneTarget(id);
+  ASSERT_TRUE(afterRecall);
+  EXPECT_EQ(beforeRecall->modelId, afterRecall->modelId);
+  EXPECT_NE(beforeRecall->generation, afterRecall->generation);
+  EXPECT_TRUE(proc.applyLocalToneFiles(files, *beforeRecall)["error"].toString().isNotEmpty());
+  EXPECT_EQ(firstToneBlock(proc)["tone"]["title"].toString(), juce::String("Pack"));
+}
+
 TEST(LocalLoadTest, UrlsSingleFileTitlesFromNameAndRejectBadInputs) {
   TONE3000Processor proc;
 
@@ -513,6 +585,21 @@ TEST(LocalLoadTest, UrlsSingleFileTitlesFromNameAndRejectBadInputs) {
   ASSERT_TRUE(dir.getChildFile("notes.txt").replaceWithText("hi"));
   res = rejecting.loadLocalToneUrls({juce::URL(dir.getChildFile("notes.txt"))});
   EXPECT_EQ(res["error"].toString(), juce::String("Only .nam and .wav files are supported"));
+
+  // A wildcard document picker also shows unrelated files. Type validation
+  // must happen before opening a stream, even if the file is unavailable.
+  res = rejecting.loadLocalToneUrls({juce::URL(dir.getChildFile("unavailable.mp4"))});
+  EXPECT_EQ(res["error"].toString(), juce::String("Only .nam and .wav files are supported"));
+
+  const auto large = dir.getChildFile("oversized.WAV");
+  {
+    juce::FileOutputStream stream(large);
+    ASSERT_TRUE(stream.openedOk());
+    ASSERT_TRUE(stream.setPosition(50LL * 1024 * 1024));
+    ASSERT_TRUE(stream.writeByte(0));
+  }
+  res = rejecting.loadLocalToneUrls({juce::URL(large)});
+  EXPECT_EQ(res["error"].toString(), juce::String("File is too large"));
 
   // The folder cap (300 files) applies to a multi-select too. Nothing is read
   // before the cap fires, so the URLs need not exist.

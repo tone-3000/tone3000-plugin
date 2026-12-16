@@ -6,6 +6,9 @@
 #include "core/Theme.h"
 #include "widgets/AccessibleGroup.h"
 #include "widgets/TextField.h"
+#if JUCE_ANDROID
+#include "android/PresetDocuments.h"
+#endif
 
 namespace t3k::ui {
 
@@ -366,6 +369,20 @@ void PluginSettingsPage::exportPresets() {
             // JUCE passes the existing ZIP to Apple's export-as-copy picker;
             // Apple has already copied it to Files/iCloud before this callback.
             self->services_.toast.show("Presets exported");
+#elif JUCE_ANDROID
+            // A provider URI may have no path or siblings. Keep the ZIP
+            // alive until the provider closes its stream on the worker.
+            if (juce::Thread::launch([self, temp, url] {
+                  const bool saved = exportPresetDocument(temp->getFile(), url);
+                  juce::MessageManager::callAsync([self, saved] {
+                    if (self == nullptr) return;
+                    self->presetChooser_.reset();
+                    self->setPresetTransferBusy(false);
+                    self->services_.toast.show(saved ? "Presets exported" : "Export failed. Discard the incomplete ZIP.");
+                  });
+                }))
+              return;
+            self->services_.toast.show("Export failed. Discard the incomplete ZIP.");
 #else
             const auto target = chooser.getResult();
             juce::TemporaryFile output(target);
@@ -388,7 +405,13 @@ void PluginSettingsPage::importPresets() {
   if (presetTransferBusy_) return;
   setPresetTransferBusy(true);
   juce::Component::SafePointer<PluginSettingsPage> self(this);
-  presetChooser_ = std::make_unique<juce::FileChooser>("Import Presets", juce::File{}, "*.zip;*.t3kpreset", true, false,
+  // Android has no MIME mapping for .t3kpreset. Validate the selected names on import.
+#if JUCE_ANDROID
+  constexpr auto filter = "*";
+#else
+  constexpr auto filter = "*.zip;*.t3kpreset";
+#endif
+  presetChooser_ = std::make_unique<juce::FileChooser>("Import Presets", juce::File{}, filter, true, false,
                                                        chooserParent());
   presetChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
                                   juce::FileBrowserComponent::canSelectMultipleItems,
