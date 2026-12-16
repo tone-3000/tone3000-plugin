@@ -2,8 +2,13 @@
 // second copy of the effects' DSP. All model bytes come from the test assets.
 #include "chain_test_helpers.h"
 
+#include <juce_events/juce_events.h>
+
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -17,6 +22,16 @@ std::string delay(ChainTestProcessor& proc, int ms, const std::string& slot = {}
   const auto id = proc.addEffect(ChainEffect::delay, slot);
   EXPECT_FALSE(id.empty());
   EXPECT_TRUE(proc.setBlockParam(id, "fxTime", ms));
+  EXPECT_TRUE(proc.setBlockParam(id, "fxFeedback", 0));
+  EXPECT_TRUE(proc.setBlockParam(id, "mix", 1));
+  return id;
+}
+
+// Park the flanger's tap at its 3 ms centre so the arrival is deterministic.
+std::string fixedFlanger(ChainTestProcessor& proc, const std::string& slot = {}) {
+  const auto id = proc.addEffect(ChainEffect::flanger, slot);
+  EXPECT_FALSE(id.empty());
+  EXPECT_TRUE(proc.setBlockParam(id, "fxDepth", 0));
   EXPECT_TRUE(proc.setBlockParam(id, "fxFeedback", 0));
   EXPECT_TRUE(proc.setBlockParam(id, "mix", 1));
   return id;
@@ -107,7 +122,7 @@ TEST(TimeEffectsProcessorTest, DelayTimeTracksTheHostClockWithoutAddingPluginLat
             if (i == 0)
               for (int ch = 0; ch < channels; ++ch)
                 for (int j = 0; j <= 32; ++j)
-                  audio.setSample(ch, j, 0.25f * (1 - std::cos(j * kPi / 16)));
+                  audio.setSample(ch, j, static_cast<float>(0.25 * (1 - std::cos(j * kPi / 16))));
             proc.processBlock(audio, midi);
             if (i >= 0)
               out.insert(out.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
@@ -132,9 +147,12 @@ void expectHit(const std::vector<float>& out, int sample) {
   ASSERT_LT(static_cast<size_t>(sample), out.size());
   EXPECT_NEAR(out[sample], 0.5f, 0.001f);
   float leak = 0;
-  for (int i = 0; i < static_cast<int>(out.size()); ++i)
+  for (int i = 0; i < static_cast<int>(out.size()); ++i) {
+    if (!std::isfinite(out[i]))
+      FAIL() << "non-finite sample at " << i;
     if (i != sample)
       leak = std::max(leak, std::abs(out[i]));
+  }
   EXPECT_LT(leak, 0.001f);
 }
 
@@ -150,16 +168,13 @@ TEST(TimeEffectsProcessorTest, SharedHeadAndTailSurroundIndependentLanes) {
   const auto tailSlots = slots(proc, "chainTail");
   ASSERT_FALSE(rightSlots.empty());
   ASSERT_FALSE(tailSlots.empty());
-  const auto right = proc.addEffect(ChainEffect::flanger, rightSlots.front());
-  ASSERT_FALSE(right.empty());
-  ASSERT_TRUE(proc.setBlockParam(right, "fxDepth", 0));  // park the tap at 3 ms
-  ASSERT_TRUE(proc.setBlockParam(right, "fxFeedback", 0));
-  ASSERT_TRUE(proc.setBlockParam(right, "mix", 1));
+  const auto right = fixedFlanger(proc, rightSlots.front());
   const auto tail = delay(proc, 40, tailSlots.front());
   EXPECT_EQ(slots(proc, "chainHead"), LaneIds{head});
   EXPECT_EQ(slots(proc), LaneIds{left});
   EXPECT_EQ(slots(proc, "chainRight"), LaneIds{right});
-  EXPECT_EQ(slots(proc, "chainTail").at(0), tail);
+  const auto routed = proc.getChainState(-1);
+  EXPECT_EQ(routed["chainTail"][0]["blockId"].toString().toStdString(), tail);
 
   constexpr int onset = 4096;
   std::vector<float> in(12288);
@@ -202,6 +217,221 @@ TEST(TimeEffectsProcessorTest, DuplicatesAndClipboardHaveIndependentTimeAndHisto
   std::vector<float> in(8192);
   in[4096] = 0.5f;
   expectHit(processStereo(proc, in).first, 4096 + 50 * 48);
+}
+
+TEST(TimeEffectsProcessorTest, MovingAnEchoBetweenCallbacksCannotReplayTheOldPath) {
+  for (const bool across : {false, true}) {
+    SCOPED_TRACE(across ? "move left to right" : "reorder within left");
+    ChainTestProcessor proc;
+    prepare(proc);
+    proc.setStereoMode(true);
+    const auto echo = delay(proc, 100);
+    fixedFlanger(proc);
+    std::vector<float> note(4608);
+    note[4096] = 0.5f;
+    processStereo(proc, note);  // still 4288 frames until the first delayed sample
+    // No callback observes the mute. Both lanes are one channel wide, so
+    // changing channel count cannot accidentally reset the line either.
+    letAudioGoIdle();
+    if (across) {
+      ASSERT_TRUE(proc.moveBlockToChain(echo, "right", 0));
+    } else {
+      auto order = slots(proc);
+      ASSERT_GE(order.size(), 2u);
+      std::swap(order[0], order[1]);
+      ASSERT_TRUE(proc.reorderChainBlocks(order));
+    }
+    note.resize(10240);
+    const auto [l, r] = processStereo(proc, note);
+    expectHit(l, 4096 + (across ? 3 : 103) * 48);
+    expectHit(r, 4096 + (across ? 100 : 0) * 48);
+  }
+}
+
+TEST(TimeEffectsProcessorTest, RejectsStaleSlotsAndUnrelatedControlsWithoutAnUndoStep) {
+  ChainTestProcessor proc;
+  const auto empty = slots(proc);
+  ASSERT_GE(empty.size(), 3u);
+  const auto id = proc.addEffect(ChainEffect::delay, empty[2]);
+  ASSERT_FALSE(id.empty());
+  ASSERT_EQ(slots(proc)[2], id);
+  EXPECT_TRUE(proc.addEffect(ChainEffect::flanger, empty[2]).empty());
+  EXPECT_TRUE(proc.addEffect(ChainEffect::flanger, id).empty());
+  EXPECT_TRUE(proc.addEffect(ChainEffect::none).empty());
+  EXPECT_FALSE(proc.setBlockParam(id, "fxTime", std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_FALSE(proc.setBlockParam(id, "fxRate", 0.9));
+  EXPECT_FALSE(proc.setBlockParam(id, "normalize", 1));
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_EQ(slots(proc), empty);
+}
+
+TEST(TimeEffectsProcessorTest, BlockPowerStompFollowsTheSignalPathAfterReordering) {
+  ChainTestProcessor proc;
+  prepare(proc);
+  const auto echo = delay(proc, 20);
+  const auto sweep = proc.addEffect(ChainEffect::flanger);
+  ASSERT_FALSE(sweep.empty());
+  auto order = slots(proc);
+  ASSERT_GE(order.size(), 3u);
+  std::swap(order[0], order[2]);  // empty slot, flanger, delay
+  ASSERT_TRUE(proc.reorderChainBlocks(order));
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("block1Power", 72));
+  juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::controllerEvent(1, 72, 127), 0);
+  midi.addEvent(juce::MidiMessage::controllerEvent(1, 72, 0), 16);
+  juce::AudioBuffer<float> audio(2, 64);
+  audio.clear();
+  proc.processBlock(audio, midi);
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+  const auto state = proc.getChainState(-1);
+  EXPECT_EQ(state["chain"][1]["blockId"].toString().toStdString(), sweep);
+  EXPECT_FALSE(static_cast<bool>(state["chain"][1]["params"]["enabled"]));
+  EXPECT_EQ(state["chain"][2]["blockId"].toString().toStdString(), echo);
+  EXPECT_TRUE(static_cast<bool>(state["chain"][2]["params"]["enabled"]));
+  EXPECT_NEAR(proc.getTailLengthSeconds(), 2.02, 0.0001);
+}
+
+TEST(TimeEffectsProcessorTest, ResetHostBypassBlockPowerAndTuningFlushOldNotes) {
+  constexpr int block = 2048;
+  enum class Interrupt { reset, bypass, power, tune };
+  for (auto action : {Interrupt::reset, Interrupt::bypass, Interrupt::power, Interrupt::tune}) {
+    SCOPED_TRACE(static_cast<int>(action));
+    ChainTestProcessor proc;
+    prepare(proc, block);
+    const auto echo = delay(proc, 100);
+    processStereo(proc, std::vector<float>(2 * block), block);
+
+    // Both fades (20 ms tuner, 25 ms block power) finish within one
+    // callback. Release immediately so there's no extra muted callback.
+    if (action == Interrupt::tune) {
+      proc.setTunerEnabled(true);
+      proc.setTunerMuted(true);
+    }
+    std::vector<float> note(block);
+    note[1300] = 0.5f;
+    processStereo(proc, note, block);
+    if (action == Interrupt::tune) {
+      proc.setTunerEnabled(false);
+    } else if (action == Interrupt::bypass) {
+      juce::AudioBuffer<float> audio(2, block);
+      juce::MidiBuffer midi;
+      audio.clear();
+      proc.processBlockBypassed(audio, midi);
+    } else if (action == Interrupt::power) {
+      ASSERT_TRUE(proc.setBlockParam(echo, "enabled", 0));
+      EXPECT_DOUBLE_EQ(proc.getTailLengthSeconds(), 2.0);
+      expectHit(processStereo(proc, note, block).first, 1300);
+      ASSERT_TRUE(proc.setBlockParam(echo, "enabled", 1));
+    } else {
+      proc.reset();
+    }
+
+    // Neither the old nor the bypassed note may return. Only the fresh
+    // note arrives, exactly 100 ms late, with no dry block on unmute.
+    std::vector<float> fresh(4 * block);
+    fresh[block] = 0.5f;
+    expectHit(processStereo(proc, fresh, block).first, block + 4800);
+  }
+}
+
+TEST(TimeEffectsProcessorTest, AutoAlignIgnoresDelayAndNeverStoresTheSweepOrMutedInput) {
+  constexpr int block = 256;
+  ChainTestProcessor proc;
+  prepare(proc, block);
+  proc.setStereoMode(true);
+  delay(proc, 750);  // Left only: measuring through this delay would fail.
+  proc.startAutoOffset();
+  auto captured = std::vector<float>(120 * block);
+  captured[100 * block] = 0.5f;  // 533 ms: capture done, analysis still pending
+  processStereo(proc, captured, block);
+  const auto result = proc.pollAutoOffset();
+  ASSERT_EQ(result["state"].toString(), "done");
+  EXPECT_NEAR(static_cast<double>(result["matchedMs"]), 0.0, 0.05);
+  std::vector<float> fresh(176 * block);
+  fresh[4096] = 0.5f;
+  const auto [l, r] = processStereo(proc, fresh, block);
+  expectHit(l, 4096 + 36000);
+  expectHit(r, 4096);
+}
+
+TEST(TimeEffectsProcessorTest, PresetsStageEffectsAndProjectsRestoreThemWithoutModelData) {
+  struct TempPresets {
+    juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                         .getChildFile("t3k-fx-" + juce::Uuid().toString());
+    ~TempPresets() { dir.deleteRecursively(); }
+  } temp;
+  ASSERT_TRUE(temp.dir.createDirectory().wasOk());
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(temp.dir);
+  prepare(proc);
+  juce::MemoryBlock dry;
+  proc.getStateInformation(dry);
+  const auto echo = delay(proc, 60);
+  const auto sweep = proc.addEffect(ChainEffect::flanger);
+  ASSERT_FALSE(sweep.empty());
+  ASSERT_TRUE(proc.setBlockParam(sweep, "fxRate", 1.25));
+  ASSERT_TRUE(proc.setBlockParam(sweep, "fxDepth", 0.7));
+  ASSERT_TRUE(proc.setBlockParam(sweep, "fxFeedback", -0.65));
+  ASSERT_TRUE(proc.setBlockParam(sweep, "mix", 0.4));
+  ASSERT_TRUE(proc.setBlockParam(sweep, "enabled", 0));
+  const auto presetId = proc.savePreset("Echo and sweep")["id"].toString();
+  ASSERT_TRUE(presetId.isNotEmpty());
+  ASSERT_TRUE(proc.resetToDefault());
+
+  // A recent callback makes loadPreset take the real staging path. Stop
+  // the device before pumping the splice so it needn't wait for a fade.
+  auto* messages = juce::MessageManager::getInstance();
+  processStereo(proc, std::vector<float>(512));
+  ASSERT_TRUE(proc.loadPreset(presetId));
+  EXPECT_NE(proc.getChainState(-1)["preset"]["id"].toString(), presetId);
+  letAudioGoIdle();
+  const auto start = juce::Time::getMillisecondCounter();
+  while (proc.getChainState(-1)["preset"]["id"].toString() != presetId &&
+         juce::Time::getMillisecondCounter() - start < 5000)
+    messages->runDispatchLoopUntil(10);
+  ASSERT_EQ(proc.getChainState(-1)["preset"]["id"].toString(), presetId);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_NEAR(proc.getTailLengthSeconds(), 2.06, 0.0001);
+
+  juce::MemoryBlock data;
+  proc.getStateInformation(data);
+  ASSERT_GT(data.getSize(), 4u);
+  const auto tree = juce::ValueTree::readFromData(static_cast<const char*>(data.getData()) + 4,
+                                                 data.getSize() - 4);
+  const auto lane = tree.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks");
+  for (int i = 0; i < 2; ++i) {
+    const auto block = lane.getChild(i);
+    EXPECT_EQ(block["type"].toString(), "insert");  // old readers play this slot dry
+    EXPECT_EQ(block["effectType"].toString(), i == 0 ? "delay" : "flanger");
+    EXPECT_FALSE(block.hasProperty("toneJson"));
+    EXPECT_FALSE(block.hasProperty("activeModelId"));
+    EXPECT_FALSE(block.getChildWithName("ModelCache").isValid());
+  }
+  ChainTestProcessor restored;
+  restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+  prepare(restored);
+  ASSERT_TRUE(waitForChainLoaded(restored));
+  const auto state = restored.getChainState(-1);
+  const auto first = state["chain"][0], second = state["chain"][1];
+  EXPECT_EQ(first["kind"].toString(), "effect");
+  EXPECT_EQ(first["effect"].toString(), "delay");
+  EXPECT_EQ(first["blockId"].toString().toStdString(), echo);
+  EXPECT_EQ(second["effect"].toString(), "flanger");
+  EXPECT_EQ(second["blockId"].toString().toStdString(), sweep);
+  EXPECT_FLOAT_EQ(static_cast<float>(second["params"]["fxRate"]), 1.25f);
+  EXPECT_FLOAT_EQ(static_cast<float>(second["params"]["fxDepth"]), 0.7f);
+  EXPECT_FLOAT_EQ(static_cast<float>(second["params"]["fxFeedback"]), -0.65f);
+  EXPECT_FLOAT_EQ(static_cast<float>(second["params"]["mix"]), 0.4f);
+  EXPECT_FALSE(static_cast<bool>(second["params"]["enabled"]));
+  std::vector<float> in(8192);
+  in[4096] = 0.5f;
+  expectHit(processStereo(restored, in).first, 4096 + 60 * 48);
+
+  letAudioGoIdle();
+  restored.setStateInformation(dry.getData(), static_cast<int>(dry.getSize()));
+  ASSERT_TRUE(waitForChainLoaded(restored));
+  EXPECT_DOUBLE_EQ(restored.getTailLengthSeconds(), 2.0);
+  expectHit(processStereo(restored, in).first, 4096);
 }
 
 }  // namespace

@@ -2099,7 +2099,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   const bool muteTuner = tunerMuteActive();
   const bool wasMuted = outputGainSmoother.getCurrentValue() == 0.0f;
   const bool splicing = chainEditFadePending.load() && chainEditFadeDone.load();
-  rtSkipEffects = measuring || splicing || (wasMuted && muteTuner);
+  // Only a measurement bypasses blocks. While a mute is held, downstream
+  // models and reverbs must still receive the right wet/dry blend.
+  rtSkipEffects = measuring;
   if (wasMuted || measuring || splicing || (resetEffects.load() && resetEffects.exchange(false)))
     ++rtEffectGeneration;
 
@@ -2210,6 +2212,11 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
   }
 
+  // Invalidate audio accumulated under a held splice even when the
+  // loader releases the hold before the next callback.
+  if (splicing)
+    ++rtEffectGeneration;
+
   // ##########
   // DC blocker
   // ##########
@@ -2241,7 +2248,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    throughout the hold, so release ramps in an already-centered signal.
   // ##########
   {
-    const bool editPending = chainEditFadePending.load();
+    const bool editPending = splicing || chainEditFadePending.load();
     const float fadeTarget = editPending ? 0.0f : 1.0f;
     if (fadeTarget != chainEditFadeGain.getTargetValue()) {
       // The fade changes direction: take this session's ramp length (see

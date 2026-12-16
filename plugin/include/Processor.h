@@ -779,6 +779,9 @@ private:
       p.requestChainEditFadeAndWait();
     }
     ~ChainEditFade() {
+      // An entire move can fit between callbacks. Never send a repeat from
+      // the old signal path through the newly ordered blocks.
+      p.resetEffects.store(true);
       if (!deferred)
         p.chainEditFadePending.store(false);
     }
