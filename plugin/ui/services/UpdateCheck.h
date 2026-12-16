@@ -11,10 +11,8 @@
 //
 // Dismissing the notice snoozes it for 1, 7 or 30 days (per machine). The
 // endpoint is still polled on the same cadence while checks are enabled.
-// There is no "skip this version": every snooze
-// expires and the notice comes back (on the next check) until the user
-// updates. A snoozed update still shows in Settings (`update()` ignores the
-// snooze). A reminder also defers automatic download and installation.
+// A reminder also defers automatic download and installation. "Don't show
+// again" only hides notices. The update stays available in Settings.
 #pragma once
 
 #include <juce_core/juce_core.h>
@@ -65,6 +63,8 @@ public:
   void continuePlaying();
   bool available() const { return enabled_; }
   bool automatic() const { return enabled_ && prefs_.getBool(UiPrefs::kCheckUpdates, true); }
+  bool showNotices() const { return enabled_ && prefs_.getBool(UiPrefs::kShowUpdateNotices, true); }
+  void setShowNotices(bool on) { if (enabled_) prefs_.setBool(UiPrefs::kShowUpdateNotices, on); }
   bool canDownload() const { return enabled_ && download_ != nullptr; }
   bool autoDownload() const;
   bool autoInstall() const;

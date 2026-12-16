@@ -162,6 +162,11 @@ void UpdateCheck::prefChanged(const juce::String& key) {
       notice_.reset();
       listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
     }
+  } else if (key == UiPrefs::kShowUpdateNotices) {
+    if (!showNotices() && notice_) {
+      notice_.reset();
+      listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
+    }
   } else if (key == UiPrefs::kDownloadUpdates) {
     if (!autoDownload() && automaticTransfer_) discard();
     if (autoDownload()) cancelledVersion_.clear();
@@ -207,7 +212,8 @@ void UpdateCheck::check(bool manual) {
     const bool due = juce::Time::currentTimeMillis() >= snoozeUntil();
     const bool background = info && autoInstall() && stableVersion(info->version) &&
                             info->version != cancelledVersion_;
-    auto notice = !manual && due && info && info->version != hiddenVersion_ && !background ? info : std::nullopt;
+    auto notice = !manual && showNotices() && due && info && info->version != hiddenVersion_ && !background
+                      ? info : std::nullopt;
     const bool changed = notice_ != notice || update_ != info;
     update_ = std::move(info);
     notice_ = std::move(notice);
@@ -235,7 +241,7 @@ void UpdateCheck::startDownload(bool automaticDownload) {
     } else {
       status_ = "Could not download or verify the installer. Retry or open the download page in Settings.";
       cancelledVersion_ = update_->version;
-      if (automaticTransfer_ && autoInstall() && hiddenVersion_ != update_->version && !notice_) {
+      if (automaticTransfer_ && autoInstall() && showNotices() && hiddenVersion_ != update_->version && !notice_) {
         notice_ = update_;
         listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
       }

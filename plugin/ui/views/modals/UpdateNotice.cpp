@@ -21,12 +21,13 @@ constexpr RemindOption kRemindOptions[] = {{1, "1 day"}, {7, "7 days"}, {30, "30
 // text-decoration: underline`).
 class LinkButton : public Clickable {
 public:
-  LinkButton(const juce::String& label, float px) : Clickable(label), label_(label), font_(Fonts::sans(px)) {
+  LinkButton(const juce::String& label, float px, juce::Colour colour = theme::kWhite)
+      : Clickable(label), label_(label), font_(Fonts::sans(px)), colour_(colour) {
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
     setSize(static_cast<int>(std::ceil(Fonts::width(font_, label_))), Fonts::normalLineHeight(font_));
   }
-  void paintButton(juce::Graphics& g, bool, bool) override {
-    g.setColour(theme::kWhite);
+  void paintButton(juce::Graphics& g, bool over, bool down) override {
+    g.setColour(over || down || hasKeyboardFocus(false) ? colour_.brighter() : colour_);
     const float baseline = Fonts::cssBaseline(font_, static_cast<float>(getHeight()));
     juce::GlyphArrangement glyphs;
     glyphs.addLineOfText(font_, label_, 0, baseline);
@@ -37,6 +38,7 @@ public:
 private:
   juce::String label_;
   juce::Font font_;
+  juce::Colour colour_;
 };
 }  // namespace
 
@@ -70,6 +72,14 @@ public:
       button->onClick = [this, days = option.days] { owner_.remind(days); };
       addAndMakeVisible(*button);
       remind_.push_back(std::move(button));
+    }
+    if (updates_) {
+      hide_.setDescription("Hide future update pop-ups. Turn Show Update Notices back on in Plugin Settings.");
+      hide_.onClick = [this] {
+        updates_->setShowNotices(false);
+        help::announce("Update notices off. You can turn them on in Plugin Settings.");
+      };
+      addAndMakeVisible(hide_);
     }
     addAndMakeVisible(message_);
     addAndMakeVisible(download_);
@@ -141,11 +151,12 @@ public:
     keepPlaying_.setTopLeftPosition(action.getRight() + kGap,
                                    action.getBounds().getCentreY() - keepPlaying_.getHeight() / 2);
     column.removeFromTop(action.getHeight() + kGap);
-    // "Remind me in" + three links, 10px apart, centred as one row.
+    // Separate the permanent choice from the three temporary reminders.
     const auto remindFont = Fonts::sans(kRemindPx);
     remindLabelW_ = static_cast<int>(std::ceil(Fonts::width(remindFont, kRemindLabel)));
     int rowW = remindLabelW_;
     for (const auto& b : remind_) rowW += kRemindGap + b->getWidth();
+    if (hide_.isVisible()) rowW += 2 * kRemindGap + hide_.getWidth();
     remindRow_ = column.removeFromTop(Fonts::normalLineHeight(kRemindPx)).withSizeKeepingCentre(rowW, Fonts::normalLineHeight(kRemindPx));
     int x = remindRow_.getX() + remindLabelW_;
     for (const auto& b : remind_) {
@@ -153,6 +164,7 @@ public:
       b->setTopLeftPosition(x, remindRow_.getY());
       x += b->getWidth();
     }
+    hide_.setTopLeftPosition(x + 2 * kRemindGap, remindRow_.getY());
   }
 
   void paint(juce::Graphics& g) override {
@@ -185,6 +197,7 @@ private:
   PillButton install_{"Install and quit", PillButton::Style::filled};
   PillButton keepPlaying_{"Continue playing", PillButton::Style::outline};
   IconButton close_;
+  LinkButton hide_{"Don't show again", kRemindPx, theme::kLinkBlue};
   std::vector<std::unique_ptr<LinkButton>> remind_;
   juce::Rectangle<int> titleBox_, remindRow_;
   int remindLabelW_ = 0;

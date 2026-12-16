@@ -150,6 +150,7 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
       logStatus_(juce::String(), form::kSmallPx),
       account_(services),
       checkAutomatically_("Check for Updates", "Check automatically on open, every hour and when you sign in or out."),
+      showUpdateNotices_("Show Update Notices", "Show a pop-up when a new version is available. You can always check here."),
       downloadAutomatically_("Download Automatically", "Get verified Windows installers from GitHub in the background."),
       installAutomatically_("Install on Quit", "Start setup after you quit the app. Close your DAW first. Windows may ask for permission."),
       check_("Check now", FormButton::text(form::kBodyPx, false, theme::kLinkBlue)),
@@ -258,6 +259,9 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   if (updates.available()) {
     footer_.add(checkAutomatically_);
     checkAutomatically_.onChange = [&updates](bool on) { updates.setAutomatic(on); };
+    showUpdateNotices_.setNested();
+    checkAutomatically_.content().add(showUpdateNotices_);
+    showUpdateNotices_.onChange = [&updates](bool on) { updates.setShowNotices(on); };
     if (updates.canDownload()) {
       downloadAutomatically_.setNested();
       installAutomatically_.setNested();
@@ -456,10 +460,11 @@ void PluginSettingsPage::syncFooter() {
   const auto& update = updates.update();
   const auto& version = updates.localVersion();
   checkAutomatically_.setValue(updates.automatic());
+  checkAutomatically_.setExpanded(updates.automatic());
+  showUpdateNotices_.setValue(updates.showNotices());
   downloadAutomatically_.setValue(updates.autoDownload());
   installAutomatically_.setValue(updates.autoInstall());
   if (updates.canDownload()) {
-    checkAutomatically_.setExpanded(updates.automatic());
     checkAutomatically_.content().setShown(installAutomatically_, updates.autoDownload());
   }
   check_.setLabel(updates.checking() ? "Checking..." : "Check now");

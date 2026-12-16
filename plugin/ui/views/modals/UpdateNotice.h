@@ -2,9 +2,9 @@
 // editor-open when the startup version check finds a newer published build.
 // A 420px SURFACE card: title, the remote message (formatting tags only,
 // links open in the system browser), the filled "Download update" pill and
-// a "Remind me in 1 day / 7 days / 30 days" row. Closing without picking is
-// the shortest snooze: the notice is deliberately persistent until the user
-// updates. One layer below the connection modal, so a connectivity problem
+// a reminder row. Close and Escape snooze for a day. "Don't show again"
+// hides future pop-ups until re-enabled in Plugin Settings.
+// One layer below the connection modal, so a connectivity problem
 // always wins.
 #pragma once
 

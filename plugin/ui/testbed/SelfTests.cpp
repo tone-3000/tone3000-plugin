@@ -2444,6 +2444,42 @@ struct UpdateWorkflowTests : juce::UnitTest {
       session.offer("1.0.0");
       expect(!checks.update() && checks.status().contains("up to date"));
     }
+    beginTest("Don't show again survives reopening, new releases and checks already in flight");
+    {
+      UiPrefs prefs;
+      Session session;
+      {
+        UpdateCheck checks(session, prefs, "1.0.0", true);
+        expect(LiveScenario::until([&] { return session.calls == 1; }));
+        checks.setShowNotices(false);
+        session.offer();
+        expect(checks.automatic() && checks.update() && !checks.notice());
+        expect(prefs.get(UiPrefs::kUpdateNotice).isEmpty());
+      }
+      UpdateCheck checks(session, prefs, "1.0.0", true);
+      expect(LiveScenario::until([&] { return session.calls == 2; }));
+      session.offer("1.3.0");
+      expect(!checks.showNotices() && checks.update() && !checks.notice());
+      checks.setShowNotices(true);
+      expect(!checks.notice(), "Allow future notices without interrupting Settings");
+      session.signOut();
+      session.offer("1.3.0");
+      expect(checks.notice().has_value());
+    }
+    beginTest("quiet updates keep background downloads and verification errors in Settings");
+    {
+      UiPrefs prefs;
+      Session session;
+      UpdateCheck checks(session, prefs, "1.0.0", true, [](const auto&, const auto&) { return nullptr; });
+      checks.setAutoDownload(true);
+      checks.setAutoInstall(true);
+      checks.setShowNotices(false);
+      expect(LiveScenario::until([&] { return session.calls == 1; }));
+      session.offer();
+      expect(checks.downloading() && !checks.notice());
+      expect(LiveScenario::until([&] { return !checks.downloading(); }));
+      expect(checks.autoInstall() && !checks.notice() && checks.status().contains("verify"));
+    }
     beginTest("Check now joins a background check and reports its result");
     {
       UiPrefs prefs;
@@ -2665,6 +2701,20 @@ struct UpdateWorkflowTests : juce::UnitTest {
       expect(checks.update().has_value());
       expect(live.root().services().prefs.get(UiPrefs::kUpdateNotice).isEmpty());
     }
+    beginTest("the permanent opt-out fits next to reminders and leaves the update in Settings");
+    for (const auto* scenario : {"load-update-notice", "load-update-windows"}) {
+      LiveScenario live(*this, scenario);
+      if (!live.ok) return;
+      auto& checks = live.root().services().updates;
+      auto* hide = drive::buttonNamed(live.root(), "Don't show again");
+      auto* last = drive::buttonNamed(live.root(), "30 days");
+      expect(hide && last && checks.showNotices());
+      if (!hide || !last) continue;
+      expect(hide->getX() > last->getRight() && hide->getRight() <= hide->getParentWidth() - UpdateNotice::kCardPad);
+      live.mouse().click(live.centre(*hide));
+      expect(LiveScenario::until([&] { return !checks.notice() && !checks.showNotices(); }));
+      expect(checks.automatic() && checks.update());
+    }
     beginTest("Settings exposes Install on Quit only after opt-in and keeps Check now available");
     LiveScenario live(*this, "settings-updates");
     if (!live.ok) return;
@@ -2675,6 +2725,10 @@ struct UpdateWorkflowTests : juce::UnitTest {
       expect(button != nullptr, label);
       if (button) live.mouse().click(live.centre(*button));
     };
+    press("Show Update Notices");
+    expect(LiveScenario::until([&] { return !updates.showNotices() && updates.autoDownload(); }));
+    press("Show Update Notices");
+    expect(LiveScenario::until([&] { return updates.showNotices(); }));
     press("Install on Quit");
     expect(LiveScenario::until([&] { return updates.autoInstall(); }));
     press("Download Automatically");

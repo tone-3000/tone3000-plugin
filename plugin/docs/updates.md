@@ -8,11 +8,20 @@ only a version number, this build has the update service disabled.
 | Control | Default | What happens |
 | --- | --- | --- |
 | Check for Updates | On | Check when the editor opens, hourly while open and when the session changes. Turn this off to use **Check now** only. |
+| Show Update Notices | On | Show a pop-up for new releases. Switch it off to see updates and errors only in Settings. |
 | Download Automatically | Off | Fetch the installer in the background when a newer stable release is offered. Available in Windows x64 standalone with automatic checks on. |
 | Install on Quit | Off | Start the verified automatic download's setup on normal app exit. Available with automatic downloads on. Windows may still ask for administrator approval. |
 
-Switching off a parent turns off its dependent choices. Preferences are shared
-on the machine. They do not travel with a preset or DAW project.
+**For a quiet session**, choose **Don't show again** in the notice. This hides
+pop-ups for this and future versions, including automatic download errors.
+It leaves your check, download and install choices alone. To bring pop-ups
+back at the next scheduled check, turn on **Check for Updates** and
+**Show Update Notices** in Plugin Settings.
+
+Turning off automatic checks also turns off automatic download and installation.
+Turning off automatic download turns off installation. The app remembers your
+notice preference separately. These choices stay on this machine, outside
+presets and DAW projects.
 
 **To update once on Windows x64**, open the standalone app, choose **Check now**
 and then **Download update**. You can **Cancel download** or **Continue playing**

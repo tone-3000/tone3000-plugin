@@ -425,6 +425,8 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
 
 Open **Plugin Settings** and scroll to **Check for Updates**. On builds with
 the update service enabled, you can check now or turn automatic checks off.
+Choose **Don't show again** to hide pop-ups while keeping background checks.
+Restore them with **Show Update Notices** in the same settings.
 On Windows x64, the standalone app can also download the official signed
 installer and start setup without a browser. **Download Automatically** and
 **Install on Quit** are separate opt-ins. Save your work and close your DAW

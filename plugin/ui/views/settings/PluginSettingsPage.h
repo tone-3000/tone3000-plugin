@@ -98,7 +98,7 @@ private:
   AccountSection account_;
 
   FormStack footer_;
-  ToggleRow checkAutomatically_, downloadAutomatically_, installAutomatically_;
+  ToggleRow checkAutomatically_, showUpdateNotices_, downloadAutomatically_, installAutomatically_;
   FormButton check_, website_;
   FormBox checkBox_, websiteBox_;
   Paragraph updateStatus_;
