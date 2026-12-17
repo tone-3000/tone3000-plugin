@@ -21,13 +21,13 @@ bool TONE3000Processor::capturePluginStates() {
   // VST3 state calls may enter vendor code or pump messages. Take a strong
   // reference first and never run them while holding the audio graph lock.
   const auto plugins = livePlugins;
+  bool complete = true;
   for (const auto& plugin : plugins)
-    if (!plugin->capture()) return false;
-  return true;
+    if (!plugin->capture()) complete = false;
+  return complete;
 }
 
 void TONE3000Processor::serviceHostedPlugins() {
-  if (!supportsHostedPlugins()) return;
   // A vendor can run a nested message loop while closing its window or
   // resetting. Never let foreign code run during a vector mutation.
   std::vector<HostedPlugin::Ptr> retired;

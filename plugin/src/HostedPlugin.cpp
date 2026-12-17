@@ -299,8 +299,8 @@ void HostedPlugin::flush() {
   if (!engine || !engine->needsFlush.load()) return;
   auto& fx = *engine->instance;
   const juce::ScopedLock lock(fx.getCallbackLock());
+  if (!engine->needsFlush.exchange(false)) return;
   fx.reset();
-  engine->needsFlush.store(false);
 }
 
 void HostedPlugin::alignDry(juce::AudioBuffer<float>& dry, int channels, int frames, int factor,

@@ -12,6 +12,7 @@
 #include <random>
 #include <cstring>
 #include <tuple>
+#include <utility>
 
 // StandalonePluginHolder: used to inspect the audio device's active channels
 // so we can detect a mono input or output (see standaloneMonoInput /
@@ -416,7 +417,17 @@ void TONE3000Processor::parameterChanged(const juce::String& parameterID, float 
 }
 
 void TONE3000Processor::handleAsyncUpdate() {
-  serviceHostedPlugins();
+  // Never re-enter a VST3 reset (JUCE holds its non-recursive process
+  // lock). Revisit the graph once the outer pass drops its strong refs.
+  if (servicingPlugins) {
+    repeatPluginService = true;
+    return;
+  }
+  if (supportsHostedPlugins()) {
+    juce::ScopedValueSetter<bool> guard(servicingPlugins, true);
+    serviceHostedPlugins();
+    if (std::exchange(repeatPluginService, false)) triggerAsyncUpdate();
+  }
   applyOversamplingSettings();
   updateLatency();
 

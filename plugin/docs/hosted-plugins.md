@@ -56,7 +56,9 @@ slot, so keep a separate copy.
   both stereo inputs and averages their outputs. A mono effect averages a
   stereo input and returns the result to both channels. Before a single-voice
   amp or a mono output, the host averages the two channels so even a hard-right
-  return reaches the amp. After the last amp a stereo return stays stereo.
+  return reaches the amp. After the last amp a stereo return stays stereo
+  with Spread off. Post Spread builds its double from the left channel.
+  Choose Pre or leave Spread off to keep a stereo effect's own image.
 - The Mix control compensates the effect's reported latency within its
   preallocated delay capacity (at least 4096 samples, at most 48000).
   Bypass returns to the undelayed input. This does not align parallel lanes.

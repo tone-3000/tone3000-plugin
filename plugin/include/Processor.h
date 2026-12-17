@@ -1090,6 +1090,9 @@ private:
   // Keep the last reference on the message thread. No foreign window or
   // processor is destroyed on a loader thread or inside a chain edit.
   std::vector<HostedPlugin::Ptr> livePlugins;
+  // Message thread only. A vendor may pump messages while resetting or loading.
+  bool servicingPlugins = false;
+  bool repeatPluginService = false;
   bool capturePluginStates();
   bool attachPlugin(const std::string&, const HostedPlugin::Ptr& expected, HostedPlugin::Ptr instance);
   void serviceHostedPlugins();
