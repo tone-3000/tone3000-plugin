@@ -18,7 +18,7 @@ constexpr const char* kTrendingFooterCopy = "Discover a zillion more tones.";
 constexpr const char* kSignInHeading = "Sign in to see your tones and discover a zillion new ones.";
 constexpr const char* kSignInLabel = "Sign in or create free account";
 constexpr const char* kFetchError = "Failed to load tones from TONE3000.";
-constexpr const char* kOffline = "T3K FX work offline. Connect to browse tones.";
+constexpr const char* kOffline = "Effects work offline. Connect to browse tones.";
 constexpr const char* kAudioEmptyCopy = "No close matches. Try a different clip or fewer filters.";
 constexpr const char* kAudioFailed = "Search failed.";
 constexpr const char* kPickError = "Failed to load that tone. Please try again.";
@@ -41,12 +41,12 @@ std::unique_ptr<PillButton> makeFilledButton(const juce::String& label) {
 // page, search filters and sign-in state.
 class ToneBrowser::EffectChoices : public PillButton {
 public:
-  explicit EffectChoices(ToneBrowser& browser) : PillButton("T3K FX", Style::outline), menu_(browser) {
+  explicit EffectChoices(ToneBrowser& browser) : PillButton("Effects", Style::outline), menu_(browser) {
     setLeadingIcon(Icon::Plus, 14);
     setTitle(getButtonText());
     setComponentID("t3kFx");
     setExplicitFocusOrder(2);  // after Back, before the counter-scaled body
-    setHelpText("T3K FX: Add a built-in effect at this point in the chain. Works offline.");
+    setHelpText("Effects: Add a built-in effect at this point in the chain. Works offline.");
     onClick = [this] {
       if (menu_.isOpen()) close();
       else menu_.open(*this, Popover::Align::right, 8);

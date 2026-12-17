@@ -6,7 +6,7 @@
 // filter row and last page live in the BrowserState so the screen comes
 // back as it was left.
 //
-// An insert can also offer the T3K FX menu on the header row. Its columns
+// An insert can also offer the Effects menu on the header row. Its columns
 // group the built-in effects by category, even offline or signed out.
 //
 // The ← SELECT TONE row zooms with the window like everything else; the

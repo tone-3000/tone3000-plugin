@@ -217,7 +217,7 @@ const std::map<juce::String, Drive>& drives() {
       {"fx-picker",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Add Tone or Effect");
-         clickByHelp(root, "T3K FX:");
+         clickByHelp(root, "Effects:");
          unhover(root);
        }},
       {"fx-delay-advanced", showAdvancedEffect},

@@ -1,14 +1,14 @@
-# T3K FX
+# Effects
 
 Add a delay before an amp to make the repeats drive it, or move the same delay after the amp to repeat the distorted sound. You can try both orders without a DAW or a download.
 
 ## Hear the difference
 
-1. Open **Plugin Settings → Display** and enable **Show T3K FX**. It starts off.
-2. In your rig, choose an empty **+**. On **Select tone**, open **T3K FX** and pick **Delay**. The menu also works offline and when signed out.
+1. Open **Plugin Settings → Display** and enable **Show Effects**. It starts off.
+2. In your rig, choose an empty **+**. On **Select tone**, open **Effects** and pick **Delay**. The menu also works offline and when signed out.
 3. Play a short phrase. Drag Delay across the amp and play the phrase again. Use the tile's power switch to compare. For a single slap, try **95 ms**, **Feedback 0%** and **Mix 15%**.
 4. Open the tile for the main controls. Choose **Advanced** to fine-tune the sound. Switch back to see the basic controls again. Both pages edit the same effect.
-5. Save the rig as a preset. Turning off **Show T3K FX** hides the menu. Blocks already in the rig keep playing and remain editable.
+5. Save the rig as a preset. Turning off **Show Effects** hides the menu. Blocks already in the rig keep playing and remain editable.
 
 In the picker, use **Left/Right** to change categories, **Up/Down** or **Tab** to move between effects, **Enter** to add and **Escape** to return to the browser. The menu is available when adding a block. Swapping the model in an existing tone leaves it a tone.
 

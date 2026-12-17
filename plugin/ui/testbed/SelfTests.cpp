@@ -4643,7 +4643,7 @@ struct ChainEffectTests : juce::UnitTest {
     checkPicker();
     checkLibrary();
 
-    beginTest("the T3K FX preference leaves the tone editor and swap browser alone");
+    beginTest("the Effects preference leaves the tone editor and swap browser alone");
     {
       LiveScenario live(*this, "main-detail");
       if (!live.peer) return;
@@ -4654,7 +4654,7 @@ struct ChainEffectTests : juce::UnitTest {
       expect(root.browserShown() && !choice(root, "t3kFx"));
     }
 
-    beginTest("Show T3K FX is opt-in and a pick fills the selected slot");
+    beginTest("Show Effects is opt-in and a pick fills the selected slot");
     {
       LiveScenario live(*this, "main-mono");
       if (live.peer == nullptr) return;
@@ -4671,13 +4671,13 @@ struct ChainEffectTests : juce::UnitTest {
       expect(!choice(root, "t3kFx") && !choice(root, "addDelay") && !choice(root, "addFlanger"));
 
       root.openSettings(SettingsScreen::Tab::plugin);
-      auto* toggle = drive::buttonNamed(root, "Show T3K FX");
+      auto* toggle = drive::buttonNamed(root, "Show Effects");
       expect(toggle != nullptr);
       if (toggle == nullptr) return;
       // JUCE posts the button click. Keep Settings alive until the preference changes.
       toggle->triggerClick();
       expect(LiveScenario::until([&] { return root.services().prefs.getBool(UiPrefs::kShowChainEffects, false); }),
-             "Show T3K FX enables the picker");
+             "Show Effects enables the picker");
       root.closeSettings();
       expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
       if (!pick(root, ChainEffect::delay)) return;

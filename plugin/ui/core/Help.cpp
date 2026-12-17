@@ -190,7 +190,7 @@ std::map<Key, String> buildTable() {
   t[Key::addTile] =
       U("Add Tone: browse TONE3000 for this slot, or drop a .nam or IR .wav file (or a folder of them). Right-click: paste / load file · drag: move.");
   t[Key::addTileWithEffects] =
-      U("Add Tone or Effect: browse tones or choose a T3K FX block. Drop a .nam or IR .wav file here. Right-click: paste / load file · drag: move.");
+      U("Add Tone or Effect: browse tones or add a built-in effect. Drop a .nam or IR .wav file here. Right-click: paste / load file · drag: move.");
   t[Key::closeToneBrowser] = U("Close: back to the chain.");
   t[Key::copyBlock] = U("Copy: copy this block with all its settings.");
   t[Key::pasteBlock] = U("Paste: add a copy of the copied block in this slot.");

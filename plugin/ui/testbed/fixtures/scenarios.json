@@ -1453,7 +1453,7 @@
   {
    "id": "fx-browser",
    "section": "main",
-   "title": "T3K FX in the tone browser",
+   "title": "Effects in the tone browser",
    "description": "Add a built-in effect from an empty slot alongside the normal tone search.",
    "nativeOnly": true,
    "chain": {
@@ -1476,7 +1476,7 @@
   {
    "id": "fx-browser-offline",
    "section": "main",
-   "title": "T3K FX offline",
+   "title": "Effects offline",
    "description": "The same built-ins stay available when the catalog cannot be reached.",
    "nativeOnly": true,
    "chain": {
@@ -1499,7 +1499,7 @@
   {
    "id": "fx-picker",
    "section": "main",
-   "title": "T3K FX categories",
+   "title": "Effects categories",
    "description": "Open the built-in effect menu from an empty slot in the tone browser.",
    "nativeOnly": true,
    "api": {

@@ -92,8 +92,8 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
       showPitch_("Show Pitch Shift",
                  "Transpose your instrument up or down without retuning or use a MIDI expression pedal for "
                  "whammy-style effects."),
-      showChainEffects_("Show T3K FX",
-                        "Choose T3K FX from the + menu to add built-in effects, even offline. "
+      showChainEffects_("Show Effects",
+                        "Choose Effects from the + menu to add built-in effects, even offline. "
                         "Existing effects stay editable when this is off."),
       namSize_("NAM A2 Size",
                "Default size for new NAM blocks. Existing blocks keep their own, so presets load as saved."),

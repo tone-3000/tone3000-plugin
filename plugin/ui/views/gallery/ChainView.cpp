@@ -259,7 +259,7 @@ void ChainView::describeTiles() {
       if (item.isTone()) {
         text << (item.params.enabled ? ", enabled" : ", bypassed");
         if (item.isEffect())
-          text << ", T3K FX, " << ToneImage::effectReadout(item);
+          text << ", Effects, " << ToneImage::effectReadout(item);
         else
           text << (item.loadFailed ? ", load failed" : item.modelLoading || !item.loaded ? ", loading" : ", loaded");
       } else {
