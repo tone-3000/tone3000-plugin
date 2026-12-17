@@ -11,8 +11,8 @@
 /**
  * On-disk internal preset store. Pure file layer: one preset per file (the
  * framing lives in PresetFile.h), no knowledge of what a preset contains
- * (the processor builds/consumes the payloads). Message-thread only for
- * writes.
+ * (the processor builds/consumes the payloads). Ordinary edits happen on
+ * the message thread. Imports stage on a worker and share the write lock.
  *
  * Layout:
  *   <user data dir>/TONE3000/Presets/<Name>.t3kpreset    (user presets)

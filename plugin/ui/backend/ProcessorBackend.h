@@ -151,8 +151,6 @@ private:
   TONE3000Processor& processor_;
   juce::Component& peerHost_;
   std::unique_ptr<StandaloneAudioSettings> audioSettings_;
-  juce::ThreadPool& transfers();
-  std::unique_ptr<juce::ThreadPool> transfers_;
   JUCE_DECLARE_WEAK_REFERENCEABLE(ProcessorBackend)
 };
 

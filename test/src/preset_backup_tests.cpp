@@ -348,6 +348,7 @@ TEST(PresetBackupTest, ASecondWindowCannotRaceTheCommitOrRollBackAnotherImport) 
       EXPECT_FALSE(other.rename(first.id, "Changed"));
       EXPECT_FALSE(other.remove(first.id));
       EXPECT_TRUE(other.save("A", preset(6)).id.isEmpty());
+      EXPECT_TRUE(other.exportBackup(tmp.dir.getChildFile("racing.zip")).getErrorMessage().contains("busy"));
       const auto nested = other.importPresets(archive, {{}, [](const auto&) { return true; }});
       EXPECT_TRUE(nested.getErrorMessage().contains("busy"));
     });
@@ -358,6 +359,47 @@ TEST(PresetBackupTest, ASecondWindowCannotRaceTheCommitOrRollBackAnotherImport) 
   EXPECT_FALSE(order.exists());
   ASSERT_EQ(dest.list().size(), 2u);
   EXPECT_TRUE(dest.rename(first.id, "Changed"));
+}
+
+TEST(PresetBackupTest, SetlistsWithoutAnyAvailableSoundsStillTravelWithoutReorderingPresets) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  const auto archive = tmp.dir.getChildFile("last-show.zip");
+  ASSERT_TRUE(source.exportBackup(archive, concert("gone", "missing")).wasOk());
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  const auto existing = dest.save("Chorus", preset(9));
+  juce::String sets;
+  ASSERT_TRUE(dest.importPresets(archive, {{}, [&](const auto& next) { sets = next; return true; }}).wasOk());
+  const auto lists = juce::JSON::parse(sets);
+  EXPECT_EQ(lists[0]["slots"].size(), 3);
+  EXPECT_EQ(lists[0]["slots"][1]["name"].toString(), "Chorus");
+  EXPECT_NE(lists[0]["slots"][1]["id"].toString(), existing.id);
+  EXPECT_FALSE(dest.userPresetsDir().getChildFile("order.json").exists());
+  EXPECT_EQ(dest.list().size(), 1u);
+}
+
+TEST(PresetBackupTest, ProcessorShutdownCancelsStagingAndDrainsTheWorker) {
+  TempDir tmp;
+  const auto archive = tmp.dir.getChildFile("cancelled.zip");
+  juce::WaitableEvent started;
+  bool cancelled = false;
+  {
+    ChainTestProcessor processor;
+    processor.setPresetStoreForTesting(tmp.dir);
+    auto store = processor.presetStoreForTransfer();
+    ASSERT_TRUE(store.save("Intro", preset(2)).id.isNotEmpty());
+    processor.queuePresetTransfer([&started, &cancelled, archive, store] {
+      auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob();
+      started.signal();
+      const auto limit = juce::Time::getMillisecondCounterHiRes() + 5000;
+      while (!job->shouldExit() && juce::Time::getMillisecondCounterHiRes() < limit)
+        juce::Thread::sleep(1);
+      cancelled = store.exportBackup(archive).getErrorMessage().contains("cancelled");
+    });
+    ASSERT_TRUE(started.wait(5000));
+  }
+  EXPECT_TRUE(cancelled);
+  EXPECT_FALSE(archive.exists());
 }
 
 TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles) {

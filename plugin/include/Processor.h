@@ -553,6 +553,8 @@ public:
   // Where user presets are saved (Settings > Presets opens it).
   juce::File getUserPresetsDir() const { return presetManager.userPresetsDir(); }
   PresetManager presetStoreForTransfer() const { return presetManager; }
+  // Message thread. A transfer can outlive the editor that started it.
+  void queuePresetTransfer(std::function<void()> job);
   void presetsImported();
 
   // Re-root the internal preset store at an explicit directory (tests use a
@@ -1423,6 +1425,7 @@ private:
   juce::ThreadPool loadingThreadPool;
   // Staged preset builds (see "Gapless preset switching" above).
   juce::ThreadPool presetStagePool;
+  std::unique_ptr<juce::ThreadPool> presetTransfers;
 
   int maxBlockSize = 0;
   bool eqParamsDirty = true;

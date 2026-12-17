@@ -179,15 +179,10 @@ bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
   return processor_.movePreset(presetId, delta);
 }
 
-juce::ThreadPool& ProcessorBackend::transfers() {
-  if (!transfers_) transfers_ = std::make_unique<juce::ThreadPool>(1);
-  return *transfers_;
-}
-
 void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetExportDone done) {
   // The worker owns a file-store copy, never an editor or processor pointer.
   const juce::SharedResourcePointer<PrefsFile> shared;
-  transfers().addJob([store = processor_.presetStoreForTransfer(), file, shared, done = std::move(done)] {
+  processor_.queuePresetTransfer([store = processor_.presetStoreForTransfer(), file, shared, done = std::move(done)] {
     UiPrefs prefs(&shared->file, &shared->lock);
     juce::String sets, warning;
     const bool read = prefs.readCurrent(kLiveSetlists, sets);
@@ -200,7 +195,7 @@ void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetExportDo
 void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) {
   juce::WeakReference<ProcessorBackend> self(this);
   const juce::SharedResourcePointer<PrefsFile> shared;
-  transfers().addJob([store = processor_.presetStoreForTransfer(), urls, self, shared, done = std::move(done)] {
+  processor_.queuePresetTransfer([store = processor_.presetStoreForTransfer(), urls, self, shared, done = std::move(done)] {
     // Keep the bookmarked URLs alive and open them through URL, not File: on
     // iOS an iCloud/Files document may be outside the app's sandbox.
     const auto result = [&]() -> juce::Result {
@@ -208,6 +203,8 @@ void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetT
       juce::OwnedArray<juce::TemporaryFile> copies;
       juce::Array<juce::File> files;
       for (const auto& url : urls) {
+        if (juce::ThreadPoolJob::getCurrentThreadPoolJob()->shouldExit())
+          return juce::Result::fail("Import cancelled.");
         auto input = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
         if (!input) return juce::Result::fail("Could not open " + url.getFileName());
         const auto local = copies.add(new juce::TemporaryFile())->getFile();

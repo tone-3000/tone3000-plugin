@@ -551,6 +551,9 @@ int TONE3000Processor::namEngineVoiceCount(const std::string& blockId) const {
 }
 
 TONE3000Processor::~TONE3000Processor() {
+  // Cancel staging but let any in-progress install or rollback finish.
+  // ThreadPool's default destructor has a timeout and can kill its worker.
+  if (presetTransfers) presetTransfers->removeAllJobs(true, -1);
   parameters.removeParameterListener("osEnabled", this);
   parameters.removeParameterListener("osFactor", this);
   for (const auto& paramId : presetParameterIds())
