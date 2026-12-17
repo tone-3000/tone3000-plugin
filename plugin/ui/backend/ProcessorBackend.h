@@ -91,7 +91,7 @@ public:
   bool deletePreset(const juce::String& presetId) override;
   bool movePreset(const juce::String& presetId, int delta) override;
 
-  void exportPresetBackup(const juce::File& file, PresetTransferDone done) override;
+  void exportPresetBackup(const juce::File& file, PresetExportDone done) override;
   void importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) override;
 
   juce::var getAudioDeviceState() override;
@@ -151,6 +151,8 @@ private:
   TONE3000Processor& processor_;
   juce::Component& peerHost_;
   std::unique_ptr<StandaloneAudioSettings> audioSettings_;
+  juce::ThreadPool& transfers();
+  std::unique_ptr<juce::ThreadPool> transfers_;
   JUCE_DECLARE_WEAK_REFERENCEABLE(ProcessorBackend)
 };
 

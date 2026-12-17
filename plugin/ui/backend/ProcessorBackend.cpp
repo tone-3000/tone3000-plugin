@@ -179,23 +179,28 @@ bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
   return processor_.movePreset(presetId, delta);
 }
 
-void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransferDone done) {
+juce::ThreadPool& ProcessorBackend::transfers() {
+  if (!transfers_) transfers_ = std::make_unique<juce::ThreadPool>(1);
+  return *transfers_;
+}
+
+void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetExportDone done) {
   // The worker owns a file-store copy, never an editor or processor pointer.
   const juce::SharedResourcePointer<PrefsFile> shared;
-  juce::Thread::launch([store = processor_.presetStoreForTransfer(), file, shared, done = std::move(done)] {
+  transfers().addJob([store = processor_.presetStoreForTransfer(), file, shared, done = std::move(done)] {
     UiPrefs prefs(&shared->file, &shared->lock);
-    juce::String sets;
-    const auto result = prefs.readCurrent(kLiveSetlists, sets)
-                            ? store.exportBackup(file, sets)
-                            : juce::Result::fail("Could not read setlists. Try exporting again.");
-    juce::MessageManager::callAsync([done, result] { done(result); });
+    juce::String sets, warning;
+    const bool read = prefs.readCurrent(kLiveSetlists, sets);
+    const auto result = store.exportBackup(file, sets, &warning);
+    if (!read) warning = "Presets only. Could not read setlists.";
+    juce::MessageManager::callAsync([done, result, warning] { done(result, warning); });
   });
 }
 
 void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) {
   juce::WeakReference<ProcessorBackend> self(this);
   const juce::SharedResourcePointer<PrefsFile> shared;
-  juce::Thread::launch([store = processor_.presetStoreForTransfer(), urls, self, shared, done = std::move(done)] {
+  transfers().addJob([store = processor_.presetStoreForTransfer(), urls, self, shared, done = std::move(done)] {
     // Keep the bookmarked URLs alive and open them through URL, not File: on
     // iOS an iCloud/Files document may be outside the app's sandbox.
     const auto result = [&]() -> juce::Result {
@@ -216,7 +221,8 @@ void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetT
       }
       UiPrefs prefs(&shared->file, &shared->lock);
       PresetManager::Setlists sets;
-      if (prefs.readCurrent(kLiveSetlists, sets.snapshot))
+      const bool read = prefs.readCurrent(kLiveSetlists, sets.snapshot);
+      if (read)
         sets.replace = [&](const juce::String& next) {
           return prefs.replaceIfCurrent(kLiveSetlists, sets.snapshot, next);
         };

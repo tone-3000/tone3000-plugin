@@ -145,7 +145,10 @@ void UiPrefs::sync() {
 
 juce::StringArray UiPrefs::pullLocked(bool* readFailed) {
   // Nothing on disk yet (first run): ours is the only copy.
-  if (!file_->getFile().existsAsFile()) return {};
+  if (!file_->getFile().existsAsFile()) {
+    if (readFailed && file_->getAllProperties().size() != 0) *readFailed = true;
+    return {};
+  }
   const juce::StringPairArray before = file_->getAllProperties();
   file_->clear();
   if (!file_->reload()) {  // unreadable: keep what we had

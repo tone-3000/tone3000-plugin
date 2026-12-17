@@ -11,10 +11,14 @@ namespace t3k::setlists {
 
 constexpr int kMaxLists = 64, kMaxSlots = 128, kMaxName = 64;
 
+struct Slot {
+  juce::String id, name;
+};
+
 struct List {
   juce::String name;
   bool programByPosition = false;
-  std::vector<juce::String> ids;
+  std::vector<Slot> slots;
 };
 
 inline juce::Result read(const juce::var& data, std::vector<List>& lists,
@@ -32,14 +36,20 @@ inline juce::Result read(const juce::var& data, std::vector<List>& lists,
     List list{name, static_cast<bool>(item["programByPosition"]), {}};
     for (const auto& slot : *slots) {
       if (importedIds != nullptr) {
+        // Preserve a deleted position without ever binding it to a local
+        // preset of the same name or changing the next switch number.
+        if (slot["missing"].isString()) {
+          list.slots.push_back({{}, slot["missing"].toString()});
+          continue;
+        }
         if (!slot.isInt() || !juce::isPositiveAndBelow(static_cast<int>(slot), importedIds->size()))
           return juce::Result::fail("A setlist refers to a missing preset.");
-        list.ids.push_back((*importedIds)[static_cast<int>(slot)]);
+        list.slots.push_back({(*importedIds)[static_cast<int>(slot)], {}});
       } else {
         const auto id = slot["id"].toString();
         if (!slot["id"].isString() || id.isEmpty() || !slot["name"].isString())
           return juce::Result::fail("A setlist position is invalid.");
-        list.ids.push_back(id);
+        list.slots.push_back({id, slot["name"].toString()});
       }
     }
     lists.push_back(std::move(list));
@@ -55,20 +65,24 @@ inline juce::var makeList(const juce::String& name, const juce::Array<juce::var>
   return juce::var(item);
 }
 
-inline juce::Result encode(const std::vector<List>& lists, const std::map<juce::String, int>& positions,
-                           juce::Array<juce::var>& out) {
+inline juce::var encode(const std::vector<List>& lists, const std::map<juce::String, int>& positions,
+                        juce::StringArray& warnings) {
+  juce::Array<juce::var> out;
   for (const auto& list : lists) {
     juce::Array<juce::var> slots;
-    for (const auto& id : list.ids) {
-      const auto pos = positions.find(id);
-      if (pos == positions.end())
-        return juce::Result::fail("Missing preset in " + list.name + ". Check position " +
-                                  juce::String(slots.size() + 1) + ".");
-      slots.add(pos->second);
+    for (const auto& slot : list.slots) {
+      if (const auto pos = positions.find(slot.id); pos != positions.end()) {
+        slots.add(pos->second);
+      } else {
+        warnings.add("Missing preset in " + list.name + " at position " + juce::String(slots.size() + 1));
+        auto* missing = new juce::DynamicObject();
+        missing->setProperty("missing", slot.name);
+        slots.add(juce::var(missing));
+      }
     }
     out.add(makeList(list.name, slots, list.programByPosition));
   }
-  return juce::Result::ok();
+  return out;
 }
 
 // Preserve the original objects (including fields a newer Live editor may
@@ -89,12 +103,12 @@ inline juce::Result append(juce::var& current, const std::vector<List>& added,
     }
     used.add(title);
     juce::Array<juce::var> slots;
-    for (const auto& id : list.ids) {
-      const auto it = names.find(id);
-      if (it == names.end()) return juce::Result::fail("Missing imported preset.");
+    for (const auto& position : list.slots) {
+      const auto it = names.find(position.id);
+      if (position.id.isNotEmpty() && it == names.end()) return juce::Result::fail("Missing imported preset.");
       auto* slot = new juce::DynamicObject();
-      slot->setProperty("id", id);
-      slot->setProperty("name", it->second);
+      slot->setProperty("id", position.id.isEmpty() ? "user:" + juce::Uuid().toString() : position.id);
+      slot->setProperty("name", it == names.end() ? position.name : it->second);
       slots.add(juce::var(slot));
     }
     current.append(makeList(title, slots, list.programByPosition));

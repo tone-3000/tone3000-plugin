@@ -122,7 +122,8 @@ public:
   };
 
   /** ZIP of user presets plus any factory sounds referenced by setlists. */
-  juce::Result exportBackup(const juce::File& archive, const juce::String& setlists = {}) const;
+  juce::Result exportBackup(const juce::File& archive, const juce::String& setlists = {},
+                            juce::String* warning = nullptr) const;
   /** Add the presets in `files` (backup ZIPs and preset files) after the
       existing ones. Everything is validated and staged first. */
   juce::Result importPresets(const juce::Array<juce::File>& files, const Setlists& sets = {}) const;

@@ -629,7 +629,7 @@ session, not in the file.
 
 The file is one per machine user and shared by every host process (each
 DAW, the standalone), which all hold their own in-memory copy. Instances in
-one process share a single `PropertiesFile` (`NativeEditor::PrefsFile`).
+one process share a single `PropertiesFile` (`t3k::ui::PrefsFile`).
 Across processes each write is a merge under an `InterProcessLock`: reload,
 apply the one key, save at once (autosave is off). `UiPrefs::sync()` exposes
 the reload on its own and reports changed keys to listeners; `Tone3000Client`
