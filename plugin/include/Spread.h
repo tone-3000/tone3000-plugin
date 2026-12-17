@@ -122,12 +122,12 @@ public:
       the one caller. */
   void forceIdle();
 
-  /** Requires >= 2 channels. The deck is seeded from channel 0 (the mono
-      chain output); the engage/bypass crossfade endpoints are each channel's
+  /** Requires >= 2 channels. Seed the deck from channel 0, fading to the
+      mid signal for a stereo effect return. The bypass endpoints are each channel's
       own untouched signal, so with a true stereo source in mono chain mode
       (where the channels differ) the fade lands exactly on the input.
       Writes the stereo image in place. */
-  void process(juce::AudioBuffer<float>& buffer);
+  void process(juce::AudioBuffer<float>& buffer, bool useMid = false);
 
 private:
   void resetDeck();
@@ -145,6 +145,7 @@ private:
   // Crossover / diffuse bypasses as ~25 ms blends (see the class comment);
   // 1 = section engaged. The cutoff is only pushed into the filter when the
   // knob actually moved (coefficient recompute per change, not per block).
+  juce::LinearSmoothedValue<float> sourceMix;
   juce::LinearSmoothedValue<float> crossoverMix;
   juce::LinearSmoothedValue<float> diffuseMix;
   float appliedCrossoverHz{130.0f};

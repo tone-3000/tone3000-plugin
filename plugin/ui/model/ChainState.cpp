@@ -116,14 +116,20 @@ EqBand parseBand(const juce::var& v) {
   return b;
 }
 
-BlockParams parseParams(const juce::var& v) {
+BlockParams parseParams(const juce::var& v, ChainEffect effect) {
   BlockParams p;
   p.enabled = boolean(v, "enabled", true);
-  p.normalize = boolean(v, "normalize", true);
+  p.normalize = boolean(v, "normalize", effect == ChainEffect::none);
   p.slimSize = num(v, "slimSize", 0);
   p.inputGain = num(v, "inputGain", 0.5);
   p.outputGain = num(v, "outputGain", 0.5);
-  p.mix = num(v, "mix", 1);
+  p.mix = num(v, "mix", defaultEffectMix(effect));
+  if (effect != ChainEffect::none) {
+    p.effectParams = defaultEffectParams(effect);
+    for (const auto& control : effectControls(effect))
+      if (const auto value = optNum(v, control.key))
+        setEffectParam(p.effectParams, effect, control.key, *value);
+  }
   const auto& eq = v["eq"];
   p.eq.enabled = boolean(eq, "enabled", false);
   p.eq.pre = boolean(eq, "pre", false);
@@ -159,9 +165,21 @@ ToneSummary parseTone(const juce::var& v) {
 ChainItem parseItem(const juce::var& v) {
   ChainItem item;
   item.blockId = str(v, "blockId").toStdString();
-  item.isInsert = str(v, "kind", "insert") != "tone";
+  const auto kind = str(v, "kind", "insert");
+  if (kind == "effect")
+    item.effect = effectFromString(str(v, "effect"));
+  item.isInsert = kind != "tone" && !item.isEffect();
   if (item.isInsert)
     return item;
+  item.params = parseParams(v["params"], item.effect);
+  if (item.isEffect()) {
+    // Reuse the tile's label and accessibility text without a catalog identity.
+    item.tone.title = effectTitle(item.effect);
+    item.tone.format = effectToString(item.effect);
+    item.tone.local = true;
+    item.loaded = true;
+    return item;
+  }
   item.tone = parseTone(v["tone"]);
   item.activeModelId = integer(v, "activeModelId");
   item.loaded = boolean(v, "loaded", false);
@@ -171,7 +189,6 @@ ChainItem parseItem(const juce::var& v) {
   item.irImage = irImageFromString(str(v, "irImage"));
   item.inputLevelDbu = optNum(v, "inputLevelDbu");
   item.outputLevelDbu = optNum(v, "outputLevelDbu");
-  item.params = parseParams(v["params"]);
   return item;
 }
 

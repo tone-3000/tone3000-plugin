@@ -191,6 +191,17 @@ The plugin is a JUCE processor running a chain of NAM and IR blocks, anchored
 at 48 kHz (a Lanczos resampler wraps the chain when the host rate differs,
 bypassed at 48 kHz).
 
+### Built-in effects
+
+Enable **Show Effects** in **Plugin Settings → Display**. Open an empty
+**+** and choose **Effects**. Try **Delay** before your amp, then drag it
+after the amp to hear how the repeats change. Open the block to adjust
+the main controls. **Advanced** reveals finer settings for that effect.
+
+The [12 built-in effects](plugin/docs/chain-effects.md) cover time,
+modulation, pitch and envelope tracking. All work offline. Hiding the
+menu keeps your existing blocks audible and editable.
+
 ### Signal flow
 
 The full path in processing order (`TONE3000Processor::processBlock` in
@@ -206,7 +217,7 @@ flowchart LR
     RS --> OS(("×N ↑ *"))
     subgraph CHAINS["Tone chains, 48 kHz × oversampling factor"]
         direction LR
-        CL["Left chain\n(NAM / IR blocks;\n2 voices in dual mono\nor under Spread Pre)"]
+        CL["Left chain\n(NAM / IR / effect blocks;\n2 voices in dual mono\nor under Spread Pre)"]
         CR["Right chain\n(stereo mode only)"]
     end
     OS --> CL

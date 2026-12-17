@@ -41,7 +41,7 @@ void GalleryTile::setDropArmed(bool armed) {
 
 void GalleryTile::filesDropped(const juce::StringArray& files, int, int) {
   setDropArmed(false);
-  services_.localFiles.drop(blockId_, files);
+  if (isInterestedInFileDrag(files)) services_.localFiles.drop(blockId_, files);
 }
 
 std::vector<ContextMenu::Item> GalleryTile::localLoadItems() {

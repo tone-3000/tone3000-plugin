@@ -1,4 +1,4 @@
-// Gallery view of a chain block (GalleryBlock.tsx): a square tone image
+// Gallery view of a chain block (GalleryBlock.tsx): a square tone or effect image
 // with quick actions (power / swap / trash) revealed along the top edge on
 // hover, the clip latch bottom-right and the inset energy glow. Loading
 // dots while the model downloads, a Retry badge if the download failed.
@@ -41,6 +41,8 @@ public:
   void paint(juce::Graphics& g) override;
   void paintOverChildren(juce::Graphics& g) override;
   void resized() override;
+  bool isInterestedInFileDrag(const juce::StringArray&) override { return !block_.isEffect(); }
+  void focusOfChildComponentChanged(FocusChangeType) override { setHovered(hovered_); }
 
 protected:
   void open() override;

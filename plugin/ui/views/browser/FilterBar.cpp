@@ -145,7 +145,7 @@ void FilterBar::buildChips() {
 
 void FilterBar::loadAvatar() {
   const auto user = services_.session.user();
-  if (!user || user->avatarUrl.isEmpty() || user->avatarUrl == avatarUrl_) return;
+  if (!user || user->avatarUrl.isEmpty() || user->avatarUrl == avatarUrl_ || !services_.session.online()) return;
   avatarUrl_ = user->avatarUrl;
   profile_->leadingAvatar().setImage(services_.images, avatarUrl_);
 }

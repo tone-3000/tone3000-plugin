@@ -10,26 +10,60 @@
 #include <vector>
 #include "BlockEq.h"
 #include "BlockSpectrum.h"
+#include "ChainEffect.h"
 #include "ChainOversampler.h"
+#include "TimeEffects.h"
 #include "IrTail.h"
 #include "NamEngine.h"
 
-// Chain block types
-enum class ChainBlockType { NAM, IR, INSERT };
+// Only the string keys are persisted. Give each effect a distinct live
+// type so preset staging never reuses a different engine at the same ID.
+enum class ChainBlockType { NAM, IR, INSERT, DELAY, ECHO, REVERB, CHORUS, FLANGER, PHASER,
+                            TREMOLO, ROTARY, OCTAVER, HARMONIZER, WHAMMY, ENVELOPE };
+
+inline constexpr ChainBlockType effectBlockType(ChainEffect kind) {
+  switch (kind) {
+    case ChainEffect::delay: return ChainBlockType::DELAY;
+    case ChainEffect::echo: return ChainBlockType::ECHO;
+    case ChainEffect::reverb: return ChainBlockType::REVERB;
+    case ChainEffect::chorus: return ChainBlockType::CHORUS;
+    case ChainEffect::flanger: return ChainBlockType::FLANGER;
+    case ChainEffect::phaser: return ChainBlockType::PHASER;
+    case ChainEffect::tremolo: return ChainBlockType::TREMOLO;
+    case ChainEffect::rotary: return ChainBlockType::ROTARY;
+    case ChainEffect::octaver: return ChainBlockType::OCTAVER;
+    case ChainEffect::harmonizer: return ChainBlockType::HARMONIZER;
+    case ChainEffect::whammy: return ChainBlockType::WHAMMY;
+    case ChainEffect::envelope: return ChainBlockType::ENVELOPE;
+    case ChainEffect::none: break;
+  }
+  return ChainBlockType::INSERT;
+}
+
+inline constexpr ChainEffect chainEffect(ChainBlockType type) {
+  for (auto kind : allEffects)
+    if (type == effectBlockType(kind))
+      return kind;
+  return ChainEffect::none;
+}
+
+inline bool isEffect(ChainBlockType type) { return chainEffect(type) != ChainEffect::none; }
+inline bool isModel(ChainBlockType type) {
+  return type == ChainBlockType::NAM || type == ChainBlockType::IR;
+}
 
 inline juce::String chainBlockTypeToString(ChainBlockType type) {
-  switch (type) {
-    case ChainBlockType::NAM: return "nam";
-    case ChainBlockType::INSERT: return "insert";
-    case ChainBlockType::IR: break;
-  }
-  return "ir";
+  if (type == ChainBlockType::NAM) return "nam";
+  if (type == ChainBlockType::IR) return "ir";
+  if (type == ChainBlockType::INSERT) return "insert";
+  return effectToString(chainEffect(type));
 }
 
 inline ChainBlockType chainBlockTypeFromString(const juce::String& s) {
   if (s == "nam") return ChainBlockType::NAM;
   if (s == "insert") return ChainBlockType::INSERT;
-  return ChainBlockType::IR;
+  const auto effect = effectFromString(s);
+  return effect == ChainEffect::none ? ChainBlockType::IR : effectBlockType(effect);
 }
 
 // The lanes of the chain, in signal order: Head, then Left and Right side by
@@ -144,6 +178,12 @@ struct ChainBlock {
   std::string id;  // Chain block UUID
   ChainBlockType type;
 
+  // Per-instance DSP. Only built-in effects own a delay line. Settings travel
+  // with the block, while queued audio never enters the clipboard or a preset.
+  EffectParams effectParams;
+  std::unique_ptr<TimeEffects> effect;
+  uint64_t effectGeneration = 0;
+
   // Tone metadata (full tone JSON stored for complete state persistence)
   int toneId;
   juce::String toneJson;  // Complete tone JSON from TONE3000 API
@@ -164,7 +204,7 @@ struct ChainBlock {
   // everything loaded on it) for a snapshot entry with the same id when this
   // holds; insert slots carry no tone.
   bool holdsTone(ChainBlockType otherType, int otherToneId) const {
-    return type == otherType && (type == ChainBlockType::INSERT || toneId == otherToneId);
+    return type == otherType && (!isModel(type) || toneId == otherToneId);
   }
 
   // True when the block's stored tone can still name this model: it is the
@@ -315,6 +355,8 @@ struct ChainBlock {
   juce::LinearSmoothedValue<float> outputGainSmoother;
   float mixNormalized{1.0f};  // 0 = dry, 1 = wet
   juce::LinearSmoothedValue<float> mixSmoother;
+  // Fade a stereo return from mid to separate inputs when Pre's NAM voice wakes.
+  juce::LinearSmoothedValue<float> fxInputWidth;
 
   // Per-block meter levels (dB, -60 floor). Written by the audio thread every
   // block, read by the UI via getMeterLevels(). Input is measured post
@@ -346,5 +388,12 @@ struct ChainBlock {
 
   ChainBlock(const std::string& blockId, ChainBlockType blockType)
       : id(blockId), type(blockType), toneId(0), activeModelId(0), loaded(false),
-        enabled(true) {}
+        enabled(true) {
+    if (isEffect(type)) {
+      effectParams = defaultEffectParams(chainEffect(type));
+      mixNormalized = defaultEffectMix(chainEffect(type));
+      normalizeEnabled = false;
+      loaded = true;
+    }
+  }
 };

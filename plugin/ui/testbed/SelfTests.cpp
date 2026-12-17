@@ -3177,7 +3177,8 @@ struct SwapBrowserViewTests : juce::UnitTest {
     muffs.page = 2;
     browser.show(muffs);
     bool landed = false;
-    session.selectTone(104, [&](const juce::String&) { landed = true; });
+    AsyncScope pickScope;
+    session.selectTone(104, pickScope, [&](const juce::String&) { landed = true; });
     for (int waited = 0; !landed && waited < 3000; waited += 10) pump(10);
     expect(landed);
     const auto* origin = browser.originOf("blk-1", 104);
@@ -3587,6 +3588,15 @@ struct ChainAccessibilityTests : juce::UnitTest {
     before = after;
     after.chain.clear();
     expect(ChainStore::loadingFeedback(before, after).isEmpty());
+
+    beginTest("a preset containing effects announces blocks, a tone-only preset announces tones");
+    item.loaded = true;
+    after.chain.push_back(item);
+    item.blockId = "second";
+    after.chain.push_back(item);
+    expectEquals(ChainStore::loadingFeedback({}, after), juce::String("Loaded 2 tones"));
+    after.chain.back().effect = ChainEffect::delay;
+    expectEquals(ChainStore::loadingFeedback({}, after), juce::String("Loaded 2 blocks"));
 
     beginTest("keyboard moving crosses lanes, keeps focus, commits and cancels");
     LiveScenario live(*this, "main-stereo");
@@ -4426,6 +4436,322 @@ struct PresetReorderTests : juce::UnitTest {
   }
 };
 
+// Start with an ordinary rig and its normal + menu. Turning off the
+// preference hides the menu choices, never the effects already in a rig.
+struct ChainEffectTests : juce::UnitTest {
+  ChainEffectTests() : juce::UnitTest("Chain effects", "ui") {}
+  using KP = juce::KeyPress;
+
+  static juce::Component* choice(PluginRoot& root, const juce::String& id) {
+    return drive::find(root, [&](juce::Component& c) { return c.isShowing() && c.getComponentID() == id; });
+  }
+
+  static juce::String rowId(ChainEffect kind) {
+    return "add" + juce::String(effectTitle(kind)).removeCharacters(" ");
+  }
+
+  static ToneTile* tile(PluginRoot& root, ChainEffect kind) {
+    return dynamic_cast<ToneTile*>(drive::find(root, [&](juce::Component& c) {
+      auto* t = dynamic_cast<ToneTile*>(&c);
+      return t != nullptr && t->isShowing() && t->block().effect == kind;
+    }));
+  }
+
+  static juce::Component* knob(PluginRoot& root, const juce::String& name) {
+    return drive::find(root, [&](juce::Component& c) {
+      return c.isShowing() && c.getTitle() == name && dynamic_cast<Knob*>(&c) != nullptr &&
+             c.findParentComponentOfClass<BlockCard>() != nullptr;
+    });
+  }
+
+  bool press(PluginRoot& root, const juce::String& id) {
+    auto* button = choice(root, id);
+    expect(button && button->isEnabled(), id);
+    if (!button || !button->isEnabled()) return false;
+    const auto centre = root.getLocalPoint(button, button->getLocalBounds().getCentre());
+    expect(root.getComponentAt(centre) == button, id + " accepts a click at its centre");
+    drive::click(root, *button);
+    return true;
+  }
+
+  bool pick(PluginRoot& root, ChainEffect kind) {
+    if (!press(root, "t3kFx") || !press(root, rowId(kind))) return false;
+    const bool closed = LiveScenario::until([&] { return !root.browserShown(); });
+    expect(closed, "a successful pick returns to the chain");
+    return closed;
+  }
+
+  bool startTonePick(PluginRoot& root) {
+    auto* card = dynamic_cast<ToneCard*>(drive::find(root, [](juce::Component& c) {
+      auto* tone = dynamic_cast<ToneCard*>(&c);
+      return tone && tone->isShowing() && tone->canSelect();
+    }));
+    expect(card && card->onClick);
+    if (!card || !card->onClick) return false;
+    // Both drive::click and triggerClick would pump the queued mock reply.
+    card->onClick();
+    auto* trigger = choice(root, "t3kFx");
+    expect(trigger && !trigger->isEnabled(), "the picker waits for the pending tone");
+    return true;
+  }
+
+  void checkPicker() {
+    beginTest("the picker groups every effect and exposes its purpose");
+    LiveScenario live(*this, "fx-picker");
+    if (!live.peer) return;
+    live.drive();
+    auto& root = live.root();
+    for (auto kind : allEffects) {
+      auto* row = choice(root, rowId(kind));
+      expect(row && row->getTitle() == "Add " + juce::String(effectTitle(kind)), rowId(kind));
+      if (!row) return;
+      auto* group = a11y::enclosingGroup(row, &root);
+      expect(group && group->getTitle() == effectCategory(kind), rowId(kind));
+      expect(row->getHelpText().contains(effectHint(kind)), rowId(kind));
+      expect(root.getLocalBounds().contains(root.getLocalArea(row, row->getLocalBounds())), rowId(kind));
+    }
+
+    if (!live.ok) return;
+    beginTest("arrows and Tab traverse categories, Escape returns focus");
+    const auto at = [&](ChainEffect kind) {
+      auto* row = choice(root, rowId(kind));
+      return row && row->hasKeyboardFocus(false);
+    };
+    for (auto kind : allEffects)
+      expect(live.key(KP::downKey) && at(kind), rowId(kind));
+    expect(live.key(KP::tabKey) && at(ChainEffect::delay));
+    expect(live.key(KP::tabKey, juce::ModifierKeys::shiftModifier) && at(allEffects.back()));
+    expect(live.key(KP::rightKey) && at(ChainEffect::delay));
+    expect(live.key(KP::rightKey) && at(ChainEffect::chorus));
+    expect(live.key(KP::leftKey) && at(ChainEffect::delay));
+    expect(live.key(KP::escapeKey));
+    auto* trigger = choice(root, "t3kFx");
+    expect(root.browserShown() && !choice(root, "addDelay") && trigger && trigger->hasKeyboardFocus(false));
+
+    beginTest("a tone with no remaining models leaves the slot open for an effect via Enter");
+    if (!startTonePick(root)) return;
+    const bool ready = LiveScenario::until([&] {
+      trigger = choice(root, "t3kFx");
+      return trigger && trigger->isEnabled();
+    });
+    expect(ready);
+    if (!ready) return;
+    LiveScenario::focus(*trigger);
+    expect(live.key(KP::returnKey));
+    if (!LiveScenario::until([&] { return choice(root, "addDelay") != nullptr; })) {
+      expect(false, "Enter reopens the picker");
+      return;
+    }
+    expect(live.key(KP::upKey) && at(allEffects.back()));
+    expect(live.key(KP::returnKey));
+    expect(LiveScenario::until([&] { return tile(root, allEffects.back()) != nullptr; }));
+  }
+
+  void choose(PluginRoot& root, SelectField& field, int value) {
+    drive::click(root, field);
+    const auto& options = field.options();
+    const auto selected = std::find_if(options.begin(), options.end(),
+                                       [value](const auto& option) { return option.value == juce::String(value); });
+    auto* row = selected != options.end() ? drive::buttonNamed(root.overlayLayer(), selected->label) : nullptr;
+    expect(field.isOpen() && row, field.getTitle() + " dropdown");
+    if (!row) return;
+    auto* menu = row->findParentComponentOfClass<Popover>();
+    expect(menu && root.getLocalBounds().contains(root.getLocalArea(menu, menu->getLocalBounds())),
+           field.getTitle() + " fits without the hint bar");
+    drive::click(root, *row);
+    expect(!field.isOpen() && field.value() == juce::String(value), field.getTitle() + " selection");
+  }
+
+  void checkPage(PluginRoot& root, ChainEffect kind, const std::string& id, bool advanced) {
+    auto& chain = root.services().chain;
+    expect(knob(root, "Mix") != nullptr, "both pages keep the block mix");
+    for (const auto& control : effectControls(kind)) {
+      const auto name = juce::String(effectTitle(kind)) + " " + control.key;
+      auto* widget = choice(root, control.key);
+      expect((widget != nullptr) == (control.advanced == advanced), name + " page");
+      if (!widget || control.advanced != advanced) continue;
+      expect(widget->getTitle() == control.label && widget->getHelpText().isNotEmpty(), name);
+      const auto bounds = root.getLocalArea(widget, widget->getLocalBounds());
+      expect(root.getLocalBounds().contains(bounds) && root.getComponentAt(bounds.getCentre()) == widget,
+             name + " is reachable");
+      const auto upper = !juce::exactlyEqual(control.initial, control.max);
+      const auto target = upper ? control.max : control.min;
+      if (auto* field = dynamic_cast<SelectField*>(widget)) {
+        expect(field->value() == juce::String(static_cast<int>(control.initial)), name + " default");
+        choose(root, *field, static_cast<int>(target));
+      } else {
+        expect(dynamic_cast<Knob*>(widget) && widget->keyPressed(KP(upper ? KP::endKey : KP::homeKey)),
+               name + " keyboard edit");
+      }
+      chain.refresh();
+      const auto* edited = chain.state().findBlock(id);
+      expect(edited && std::abs(edited->params.effectParams.*control.member - target) < 0.001f, name + " stored");
+    }
+  }
+
+  void checkLibrary() {
+    beginTest("a late catalog pick cannot consume the next effect's slot");
+    LiveScenario live(*this, "fx-browser");
+    if (!live.peer) return;
+    live.drive();
+    auto& root = live.root();
+    auto& flow = root.services().loadFlow;
+    auto& chain = root.services().chain;
+    // MockSession posts its reply. Close and reopen before dispatching it.
+    if (!startTonePick(root)) return;
+    flow.clearPendingTargets();
+    root.setBrowserShown(false);
+    flow.select(ChainSide::left, "ins-2", true);
+    LiveScenario::pump(30);
+    expect(root.browserShown() && flow.hasInsertTarget());
+    root.services().hints.setEnabled(false);
+    expectEquals(root.designHeight(), design::kHeight);
+
+    for (auto kind : allEffects) {
+      beginTest(juce::String(effectTitle(kind)) + " inserts and edits both pages");
+      if (!root.browserShown()) drive::clickByHelp(root, "Add Tone or Effect");
+      if (!pick(root, kind)) return;
+      auto* block = tile(root, kind);
+      expect(block != nullptr);
+      if (!block) return;
+      const auto id = block->blockId();
+      if (kind == allEffects.front())
+        expect(chain.state().chain.size() == 5 && chain.state().chain[1].blockId == id);
+      drive::click(root, *block);
+      checkPage(root, kind, id, false);
+      if (!press(root, "fxAdvanced")) return;
+      checkPage(root, kind, id, true);
+      if (!press(root, "fxAdvanced")) return;
+      if (kind == ChainEffect::delay || kind == ChainEffect::echo) {
+        auto* time = choice(root, "fxTime");
+        expect(time && !time->isEnabled(), "sync disables manual time on return to the basic page");
+        auto* sync = dynamic_cast<SelectField*>(choice(root, "fxSync"));
+        expect(sync != nullptr);
+        if (sync) choose(root, *sync, 0);
+        chain.refresh();
+        const auto* free = chain.state().findBlock(id);
+        expect(time && time->isEnabled() && free &&
+               std::abs(free->params.effectParams.fxTime - EffectParams::kMaxTime) < 0.01f,
+               "turning sync off restores the manual time");
+      }
+      chain.removeBlock(id);
+      expect(LiveScenario::until([&] { return !choice(root, "fxAdvanced"); }));
+    }
+  }
+
+  void runTest() override {
+    checkPicker();
+    checkLibrary();
+
+    beginTest("the Effects preference leaves the tone editor and swap browser alone");
+    {
+      LiveScenario live(*this, "main-detail");
+      if (!live.peer) return;
+      auto& root = live.root();
+      root.services().prefs.setBool(UiPrefs::kShowChainEffects, true);
+      expect(knob(root, "In") && knob(root, "Out") && knob(root, "Mix") && !choice(root, "fxAdvanced"));
+      root.services().loadFlow.select(ChainSide::left, "blk-2", true);
+      expect(root.browserShown() && !choice(root, "t3kFx"));
+    }
+
+    beginTest("Show Effects is opt-in and a pick fills the selected slot");
+    {
+      LiveScenario live(*this, "main-mono");
+      if (live.peer == nullptr) return;
+      auto& root = live.root();
+      auto& chain = root.services().chain;
+      auto* slot = drive::find(root, [](juce::Component& c) {
+        auto* t = dynamic_cast<AddTile*>(&c);
+        return t != nullptr && t->blockId() == "ins-2";
+      });
+      expect(slot != nullptr && slot->getTitle() == "Add Tone");
+      if (slot == nullptr) return;
+      drive::click(root, *slot);
+      expect(root.browserShown());
+      expect(!choice(root, "t3kFx") && !choice(root, "addDelay") && !choice(root, "addFlanger"));
+
+      root.openSettings(SettingsScreen::Tab::plugin);
+      auto* toggle = drive::buttonNamed(root, "Show Effects");
+      expect(toggle != nullptr);
+      if (toggle == nullptr) return;
+      // JUCE posts the button click. Keep Settings alive until the preference changes.
+      toggle->triggerClick();
+      expect(LiveScenario::until([&] { return root.services().prefs.getBool(UiPrefs::kShowChainEffects, false); }),
+             "Show Effects enables the picker");
+      root.closeSettings();
+      expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+      if (!pick(root, ChainEffect::delay)) return;
+      auto* delay = tile(root, ChainEffect::delay);
+      expect(delay != nullptr);
+      if (delay == nullptr) return;
+      const auto id = delay->blockId();
+      const auto& lane = chain.state().chain;
+      expect(lane.size() == 5 && lane[3].isInsert && lane[4].blockId == id);
+      expect(delay->getDescription().contains("375 ms"));
+      expect(chain.addEffect(ChainEffect::flanger, "ins-2").empty(), "a stale slot cannot retarget another insert");
+
+      beginTest("move Delay before the amp, then edit it even when the choices are hidden");
+      root.services().prefs.setBool(UiPrefs::kShowChainEffects, false);
+      for (int key : {KP::spaceKey, KP::leftKey, KP::leftKey, KP::leftKey, KP::returnKey}) {
+        delay = tile(root, ChainEffect::delay);
+        if (delay == nullptr || !delay->keyPressed(KP(key))) {
+          expect(false, "Delay supports keyboard sorting");
+          return;
+        }
+      }
+      expect(lane.size() == 5 && lane[1].blockId == id && lane[2].blockId == "blk-2");
+      delay = tile(root, ChainEffect::delay);
+      expect(delay != nullptr && !delay->travelling());
+      if (delay == nullptr) return;
+      drive::click(root, *delay);
+      auto* time = knob(root, "Time");
+      expect(time && knob(root, "Feedback") && knob(root, "Mix") && !knob(root, "Rate"));
+      if (!time) return;
+      expect(time->keyPressed(KP(KP::endKey)));
+      chain.refresh();
+      const auto* edited = chain.state().findBlock(id);
+      expect(edited && std::abs(edited->params.effectParams.fxTime - EffectParams::kMaxTime) < 0.01f);
+      drive::clickByHelp(root, "Power:");
+      chain.refresh();
+      const auto* bypassed = chain.state().findBlock(id);
+      expect(bypassed && !bypassed->params.enabled);
+      const auto copyId = chain.duplicateBlock(id, ChainSide::left, 4);
+      const auto* copy = chain.state().findBlock(copyId);
+      expect(copy && copyId != id && copy->effect == ChainEffect::delay && !copy->params.enabled &&
+             std::abs(copy->params.effectParams.fxTime - EffectParams::kMaxTime) < 0.01f);
+    }
+
+    beginTest("offline, a signed-out player can add Flanger and set negative feedback");
+    LiveScenario live(*this, "fx-browser-offline");
+    if (live.peer == nullptr) return;
+    auto& root = live.root();
+    live.drive();
+    expect(!root.services().session.online() && !root.services().session.authenticated());
+    expect(root.browserShown() && drive::buttonNamed(root, "Try again") != nullptr);
+    if (!pick(root, ChainEffect::flanger)) return;
+    auto* flanger = tile(root, ChainEffect::flanger);
+    expect(flanger != nullptr);
+    if (flanger == nullptr) return;
+    const auto id = flanger->blockId();
+    drive::click(root, *flanger);
+    auto* feedback = knob(root, "Feedback");
+    expect(feedback && knob(root, "Rate") && knob(root, "Depth") && !knob(root, "Time"));
+    if (!feedback) return;
+    expect(feedback->keyPressed(KP(KP::homeKey)));
+    auto& chain = root.services().chain;
+    chain.refresh();
+    const auto* edited = chain.state().findBlock(id);
+    expect(edited && std::abs(edited->params.effectParams.fxFeedback + EffectParams::kMaxFeedback) < 0.001f);
+    if (live.ok) {
+      LiveScenario::focus(*feedback);
+      expect(live.key(KP::deleteKey));
+      chain.refresh();
+      const auto* reset = chain.state().findBlock(id);
+      expect(reset && std::abs(reset->params.effectParams.fxFeedback - 0.25f) < 0.001f);
+    }
+  }
+};
+
 // Dragging a gallery tile across the stereo seam, through the peer. The tile
 // under the pointer is the component JUCE delivers the drag to, and the live
 // cross-lane reflow rebuilds both lanes: it must carry that tile over rather
@@ -4947,6 +5273,58 @@ struct MidiMapCommitTests : juce::UnitTest {
     expect(remove == nullptr);
     expect(state && state->mappings.empty());
     expect(named(root, "Remove") == nullptr);
+
+    beginTest("MIDI block powers include shared effects even with both parallel lanes empty");
+    auto chain = juce::JSON::parse(R"({
+      "stereoEnabled":true, "branch":{}, "merge":{},
+      "chainHead":[{"kind":"effect","effect":"delay","blockId":"echo"}],
+      "chain":[{"kind":"insert","blockId":"left"}],
+      "chainRight":[{"kind":"insert","blockId":"right"}],
+      "chainTail":[{"kind":"effect","effect":"flanger","blockId":"sweep"}]
+    })");
+    backend.setChain(chain);
+    root.services().chain.refresh(true);
+    auto* picker = dynamic_cast<SelectField*>(named(root, "Control to map"));
+    expect(picker != nullptr);
+    if (picker == nullptr) return;
+    const auto context = [&](const juce::String& id) {
+      for (const auto& option : picker->options())
+        if (option.value == id) return option.sublabel;
+      return juce::String();
+    };
+    expect(context("block1Power").endsWith("Delay") && context("rightBlock1Power").endsWith("Delay"));
+    expect(context("block2Power").endsWith("Flanger") && context("rightBlock2Power").endsWith("Flanger"));
+    expect(context("block3Power").isEmpty() && context("rightBlock3Power").isEmpty());
+    expect(context("block1Pedal").isEmpty() && context("rightBlock2Pedal").isEmpty());
+
+    beginTest("only the shared Pitch Pedal exposes a continuous target on both paths");
+    chain["chainTail"][0].getDynamicObject()->setProperty("effect", "whammy");
+    backend.setChain(chain);
+    root.services().chain.refresh(true);
+    expect(context("block2Pedal").contains("Pitch Pedal") && context("rightBlock2Pedal").contains("Pitch Pedal"));
+    expect(context("block1Pedal").isEmpty() && context("rightBlock1Pedal").isEmpty());
+
+    beginTest("with stereo off, shared effects remain mappable only on the active path");
+    chain.getDynamicObject()->setProperty("stereoEnabled", false);
+    chain.getDynamicObject()->removeProperty("chainRight");
+    backend.setChain(chain);
+    root.services().chain.refresh(true);
+    expect(context("block1Power").endsWith("Delay") && context("block2Power").endsWith("Pitch Pedal"));
+    expect(context("rightBlock1Power").isEmpty() && context("rightBlock2Power").isEmpty());
+    expect(context("block2Pedal").contains("Pitch Pedal") && context("rightBlock2Pedal").isEmpty());
+
+    beginTest("a pedal at the last addressable position can still be learned");
+    juce::Array<juce::var> path;
+    for (int i = 0; i < 62; ++i) {
+      auto block = chain["chainHead"][0].clone();
+      block.getDynamicObject()->setProperty("blockId", "delay-" + juce::String(i));
+      path.add(block);
+    }
+    chain.getDynamicObject()->setProperty("chain", path);
+    backend.setChain(chain);
+    root.services().chain.refresh(true);
+    expect(context("block64Pedal").contains("Pitch Pedal") && context("block63Pedal").isEmpty());
+    expect(context("block12Power").endsWith("Delay") && context("block13Power").isEmpty());
     window.setVisible(false);
   }
 };
@@ -5705,6 +6083,7 @@ PopoverFollowTests popoverFollowTests;
 PointerTests pointerTests;
 GlowCornerTests glowCornerTests;
 PresetReorderTests presetReorderTests;
+ChainEffectTests chainEffectTests;
 ChainCrossLaneDragTests chainCrossLaneDragTests;
 BlockSizeToggleTests blockSizeToggleTests;
 BlockNormalizeControlTests blockNormalizeControlTests;
