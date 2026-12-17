@@ -2,6 +2,13 @@
 
 namespace t3k::ui {
 
+// A transfer and an editor can use the same PropertiesFile on different
+// threads. Keep clear/reload/save together, including for readers. The
+// interprocess lock alone is re-entrant within a process.
+namespace {
+juce::CriticalSection transactions;
+}
+
 // Holds the process lock for one read-modify-write (re-entrant, so the
 // PropertiesFile's own locking inside reload() / save() nests). A lock that
 // can't be had within the timeout is skipped rather than waited on: the
@@ -14,6 +21,7 @@ public:
   }
   bool available() const { return lock_ == nullptr || held_; }
 private:
+  const juce::ScopedLock local_{transactions};
   juce::InterProcessLock* lock_;
   bool held_;
 };
@@ -22,14 +30,16 @@ UiPrefs::UiPrefs(juce::PropertiesFile* file, juce::InterProcessLock* lock) : fil
 
 UiPrefs::~UiPrefs() {
   if (file_ != nullptr) {
-    const juce::ScopedLock local(file_->getLock());
+    const juce::ScopedLock local(transactions);
     file_->saveIfNeeded();
   }
 }
 
 juce::String UiPrefs::get(const juce::String& key, const juce::String& fallback) const {
-  if (file_ != nullptr)
+  if (file_ != nullptr) {
+    const juce::ScopedLock local(transactions);
     return file_->containsKey(key) ? file_->getValue(key) : fallback;
+  }
   auto it = memory_.find(key);
   return it == memory_.end() ? fallback : it->second;
 }
@@ -53,7 +63,6 @@ void UiPrefs::set(const juce::String& key, const juce::String& value) {
     notify({key});
     return;
   }
-  const juce::ScopedLock local(file_->getLock());
   Guard guard(lock_);
   auto changed = pullLocked();
   if (!file_->containsKey(key) || file_->getValue(key) != value) {
@@ -74,7 +83,6 @@ bool UiPrefs::replaceIfCurrent(const juce::String& key, const juce::String& expe
     set(key, next);
     return true;
   }
-  const juce::ScopedLock local(file_->getLock());
   Guard guard(lock_);
   if (!guard.available()) return false;
   bool readFailed = false;
@@ -103,7 +111,6 @@ void UiPrefs::remove(const juce::String& key) {
     notify({key});
     return;
   }
-  const juce::ScopedLock local(file_->getLock());
   Guard guard(lock_);
   auto changed = pullLocked();
   if (file_->containsKey(key)) {
@@ -121,7 +128,6 @@ bool UiPrefs::readCurrent(const juce::String& key, juce::String& value) {
     value = get(key);
     return true;
   }
-  const juce::ScopedLock local(file_->getLock());
   Guard guard(lock_);
   if (!guard.available()) return false;
   bool failed = false;
@@ -133,7 +139,6 @@ bool UiPrefs::readCurrent(const juce::String& key, juce::String& value) {
 
 void UiPrefs::sync() {
   if (file_ == nullptr) return;
-  const juce::ScopedLock local(file_->getLock());
   Guard guard(lock_);
   notify(pullLocked());
 }
