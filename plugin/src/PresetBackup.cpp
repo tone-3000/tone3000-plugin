@@ -32,6 +32,31 @@ bool cancelled() {
   return job != nullptr && job->shouldExit();
 }
 
+// ZipFile::Builder holds every source until destruction. Open each one
+// lazily and close it at EOF, checking for teardown on each 4 KiB read.
+class BackupInput final : public juce::InputStream {
+public:
+  explicit BackupInput(const juce::File& file) : source(file), size(file.getSize()) {}
+  juce::int64 getTotalLength() override { return size; }
+  juce::int64 getPosition() override { return position; }
+  bool setPosition(juce::int64 p) override { return p == position; }
+  bool isExhausted() override { return position >= size; }
+  int read(void* data, int bytes) override {
+    if (cancelled()) return -1;
+    if (!input) input = source.createInputStream();
+    const int count = input ? input->read(data, bytes) : -1;
+    if (count <= 0) return -1;
+    position += count;
+    if (isExhausted()) input.reset();
+    return count;
+  }
+private:
+  const juce::File source;
+  const juce::int64 size;
+  juce::int64 position = 0;
+  std::unique_ptr<juce::FileInputStream> input;
+};
+
 // A local cache can hide a missing active model on the original machine.
 bool hasActiveModels(const juce::ValueTree& tree) {
   for (const auto& lane : tree.getChildWithName("ChainSnapshot")) {
@@ -169,7 +194,7 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
     if (cancelled()) return fail("Export cancelled.");
     const auto file = scratch.dir.getChildFile(name.toString());
     hashes.add(juce::SHA256(file).toHexString());
-    zip.addFile(file, 6, name.toString());
+    zip.addEntry(std::make_unique<BackupInput>(file), 6, name.toString(), file.getLastModificationTime());
   }
   juce::DynamicObject::Ptr manifest = new juce::DynamicObject();
   manifest->setProperty("format", "TONE3000 user preset backup");

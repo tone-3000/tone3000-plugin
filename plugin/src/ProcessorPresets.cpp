@@ -442,8 +442,9 @@ bool TONE3000Processor::movePreset(const juce::String& presetId, int delta) {
 }
 
 void TONE3000Processor::presetsImported() {
-  hostProgramInfoCache.clear();
-  updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+  // The initiating editor may have closed while its documents were staged.
+  presetImportFinished.store(true);
+  triggerAsyncUpdate();
 }
 
 bool TONE3000Processor::isChainAtDefault() const {

@@ -325,8 +325,6 @@ juce::ValueTree PresetManager::load(const juce::String& id) const {
 }
 
 PresetManager::Info PresetManager::save(const juce::String& name, juce::ValueTree preset) const {
-  const t3k::PresetWriteLock lock(userDir);
-  if (!lock) return {};
   // ensureWritableDir rather than a bare createDirectory: the folder can
   // exist and still be unwritable (root-owned after a sudo'd script), and
   // a bare createDirectory leaves every save failing with this log line.
@@ -336,6 +334,8 @@ PresetManager::Info PresetManager::save(const juce::String& name, juce::ValueTre
     return {};
   }
 
+  const t3k::PresetWriteLock lock(userDir);
+  if (!lock) return {};
   // Same-name save overwrites that preset (keeps its id); this is the update
   // path. A legacy file picks up its stem as the stored id here, so the id
   // the UI and any DAW project already hold stays valid.

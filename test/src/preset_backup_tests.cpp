@@ -378,6 +378,31 @@ TEST(PresetBackupTest, SetlistsWithoutAnyAvailableSoundsStillTravelWithoutReorde
   EXPECT_EQ(dest.list().size(), 1u);
 }
 
+TEST(PresetBackupTest, LockDoesNotPreventRecoveryOfAnObstructedPresetDirectory) {
+  TempDir tmp;
+  const auto dir = tmp.dir.getChildFile("Presets");
+  ASSERT_TRUE(dir.replaceWithText("preserve"));
+  PresetManager store(dir);
+  ASSERT_TRUE(store.save("Intro", preset(1)).id.isNotEmpty());
+  ASSERT_TRUE(dir.isDirectory());
+  const auto siblings = tmp.dir.findChildFiles(juce::File::findFiles, false);
+  ASSERT_EQ(siblings.size(), 1);
+  EXPECT_EQ(siblings[0].loadFileAsString(), "preserve");
+}
+
+TEST(PresetBackupTest, ImportCompletionRefreshesTheCurrentEditor) {
+  ChainTestProcessor processor;
+  int oldEditor = 0, currentEditor = 0;
+  processor.onPresetLibraryChanged = [&] { ++oldEditor; };
+  std::thread worker([&] { processor.presetsImported(); });
+  worker.join();
+  processor.onPresetLibraryChanged = [&] { ++currentEditor; };
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+  EXPECT_EQ(oldEditor, 0);
+  EXPECT_EQ(currentEditor, 1);
+  processor.onPresetLibraryChanged = nullptr;
+}
+
 TEST(PresetBackupTest, ProcessorShutdownCancelsStagingAndDrainsTheWorker) {
   TempDir tmp;
   const auto archive = tmp.dir.getChildFile("cancelled.zip");

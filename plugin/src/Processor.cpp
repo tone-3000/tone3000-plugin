@@ -416,6 +416,11 @@ void TONE3000Processor::parameterChanged(const juce::String& parameterID, float 
 }
 
 void TONE3000Processor::handleAsyncUpdate() {
+  if (presetImportFinished.exchange(false)) {
+    hostProgramInfoCache.clear();
+    if (onPresetLibraryChanged) onPresetLibraryChanged();
+    updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+  }
   applyOversamplingSettings();
   updateLatency();
 

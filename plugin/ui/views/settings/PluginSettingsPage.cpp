@@ -407,7 +407,6 @@ void PluginSettingsPage::importPresets() {
           self->services_.backend.importPresets(urls, [self](juce::Result result) {
             if (self == nullptr) return;
             self->setPresetTransferBusy(false);
-            self->services_.presets.refresh();
             self->services_.toast.show(result.wasOk() ? "Presets imported" : result.getErrorMessage());
           });
         });
