@@ -6,7 +6,9 @@
 #include "core/Bitmap.h"
 #include "core/GearGlyphs.h"
 #include "core/Icons.h"
+#include "core/Paint.h"
 #include "core/Theme.h"
+#include "model/ChainState.h"
 
 namespace t3k::ui {
 
@@ -17,6 +19,14 @@ ToneImage::ToneImage(ImageLoader& loader) : loader_(loader) {
 }
 
 namespace {
+juce::Rectangle<int> effectLabel(juce::Rectangle<int> bounds) {
+  return bounds.withSizeKeepingCentre(136, 90);
+}
+
+juce::Rectangle<int> effectValueBox(juce::Rectangle<int> bounds) {
+  return effectLabel(bounds).removeFromBottom(18);
+}
+
 // The stored file a URL names: its last path segment, without the query.
 juce::String fileName(const juce::String& url) {
   return url.upToFirstOccurrenceOf("?", false, false).fromLastOccurrenceOf("/", false, false);
@@ -25,6 +35,7 @@ juce::String fileName(const juce::String& url) {
 
 void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, bool local,
                         int glyphSize) {
+  effectPath_ = nullptr;
   gear_ = gear;
   local_ = local;
   glyphSize_ = glyphSize;
@@ -46,6 +57,30 @@ void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, 
     else
       request_.cancel();
   }
+  base_ = {};
+  repaint();
+}
+
+juce::String ToneImage::pluginStatus(const ChainItem& block) {
+  return block.loaded ? "VST3" : block.modelLoading ? "Loading" : "Offline";
+}
+
+void ToneImage::setPlugin(const ChainItem& block) {
+  jassert(block.isPlugin());
+  static constexpr auto* path = "M21 2v10 M35 2v10 M13 12h30 M16 12v7a12 12 0 0 0 24 0v-7 M28 31v7";
+  const auto value = pluginStatus(block);
+  if (effectPath_ == path && effectName_ == block.tone.title) {
+    // Keep the cached art and glow during a knob drag.
+    if (effectValue_ != value) {
+      effectValue_ = value;
+      repaint(effectValueBox(getLocalBounds()));
+    }
+    return;
+  }
+  if (url_.isNotEmpty()) setTone({}, {}, false);  // retire any artwork request from the previous block
+  effectPath_ = path;
+  effectName_ = block.tone.title;
+  effectValue_ = value;
   base_ = {};
   repaint();
 }
@@ -98,6 +133,19 @@ void ToneImage::rebuildBase(float scale) {
   const auto box = getLocalBounds().toFloat();
   g.setColour(theme::kSurface);
   g.fillRect(box);
+  if (effectPath_ != nullptr) {
+    auto label = effectLabel(getLocalBounds());
+    const auto glyph = label.removeFromTop(40).withSizeKeepingCentre(56, 40).toFloat();
+    g.setColour(theme::kGray);
+    g.strokePath(juce::Drawable::parseSVGPath(effectPath_),
+                 juce::PathStrokeType(2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                 juce::AffineTransform::translation(glyph.getX(), glyph.getY()));
+    label.removeFromTop(8);
+    label.removeFromBottom(18);
+    paint::text(g, effectName_, label, Fonts::sans(18, true), theme::kWhite,
+                juce::Justification::centred);
+    return;
+  }
   const float size = glyphSize_ > 0 ? static_cast<float>(glyphSize_)
                                     : static_cast<float>(juce::roundToInt(box.getWidth() * 0.4f));
   // A local file has a gear when it matches a TONE3000 tone or native could
@@ -116,13 +164,10 @@ void ToneImage::paint(juce::Graphics& g) {
     clip.addRoundedRectangle(getLocalBounds().toFloat(), corner_);
     g.reduceClipRegion(clip);
   }
-  if (glow_.alpha <= 0.0f) {
-    bitmap::draw(g, base_, getLocalBounds());
-    return;
-  }
   // Re-blend only when the glow moved; a repaint for any other reason
   // (hover chrome, LED) reuses the last composite.
-  if (!composited_.isValid() || compositedGlow_ != glow_) {
+  const bool lit = glow_.alpha > 0.0f;
+  if (lit && (!composited_.isValid() || compositedGlow_ != glow_)) {
     // The buffer is reused across glow ticks; only the pixels are refreshed.
     if (composited_.getBounds() != base_.getBounds())
       composited_ = juce::Image(juce::Image::ARGB, base_.getWidth(), base_.getHeight(), false);
@@ -130,7 +175,12 @@ void ToneImage::paint(juce::Graphics& g) {
     glow_.compositeInto(composited_, scale, corner_);
     compositedGlow_ = glow_;
   }
-  bitmap::draw(g, composited_, getLocalBounds());
+  bitmap::draw(g, lit ? composited_ : base_, getLocalBounds());
+  if (effectPath_ != nullptr) {
+    const auto box = effectValueBox(getLocalBounds());
+    if (g.clipRegionIntersects(box))
+      paint::text(g, effectValue_, box, Fonts::mono(13), theme::kMuted, juce::Justification::centred);
+  }
 }
 
 }  // namespace t3k::ui

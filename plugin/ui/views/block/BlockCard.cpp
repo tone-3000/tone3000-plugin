@@ -1,6 +1,7 @@
 #include "BlockCard.h"
 
 #include "widgets/Accessible.h"
+#include "widgets/PluginPicker.h"
 
 #include <algorithm>
 
@@ -130,11 +131,13 @@ BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstr
   buildHeader();
   buildBody();
 
-  calibrateInput_.onChange = [this] { syncHeader(); };
-  spreadEnabled_.onChange = [this] { syncFromBlock(); };
-  services_.session.addListener(this);
-  services_.prefs.addListener(this);
-  services_.identity.addListener(this);
+  if (!block_.isPlugin()) {
+    calibrateInput_.onChange = [this] { syncHeader(); };
+    spreadEnabled_.onChange = [this] { syncFromBlock(); };
+    services_.session.addListener(this);
+    services_.prefs.addListener(this);
+    services_.identity.addListener(this);
+  }
 
   // Optimistic control values start from the block; native converges.
   enabled_ = block_.params.enabled;
@@ -146,13 +149,16 @@ BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstr
 
   // Expand: orphan nothing yet, fetch the latest tone in the background
   // (metadata re-sync + info pre-warm).
-  if (inCatalog() && authenticated()) fetchInfo(/*background=*/true);
-  fetchModels();
+  if (!block_.isPlugin()) {
+    if (inCatalog() && authenticated()) fetchInfo(/*background=*/true);
+    fetchModels();
+  }
 
   setSize(kWidth, kHeight);
 }
 
 BlockCard::~BlockCard() {
+  if (block_.isPlugin()) return;
   services_.identity.removeListener(this);
   services_.prefs.removeListener(this);
   services_.session.removeListener(this);
@@ -215,7 +221,7 @@ void BlockCard::buildHeader() {
   swap_.onClick = [this] {
     if (onSwap) onSwap();
   };
-  addAndMakeVisible(swap_);
+  if (!block_.isPlugin()) addAndMakeVisible(swap_);
   remove_.onClick = [this] { services_.chain.removeBlock(block_.blockId); };
   addAndMakeVisible(remove_);
 }
@@ -232,6 +238,14 @@ void BlockCard::buildBody() {
   mix_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "mix", static_cast<double>(v)); };
   for (auto* knob : {&in_, &out_, &mix_}) body_.addAndMakeVisible(*knob);
 
+  image_.setCornerRadius(kImageRadius);
+  imageFrame_.addAndMakeVisible(image_);
+  body_.addAndMakeVisible(imageFrame_);
+  if (block_.isPlugin()) {
+    buildPluginControls();
+    return;
+  }
+
   normalize_.onClick = [this] {
     normalizeOn_ = !normalizeOn_;
     services_.chain.setBlockParam(block_.blockId, "normalize", normalizeOn_);
@@ -247,12 +261,9 @@ void BlockCard::buildBody() {
   };
   body_.addChildComponent(*irImage_);
 
-  image_.setCornerRadius(kImageRadius);
-  imageFrame_.addAndMakeVisible(image_);
   imageFrame_.addChildComponent(loading_);
   retry_.onRetry = [this] { services_.modelLoads.retry(block_.blockId); };
   imageFrame_.addChildComponent(retry_);
-  body_.addAndMakeVisible(imageFrame_);
 
   meta_.onToggleFavorite = [this] { toggleFavorite(); };
   meta_.onHeightChanged = [this] { setSize(kWidth, preferredHeight()); };
@@ -274,12 +285,46 @@ void BlockCard::buildBody() {
   body_.addChildComponent(infoBusy_);
 }
 
+void BlockCard::buildPluginControls() {
+  editor_ = std::make_unique<PillButton>("Open editor", PillButton::Style::outline);
+  editor_->setComponentID("openPluginEditor");
+  editor_->setHelpText("Open the plug-in's own window. Closing the window keeps the effect running.");
+  editor_->onClick = [this] {
+    if (!services_.backend.showPlugin(blockId())) services_.toast.show("Could not open the editor.");
+  };
+  body_.addChildComponent(*editor_);
+  if (services_.backend.supportsHostedPlugins()) {
+    reconnect_ = std::make_unique<PluginPicker>(services_.backend, "Reconnect");
+    reconnect_->onPick = [this](const juce::File& file) {
+      juce::String error;
+      if (!services_.backend.reconnectPlugin(blockId(), file, error))
+        services_.toast.show(error.isEmpty() ? "Could not reconnect the plug-in." : error);
+      else
+        services_.backend.showPlugin(blockId());
+    };
+    body_.addChildComponent(*reconnect_);
+  }
+}
+
+void BlockCard::syncPluginControls() {
+  if (editor_) {
+    editor_->setLabel(block_.loaded ? "Open editor" : block_.modelLoading ? "Loading..." : "Windows standalone only");
+    editor_->setEnabled(block_.loaded);
+  }
+  image_.setPlugin(block_);
+}
+
 // Sync from native
 void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
+  // An identity notification may precede the chain notification. Leave a
+  // change of block kind to BlockDetail, which replaces the whole card.
+  if (raw.isPlugin() != isPlugin()) return;
+
   // A local file wears the TONE3000 tone it matches, so finding that tone
   // (or losing it at sign-out) is a tone change like any swap.
-  const ChainItem block = services_.identity.shown(raw);
-  const bool toneChanged = block.tone.id != block_.tone.id || block.tone.local != block_.tone.local;
+  const ChainItem block = raw.isPlugin() ? raw : services_.identity.shown(raw);
+  const bool toneChanged = !block.isPlugin() &&
+                           (block.tone.id != block_.tone.id || block.tone.local != block_.tone.local);
   block_ = block;
   namDownstream_ = namDownstream;
 
@@ -320,6 +365,18 @@ void BlockCard::syncFromBlock() {
   in_.setValue(static_cast<float>(block_.params.inputGain));
   out_.setValue(static_cast<float>(block_.params.outputGain));
   mix_.setValue(static_cast<float>(block_.params.mix));
+  if (eqEditor_) {
+    eqEditor_->setBands(block_.params.eq.bands);
+    eqEditor_->setEqEnabled(eqOn_);
+    eqEditor_->setSampleRate(services_.chain.state().sampleRate);
+  }
+
+  if (block_.isPlugin()) {
+    syncPluginControls();
+    setBodyView();
+    return;
+  }
+
   out_.setHelpText(help::text(isNam() || block_.irLong ? help::Key::blockOut : help::Key::blockOutIr));
 
   // Long (reverb-like) IRs load half wet; Alt-click reset on Mix must agree.
@@ -354,12 +411,6 @@ void BlockCard::syncFromBlock() {
   image_.setAlpha(busy ? kImageBusyOpacity : 1.0f);
   loading_.setVisible(busy && !block_.loadFailed);
   retry_.setVisible(block_.loadFailed);
-
-  if (eqEditor_) {
-    eqEditor_->setBands(block_.params.eq.bands);
-    eqEditor_->setEqEnabled(eqOn_);
-    eqEditor_->setSampleRate(services_.chain.state().sampleRate);
-  }
 
   syncHeader();
   syncMeta();
@@ -562,15 +613,22 @@ void BlockCard::setShowInfo(bool show) {
 void BlockCard::setBodyView() {
   const auto view = body();
   if (eqEditor_) eqEditor_->setVisible(view == Body::eq);
-  for (auto* c : std::initializer_list<juce::Component*>{&inMeter_, &outMeter_, &in_, &out_, &mix_, &selectWrap_})
+  for (auto* c : std::initializer_list<juce::Component*>{&inMeter_, &outMeter_, &in_, &out_, &mix_})
     c->setVisible(view == Body::tone);
-  normalizeWrap_.setVisible(showsNormalize());
-  irImage_->setVisible(showsIrImage());
-  outMeterR_.setVisible(view == Body::tone && irRunsStereo());
   imageFrame_.setVisible(view != Body::eq);
-  meta_.setVisible(view != Body::eq);
+  if (block_.isPlugin()) {
+    const bool missing = reconnect_ && block_.loadFailed;
+    if (editor_) editor_->setVisible(view == Body::tone && !missing);
+    if (reconnect_) reconnect_->setVisible(view == Body::tone && missing);
+  } else {
+    selectWrap_.setVisible(view == Body::tone);
+    normalizeWrap_.setVisible(showsNormalize());
+    irImage_->setVisible(showsIrImage());
+    outMeterR_.setVisible(view == Body::tone && irRunsStereo());
+    meta_.setVisible(view != Body::eq);
+    syncMeta();
+  }
   syncHeader();
-  syncMeta();
   setSize(kWidth, preferredHeight());
   resized();
 }
@@ -658,7 +716,7 @@ void BlockCard::layoutToneBody(juce::Rectangle<int> body) {
   // not a button (NAM normalize, or an IR's stereo/mono) widens the bottom
   // row to its left.
   const bool normalize = normalizeWrap_.isVisible();
-  const bool irImage = irImage_->isVisible();
+  const bool irImage = irImage_ && irImage_->isVisible();
   const int outRailW = knobW + (normalize || irImage ? theme::kIconBoxSize + kNormalizeGap : 0);
   const int outX = content.getRight() - outRailW;
   pinBottom(out_, content.getRight() - knobW, knobW, bottom);
@@ -678,9 +736,21 @@ void BlockCard::layoutToneBody(juce::Rectangle<int> body) {
   const int mixX = outX - kBodyGap - knobW;
   pinBottom(mix_, mixX, knobW, bottom);
 
-  // Centre column: artwork + meta on top, the picker spanning the bottom.
+  // Centre column: artwork with either effect controls or model details.
   const int centreX = x + knobW + kBodyGap;
   const int centreW = mixX - kBodyGap - centreX;
+  if (block_.isPlugin()) {
+    if (showEq_) return;
+    const int cy = content.getCentreY();
+    imageFrame_.setBounds(centreX, cy - kImageSize / 2, kImageSize, kImageSize);
+    image_.setBounds(imageFrame_.getLocalBounds());
+    const int left = imageFrame_.getRight() + kBodyGap;
+    const int buttonX = (left + centreX + centreW) / 2;
+    editor_->setCentrePosition(buttonX, cy);
+    if (reconnect_) reconnect_->setCentrePosition(buttonX, cy);
+    return;
+  }
+
   selectWrap_.setBounds(centreX, bottom - kSelectHeight, centreW, kSelectHeight);
   select_.setBounds(selectWrap_.getLocalBounds());
 

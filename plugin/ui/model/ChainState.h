@@ -150,8 +150,11 @@ struct ChainItem {
   std::optional<double> inputLevelDbu;
   std::optional<double> outputLevelDbu;
   BlockParams params;
+  bool plugin = false;
 
+  // Both plug-ins and loaded tones occupy a playable, movable tile.
   bool isTone() const { return !isInsert; }
+  bool isPlugin() const { return plugin; }
 };
 
 struct PresetInfo {

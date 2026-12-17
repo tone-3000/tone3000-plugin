@@ -3177,7 +3177,8 @@ struct SwapBrowserViewTests : juce::UnitTest {
     muffs.page = 2;
     browser.show(muffs);
     bool landed = false;
-    session.selectTone(104, [&](const juce::String&) { landed = true; });
+    AsyncScope pickScope;
+    session.selectTone(104, pickScope, [&](const juce::String&) { landed = true; });
     for (int waited = 0; !landed && waited < 3000; waited += 10) pump(10);
     expect(landed);
     const auto* origin = browser.originOf("blk-1", 104);

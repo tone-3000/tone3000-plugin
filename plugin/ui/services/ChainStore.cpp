@@ -38,7 +38,9 @@ juce::String ChainStore::loadingFeedback(const ChainState& before, const ChainSt
           (old->activeModelId != item.activeModelId || old->tone.id != item.tone.id || old->tone.title != item.tone.title);
       if (old != nullptr && old->isTone() && status(*old) == status(item) && !changedModel) continue;
       const auto label = item.tone.title + ", " + where + "position " + juce::String(static_cast<int>(i) + 1);
-      if (status(item) == 2) failures.add("Could not load " + label + ". Use Retry load to try again.");
+      if (item.isPlugin() && status(item) == 2)
+        failures.add(label + " is offline. Reconnect in the Windows standalone app.");
+      else if (status(item) == 2) failures.add("Could not load " + label + ". Use Retry load to try again.");
       else if (status(item) == 0) loading.add(label);
       else loaded.add(label);
     }
@@ -79,6 +81,10 @@ juce::String ChainStore::localLoadResult(const juce::var& res) {
 
 std::string ChainStore::loadTone(const juce::String& toneJson, const std::string& targetInsertId) {
   return run([&] { return backend_.loadTone(toneJson, targetInsertId); });
+}
+
+std::string ChainStore::addPlugin(const juce::File& file, const std::string& slot, juce::String& error) {
+  return run([&] { return backend_.addPlugin(file, slot, error); });
 }
 
 juce::String ChainStore::loadLocalTonePath(const juce::File& source, const std::string& targetId) {

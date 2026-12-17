@@ -1,6 +1,7 @@
 #include "Processor.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 #include "AppData.h"
@@ -189,39 +190,56 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   blockState.setProperty("id", juce::String(block.id), nullptr);
   blockState.setProperty("type", chainBlockTypeToString(block.type), nullptr);
   blockState.setProperty("enabled", block.enabled, nullptr);
-  blockState.setProperty("normalize", block.normalizeEnabled, nullptr);
-  blockState.setProperty("slimSize", block.namSlimSize, nullptr);
-  blockState.setProperty("irStereo", block.irStereoEnabled, nullptr);
+  if (isModel(block.type)) {
+    blockState.setProperty("normalize", block.normalizeEnabled, nullptr);
+    blockState.setProperty("slimSize", block.namSlimSize, nullptr);
+    blockState.setProperty("irStereo", block.irStereoEnabled, nullptr);
+  }
   blockState.setProperty("inputGain", block.inputGainNormalized, nullptr);
   blockState.setProperty("outputGain", block.outputGainNormalized, nullptr);
   blockState.setProperty("mix", block.mixNormalized, nullptr);
 
-  if (block.type != ChainBlockType::INSERT) {
+  if (block.plugin) block.plugin->write(blockState);
+  if (isModel(block.type)) {
     blockState.setProperty("toneId", block.toneId, nullptr);
     blockState.setProperty("toneJson", block.toneJson, nullptr);
     blockState.setProperty("activeModelId", block.activeModelId, nullptr);
-    blockState.appendChild(block.eq.toValueTree(), nullptr);
   }
+  if (block.type != ChainBlockType::INSERT)
+    blockState.appendChild(block.eq.toValueTree(), nullptr);
 
   return blockState;
 }
 
 void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueTree& blockState) {
+  const auto normalized = [&](const char* key, float fallback) {
+    const auto value = static_cast<double>(blockState.getProperty(key, fallback));
+    return std::isfinite(value) ? static_cast<float>(juce::jlimit(0.0, 1.0, value)) : fallback;
+  };
   block.enabled = static_cast<bool>(blockState.getProperty("enabled", true));
-  block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
-  block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
-  block.inputGainNormalized = static_cast<float>(blockState.getProperty("inputGain", 0.5f));
-  block.outputGainNormalized = static_cast<float>(blockState.getProperty("outputGain", 0.5f));
-  block.mixNormalized = static_cast<float>(blockState.getProperty("mix", 1.0f));
+  block.inputGainNormalized = normalized("inputGain", 0.5f);
+  block.outputGainNormalized = normalized("outputGain", 0.5f);
+  block.mixNormalized = normalized("mix", 1.0f);
 
-  // States from before per-block sizes restore as lite (0.0). An engine the
-  // restore keeps loaded (see reconcileChainFromTree) retiers in place: the
-  // NAM container fast-paths an unchanged tier, and every restore path runs
-  // under the chain-edit fade, so a real retier splices in silently.
-  block.namSlimSize =
-      juce::jlimit(0.0, 1.0, static_cast<double>(blockState.getProperty("slimSize", 0.0)));
-  if (block.namEngine != nullptr)
-    block.namEngine->setSlimmableSize(block.namSlimSize);
+  if (block.type == ChainBlockType::VST3) {
+    block.plugin = HostedPlugin::read(blockState);
+    block.loaded = false;
+    block.modelLoading = supportsHostedPlugins();
+    block.loadFailed = !block.modelLoading;
+    if (block.modelLoading) triggerAsyncUpdate();
+  } else {
+    block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
+    block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
+
+    // States from before per-block sizes restore as lite (0.0). An engine the
+    // restore keeps loaded (see reconcileChainFromTree) retiers in place: the
+    // NAM container fast-paths an unchanged tier, and every restore path runs
+    // under the chain-edit fade, so a real retier splices in silently.
+    block.namSlimSize =
+        juce::jlimit(0.0, 1.0, static_cast<double>(blockState.getProperty("slimSize", 0.0)));
+    if (block.namEngine != nullptr)
+      block.namEngine->setSlimmableSize(block.namSlimSize);
+  }
 
   if (block.type != ChainBlockType::INSERT) {
     // A missing Eq child restores as flat. The restored bands are then
@@ -244,7 +262,13 @@ void TONE3000Processor::serializeChainToTree(
       continue;
     juce::ValueTree blockState = serializeBlockSettings(*block);
 
-    if (includeModelData && block->type != ChainBlockType::INSERT) {
+    if (includeModelData && block->type == ChainBlockType::VST3) {
+      // Older versions see a free slot here. See chain_snapshot::blockType.
+      blockState.setProperty("effectType", chainBlockTypeToString(block->type), nullptr);
+      blockState.setProperty("type", "insert", nullptr);
+    }
+
+    if (includeModelData && isModel(block->type)) {
       juce::ValueTree cacheState("ModelCache");
       for (const auto& [modelId, modelData] : block->modelCache) {
         // Only models the block's tone still references are persisted: the
@@ -288,6 +312,7 @@ void TONE3000Processor::serializeChainToTree(
 }
 
 void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
+  capturePluginStates();
   juce::ValueTree state("TONE3000State");
   state.setProperty("schemaVersion", kStateSchemaVersion, nullptr);
 

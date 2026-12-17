@@ -1,0 +1,70 @@
+# Use a VST3 in the signal chain
+
+The Windows standalone app can host installed VST3 audio effects. This is
+optional and starts off. You can play a saved rig without browsing the
+online catalog.
+
+## Add and edit an effect
+
+1. Open **Plugin Settings → Display** and enable **Show Plug-ins**.
+2. Select the **+** where you want the effect. Choose **Plug-ins** in
+   Select tone. The list shows filenames from standard Windows VST3
+   folders. Use **Browse for VST3...** for a file elsewhere.
+3. Pick an effect you trust. Its own editor opens in a separate window.
+   If a plug-in has no editor, TONE3000 shows its parameters instead.
+4. Close that window to keep playing. Click the tile and choose **Open
+   editor** to bring it back. The tile also has power, input and output
+   levels, EQ and dry/wet mix. Turning off **Show Plug-ins** hides the
+   picker and keeps existing tiles editable.
+
+To hear order matter, put a compressor before an amp, play a short riff,
+then drag it after the amp. The first placement changes how hard the riff
+drives the amp. The second controls the volume of the distorted result.
+Duplicate a tile for two independent settings.
+
+## Save a rig or move it to another computer
+
+Save the preset after editing. The preset stores the effect's identity and
+the state it supplies, up to 16 MiB per slot. Third-party plug-ins may
+include private paths or other identifying information in their state.
+Review what you share. The preset does not install a plug-in, transfer a
+license or include samples and other external dependencies.
+
+Selecting a file records a local approval for that effect on this computer.
+Only this local record can supply a path for automatic recall. On a new
+computer, a missing or unapproved slot says **Offline** and passes audio
+through. Open the tile, select **Reconnect** and pick the original effect.
+Another effect cannot claim its settings. Keep the original preset until
+you have checked the sound.
+
+Other platforms and plug-in builds of TONE3000 preserve these slots offline.
+Older versions see an empty insert. Saving with an older version loses the
+slot, so keep a separate copy.
+
+## What to expect
+
+- These effects run in the app process. A faulty binary can hang or crash
+  the app. Listing filenames does not execute them. Choosing a file does.
+- The host negotiates matching mono or stereo main buses. Extra buses are
+  disabled. Instruments, sidechains, MIDI routing into an effect, transport
+  sync and parameter automation are outside this feature. A bundle with
+  multiple effects initially opens its first eligible class.
+- Each instance runs at the chain's 48 kHz base rate. The app converts the
+  device rate and keeps oversampling outside the plug-in. A mono lane feeds
+  both stereo inputs and averages their outputs. A mono effect averages a
+  stereo input and returns the result to both channels.
+- The Mix control compensates the effect's reported latency within its
+  preallocated delay capacity (at least 4096 samples, at most 48000).
+  Bypass returns to the undelayed input. This does not align parallel lanes.
+  Choose low-latency plug-in settings for live playing. Bypassing and
+  reloading can clear effect tails.
+
+## Check a build
+
+Run the `HostedPluginTest.*` processor tests to check that an unavailable
+effect passes audio, survives copy and state restore, and ignores paths in
+the saved state. To exercise a vendor editor, run the Windows standalone
+and follow the steps above. Change a control, close and reopen the editor,
+then save and reload a preset. Verify the value. Remove a duplicate while
+its window is open and undo the removal. In a clean profile, verify that
+the slot stays offline until you reconnect the same effect.

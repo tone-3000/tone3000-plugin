@@ -1,0 +1,85 @@
+#include "chain_test_helpers.h"
+
+namespace {
+
+void expectHit(const std::vector<float>& out, int sample) {
+  ASSERT_LT(static_cast<size_t>(sample), out.size());
+  EXPECT_NEAR(out[sample], 0.5f, 0.001f);
+  float leak = 0;
+  for (int i = 0; i < static_cast<int>(out.size()); ++i) {
+    if (!std::isfinite(out[i]))
+      FAIL() << "non-finite sample at " << i;
+    if (i != sample)
+      leak = std::max(leak, std::abs(out[i]));
+  }
+  EXPECT_LT(leak, 0.001f);
+}
+
+TEST(HostedPluginTest, UnavailableEffectStaysDryEditableAndPortable) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, 48000, 512);
+  proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+  proc.prepareToPlay(48000, 512);
+  EXPECT_FALSE(proc.supportsHostedPlugins());
+  EXPECT_TRUE(proc.addPlugin({}).empty());
+  juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks"), block("ChainBlock");
+  block.setProperty("type", "insert", nullptr);
+  block.setProperty("effectType", "vst3", nullptr);
+  block.setProperty("id", "example", nullptr);
+  block.setProperty("pluginName", "Offline echo", nullptr);
+  block.setProperty("pluginKey", "deaf-123456", nullptr);
+  block.setProperty("pluginPath", "untrusted.vst3", nullptr);
+  const juce::MemoryBlock bytes("settings", 8);
+  block.setProperty("pluginState", juce::var(bytes), nullptr);
+  left.appendChild(block, nullptr);
+  rig.appendChild(left, nullptr);
+  proc.restoreFromTree(rig);
+  const auto item = proc.getChainState(-1)["chain"][0];
+  EXPECT_EQ(item["pluginName"].toString(), "Offline echo");
+  EXPECT_EQ(item["kind"].toString(), "vst3");
+  EXPECT_FALSE(static_cast<bool>(item["loaded"]));
+  EXPECT_FALSE(static_cast<bool>(item["modelLoading"]));
+  EXPECT_FALSE(proc.showHostedEditor("example"));
+  EXPECT_TRUE(proc.setBlockParam("example", "mix", 0.6));
+  std::vector<float> signal(8192);
+  signal[4096] = 0.5f;
+  expectHit(processStereo(proc, signal).first, 4096);
+  letAudioGoIdle();
+  ASSERT_FALSE(proc.duplicateChainBlock("example", "left", 1).empty());
+  juce::MemoryBlock data;
+  proc.getStateInformation(data);
+  ASSERT_GT(data.getSize(), 4u);
+  const auto state = juce::ValueTree::readFromData(static_cast<const char*>(data.getData()) + 4, data.getSize() - 4);
+  const auto lane = state.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks");
+  for (int i = 0; i < 2; ++i) {
+    const auto saved = lane.getChild(i);
+    EXPECT_EQ(saved["type"].toString(), "insert");
+    EXPECT_EQ(saved["effectType"].toString(), "vst3");
+    EXPECT_EQ(saved["pluginKey"].toString(), "deaf-123456");
+    EXPECT_FALSE(saved.hasProperty("pluginPath"));
+    ASSERT_TRUE(saved["pluginState"].isBinaryData());
+    EXPECT_TRUE(*saved["pluginState"].getBinaryData() == bytes);
+    EXPECT_FLOAT_EQ(static_cast<float>(saved["mix"]), 0.6f);
+  }
+}
+
+TEST(HostedPluginTest, InvalidIdentityOrStateNeverBecomesALoadRequest) {
+  juce::ValueTree block("ChainBlock");
+  block.setProperty("pluginKey", "../library", nullptr);
+  block.setProperty("pluginState", juce::var(juce::MemoryBlock("test", 4)), nullptr);
+  auto verify = [&] {
+    const auto slot = HostedPlugin::read(block);
+    EXPECT_FALSE(slot->ready());
+    EXPECT_FALSE(slot->recall());
+    juce::ValueTree copy("ChainBlock");
+    slot->write(copy);
+    EXPECT_TRUE(copy["pluginKey"].toString().isEmpty());
+    EXPECT_FALSE(copy.hasProperty("pluginState"));
+  };
+  verify();
+  block.setProperty("pluginKey", "dead-beef", nullptr);
+  block.setProperty("pluginState", "not binary", nullptr);
+  verify();
+}
+
+}  // namespace

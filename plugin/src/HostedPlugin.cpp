@@ -1,0 +1,355 @@
+#include "HostedPlugin.h"
+#include "Processor.h"
+
+namespace {
+constexpr int kMaxState = 16 * 1024 * 1024;
+constexpr int kChunk = 4096;
+constexpr double kRate = 48000;
+
+#if JUCE_PLUGINHOST_VST3
+bool selectable(const juce::File& file) {
+  return file.hasFileExtension("vst3") && !file.getFileNameWithoutExtension().equalsIgnoreCase("TONE3000");
+}
+
+juce::String identity(const juce::PluginDescription& type) {
+  // A file can export several classes. Match the class, never the list index.
+  return juce::String::toHexString(type.uniqueId) + "-" +
+         juce::String::toHexString((type.manufacturerName + "/" + type.name).hashCode64());
+}
+
+juce::File permission(const juce::String& key) {
+  return TONE3000Processor::getSettingsFile().getParentDirectory()
+      .getChildFile("ApprovedVST3").getChildFile(key + ".xml");
+}
+
+struct PluginWindow final : juce::DocumentWindow {
+  explicit PluginWindow(juce::AudioProcessorEditor* editor)
+      : DocumentWindow(editor->getAudioProcessor()->getName(), juce::Colours::black, closeButton) {
+    setUsingNativeTitleBar(true);
+    setResizable(editor->isResizable(), false);
+    setContentOwned(editor, true);
+    centreWithSize(getWidth(), getHeight());
+  }
+  void closeButtonPressed() override { setVisible(false); }
+  ~PluginWindow() override { clearContentComponent(); }
+};
+#endif
+}  // namespace
+
+struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorListener {
+  std::unique_ptr<juce::AudioPluginInstance> instance;
+#if JUCE_PLUGINHOST_VST3
+  std::unique_ptr<PluginWindow> window;
+#endif
+  juce::AudioBuffer<float> scratch{2, kChunk};
+  juce::MidiBuffer midi;
+  juce::int64 frame = 0;
+  int channels = 2;
+  std::atomic<int> latency{0};
+  std::atomic<bool> needsFlush{false};
+  bool processed = false;
+  juce::AudioBuffer<float> dryDelay;
+  int cursor = 0, valid = 0, lastChannels = 0, lastFactor = 0;
+
+  void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+  void audioProcessorChanged(juce::AudioProcessor* processor, const ChangeDetails& changes) override {
+    if (changes.latencyChanged) latency.store(processor->getLatencySamples());
+  }
+
+  juce::Optional<PositionInfo> getPosition() const override {
+    PositionInfo info;
+    info.setTimeInSamples(frame);
+    info.setTimeInSeconds(frame / kRate);
+    // The standalone has no transport. Only the sample clock is known.
+    return info;
+  }
+
+  ~Engine() override {
+#if JUCE_PLUGINHOST_VST3
+    window.reset();
+#endif
+    if (instance) {
+      instance->removeListener(this);
+      instance->releaseResources();
+      instance->setPlayHead(nullptr);
+    }
+  }
+};
+
+HostedPlugin::HostedPlugin() = default;
+HostedPlugin::~HostedPlugin() = default;
+
+juce::Array<juce::File> HostedPlugin::installed() {
+  juce::Array<juce::File> files;
+#if JUCE_PLUGINHOST_VST3
+  juce::VST3PluginFormat format;
+  auto paths = format.getDefaultLocationsToSearch();
+  const auto local = juce::SystemStats::getEnvironmentVariable("LOCALAPPDATA", {});
+  if (juce::File::isAbsolutePath(local))
+    paths.addIfNotAlreadyThere(juce::File(local).getChildFile("Programs/Common/VST3"));
+  // Enumerate names only. Scanning every binary would execute code just
+  // because the user opened the menu.
+  for (const auto& path : format.searchPathsForPlugins(paths, true, false)) {
+    const juce::File file(path);
+    if (selectable(file)) files.addIfNotAlreadyThere(file);
+  }
+  std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
+    return a.getFileName().compareNatural(b.getFileName()) < 0;
+  });
+#endif
+  return files;
+}
+
+HostedPlugin::Ptr HostedPlugin::open(const juce::File& file, const HostedPlugin* saved, juce::String& error) {
+  return create(file, saved, error, true);
+}
+
+HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugin* saved,
+                                       juce::String& error, bool remember) {
+#if JUCE_PLUGINHOST_VST3
+  jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
+  error = "Choose an installed VST3 audio effect.";
+  if (!selectable(file) || !file.exists()) return {};
+  try {
+    juce::VST3PluginFormat format;
+    juce::OwnedArray<juce::PluginDescription> types;
+    format.findAllTypesForFile(types, file.getFullPathName());
+    for (const auto* type : types) {
+      // Some bundles (including Bass Foundry) advertise zero channels in
+      // moduleinfo.json. Negotiate the actual main buses after instantiation.
+      if (type->isInstrument || type->name.equalsIgnoreCase("TONE3000")) continue;
+      const auto key = identity(*type);
+      if (saved && key != saved->key) {
+        error = "Choose the same VST3 effect that was saved in this slot.";
+        continue;
+      }
+
+      Ptr plugin(new HostedPlugin());
+      auto& engine = *(plugin->engine = std::make_unique<Engine>());
+      engine.instance = format.createInstanceFromDescription(*type, kRate, kChunk, error);
+      if (!engine.instance) return {};
+      auto& fx = *engine.instance;
+      if (fx.getBusCount(true) == 0 || fx.getBusCount(false) == 0) return {};
+      fx.setPlayHead(&engine);
+      auto supports = [&](int count) {
+        const auto set = juce::AudioChannelSet::canonicalChannelSet(count);
+        auto layout = fx.getBusesLayout();
+        if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty()) return false;
+        for (auto* buses : {&layout.inputBuses, &layout.outputBuses}) {
+          buses->set(0, set);
+          for (int i = 1; i < buses->size(); ++i) buses->set(i, juce::AudioChannelSet::disabled());
+        }
+        return fx.setBusesLayout(layout);
+      };
+      if (!supports(2)) {
+        engine.channels = 1;
+        if (!supports(1)) {
+          error = "This plug-in needs a different channel layout.";
+          return {};
+        }
+      }
+      fx.setRateAndBufferSizeDetails(kRate, kChunk);
+      if (saved)
+        if (auto* bytes = saved->state.getBinaryData())
+          fx.setStateInformation(bytes->getData(), static_cast<int>(bytes->getSize()));
+      fx.prepareToPlay(kRate, kChunk);
+      if (fx.getTotalNumInputChannels() != engine.channels || fx.getTotalNumOutputChannels() != engine.channels) {
+        error = "This plug-in changed its channel layout.";
+        return {};
+      }
+      engine.midi.ensureSize(4096);
+      fx.addListener(&engine);
+      engine.latency.store(fx.getLatencySamples());
+      // Reserve space for changing look-ahead without allocating during playback.
+      const int capacity = juce::jlimit(4096, 48000, fx.getLatencySamples());
+      engine.dryDelay.setSize(2, capacity * ChainOversampler::kMaxFactor);
+      plugin->name = type->name;
+      plugin->key = key;
+      const double tail = fx.getTailLengthSeconds();
+      plugin->tail = std::isfinite(tail) ? juce::jlimit(0.0, 3600.0, tail) : 0;
+      if (!plugin->capture()) {
+        error = "Could not read the plug-in settings.";
+        return {};
+      }
+      // Only a local selection grants permission. Never take a path from
+      // an imported preset or a host session, even if it looks installed.
+      if (remember) {
+        const auto target = permission(key);
+        if (!target.getParentDirectory().createDirectory() ||
+            !target.replaceWithText(type->createXml()->toString())) {
+          error = "Could not remember this plug-in on this computer.";
+          return {};
+        }
+      }
+      error.clear();
+      return plugin;
+    }
+  } catch (...) {
+    error = "The plug-in could not be opened.";
+  }
+#else
+  juce::ignoreUnused(file, saved, remember);
+  error = "Plug-in hosting needs the Windows standalone app.";
+#endif
+  return {};
+}
+
+HostedPlugin::Ptr HostedPlugin::read(const juce::ValueTree& tree) {
+  Ptr slot(new HostedPlugin());
+  slot->name = tree.getProperty("pluginName", "VST3").toString().substring(0, 128);
+  const auto id = tree["pluginKey"].toString();
+  const auto data = tree["pluginState"];
+  if (id.isNotEmpty() && id.length() <= 32 && id.containsOnly("0123456789abcdef-") &&
+      (data.isVoid() || (data.isBinaryData() && data.getBinaryData()->getSize() <= kMaxState))) {
+    slot->key = id;
+    slot->state = data;
+  }
+  return slot;
+}
+
+HostedPlugin::Ptr HostedPlugin::recall() const {
+#if JUCE_PLUGINHOST_VST3
+  if (key.isEmpty()) return {};
+  juce::PluginDescription type;
+  const auto xml = juce::XmlDocument::parse(permission(key));
+  if (xml && type.loadFromXml(*xml) && identity(type) == key && juce::File::isAbsolutePath(type.fileOrIdentifier)) {
+    juce::String error;
+    return create(juce::File(type.fileOrIdentifier), this, error, false);
+  }
+#endif
+  return {};
+}
+
+void HostedPlugin::write(juce::ValueTree& tree) const {
+  const juce::ScopedLock lock(stateLock);
+  tree.setProperty("pluginKey", key, nullptr);
+  tree.setProperty("pluginName", name, nullptr);
+  if (state.isBinaryData()) tree.setProperty("pluginState", state, nullptr);
+}
+
+bool HostedPlugin::capture() {
+  if (!engine) return true;
+  try {
+    juce::MemoryBlock bytes;
+    engine->instance->getStateInformation(bytes);
+    if (bytes.getSize() > kMaxState) return false;
+    juce::var captured(bytes);
+    const juce::ScopedLock lock(stateLock);
+    state = std::move(captured);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+bool HostedPlugin::showEditor() {
+#if JUCE_PLUGINHOST_VST3
+  if (!engine) return false;
+  auto& window = engine->window;
+  if (!window) {
+    auto* editor = engine->instance->createEditorAndMakeActive();
+    if (!editor) editor = new juce::GenericAudioProcessorEditor(*engine->instance);
+    window = std::make_unique<PluginWindow>(editor);
+  }
+  window->setVisible(true);
+  window->toFront(true);
+  return true;
+#else
+  return false;
+#endif
+}
+
+void HostedPlugin::closeEditor() {
+#if JUCE_PLUGINHOST_VST3
+  if (engine) engine->window.reset();
+#endif
+}
+
+void HostedPlugin::reset() noexcept {
+  if (!engine) return;
+  engine->frame = 0;
+  engine->cursor = engine->valid = 0;
+}
+
+bool HostedPlugin::park() noexcept {
+  if (!engine || !engine->processed) return false;
+  reset();
+  engine->processed = false;
+  return !engine->needsFlush.exchange(true);
+}
+
+void HostedPlugin::flush() {
+  if (!engine || !engine->needsFlush.load()) return;
+  auto& fx = *engine->instance;
+  const juce::ScopedLock lock(fx.getCallbackLock());
+  fx.reset();
+  engine->needsFlush.store(false);
+}
+
+void HostedPlugin::alignDry(juce::AudioBuffer<float>& dry, int channels, int frames, int factor,
+                            juce::LinearSmoothedValue<float> fade) noexcept {
+  auto& e = *engine;
+  const auto capacity = e.dryDelay.getNumSamples();
+  const auto samples = e.latency.load();
+  if (samples <= 0 || samples > capacity / factor) {
+    e.valid = 0;
+    return;
+  }
+  if (e.lastChannels != channels || e.lastFactor != factor) e.valid = 0;
+  e.lastChannels = channels;
+  e.lastFactor = factor;
+  const int lag = samples * factor;
+  for (int i = 0; i < frames; ++i) {
+    const int read = e.cursor < lag ? e.cursor + capacity - lag : e.cursor - lag;
+    const float amount = fade.getNextValue();
+    for (int ch = 0; ch < channels; ++ch) {
+      auto* line = e.dryDelay.getWritePointer(ch);
+      const float delayed = e.valid >= lag ? line[read] : 0;
+      auto& sample = dry.getWritePointer(ch)[i];
+      line[e.cursor] = sample;
+      // Crossfade back to the original, zero-latency input on power-off.
+      sample = amount * delayed + (1.0f - amount) * sample;
+    }
+    if (++e.cursor == capacity) e.cursor = 0;
+    if (e.valid < capacity) ++e.valid;
+  }
+}
+
+bool HostedPlugin::process(float* const* audio, int channels, int frames) noexcept {
+  if (!engine) return false;
+  auto& e = *engine;
+  auto& fx = *e.instance;
+  const juce::ScopedTryLock lock(fx.getCallbackLock());
+  if (!lock.isLocked() || e.needsFlush.load() || fx.isSuspended()) return true;
+  if (fx.getTotalNumInputChannels() != e.channels || fx.getTotalNumOutputChannels() != e.channels)
+    return false;
+  try {
+    for (int offset = 0; offset < frames; offset += kChunk) {
+      const auto n = std::min(frames - offset, kChunk);
+      juce::AudioBuffer<float> block(e.scratch.getArrayOfWritePointers(), e.channels, n);
+      for (int ch = 0; ch < e.channels; ++ch)
+        block.copyFrom(ch, 0, audio[ch % channels] + offset, n);
+      if (channels == 2 && e.channels == 1) {
+        block.addFrom(0, 0, audio[1] + offset, n);
+        block.applyGain(0.5f);
+      }
+      e.midi.clear();
+      fx.processBlock(block, e.midi);
+      e.processed = true;
+      e.frame += n;
+      if (channels == 1 && e.channels == 2) {
+        block.addFrom(0, 0, block, 1, 0, n);
+        block.applyGain(0, 0, n, 0.5f);
+      }
+      for (int ch = 0; ch < channels; ++ch) {
+        const auto* samples = block.getReadPointer(ch % e.channels);
+        for (int i = 0; i < n; ++i)
+          if (!std::isfinite(samples[i])) return false;
+        juce::FloatVectorOperations::copy(audio[ch] + offset, samples, n);
+      }
+    }
+    return true;
+  } catch (...) {
+    return false;
+  }
+}

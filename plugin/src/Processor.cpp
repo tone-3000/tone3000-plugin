@@ -416,6 +416,7 @@ void TONE3000Processor::parameterChanged(const juce::String& parameterID, float 
 }
 
 void TONE3000Processor::handleAsyncUpdate() {
+  serviceHostedPlugins();
   applyOversamplingSettings();
   updateLatency();
 
@@ -574,6 +575,7 @@ TONE3000Processor::~TONE3000Processor() {
       l.clear();
   }
 
+  livePlugins.clear();
   juce::Logger::writeToLog("[Processor] Destructor called");
 
   // Clean up the logger to prevent leaks
@@ -610,7 +612,7 @@ double TONE3000Processor::getTailLengthSeconds() const {
   //    reference NAM plugin reports the same allowance for VST3 tail checks.
   const double irTailSeconds = irTailBaseSamples.load() / kChainBaseSampleRate;
   const double dcBlockerTailSeconds = 10.0 / 5.0;
-  return std::max(irTailSeconds, dcBlockerTailSeconds);
+  return std::max(irTailSeconds, dcBlockerTailSeconds) + effectTailSeconds.load();
 }
 
 // The host program API (getNumPrograms and friends) lives in
@@ -664,36 +666,51 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
       block->irBaseRateIsland.prepare(chainOversampleFactor.load(),
                                       juce::jmax(1, chainBaseBlockSize()));
 
-    // Initialize per-block smoothers (input gain, output gain, mix, NAM
-    // normalization). The RT path only ever calls setTargetValue on these;
-    // reset() belongs here and in the model-apply path, never per block.
-    block->inputGainSmoother.reset(chainRate, 0.05f);
-    block->outputGainSmoother.reset(chainRate, 0.05f);
-    block->mixSmoother.reset(chainRate, 0.05f);
-    block->namNormalizationSmoother.reset(chainRate, 0.05f);
-    block->inputGainSmoother.setCurrentAndTargetValue(1.0f);   // updated on first process
-    block->outputGainSmoother.setCurrentAndTargetValue(1.0f);  // updated on first process
-    block->mixSmoother.setCurrentAndTargetValue(block->mixNormalized);
-    block->namNormalizationSmoother.setCurrentAndTargetValue(1.0f);
-    block->wetFadeGain.reset(chainRate, kWetFadeSeconds);
-    block->wetFadeGain.setCurrentAndTargetValue(block->enabled ? 1.0f : 0.0f);
-    block->swapWetMuteGain.reset(chainRate, kSwitchFadeSeconds);
-    block->swapWetMuteGain.setCurrentAndTargetValue(1.0f);
-
-    prepareBlockForChainRate(*block);
+    prepareBlockForChainRate(*block, true);
   }
 }
 
-void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block) {
+void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block, bool preparingLane) {
   const double chainRate = chainSampleRate();
   block.eq.prepare(chainRate);
   block.spectrum.prepare(chainRate);
+  if (block.type == ChainBlockType::VST3) {
+    // A device restart or reactivating a dormant lane must not replay old echoes.
+    if (block.plugin && block.plugin->park()) triggerAsyncUpdate();
+    block.irBaseRateIsland.prepare(chainOversampleFactor.load(), juce::jmax(1, chainBaseBlockSize()));
+  } else if (!preparingLane) {
+    // Reused models keep their current gains across undo/preset recalls.
+    // Newly loaded models initialise them when the engine is installed.
+    return;
+  }
+
+  // Initialize per-block smoothers (input gain, output gain, mix, NAM
+  // normalization). The RT path only ever calls setTargetValue on these;
+  // reset() belongs here and in the model-apply path, never per block.
+  block.inputGainSmoother.reset(chainRate, 0.05f);
+  block.outputGainSmoother.reset(chainRate, 0.05f);
+  block.mixSmoother.reset(chainRate, 0.05f);
+  block.namNormalizationSmoother.reset(chainRate, 0.05f);
+  // Model gains follow the existing ramp on first process. An effect is
+  // ready immediately, including when a saved rig restores a non-unity trim.
+  const auto initialGain = [&](float level) {
+    return block.plugin ? juce::Decibels::decibelsToGain((level - 0.5f) * 48.0f) : 1.0f;
+  };
+  block.inputGainSmoother.setCurrentAndTargetValue(initialGain(block.inputGainNormalized));
+  block.outputGainSmoother.setCurrentAndTargetValue(initialGain(block.outputGainNormalized));
+  block.mixSmoother.setCurrentAndTargetValue(block.mixNormalized);
+  block.namNormalizationSmoother.setCurrentAndTargetValue(1.0f);
+  block.wetFadeGain.reset(chainRate, kWetFadeSeconds);
+  block.wetFadeGain.setCurrentAndTargetValue(block.enabled ? 1.0f : 0.0f);
+  block.swapWetMuteGain.reset(chainRate, kSwitchFadeSeconds);
+  block.swapWetMuteGain.setCurrentAndTargetValue(1.0f);
 }
 
 // See the declaration. Every lane is scanned regardless of stereo mode:
 // counting a disabled right lane's IR is a harmless over-report, and it means
 // stereo toggles can never truncate a host's tail rendering mid-session.
 void TONE3000Processor::refreshIrTailLength() {
+  refreshEffectTailLength();
   int maxSamples = 0;
   for (const auto& l : lanes)
     for (const auto& b : l)
@@ -1261,6 +1278,10 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       block->swapFadeDone.store(true);  // a waiting requester may splice now
 
     if (!block->loaded || (!wantsWet && wetSilent)) {
+      if (block->plugin && block->plugin->park()) {
+        block->irBaseRateIsland.reset();
+        triggerAsyncUpdate();
+      }
       // Not processing: park the block's meters at the floor. The EQ view can
       // still be open, so keep its analyzer fed with the pass-through audio.
       block->inputMeterDb.store(-60.0f);
@@ -1317,7 +1338,38 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       block->inputMeterDb.store(std::max(-60.0f, blockInputDb));
     }
 
-    if (block->type == ChainBlockType::NAM) {
+    if (block->plugin) {
+      // Keep TONE3000's pre/post EQ and input/output controls around the insert.
+      if (rtParkPlugins) {
+        if (block->plugin->park()) triggerAsyncUpdate();
+        block->irBaseRateIsland.reset();
+      } else {
+        bool ok = true;
+        block->irBaseRateIsland.processBaseRateIsland(
+            buffer.getArrayOfWritePointers(), numChannels, numSamples,
+            [&](float* const* audio, int frames) {
+              ok = block->plugin->process(audio, numChannels, frames);
+            });
+        if (!ok) {
+          for (int c = 0; c < numChannels; ++c)
+            buffer.copyFrom(c, 0, dryScratch, c, 0, numSamples);
+          block->loaded = false;
+          block->loadFailed = true;
+          bumpChainRevision();
+          continue;
+        }
+        // A single-voice amp reads channel zero. Keep a right-panned return
+        // audible there and on a mono output, without folding the dry signal.
+        if (numChannels == 2 && !rtDualMono && !rtStereoChains &&
+            (!rtStereoRig || (idx < lastNamIndex && !rtTwoVoices))) {
+          buffer.addFrom(0, 0, buffer, 1, 0, numSamples);
+          buffer.applyGain(0, 0, numSamples, 0.5f);
+          buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
+        }
+        block->plugin->alignDry(dryScratch, numChannels, numSamples,
+                                block->irBaseRateIsland.getFactor(), block->wetFadeGain);
+      }
+    } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
       try {
         jassert(numSamples <= dryScratch.getNumSamples());
@@ -2042,7 +2094,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // mirror in the chain-stage loop feeds the probe to the Right lane);
   // losing the mode mid-run cancels (the atomic flip is audio-thread safe).
   // #########################
-  if (autoOffset.state() != AutoOffset::State::Idle && !stereoEnabled.load())
+  const auto alignment = autoOffset.state();
+  if (alignment != AutoOffset::State::Idle && !stereoEnabled.load())
     autoOffset.cancel();
   rtMergeProbeBypass = autoOffset.renderProbeInput(buffer.getWritePointer(0), numSamples);
   if (rtMergeProbeBypass && numChannels > 1)
@@ -2076,6 +2129,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.
     rtStereoChains = stereoEnabled.load();
+    rtParkPlugins = rtMergeProbeBypass || alignment == AutoOffset::State::Captured ||
+                    alignment == AutoOffset::State::Analyzing ||
+                    (tunerMuteActive() && outputGainSmoother.getCurrentValue() == 0.0f);
     rtChainChannels = juce::jmin(numChannels, 2);
     rtStereoRig = stereoRig;
     // rtDualMono was resolved up front, with the input fold.

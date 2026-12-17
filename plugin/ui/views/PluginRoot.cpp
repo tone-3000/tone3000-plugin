@@ -62,7 +62,8 @@ PluginRoot::PluginRoot(Services& services)
   // The add / swap browse flows: + and ⇄ open the tone browser through the
   // load flow, which remembers the target slot or block for the pick.
   main_.chainScreen().onSelectTone = [this](ChainSide side, const std::string& id) {
-    services_.loadFlow.select(side, id);
+    services_.loadFlow.select(side, id, services_.backend.supportsHostedPlugins() &&
+                                             services_.prefs.getBool(UiPrefs::kShowPlugins, false));
   };
   services_.loadFlow.onShowBrowser = [this](bool show) { setBrowserShown(show); };
   // A browse-intent login (a sign-in CTA inside the browser) comes back to

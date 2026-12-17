@@ -58,7 +58,7 @@ public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
   bool isInterestedInFileDrag(const juce::StringArray&) override { return true; }
-  void fileDragEnter(const juce::StringArray&, int, int) override { setDropArmed(true); }
+  void fileDragEnter(const juce::StringArray& files, int, int) override { setDropArmed(isInterestedInFileDrag(files)); }
   void fileDragExit(const juce::StringArray&) override { setDropArmed(false); }
   void filesDropped(const juce::StringArray& files, int, int) override;
 

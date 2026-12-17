@@ -64,6 +64,7 @@ namespace t3k::ui {
 class ToneBrowser : public juce::Component,
                     private ToneSession::Listener,
                     private ToneAudition::Listener,
+                    private UiPrefs::Listener,
                     private Zoom::Listener {
 public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::groupHandler(*this); }
@@ -102,6 +103,7 @@ public:
 
   void paint(juce::Graphics& g) override;
   void resized() override;
+  void visibilityChanged() override;
 
 private:
   class Body;
@@ -117,6 +119,8 @@ private:
   void sessionChanged() override;
   void authFlowChanged() override;
   void auditionChanged() override;
+  void prefChanged(const juce::String& key) override;
+  void syncPlugins();
   void zoomChanged() override { resized(); }
 
   bool signedOut() const { return !services_.session.authenticated(); }
@@ -164,12 +168,14 @@ private:
   // This visit's state; the rest is in state_.
   bool loading_ = true;
   bool error_ = false;
+  bool offline_ = false;
   bool signInPage_ = false;  // the preview's card-click page
   std::optional<int> pickingId_;
   juce::String pickError_;
 
   BackLink back_;         // ← SELECT TONE: closes the browser
   BackLink signInBack_;   // the sign-in page's bare ←: back to the cards
+  std::unique_ptr<class PluginPicker> plugins_;
 
   // The 1x body: pinned search box and filter row, the scrolled column, the
   // paginator pinned under it.

@@ -45,6 +45,11 @@ public:
   // Chain mutations
   // Returns the new block id, "" on failure.
   virtual std::string loadTone(const juce::String& toneJson, const std::string& targetInsertId) = 0;
+  virtual bool supportsHostedPlugins() const { return false; }
+  virtual juce::Array<juce::File> installedPlugins() const { return {}; }
+  virtual std::string addPlugin(const juce::File&, const std::string&, juce::String&) { return {}; }
+  virtual bool reconnectPlugin(const std::string&, const juce::File&, juce::String&) { return false; }
+  virtual bool showPlugin(const std::string&) { return false; }
   // { blockId } or a user-facing { error }.
   virtual juce::var loadLocalTonePath(const juce::File& source, const std::string& targetInsertId) = 0;
   virtual juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,
