@@ -68,22 +68,6 @@ private:
   void fitRoot();
   void timerCallback() override { fitRoot(); }
 
-  // The per-machine preferences file. Every plugin instance in the process
-  // reads and writes the same file, and PropertiesFile saves its whole
-  // in-memory copy, so two instances each holding their own would clobber
-  // each other's writes: one shared instance per process. Across processes
-  // (each DAW, the standalone) UiPrefs merges under the lock and saves each
-  // write itself, so the file never autosaves.
-  struct PrefsFile {
-    juce::InterProcessLock lock{"TONE3000.ui-preferences"};
-    juce::PropertiesFile file{[this] {
-      auto options = TONE3000Processor::uiPreferencesOptions();
-      options.processLock = &lock;
-      options.millisecondsBeforeSaving = -1;
-      return options;
-    }()};
-  };
-
   // Release-level bring-up trace (GitHub issue #132: a host crashed on
   // editor open with nothing in the log after the processor's restore line,
   // so the crash could not be placed). One "[Editor]" line per stage, in

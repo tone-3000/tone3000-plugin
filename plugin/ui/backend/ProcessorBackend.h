@@ -12,6 +12,22 @@
 
 namespace t3k::ui {
 
+// The per-machine preferences file. Every plugin instance in the process
+// reads and writes the same file, and PropertiesFile saves its whole
+// in-memory copy, so two instances each holding their own would clobber
+// each other's writes: one shared instance per process. Across processes
+// (each DAW, the standalone) UiPrefs merges under the lock and saves each
+// write itself, so the file never autosaves.
+struct PrefsFile {
+  juce::InterProcessLock lock{"TONE3000.ui-preferences"};
+  juce::PropertiesFile file{[this] {
+    auto options = TONE3000Processor::uiPreferencesOptions();
+    options.processLock = &lock;
+    options.millisecondsBeforeSaving = -1;
+    return options;
+  }()};
+};
+
 class ProcessorBackend : public Backend {
 public:
   // `peerHost` is the editor: its window peer handle is what host-key

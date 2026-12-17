@@ -3,8 +3,12 @@
 #include "T3kConfig.h"
 
 #include "WindowKeyEvents.h"
+#include "services/UiPrefs.h"
 
 namespace t3k::ui {
+namespace {
+constexpr auto kLiveSetlists = "t3k.live.setlists";
+}
 
 ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component& peerHost)
     : processor_(processor), peerHost_(peerHost) {
@@ -177,15 +181,21 @@ bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
 
 void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransferDone done) {
   // The worker owns a file-store copy, never an editor or processor pointer.
-  juce::Thread::launch([store = processor_.presetStoreForTransfer(), file, done = std::move(done)] {
-    const auto result = store.exportBackup(file);
+  const juce::SharedResourcePointer<PrefsFile> shared;
+  juce::Thread::launch([store = processor_.presetStoreForTransfer(), file, shared, done = std::move(done)] {
+    UiPrefs prefs(&shared->file, &shared->lock);
+    juce::String sets;
+    const auto result = prefs.readCurrent(kLiveSetlists, sets)
+                            ? store.exportBackup(file, sets)
+                            : juce::Result::fail("Could not read setlists. Try exporting again.");
     juce::MessageManager::callAsync([done, result] { done(result); });
   });
 }
 
 void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) {
   juce::WeakReference<ProcessorBackend> self(this);
-  juce::Thread::launch([store = processor_.presetStoreForTransfer(), urls, self, done = std::move(done)] {
+  const juce::SharedResourcePointer<PrefsFile> shared;
+  juce::Thread::launch([store = processor_.presetStoreForTransfer(), urls, self, shared, done = std::move(done)] {
     // Keep the bookmarked URLs alive and open them through URL, not File: on
     // iOS an iCloud/Files document may be outside the app's sandbox.
     const auto result = [&]() -> juce::Result {
@@ -204,7 +214,13 @@ void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetT
           return juce::Result::fail(url.getFileName() + " is too large or could not be read.");
         files.add(local);
       }
-      return store.importPresets(files);
+      UiPrefs prefs(&shared->file, &shared->lock);
+      PresetManager::Setlists sets;
+      if (prefs.readCurrent(kLiveSetlists, sets.snapshot))
+        sets.replace = [&](const juce::String& next) {
+          return prefs.replaceIfCurrent(kLiveSetlists, sets.snapshot, next);
+        };
+      return store.importPresets(files, sets);
     }();
     juce::MessageManager::callAsync([self, done, result] {
       if (self != nullptr && result.wasOk()) self->processor_.presetsImported();

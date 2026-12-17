@@ -1,6 +1,8 @@
 #include "PresetManager.h"
+#include "PresetSetlists.h"
 
 #include <algorithm>
+#include <juce_cryptography/juce_cryptography.h>
 
 namespace {
 constexpr int kMaxPresets = 4096;
@@ -24,8 +26,32 @@ bool validPreset(const juce::ValueTree& tree) {
 
 juce::Result fail(const juce::String& message) { return juce::Result::fail(message); }
 
-// The preset filenames of a backup, in its order, once the whole ZIP checks out.
-juce::Result readBackupIndex(juce::ZipFile& zip, juce::StringArray& presets) {
+// A local cache can hide a missing active model on the original machine.
+bool hasActiveModels(const juce::ValueTree& tree) {
+  for (const auto& lane : tree.getChildWithName("ChainSnapshot")) {
+    if (!lane.getType().toString().endsWith("ChainBlocks")) continue;
+    for (const auto& block : lane) {
+      if (block.getProperty("type").toString() == "insert") continue;
+      const auto active = block.getProperty("activeModelId");
+      bool found = false;
+      for (const auto& model : block.getChildWithName("ModelCache")) {
+        if (active.isVoid() || model.getProperty("modelId") != active) continue;
+        const auto* bytes = model.getProperty("data").getBinaryData();
+        if (bytes != nullptr && bytes->getSize() > 0) { found = true; break; }
+      }
+      if (!found) return false;
+    }
+  }
+  return true;
+}
+
+struct Index {
+  juce::StringArray presets, hashes;
+  juce::var sets;
+};
+
+juce::Result readBackupIndex(juce::ZipFile& zip, Index& index) {
+  auto& presets = index.presets;
   if (zip.getNumEntries() < 2 || zip.getNumEntries() > kMaxPresets + 1)
     return fail("This is not a TONE3000 preset or preset backup.");
   std::set<juce::String> names;
@@ -52,10 +78,26 @@ juce::Result readBackupIndex(juce::ZipFile& zip, juce::StringArray& presets) {
   const auto manifest = juce::JSON::parse(manifestBytes.toUTF8());
   const auto presetFiles = manifest.getProperty("presets", {});
   const auto* files = presetFiles.getArray();
+  const int version = manifest["version"];
   if (manifest.getProperty("format", "").toString() != "TONE3000 user preset backup" ||
-      static_cast<int>(manifest.getProperty("version", 0)) != 1 || files == nullptr ||
+      !manifest["version"].isInt() || (version != 1 && version != 2) || files == nullptr ||
       files->isEmpty() || files->size() != zip.getNumEntries() - 1)
     return fail("The backup index is invalid or uses an unsupported version.");
+  if (version == 2) {
+    index.sets = manifest["setlists"];
+    if (!index.sets.isArray() || index.sets.size() == 0) return fail("Missing setlists in the backup.");
+  } else if (manifest.hasProperty("setlists")) {
+    return fail("Unsupported setlist format.");
+  }
+  // Existing v1 archives predate per-preset checksums.
+  if (version == 2 || manifest.hasProperty("sha256")) {
+    const auto* hashes = manifest["sha256"].getArray();
+    if (!hashes || hashes->size() != files->size()) return fail("Missing preset checksums.");
+    for (const auto& hash : *hashes) {
+      if (!hash.isString() || hash.toString().length() != 64) return fail("Invalid preset checksum.");
+      index.hashes.add(hash.toString());
+    }
+  }
   for (const auto& item : *files) {
     const auto filename = item.toString();
     if (!item.isString() || filename == kManifest || zip.getIndexOfFileName(filename) < 0 ||
@@ -67,10 +109,15 @@ juce::Result readBackupIndex(juce::ZipFile& zip, juce::StringArray& presets) {
 }
 }
 
-juce::Result PresetManager::exportBackup(const juce::File& archive) const {
+juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::String& setlists) const {
+  std::vector<t3k::setlists::List> lists;
+  if (setlists.isNotEmpty())
+    if (auto result = t3k::setlists::read(juce::JSON::parse(setlists), lists); result.failed()) return result;
+  std::set<juce::String> referenced;
+  for (const auto& list : lists) referenced.insert(list.ids.begin(), list.ids.end());
   const auto all = entries();
   const auto count = std::count_if(all.begin(), all.end(), [](const Entry& e) { return !e.info.factory; });
-  if (count == 0) return fail("No presets to export. Save one first.");
+  if (count == 0 && referenced.empty()) return fail("No presets to export. Save one first.");
   if (count > kMaxPresets) return fail("Too many presets for one backup.");
   // A damaged file must not silently disappear from a backup.
   if (userDir.findChildFiles(juce::File::findFiles, false, "*.t3kpreset").size() != count)
@@ -79,31 +126,46 @@ juce::Result PresetManager::exportBackup(const juce::File& archive) const {
   ScratchDirectory scratch(juce::File::getSpecialLocation(juce::File::tempDirectory));
   if (scratch.dir.createDirectory().failed()) return fail("Could not create the backup folder.");
   juce::ZipFile::Builder zip;
-  juce::Array<juce::var> files;
+  juce::Array<juce::var> files, hashes;
+  std::map<juce::String, int> positions;
   juce::int64 total = 0;
   for (const auto& entry : all) {
-    if (entry.info.factory) continue;
-    if (entry.file.getSize() > kMaxPresetBytes || (total += entry.file.getSize()) > kMaxBackupBytes)
+    if (entry.info.factory && !referenced.contains(entry.info.id)) continue;
+    if (files.size() >= kMaxPresets || entry.file.getSize() > kMaxPresetBytes)
       return fail("The presets are too large for one backup.");
     auto tree = t3k::presetfile::read(entry.file);
     if (!validPreset(tree)) return fail("Could not read preset: " + entry.info.name);
+    if (!hasActiveModels(tree))
+      return fail("Missing model in " + entry.info.name + ". Load the preset and save it again.");
     // Pin legacy/duplicate-file ids before changing filenames inside the ZIP.
-    tree.setProperty("id", entry.info.id.fromFirstOccurrenceOf("user:", false, false), nullptr);
+    tree.setProperty("id", entry.info.id.fromFirstOccurrenceOf(":", false, false), nullptr);
     tree.setProperty("name", entry.info.name, nullptr);
     const auto filename = juce::String(files.size() + 1).paddedLeft('0', 4) + " " +
                           t3k::presetfile::sanitizeStem(entry.info.name) + kFileExtension;
     const auto file = scratch.dir.getChildFile(filename);
     if (!t3k::presetfile::write(file, tree)) return fail("Could not prepare preset: " + entry.info.name);
+    if (file.getSize() > kMaxPresetBytes || (total += file.getSize()) > kMaxBackupBytes)
+      return fail("The presets are too large for one backup.");
+    positions.emplace(entry.info.id, files.size());
+    hashes.add(juce::SHA256(file).toHexString());
     files.add(filename);
     zip.addFile(file, 6, filename);
   }
   juce::DynamicObject::Ptr manifest = new juce::DynamicObject();
   manifest->setProperty("format", "TONE3000 user preset backup");
-  manifest->setProperty("version", 1);
+  manifest->setProperty("version", lists.empty() ? 1 : 2);
+  manifest->setProperty("sha256", hashes);
+  if (!lists.empty()) {
+    juce::Array<juce::var> portable;
+    if (auto result = t3k::setlists::encode(lists, positions, portable); result.failed()) return result;
+    manifest->setProperty("setlists", portable);
+  }
   manifest->setProperty("presets", files); // array order is the user/MIDI order
   const auto manifestFile = scratch.dir.getChildFile(kManifest);
   if (!manifestFile.replaceWithText(juce::JSON::toString(juce::var(manifest.get()))))
     return fail("Could not write the backup index.");
+  if (manifestFile.getSize() > 1024 * 1024 || total + manifestFile.getSize() > kMaxBackupBytes)
+    return fail("The backup index or presets are too large.");
   zip.addFile(manifestFile, 6, kManifest);
   juce::TemporaryFile output(archive);
   {
@@ -112,10 +174,24 @@ juce::Result PresetManager::exportBackup(const juce::File& archive) const {
     stream.flush();
     if (stream.getStatus().failed()) return fail("Could not finish writing the backup ZIP.");
   }
+  // Verify the closed ZIP before replacing the player's previous backup.
+  {
+    juce::ZipFile check(output.getFile());
+    if (output.getFile().getSize() > kMaxBackupBytes || check.getNumEntries() != files.size() + 1)
+      return fail("Could not verify the backup ZIP.");
+    for (int i = 0; i < check.getNumEntries(); ++i) {
+      const auto expected = i == files.size() ? juce::SHA256(manifestFile).toHexString() : hashes[i].toString();
+      std::unique_ptr<juce::InputStream> input(check.createStreamForEntry(i));
+      if (!input || juce::SHA256(*input).toHexString() != expected)
+        return fail("Could not verify the backup ZIP.");
+    }
+  }
   return output.overwriteTargetFileWithTemporary() ? juce::Result::ok() : fail("Could not save the backup ZIP.");
 }
 
-juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files) const {
+juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files, const Setlists& sets) const {
+  std::vector<t3k::setlists::List> incoming;
+  std::map<juce::String, juce::String> importedNames;
   // Stage on the store's volume so commits are renames. Nothing is added
   // until every preset has been read and validated.
   if (userDir.createDirectory().failed()) return fail("Could not open the presets folder.");
@@ -143,6 +219,7 @@ juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files) 
     if (!t3k::presetfile::write(target, tree)) return false;
     staged.push_back(target);
     order.add("user:" + id);
+    importedNames.emplace("user:" + id, name);
     return true;
   };
 
@@ -156,9 +233,10 @@ juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files) 
       continue;
     }
     juce::ZipFile zip(file);
-    juce::StringArray presets;
-    if (const auto index = readBackupIndex(zip, presets); index.failed()) return index;
-    for (const auto& filename : presets) {
+    Index index;
+    if (const auto result = readBackupIndex(zip, index); result.failed()) return result;
+    juce::StringArray ids;
+    for (const auto& filename : index.presets) {
       const int entry = zip.getIndexOfFileName(filename);
       std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(entry));
       if (!input) return fail("Could not read a preset from the ZIP.");
@@ -171,11 +249,28 @@ juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files) 
         stream.flush();
         if (stream.getStatus().failed()) return fail("Could not unpack the backup.");
       }
+      if (!index.hashes.isEmpty() && juce::SHA256(source).toHexString() != index.hashes[ids.size()])
+        return fail("A preset failed its checksum. Try another backup.");
       const auto tree = t3k::presetfile::read(source);
       source.deleteFile();
       if (!validPreset(tree)) return fail("The backup contains an invalid preset.");
+      if (!index.hashes.isEmpty() && !hasActiveModels(tree)) return fail("Missing embedded model.");
       if (!stage(tree)) return fail("Could not stage the imported presets.");
+      ids.add(order[order.size() - 1]);
     }
+    if (index.sets.isArray())
+      if (auto result = t3k::setlists::read(index.sets, incoming, &ids); result.failed()) return result;
+  }
+
+  juce::String next;
+  const auto previousOrder = scratch.dir.getChildFile("previous.json");
+  if (!incoming.empty()) {
+    if (!sets.replace) return fail("This backup needs support for live setlists.");
+    auto current = juce::JSON::parse(sets.snapshot.isEmpty() ? "[]" : sets.snapshot);
+    if (auto result = t3k::setlists::append(current, incoming, importedNames); result.failed()) return result;
+    next = juce::JSON::toString(current, true);
+    if (orderFile().exists() && !orderFile().copyFileTo(previousOrder))
+      return fail("Could not preserve the current preset order.");
   }
 
   std::vector<juce::File> added;
@@ -196,5 +291,11 @@ juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files) 
   if (!orderTemp.getFile().replaceWithText(juce::JSON::toString(juce::var(ids))) ||
       !orderTemp.overwriteTargetFileWithTemporary())
     return undo("Could not save the imported preset order.");
+  if (!incoming.empty() && !sets.replace(next)) {
+    const bool restored = previousOrder.existsAsFile() ? previousOrder.moveFileTo(orderFile())
+                                                       : orderFile().deleteFile();
+    return undo(restored ? "Setlists changed or could not be saved. Try importing again."
+                         : "Could not save setlists or restore the preset order.");
+  }
   return juce::Result::ok();
 }
