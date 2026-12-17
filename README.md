@@ -331,10 +331,14 @@ flowchart LR
   around the Left chain. Reference:
   [`plugin/docs/chain-merge-spec.md`](plugin/docs/chain-merge-spec.md).
 - **Advanced Routing** is optional in **Plugin Settings → Display**.
-  In a branched stereo rig, the **+** between the two chains replaces the
-  branch dot. Use it to add a tone to either chain, swap the chains,
-  remove the branch or open **Frequency split**. Adding uses the first
-  empty slot on that side or appends a tone if the chain is full.
+  In Stereo, click the white dot between two blocks and choose **Branch here**.
+  The white dot at the fork now opens a menu. Choose **Frequency split**,
+  add a tone to either chain, swap the chains or remove the branch. Adding
+  uses the first empty slot on that side or appends a tone if the chain is full.
+  **Use one chain** switches to Mono. The upper chain plays full range
+  between any shared blocks. Select Stereo in the header to bring back the
+  lower chain and its split. **Remove branch** keeps two chains and returns
+  the shared input blocks to their original chain.
 - **Frequency split**. Switch on power in the panel to send lows to the
   upper chain (LO) and highs to the lower one (HI). Try a clean amp
   above and fuzz below. Set the frequency
@@ -343,9 +347,9 @@ flowchart LR
   automation and MIDI mapping.
   The bands sum at the merge or at the end of the chains. Balance tilts
   lows against highs, solo and Ø work per band, and the pans are inactive.
-  Toggling the split is one undo step. An active split keeps the **+**
-  visible even with Advanced Routing off. Removing the branch removes the
-  split. Mono mode plays the full signal through the Left chain.
+  Toggling the split is one undo step. An active split keeps the dot's
+  menu available even with Advanced Routing off. Removing the branch
+  removes the split.
   When the split starts, a brief fade clears cabinet and reverb tails in
   the two parallel chains so old reflections cannot play twice. To let a
   reverb ring through the switch, place it before the branch or after the

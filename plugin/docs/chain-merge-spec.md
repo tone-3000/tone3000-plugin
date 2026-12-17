@@ -249,9 +249,11 @@ lane a drag has emptied shows one bare slot, so it keeps its place.
   keyboard focus survive them.
 - **Junction dots.** By default, click a dot to remove its branch or merge.
 - **Branch tools.** Enable **Advanced Routing** in Plugin Settings to
-  replace the branch dot with **+**. Choose **Frequency split** for the
-  crossover panel (§9), add a tone to either chain, swap the chains or
-  remove the branch. The merge dot stays in place.
+  open a menu from the same white dot at the fork. Choose **Frequency
+  split** for the crossover panel (§9), add a tone to either chain,
+  swap the chains or remove the branch. **Use one chain** switches to
+  Mono and keeps the lower chain and crossover for a return to Stereo.
+  The merge dot still removes the merge.
 - **Drag.** The target lane is picked by the dragged tile's centre: ahead of
   the branch point the Head, past the merge point the Tail, between them
   the chain whose row it is in.
@@ -261,11 +263,10 @@ lane a drag has emptied shows one bare slot, so it keeps its place.
   cross between the chains, and leave a shared lane for the Left or the
   Right chain.
 - **Focus.** Tab visits Head, branch point, Left, Right, merge point and
-  Tail in signal order. Creating a routing focuses its dot or **+**.
+  Tail in signal order. Creating a routing focuses its dot.
   Removing it returns focus to the routing dot at the original gap.
 
-Routing dots and the branch button are hidden while a drag is in flight and
-in mono mode.
+Routing dots are hidden during a drag and in mono mode.
 
 ### The rest of the plate
 
@@ -280,8 +281,9 @@ in mono mode.
 Accessible names (`laneName`): lanes "Left chain", "Right chain" ("Chain"
 in mono mode; "Left chain, low band" and "Right chain, high band" on a
 split rig), "Shared chain before the branch", "Shared chain after the
-merge"; dots "Routing after <title>", "Remove branch", "Remove merge"; the
-branch button "Branch tools", described by what the split does now.
+merge". Dots announce "Routing after <title>", "Remove branch" or "Remove
+merge". When the fork has a menu, its name is "Branch tools" and its
+description gives the current split settings.
 Announcements name the lane whenever more than one is live, mono mode
 included.
 
@@ -432,11 +434,12 @@ crossover frequency, where both carry the signal:
 
 ### UI
 
-`BranchButton` sits at the midpoint of the fork. The display preference
-`t3k.branchTools` defaults to off and has no effect on routing or sound.
-A saved split keeps **+** visible until the split is off and the panel
-closes. Its yellow ring, the check beside **Frequency split**, LO above
-the upper rail and HI below the lower rail all identify an active split.
+The fork uses the same `RoutingDot` as the gaps between blocks. The display
+preference `t3k.branchTools` defaults to off and has no effect on sound.
+Enabling it keeps the white dot visible and gives it a menu. A saved split
+keeps that menu available until the split is off and the panel closes.
+A check beside **Frequency split**, LO above the upper rail and HI below
+the lower rail identify an active split.
 
 Enter opens the menu. Use Up or Down to choose an action and Enter to
 select it. Adding a tone opens the normal browser on the requested side.

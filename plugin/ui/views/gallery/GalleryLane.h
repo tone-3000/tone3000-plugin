@@ -25,8 +25,30 @@
 #include "model/ChainState.h"
 #include "services/Services.h"
 #include "widgets/AccessibleGroup.h"
+#include "widgets/Clickable.h"
 
 namespace t3k::ui {
+
+// Junctions and gaps use the same white dot and the entire connector as
+// their hit target. A dot with a menu can stay lit beyond pointer exit.
+class RoutingDot : public Clickable, private Pointer::Listener {
+public:
+  explicit RoutingDot(Pointer& pointer);
+  ~RoutingDot() override;
+  void setPinned(bool pinned);
+  void paintButton(juce::Graphics&, bool, bool) override;
+
+private:
+  void focusGained(FocusChangeType) override { setAlpha(1.0f); }
+  void focusLost(FocusChangeType) override { pointerChanged(); }
+  void mouseEnter(const juce::MouseEvent&) override { setAlpha(1.0f); }
+  void mouseExit(const juce::MouseEvent&) override;
+  void pointerChanged() override;
+  bool lit() const { return pinned_ || pointer_.coarse() || hasKeyboardFocus(false); }
+
+  Pointer& pointer_;
+  bool pinned_ = false;
+};
 
 class GalleryLane : public juce::Component {
 public:
@@ -46,10 +68,8 @@ public:
   // `bands`: the chains carry a frequency split's bands (the lane's name
   // says which).
   void setRouting(bool stereo, bool canBranch, bool canMerge, bool bands);
-  // The dot on a branch or merge point: a click removes that routing. The
-  // chain view places it where the lanes meet.
-  static std::unique_ptr<juce::Component> makeJunction(Services& services, help::Key hint, const juce::String& title,
-                                                       std::function<void()> onClear);
+  static std::unique_ptr<RoutingDot> makeJunction(Services& services, help::Key hint, const juce::String& title,
+                                                 std::function<void()> onPress);
   // Whether the rail runs on past the first slot to the lane's left edge
   // and past the last slot to its right edge: set where a branch or merge
   // point meets that end of the lane.

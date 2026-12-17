@@ -1,9 +1,5 @@
 // The branch's frequency split (see setChainSplit in Processor.h and the
-// split section of plugin/docs/chain-merge-spec.md), in two pieces:
-//
-//  - BranchButton: the + between the chains opens the routing menu.
-//    Its accessible description says what the split does now.
-//  - SplitPanel: the menu's Frequency split panel, laid out like the image decks:
+// split section of plugin/docs/chain-merge-spec.md). The white branch dot opens this panel from the routing menu:
 //      [power] [response] [Frequency knob] [Slope 12|24|48]
 //    The power turns the split on (crossover) or off (full band): chain
 //    routing, one undo step. Frequency and slope are host parameters
@@ -45,24 +41,6 @@ double bandGain(double hz, double crossoverHz, int slope, bool high);
 juce::String describe(bool crossover, double crossoverHz, int slope);
 }  // namespace split
 
-class BranchButton : public Clickable {
-public:
-  explicit BranchButton(Services& services);
-  void paintButton(juce::Graphics&, bool, bool) override;
-  void setOpen(bool open);
-
-  // The branch splits into bands (the crossover) or not.
-  void setCrossover(bool crossover);
-  bool crossover() const { return crossover_; }
-
-private:
-  void describeState();
-
-  ParamBinding frequency_, slope_;
-  bool crossover_ = false;
-  bool open_ = false;
-};
-
 class SplitPanel : public Popover, private ChainStore::Listener {
 public:
   static constexpr int kPadTop = 14, kPadSide = 16, kPadBottom = 8;
@@ -73,11 +51,12 @@ public:
   static constexpr int kWidth = 2 * kBorder + 2 * kPadSide + theme::kIconBoxSize + kLeadGap + kResponseWidth +
                                 2 * (kSectionGap + kSectionWidth);
   static constexpr int kHeight = 85;
-  // Gap between the panel and the branch button.
-  static constexpr int kGap = 8;
+  // Allow for the band labels outside the branch dot’s hit area.
+  static constexpr int kGap = 16;
 
   explicit SplitPanel(Services& services);
   ~SplitPanel() override;
+  void describeFor(juce::Component* dot);
 
   void paint(juce::Graphics& g) override;
   void resized() override;

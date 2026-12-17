@@ -93,8 +93,8 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
                  "Transpose your instrument up or down without retuning or use a MIDI expression pedal for "
                  "whammy-style effects."),
       branchTools_("Advanced Routing",
-                   "Show + at a stereo branch to split frequencies, add tones or swap chains. "
-                   "An active split stays accessible."),
+                   "Open a menu on the white branch dot to split frequencies, add tones or use one chain. "
+                   "An active split keeps its menu."),
       namSize_("NAM A2 Size",
                "Default size for new NAM blocks. Existing blocks keep their own, so presets load as saved."),
       lite_("A2-Lite", "Sounds great and uses less CPU"),

@@ -41,7 +41,7 @@ enum class Key {
   soloRight, invertLeft, invertRight, swapChains, routingGap, branchJunction, mergeJunction,
   branchHere, mergeHere, mergedSum, panMerged, alignDeckMerged,
   // Chain gallery: the branch's frequency split (button + panel)
-  branchTools, addToChain, splitButton, splitPower, splitFrequency, splitSlope12, splitSlope24, splitSlope48, splitResponse,
+  branchTools, singleChain, addToChain, splitButton, splitPower, splitFrequency, splitSlope12, splitSlope24, splitSlope48, splitResponse,
   bandsSum, panBands,
   // Block card
   blockIn, blockOut, blockOutIr, blockMix, blockNormalize, blockNormalizeOverridden, blockSize,

@@ -134,7 +134,7 @@ ChainView::ChainView(Services& services)
   // A removed routing leaves the focus on the dot of the gap it was at: the
   // one after the block that was last ahead of the point.
   branchPoint_.dot = GalleryLane::makeJunction(services_, help::Key::branchJunction, "Remove branch",
-                                              [this] { removeBranch(); });
+                                              [this] { toggleBranchMenu(); });
   mergePoint_.dot = GalleryLane::makeJunction(services_, help::Key::mergeJunction, "Remove merge", [this] {
     const bool keyboard = routingFocused();
     const std::vector<std::string> ahead{native_.lastTone(ChainSide::left), native_.lastTone(ChainSide::right)};
@@ -143,15 +143,12 @@ ChainView::ChainView(Services& services)
   column_->addChildComponent(*branchPoint_.dot);
   column_->addChildComponent(*mergePoint_.dot);
   column_->points = {&branchPoint_, &mergePoint_};
-  branchButton_ = std::make_unique<BranchButton>(services_);
   splitPanel_ = std::make_unique<SplitPanel>(services_);
-  branchButton_->onClick = [this] { toggleBranchMenu(); };
   splitPanel_->onDismiss = [this] { updateBranchControl(); };
-  column_->addChildComponent(*branchButton_);
   // Tab walks the column in signal order.
   int order = 0;
   for (juce::Component* c : std::initializer_list<juce::Component*>{
-           &lane(ChainSide::head), branchPoint_.dot.get(), branchButton_.get(), &lane(ChainSide::left),
+           &lane(ChainSide::head), branchPoint_.dot.get(), &lane(ChainSide::left),
            &lane(ChainSide::right), mergePoint_.dot.get(), &lane(ChainSide::tail)})
     c->setExplicitFocusOrder(++order);
 
@@ -191,6 +188,8 @@ void ChainView::syncFromNative() {
                    : bands    ? StereoPanRail::SumReason::bands
                               : StereoPanRail::SumReason::monoRig);
   if (column_->bands != state.splitBands()) {
+    // The menu names the destination lanes as chains or bands.
+    if (branchMenu_) branchMenu_->close();
     column_->bands = state.splitBands();
     column_->repaint();
   }
@@ -248,7 +247,7 @@ std::optional<ChainSide> ChainView::laneAfter(ChainSide side, ChainSide home) co
 
 // Routing is made and removed in stereo mode, and there is one branch and
 // one merge: a chain's gaps offer what the rig does not have yet, and a
-// routing that is set shows the dot that removes it.
+// routing that is set shows a dot at its junction.
 void ChainView::applyRouting(bool interactive) {
   const bool on = stereo() && interactive;
   const bool branched = live(ChainSide::head), merged = live(ChainSide::tail);
@@ -264,23 +263,24 @@ void ChainView::prefChanged(const juce::String& key) {
 
 void ChainView::updateBranchControl() {
   const bool available = stereo() && live(ChainSide::head) && !dragging_;
-  const bool bands = services_.chain.state().splitBands();
-  const bool tools = available && (bands || services_.prefs.getBool(UiPrefs::kBranchTools, false));
   if (!available) splitPanel_->close();
-  if (branchMenu_ && (!tools || bands != branchButton_->crossover())) branchMenu_->close();
-
-  // Only one hit target at the fork. A recalled crossover is always
-  // editable. Keep its anchor until the player closes the power panel.
-  const bool showPlus = available && (tools || splitPanel_->isOpen());
-  const bool handOff = showPlus ? branchPoint_.dot->hasKeyboardFocus(false) : branchButton_->hasKeyboardFocus(false);
-  branchButton_->setCrossover(bands);
-  branchButton_->setOpen(splitPanel_->isOpen() || (branchMenu_ && branchMenu_->isOpen()));
-  branchButton_->setVisible(showPlus);
-  branchPoint_.dot->setVisible(available && !showPlus);
-  if (handOff && available) focusRouting(branchPoint_, {});
+  auto& dot = *branchPoint_.dot;
+  dot.setVisible(available);
+  // Keep the same dot, hit area and Tab stop. A recalled split always has
+  // a way back, including while its power has just been turned off.
+  const bool tools = available && (column_->bands || splitPanel_->isOpen() ||
+                                   services_.prefs.getBool(UiPrefs::kBranchTools, false));
+  if (tools == branchTools_) return;
+  branchTools_ = tools;
+  if (!tools && branchMenu_) branchMenu_->close();
+  dot.setPinned(tools);
+  dot.setTitle(tools ? "Branch tools" : "Remove branch");
+  dot.setHelpText(help::text(tools ? help::Key::branchTools : help::Key::branchJunction));
+  splitPanel_->describeFor(tools ? &dot : nullptr);
 }
 
 void ChainView::toggleBranchMenu() {
+  if (!branchTools_) return removeBranch();
   if (splitPanel_->isOpen()) {
     splitPanel_->dismiss();
     return;
@@ -289,7 +289,7 @@ void ChainView::toggleBranchMenu() {
     branchMenu_->dismiss();
     return;
   }
-  const bool bands = branchButton_->crossover();
+  const bool bands = column_->bands;
   // An empty target asks the normal browser flow to use the chosen
   // lane's first insert, appending when the lane is full.
   const auto add = [this](ChainSide side) {
@@ -303,18 +303,22 @@ void ChainView::toggleBranchMenu() {
       {bands ? "Add to high band" : "Add to Right", Icon::Plus, help::Key::addToChain,
        [add] { add(ChainSide::right); }},
       {"Swap chains", Icon::ArrowUpDown, help::Key::swapChains, [this] { services_.chain.swapChains(); }},
-      {"Remove branch", Icon::X, help::Key::branchJunction, [this] { removeBranch(); }}};
+      {"Remove branch", Icon::X, help::Key::branchJunction, [this] { removeBranch(); }},
+      {"Use one chain", Icon::Circle, help::Key::singleChain, [this] {
+         const bool keyboard = routingFocused();
+         services_.chain.setStereoMode(false);
+         if (keyboard) focusTile(native_.lastTone(ChainSide::left));
+         help::announce("Mono. The upper chain plays full range. Switch to Stereo to restore both chains.");
+       }}};
   branchMenu_ = std::make_unique<ContextMenu>(std::move(rows));
   branchMenu_->setSize(184, branchMenu_->getHeight());
   branchMenu_->setTitle("Branch tools");
-  branchMenu_->onDismiss = [this] { updateBranchControl(); };
   openAtBranch(*branchMenu_);
 }
 
 void ChainView::openAtBranch(Popover& panel) {
   // Keep both outer band labels visible while adjusting the crossover.
-  panel.open(*branchButton_, Popover::Align::left, SplitPanel::kGap, 0, Popover::Placement::beside);
-  branchButton_->setOpen(panel.isOpen());
+  panel.open(*branchPoint_.dot, Popover::Align::left, SplitPanel::kGap, 0, Popover::Placement::beside);
 }
 
 void ChainView::removeBranch() {
@@ -324,8 +328,7 @@ void ChainView::removeBranch() {
 }
 
 bool ChainView::routingFocused() const {
-  return branchButton_->hasKeyboardFocus(false) || branchPoint_.dot->hasKeyboardFocus(false) ||
-         mergePoint_.dot->hasKeyboardFocus(false) ||
+  return branchPoint_.dot->hasKeyboardFocus(false) || mergePoint_.dot->hasKeyboardFocus(false) ||
          std::any_of(laneViews_.begin(), laneViews_.end(), [](const auto& l) { return l->gapFocused(); });
 }
 
@@ -333,7 +336,6 @@ bool ChainView::routingFocused() const {
 // controls: the point's own dot once it is set; once it is removed, the
 // chain dot after one of `ahead`, else the first there is.
 void ChainView::focusRouting(const Junction& point, const std::vector<std::string>& ahead) {
-  if (&point == &branchPoint_ && branchButton_->isShowing()) return branchButton_->grabKeyboardFocus();
   if (point.dot->isShowing()) return point.dot->grabKeyboardFocus();
   for (const auto& id : ahead)
     if (!id.empty())
@@ -444,7 +446,6 @@ void ChainView::layoutColumn() {
     head.setTopLeftPosition(x, middle);
     x += head.getWidth();
     place(branchPoint_, x + junction / 2, x, x + junction, x + junction);
-    branchButton_->setCentrePosition(branchPoint_.dot->getBounds().getCentre());
     x += junction;
   }
   left.setTopLeftPosition(x, top);

@@ -58,48 +58,6 @@ Knob::Options frequencyKnob() {
 
 }  // namespace
 
-// Button
-BranchButton::BranchButton(Services& services)
-    : frequency_(services.backend, "splitFrequency"),
-      slope_(services.backend, "splitSlope") {
-  setTitle("Branch tools");
-  setHelpText(help::text(help::Key::branchTools));
-  setMouseCursor(juce::MouseCursor::PointingHandCursor);
-  setSize(40, 40);
-  frequency_.onChange = [this] { describeState(); };
-  slope_.onChange = [this] { describeState(); };
-  describeState();
-}
-
-void BranchButton::paintButton(juce::Graphics& g, bool hover, bool down) {
-  const auto ring = getLocalBounds().toFloat().reduced(7.0f);
-  const auto ink = crossover_ ? theme::kBrandYellow : theme::kWhite;
-  const bool filled = hover || down || open_;
-  g.setColour(filled ? ink : theme::kBlack);
-  g.fillEllipse(ring);
-  g.setColour(ink);
-  g.drawEllipse(ring, 1.5f);
-  Icons::draw(g, Icon::Plus, ring.reduced(5.0f), filled ? theme::kBlack : ink);
-}
-
-void BranchButton::setOpen(bool open) {
-  if (open_ == open) return;
-  open_ = open;
-  repaint();
-}
-
-void BranchButton::setCrossover(bool crossover) {
-  if (crossover_ == crossover) return;
-  crossover_ = crossover;
-  repaint();
-  describeState();
-}
-
-void BranchButton::describeState() {
-  setDescription(split::describe(crossover_, scales::splitHz().toDisplay(frequency_.normalised()),
-                                 split::slopeIndex(slope_.normalised())));
-}
-
 // Response
 // Both bands' magnitude on a log frequency axis, with the crossover
 // frequency marked and the bands' flat sum as a hairline at 0 dB. The
@@ -112,6 +70,12 @@ public:
     slope_.onChange = [this] { changed(); };
     setTitle("Crossover response");
     setHelpText(help::text(help::Key::splitResponse));
+  }
+
+  void describeFor(juce::Component* dot) {
+    if (dot_ != nullptr) dot_->setDescription({});
+    dot_ = dot;
+    if (dot_ != nullptr) dot_->setDescription(description());
   }
 
   void setCrossover(bool crossover) {
@@ -193,16 +157,20 @@ public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override {
     a11y::Spec spec;
     spec.role = juce::AccessibilityRole::staticText;
-    spec.value = [this] { return split::describe(crossover_, crossoverHz(), slopeIndex()); };
+    spec.value = [this] { return description(); };
     return a11y::handler(*this, std::move(spec));
   }
 
 private:
+  juce::String description() const { return split::describe(crossover_, crossoverHz(), slopeIndex()); }
+
   void changed() {
+    if (dot_ != nullptr) dot_->setDescription(description());
     repaint();
     a11y::valueChanged(*this);
   }
 
+  juce::Component::SafePointer<juce::Component> dot_;
   ParamBinding frequency_, slope_;
   bool crossover_ = false;
 };
@@ -252,6 +220,8 @@ SplitPanel::SplitPanel(Services& services)
 }
 
 SplitPanel::~SplitPanel() { services_.chain.removeListener(this); }
+
+void SplitPanel::describeFor(juce::Component* dot) { response_->describeFor(dot); }
 
 void SplitPanel::chainChanged(const ChainState&) { sync(); }
 

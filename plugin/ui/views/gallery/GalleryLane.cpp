@@ -17,12 +17,31 @@ namespace {
 constexpr int kRoutingDot = theme::kIconBoxSize / 2;
 }  // namespace
 
-// Full-gap hover zone wrapping a routing dot: the whole 24px connector run is
-// the hit/hover area; the filled white disc stays hidden until then (always
-// shown while the pointer is a finger, which can't hover a 24px gap). Its
-// owner decides what a press does: open the routing menu holding `rows`
-// (a chain's gap), or remove a routing (a branch or merge point).
-class GalleryLane::RoutingGap : public Clickable, private Pointer::Listener {
+RoutingDot::RoutingDot(Pointer& pointer) : Clickable({}), pointer_(pointer) {
+  setMouseCursor(juce::MouseCursor::PointingHandCursor);
+  pointer_.addListener(this);
+  pointerChanged();
+}
+
+RoutingDot::~RoutingDot() { pointer_.removeListener(this); }
+
+void RoutingDot::setPinned(bool pinned) {
+  pinned_ = pinned;
+  pointerChanged();
+}
+
+void RoutingDot::mouseExit(const juce::MouseEvent&) { setAlpha(lit() ? 1.0f : 0.0f); }
+
+void RoutingDot::pointerChanged() {
+  if (!isMouseOver()) setAlpha(lit() ? 1.0f : 0.0f);
+}
+
+void RoutingDot::paintButton(juce::Graphics& g, bool, bool) {
+  g.setColour(theme::kWhite);
+  g.fillEllipse(getLocalBounds().toFloat().withSizeKeepingCentre(kRoutingDot, kRoutingDot));
+}
+
+class GalleryLane::RoutingGap : public RoutingDot {
 public:
   // What a chain's gap is and offers: the lane keeps its dots while this
   // holds, so a resync leaves an open menu and the keyboard focus alone.
@@ -35,12 +54,7 @@ public:
   };
 
   RoutingGap(Pointer& pointer, Spec spec, std::vector<ContextMenu::Item> rows)
-      : Clickable({}), spec_(std::move(spec)), rows_(std::move(rows)), pointer_(pointer) {
-    setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    pointer_.addListener(this);
-    pointerChanged();
-  }
-  ~RoutingGap() override { pointer_.removeListener(this); }
+      : RoutingDot(pointer), spec_(std::move(spec)), rows_(std::move(rows)) {}
 
   const Spec& spec() const { return spec_; }
   const std::vector<ContextMenu::Item>& rows() const { return rows_; }
@@ -48,7 +62,7 @@ public:
   void setMenuOpen(bool open) {
     if (menuOpen_ && !open) closedMs_ = juce::Time::getMillisecondCounter();
     menuOpen_ = open;
-    pointerChanged();
+    setPinned(open);
   }
   // The press being released is the one that just dismissed this dot's menu
   // (any outside press does): the click closes it rather than reopening it.
@@ -64,26 +78,9 @@ public:
     Clickable::mouseDown(e);
   }
 
-  void focusGained(FocusChangeType) override { setAlpha(1.0f); }
-  void focusLost(FocusChangeType) override { pointerChanged(); }
-  void mouseEnter(const juce::MouseEvent&) override { setAlpha(1.0f); }
-  void mouseExit(const juce::MouseEvent&) override {
-    setAlpha(menuOpen_ || pointer_.coarse() || hasKeyboardFocus(false) ? 1.0f : 0.0f);
-  }
-  void pointerChanged() override {
-    if (isMouseOver()) return;
-    setAlpha(menuOpen_ || pointer_.coarse() || hasKeyboardFocus(false) ? 1.0f : 0.0f);
-  }
-
-  void paintButton(juce::Graphics& g, bool, bool) override {
-    g.setColour(theme::kWhite);
-    g.fillEllipse(getLocalBounds().toFloat().withSizeKeepingCentre(kRoutingDot, kRoutingDot));
-  }
-
 private:
   Spec spec_;
   std::vector<ContextMenu::Item> rows_;
-  Pointer& pointer_;
   bool menuOpen_ = false;
   juce::uint32 downMs_ = 0, closedMs_ = 0;
 };
@@ -216,16 +213,16 @@ void GalleryLane::wire(GalleryTile& tile) {
   }
 }
 
-std::unique_ptr<juce::Component> GalleryLane::makeJunction(Services& services, help::Key hint, const juce::String& title,
-                                                           std::function<void()> onClear) {
-  auto dot = std::make_unique<RoutingGap>(services.pointer, RoutingGap::Spec{}, std::vector<ContextMenu::Item>{});
+std::unique_ptr<RoutingDot> GalleryLane::makeJunction(Services& services, help::Key hint, const juce::String& title,
+                                                      std::function<void()> onPress) {
+  auto dot = std::make_unique<RoutingDot>(services.pointer);
   dot->setHelpText(help::text(hint));
   dot->setTitle(title);
-  // The click hides the dot itself: act once this call has unwound, if the
-  // dot (and so its owner) is still there.
-  dot->onClick = [safe = juce::Component::SafePointer<juce::Component>(dot.get()), onClear = std::move(onClear)] {
-    juce::MessageManager::callAsync([safe, onClear] {
-      if (safe != nullptr) onClear();
+  // Removing the branch or merge hides its own dot. Let the click unwind
+  // first and skip the action if the junction went away in the meantime.
+  dot->onClick = [safe = juce::Component::SafePointer<juce::Component>(dot.get()), onPress = std::move(onPress)] {
+    juce::MessageManager::callAsync([safe, onPress] {
+      if (safe != nullptr && safe->isVisible()) onPress();
     });
   };
   return dot;
