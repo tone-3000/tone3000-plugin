@@ -1,7 +1,9 @@
 #include "PresetManager.h"
 #include "chain_test_helpers.h"
+#include "../../plugin/ui/services/UiPrefs.h"
 
 #include <gtest/gtest.h>
+#include <thread>
 
 namespace {
 struct TempDir {
@@ -276,16 +278,11 @@ TEST(PresetBackupTest, FactoryOnlySetNeedsNoFactoryFolderOnDestination) {
   EXPECT_EQ(lists[0]["slots"][0]["name"].toString(), shipped[1].name);
 }
 
-TEST(PresetBackupTest, MissingActiveModelOrDanglingSlotKeepsLastGoodArchive) {
+TEST(PresetBackupTest, MissingModelAndDeletedSlotKeepTheirPlaceAndWarnWithoutBlockingBackup) {
   TempDir tmp;
   PresetManager store(tmp.dir.getChildFile("store"));
   const auto a = store.save("Lead", preset(1));
   const auto archive = tmp.dir.getChildFile("show.zip");
-  ASSERT_TRUE(store.exportBackup(archive).wasOk());
-  const auto lastGood = tmp.dir.getChildFile("copy.zip");
-  ASSERT_TRUE(archive.copyFileTo(lastGood));
-  EXPECT_TRUE(store.exportBackup(archive, concert(a.id, "user:gone")).failed());
-  EXPECT_TRUE(store.exportBackup(archive, "[{}]").failed());
   auto incomplete = preset(3);
   auto block = makeIrBlockTree("cab", 1, 200);
   block.setProperty("activeModelId", 201, nullptr);
@@ -293,8 +290,110 @@ TEST(PresetBackupTest, MissingActiveModelOrDanglingSlotKeepsLastGoodArchive) {
   right.appendChild(block, nullptr);
   incomplete.getChildWithName("ChainSnapshot").appendChild(right, nullptr);
   store.save("Broken", incomplete);
-  EXPECT_TRUE(store.exportBackup(archive).failed());
-  EXPECT_TRUE(archive.hasIdenticalContentTo(lastGood));
+  juce::String warning;
+  ASSERT_TRUE(store.exportBackup(archive, concert(a.id, "user:gone"), &warning).wasOk());
+  EXPECT_TRUE(warning.contains("Broken"));
+  juce::ZipFile zip(archive);
+  std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(zip.getIndexOfFileName("backup.json")));
+  ASSERT_TRUE(input != nullptr);
+  const auto index = juce::JSON::parse(input->readEntireStreamAsString());
+  EXPECT_EQ(index["warnings"].size(), 2);
+  EXPECT_TRUE(index["warnings"][1].toString().contains("Festival at position 2"));
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  const auto other = dest.save("Chorus", preset(7));
+  juce::String saved;
+  ASSERT_TRUE(dest.importPresets(archive, {{}, [&](const auto& next) { saved = next; return true; }}).wasOk());
+  ASSERT_EQ(dest.list().size(), 3u);
+  const auto lists = juce::JSON::parse(saved);
+  const auto& slots = lists[0]["slots"];
+  ASSERT_EQ(slots.size(), 3);
+  EXPECT_EQ(slots[0]["id"].toString(), slots[2]["id"].toString());
+  EXPECT_EQ(slots[1]["name"].toString(), "Chorus");
+  EXPECT_NE(slots[1]["id"].toString(), other.id);
+  EXPECT_FALSE(dest.load(slots[1]["id"].toString()).isValid());
+}
+
+TEST(PresetBackupTest, UnreadableSetlistSettingsStillAllowLegacyPresetTransfer) {
+  TempDir tmp;
+  PresetManager store(tmp.dir.getChildFile("store"));
+  const auto id = store.save("Lead", preset(1)).id;
+  const auto archive = tmp.dir.getChildFile("show.zip");
+  juce::String warning;
+  ASSERT_TRUE(store.exportBackup(archive, "[{}]", &warning).wasOk());
+  EXPECT_TRUE(warning.contains("Presets only"));
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  EXPECT_TRUE(dest.importPresets(archive).wasOk());
+  ASSERT_EQ(dest.list().size(), 1u);
+  ASSERT_TRUE(store.exportBackup(archive, concert(id, id), &warning).wasOk());
+  EXPECT_TRUE(warning.isEmpty());
+  EXPECT_TRUE(dest.importPresets(archive).getErrorMessage().contains("read setlists"));
+  EXPECT_EQ(dest.list().size(), 1u);
+}
+
+TEST(PresetBackupTest, ASecondWindowCannotRaceTheCommitOrRollBackAnotherImport) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  const auto id = source.save("Imported", preset(3)).id;
+  const auto archive = tmp.dir.getChildFile("show.zip");
+  ASSERT_TRUE(source.exportBackup(archive, concert(id, id)).wasOk());
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  const auto first = dest.save("A", preset(1));
+  dest.save("B", preset(2));
+  const auto order = dest.userPresetsDir().getChildFile("order.json");
+  ASSERT_FALSE(order.exists());
+  const auto result = dest.importPresets(archive, {{}, [&](const auto&) {
+    std::thread second([&] {
+      PresetManager other(dest.userPresetsDir());
+      EXPECT_FALSE(other.move(first.id, 1));
+      EXPECT_FALSE(other.rename(first.id, "Changed"));
+      EXPECT_FALSE(other.remove(first.id));
+      EXPECT_TRUE(other.save("A", preset(6)).id.isEmpty());
+      const auto nested = other.importPresets(archive, {{}, [](const auto&) { return true; }});
+      EXPECT_TRUE(nested.getErrorMessage().contains("busy"));
+    });
+    second.join();
+    return false;
+  }});
+  EXPECT_TRUE(result.getErrorMessage().contains("Setlists changed"));
+  EXPECT_FALSE(order.exists());
+  ASSERT_EQ(dest.list().size(), 2u);
+  EXPECT_TRUE(dest.rename(first.id, "Changed"));
+}
+
+TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles) {
+  TempDir tmp;
+  const auto path = tmp.dir.getChildFile("test.settings");
+  juce::InterProcessLock lock("t3k-test-" + juce::Uuid().toString());
+  juce::PropertiesFile::Options options;
+  options.millisecondsBeforeSaving = -1;
+  options.processLock = &lock;
+  juce::PropertiesFile file(path, options);
+  t3k::ui::UiPrefs editor(&file, &lock);
+  const juce::String key = "t3k.live.setlists";
+  editor.set("unrelated", "keep");
+  editor.set(key, "old");
+  juce::String snapshot;
+  t3k::ui::UiPrefs worker(&file, &lock);
+  ASSERT_TRUE(worker.readCurrent(key, snapshot));
+  ASSERT_EQ(snapshot, "old");
+  std::thread other([&] {
+    juce::PropertiesFile second(path, options);
+    t3k::ui::UiPrefs another(&second, &lock);
+    another.set(key, "new");
+  });
+  other.join();
+  EXPECT_FALSE(worker.replaceIfCurrent(key, snapshot, "import"));
+  EXPECT_EQ(editor.get(key), "new");
+  EXPECT_TRUE(worker.replaceIfCurrent(key, "new", "import"));
+  {
+    juce::PropertiesFile check(path, options);
+    EXPECT_EQ(check.getValue(key), "import");
+    EXPECT_EQ(check.getValue("unrelated"), "keep");
+  }
+  ASSERT_TRUE(path.deleteFile());
+  EXPECT_FALSE(worker.readCurrent(key, snapshot));
+  EXPECT_FALSE(worker.replaceIfCurrent(key, "import", "stale"));
+  EXPECT_FALSE(path.exists());
 }
 
 TEST(PresetBackupTest, SetlistConflictRestoresFilesAndOrder) {
