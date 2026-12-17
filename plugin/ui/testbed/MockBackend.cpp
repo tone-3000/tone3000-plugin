@@ -331,8 +331,9 @@ void shapeLanes(juce::var& chain) {
   if (merged) {
     keepOneSlot(*left);
     keepOneSlot(*right);
-    normalizeInserts(*tail, headColumns + std::max(left->size(), right->size()));
-    bool mono = !static_cast<bool>(chain.getProperty("stereoOutput", true)) ||
+    const bool stereo = static_cast<bool>(chain["stereoEnabled"]);
+    normalizeInserts(*tail, headColumns + (stereo ? std::max(left->size(), right->size()) : left->size()));
+    bool mono = !stereo || !static_cast<bool>(chain.getProperty("stereoOutput", true)) ||
                 (branched && chain["branch"]["split"].toString() == "crossover");
     for (const auto& item : *tail)
       mono = mono || (item["tone"]["format"].toString() == "nam" && item["loaded"] &&

@@ -330,7 +330,8 @@ flowchart LR
   the pans go inert behind the MONO chip. Mono mode plays the shared lanes
   around the Left chain. Reference:
   [`plugin/docs/chain-merge-spec.md`](plugin/docs/chain-merge-spec.md).
-- **Advanced Routing** is optional in **Plugin Settings → Display**.
+- Enable **Advanced Routing** in **Plugin Settings → Display** to use the
+  extended menu. With the setting off, clicking a full-range fork still removes the branch.
   In Stereo, click the white dot between two blocks and choose **Branch here**.
   The white dot at the fork now opens a menu. Choose **Frequency split**,
   add a tone to either chain, swap the chains or remove the branch. Adding

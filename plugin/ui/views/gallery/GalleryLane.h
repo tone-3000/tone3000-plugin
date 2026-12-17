@@ -36,6 +36,10 @@ public:
   explicit RoutingDot(Pointer& pointer);
   ~RoutingDot() override;
   void setPinned(bool pinned);
+  // A fork can change from a menu to a remove action during a press.
+  void mouseDown(const juce::MouseEvent& e) override;
+  void triggerClick() override;
+  bool sameAction() const { return pinnedAtPress_ == pinned_; }
   void paintButton(juce::Graphics&, bool, bool) override;
 
 private:
@@ -47,7 +51,7 @@ private:
   bool lit() const { return pinned_ || pointer_.coarse() || hasKeyboardFocus(false); }
 
   Pointer& pointer_;
-  bool pinned_ = false;
+  bool pinned_ = false, pinnedAtPress_ = false;
 };
 
 class GalleryLane : public juce::Component {

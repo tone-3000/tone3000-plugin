@@ -30,6 +30,16 @@ void RoutingDot::setPinned(bool pinned) {
   pointerChanged();
 }
 
+void RoutingDot::mouseDown(const juce::MouseEvent& e) {
+  pinnedAtPress_ = pinned_;
+  Clickable::mouseDown(e);
+}
+
+void RoutingDot::triggerClick() {
+  pinnedAtPress_ = pinned_;
+  Clickable::triggerClick();
+}
+
 void RoutingDot::mouseExit(const juce::MouseEvent&) { setAlpha(lit() ? 1.0f : 0.0f); }
 
 void RoutingDot::pointerChanged() {
@@ -75,7 +85,7 @@ public:
   }
   void mouseDown(const juce::MouseEvent& e) override {
     downMs_ = juce::Time::getMillisecondCounter();
-    Clickable::mouseDown(e);
+    RoutingDot::mouseDown(e);
   }
 
 private:
@@ -218,12 +228,13 @@ std::unique_ptr<RoutingDot> GalleryLane::makeJunction(Services& services, help::
   auto dot = std::make_unique<RoutingDot>(services.pointer);
   dot->setHelpText(help::text(hint));
   dot->setTitle(title);
-  // Removing the branch or merge hides its own dot. Let the click unwind
-  // first and skip the action if the junction went away in the meantime.
-  dot->onClick = [safe = juce::Component::SafePointer<juce::Component>(dot.get()), onPress = std::move(onPress)] {
-    juce::MessageManager::callAsync([safe, onPress] {
-      if (safe != nullptr && safe->isVisible()) onPress();
-    });
+  // Junctions live as long as the view, unlike the gaps rebuilt on each
+  // route edit. Act now, unless a recall or tuner takeover retired the press.
+  dot->onClick = [target = dot.get(), onPress = std::move(onPress)] {
+    if (!target->sameAction()) return;
+    for (juce::Component* c = target; c != nullptr; c = c->getParentComponent())
+      if (!c->isVisible()) return;
+    onPress();
   };
   return dot;
 }

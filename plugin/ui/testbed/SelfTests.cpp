@@ -2978,7 +2978,7 @@ struct SplitTests : juce::UnitTest {
       // Escape closes the panel and hands the focus back to the button.
       expect(live.key(juce::KeyPress::escapeKey));
       expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) == nullptr; }));
-      expect(LiveScenario::until([&] { return button->hasKeyboardFocus(false); }), "focus returns to the branch button");
+      expect(LiveScenario::until([&] { return button->hasKeyboardFocus(false); }), "focus returns to the branch dot");
 
       // And off again, from the keyboard: choose the first menu row.
       // The power turns the split off (the plain branch, pans and
@@ -3099,6 +3099,39 @@ struct SplitTests : juce::UnitTest {
       expect(root.services().chain.state().branch.has_value());
     }
 
+    beginTest("a menu press cannot remove a branch when the routing changes before release");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto& root = live.root();
+      auto& chain = root.services().chain;
+      auto* dot = dynamic_cast<RoutingDot*>(shownWithHint(root, "Branch Tools:"));
+      expect(dot != nullptr);
+      if (dot == nullptr) return;
+      auto mouse = live.mouse();
+      const auto pos = live.centre(*dot);
+      mouse.send(pos, false);
+      mouse.send(pos, true);
+      expect(dot->isDown());
+      expect(chain.setSplit(false));
+      mouse.send(pos, false);
+      LiveScenario::pump(60);
+      expect(chain.state().branch.has_value(), "a held click must not become Remove branch");
+      if (!chain.state().branch) return;
+      expect(chain.setSplit(true));
+      dot->triggerClick();
+      expect(chain.setSplit(false));
+      LiveScenario::pump(60);
+      expect(chain.state().branch.has_value(), "a queued key press keeps its original meaning");
+      expect(RoutingTests::menuRows(root).isEmpty());
+      expect(chain.setSplit(true));
+      dot->triggerClick();
+      live.backend->fireTunerToggle();
+      LiveScenario::pump(100);
+      expect(root.tunerShown() && RoutingTests::menuRows(root).isEmpty(), "no menu over the tuner");
+    }
+
     beginTest("one chain keeps the lower path and restores the split when Stereo returns");
     {
       LiveScenario live(*this, "main-stereo-split");
@@ -3119,6 +3152,8 @@ struct SplitTests : juce::UnitTest {
       expect(live.key(juce::KeyPress::returnKey));
       expect(LiveScenario::until([&] { return !chain.state().stereoEnabled; }));
       expect(!chain.state().splitBands() && chain.state().branch && chain.state().branch->crossover);
+      expect(chain.state().merge && chain.state().merge->mono);
+      expectEquals(static_cast<int>(chain.state().chainTail.size()), 3, "the dormant lane does not fill columns");
       expect(!dot->isShowing() && RoutingTests::menuRows(root).isEmpty());
       expect(RoutingTests::laneOf(root, ChainSide::left)->hasKeyboardFocus(true));
       chain.setStereoMode(true);
