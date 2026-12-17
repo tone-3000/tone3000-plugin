@@ -17,8 +17,9 @@ const juce::Colour kSideColours[pitch::kBarsPerSide] = {theme::kBrandBlue, theme
 constexpr int kBarsW = pitch::kBarsPerSide * TunerView::kBarW + (pitch::kBarsPerSide - 1) * TunerView::kBarGap;
 constexpr int kRowW = 2 * kBarsW + 2 * TunerView::kSideGap + TunerView::kCentreW;
 constexpr int kColumnH = 2 * TunerView::kTriangleH + 2 * TunerView::kCentreGap + static_cast<int>(TunerView::kNotePx);
-// Accidental: 0.35em hung off the letter's right edge, 0.05em down.
-constexpr float kAccidentalEm = 0.35f, kAccidentalTopEm = 0.05f;
+// Accidental: a 0.35em glyph box hung off the letter's right edge, 0.05em
+// down, pulled in so the artwork's own side margin leaves a small gap.
+constexpr float kAccidentalEm = 0.35f, kAccidentalTopEm = 0.05f, kAccidentalInsetEm = 0.04f;
 // Frequency line: 13px mono pulled 6px up into the letter's descender space.
 constexpr float kSubPx = 13;
 constexpr int kSubLift = 6;
@@ -96,6 +97,12 @@ TunerView::TunerView(Services& services)
   };
   addAndMakeVisible(mute_);
   setMuted(prefs_.getBool(UiPrefs::kTunerMuted, false));
+  accidental_.onClick = [this] {
+    setFlats(!flats_);
+    prefs_.setBool(UiPrefs::kTunerFlats, flats_);
+  };
+  addAndMakeVisible(accidental_);
+  setFlats(prefs_.getBool(UiPrefs::kTunerFlats, false));
   addAndMakeVisible(*up_);
   addAndMakeVisible(*down_);
   feed_.onChange = [this] { feedChanged(); };
@@ -109,6 +116,18 @@ void TunerView::setMuted(bool muted) {
   backend_.setTunerMuted(muted);
   mute_.setIcon(muted ? Icon::VolumeX : Icon::Volume2);
   mute_.setName(muted ? "Unmute output" : "Mute output");
+}
+
+void TunerView::setFlats(bool flats) {
+  flats_ = flats;
+  accidental_.setIcon(flats ? custom_icons::kFlat : custom_icons::kSharp);
+  accidental_.setName(flats ? "Show sharps" : "Show flats");
+  feedChanged();
+}
+
+juce::String TunerView::shownNote() const {
+  const auto& note = feed_.state().note;
+  return flats_ ? pitch::asFlat(note) : note;
 }
 
 // The feed notifies on every smoothed-cents change, most of which move
@@ -137,7 +156,7 @@ void TunerView::feedChanged() {
     shownRightLit_ = lit.right;
     repaint(rightRow_);
   }
-  const auto readout = s.hasSignal ? s.note + "\n" + subText(s) : juce::String();
+  const auto readout = s.hasSignal ? shownNote() + "\n" + subText(s) : juce::String();
   if (readout != shownReadout_) {
     shownReadout_ = readout;
     repaint(readoutArea());
@@ -154,6 +173,7 @@ void TunerView::resized() {
   const auto area = getLocalBounds();
   close_.setBounds(area.getRight() - kCloseRight - kCloseBox, area.getY() + kCloseTop, kCloseBox, kCloseBox);
   mute_.setBounds(close_.getX() - kMuteGap - kCloseBox, close_.getY(), kCloseBox, kCloseBox);
+  accidental_.setBounds(mute_.getX() - kMuteGap - kCloseBox, close_.getY(), kCloseBox, kCloseBox);
 
   const int x0 = area.getX() + (area.getWidth() - kRowW) / 2;
   const int y0 = area.getY() + (area.getHeight() - kColumnH) / 2;
@@ -200,8 +220,9 @@ void TunerView::paintBars(juce::Graphics& g, Side side, juce::Rectangle<int> row
 void TunerView::paintReadout(juce::Graphics& g, juce::Rectangle<int> box) const {
   const auto& s = feed_.state();
   const auto letterFont = Fonts::sans(kNotePx, true);
-  const auto letter = s.note.substring(0, 1);
-  const auto accidental = s.note.substring(1);
+  const auto shown = shownNote();
+  const auto letter = shown.substring(0, 1);
+  const auto accidental = shown.substring(1);
   const float letterW = Fonts::width(letterFont, letter);
   const float letterX = box.getCentreX() - letterW / 2;
   const float top = static_cast<float>(box.getY());
@@ -209,13 +230,13 @@ void TunerView::paintReadout(juce::Graphics& g, juce::Rectangle<int> box) const 
   g.setColour(theme::kWhite);
   juce::GlyphArrangement glyphs;
   glyphs.addLineOfText(letterFont, letter, letterX, top + Fonts::cssBaseline(letterFont, kNotePx));
+  glyphs.draw(g);
   if (accidental.isNotEmpty()) {
     const float accPx = kNotePx * kAccidentalEm;
-    const auto accFont = Fonts::sans(accPx, true);
-    glyphs.addLineOfText(accFont, accidental, letterX + letterW,
-                         top + kNotePx * kAccidentalTopEm + Fonts::cssBaseline(accFont, accPx));
+    const juce::Rectangle<float> accBox(letterX + letterW - kNotePx * kAccidentalInsetEm,
+                                        top + kNotePx * kAccidentalTopEm, accPx, accPx);
+    Icons::draw(g, flats_ ? custom_icons::kFlat : custom_icons::kSharp, accBox, theme::kWhite);
   }
-  glyphs.draw(g);
 
   // Frequency and cents, centred under the letter.
   const auto sub = subText(s);
@@ -235,7 +256,8 @@ juce::String TunerView::accessibleReading() const {
   const int cents = juce::roundToInt(std::abs(s.cents));
   const auto direction = std::abs(s.cents) <= pitch::kInTuneCents ? juce::String("in tune")
       : juce::String(cents) + (s.cents < 0 ? " cents flat, tune up" : " cents sharp, tune down");
-  return s.note.replace(juce::String::fromUTF8("\xe2\x99\xaf"), " sharp") + " " + juce::String(note.octave)
+  return shownNote().replace(juce::String::fromUTF8("\xe2\x99\xaf"), " sharp")
+             .replace(juce::String::fromUTF8("\xe2\x99\xad"), " flat") + " " + juce::String(note.octave)
       + ", " + juce::String(s.frequency, 1) + " hertz, " + direction;
 }
 void TunerView::focusGained(FocusChangeType) {

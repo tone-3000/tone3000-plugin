@@ -620,6 +620,11 @@ struct PitchTests : juce::UnitTest {
     const auto sharp = pitch::fromFrequency(277.18f);
     expectEquals(sharp.name, juce::String::fromUTF8("C\xe2\x99\xaf"));
     expectEquals(sharp.octave, 4);
+    beginTest("flat spelling");
+    const auto sharpSign = juce::String::fromUTF8("\xe2\x99\xaf"), flatSign = juce::String::fromUTF8("\xe2\x99\xad");
+    const char* const pairs[][2] = {{"C", "D"}, {"D", "E"}, {"F", "G"}, {"G", "A"}, {"A", "B"}};
+    for (const auto& p : pairs) expectEquals(pitch::asFlat(p[0] + sharpSign), p[1] + flatSign);
+    expectEquals(pitch::asFlat("E"), juce::String("E"));
     beginTest("lit bars");
     expectEquals(pitch::litCount(0), 1);
     expectEquals(pitch::litCount(50), pitch::kBarsPerSide);
@@ -5051,6 +5056,78 @@ struct PresetPcLabelTests : juce::UnitTest {
 
 // A MIDI control mapped to the tuner opens and closes the tuner screen, and
 // leaves Settings to show it.
+// The tuner's sharps / flats toggle: a click respells the reading and swaps
+// the button's name, and the choice is saved like the mute (issue #404).
+struct TunerFlatsTests : juce::UnitTest {
+  TunerFlatsTests() : juce::UnitTest("Tuner flats", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  static juce::Button* named(juce::Component& root, const juce::String& name) {
+    return dynamic_cast<juce::Button*>(
+        drive::find(root, [&](juce::Component& c) { return c.getName() == name && c.isShowing(); }));
+  }
+
+  static juce::String reading(PluginRoot& root) {
+    auto* tuner = dynamic_cast<TunerView*>(
+        drive::find(root, [](juce::Component& c) { return dynamic_cast<TunerView*>(&c) != nullptr; }));
+    return tuner != nullptr ? tuner->accessibleReading() : juce::String();
+  }
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("main-tuner-accidental");
+    if (scenario == nullptr) {
+      expect(false, "main-tuner-accidental scenario missing");
+      return;
+    }
+    MockBackend backend(scenario->data);
+    juce::DocumentWindow window("tuner flats", juce::Colours::black, 0);
+    ScaledHost host(backend, *scenario, fixtures.root);
+    window.setContentNonOwned(&host, true);
+    window.setVisible(true);
+    pump(400);
+    auto& root = host.pluginRoot();
+    root.setTunerShown(true);
+    pump(100);
+
+    beginTest("the tuner opens in sharps");
+    auto* toggle = named(root, "Show flats");
+    expect(toggle != nullptr, "no sharps / flats toggle on the tuner");
+    if (toggle == nullptr) return;
+    expect(reading(root).startsWith("F sharp 4"), reading(root));
+
+    beginTest("a click spells the note as a flat, and the toggle offers sharps");
+    toggle->onClick();
+    expect(named(root, "Show sharps") == toggle);
+    expect(reading(root).startsWith("G flat 4"), reading(root));
+
+    beginTest("a reopened tuner still shows flats");
+    root.setTunerShown(false);
+    pump(50);
+    root.setTunerShown(true);
+    pump(100);
+    expect(named(root, "Show sharps") != nullptr);
+    window.setVisible(false);
+
+    beginTest("a new editor opens in flats too");
+    const auto* saved = fixtures.find("main-tuner-flats");
+    if (saved == nullptr) {
+      expect(false, "main-tuner-flats scenario missing");
+      return;
+    }
+    MockBackend nextBackend(saved->data);
+    juce::DocumentWindow nextWindow("tuner flats", juce::Colours::black, 0);
+    ScaledHost nextHost(nextBackend, *saved, fixtures.root);
+    nextWindow.setContentNonOwned(&nextHost, true);
+    nextWindow.setVisible(true);
+    pump(400);
+    nextHost.pluginRoot().setTunerShown(true);
+    pump(100);
+    expect(named(nextHost.pluginRoot(), "Show sharps") != nullptr);
+  }
+};
+
 struct TunerMidiToggleTests : juce::UnitTest {
   TunerMidiToggleTests() : juce::UnitTest("Tuner MIDI toggle", "ui") {}
 
@@ -5711,6 +5788,7 @@ BlockNormalizeControlTests blockNormalizeControlTests;
 IrImageTests irImageTests;
 MidiMapCommitTests midiMapCommitTests;
 TunerMuteTests tunerMuteTests;
+TunerFlatsTests tunerFlatsTests;
 TunerMidiToggleTests tunerMidiToggleTests;
 PresetPcLabelTests presetPcLabelTests;
 KnobReadoutTests knobReadoutTests;

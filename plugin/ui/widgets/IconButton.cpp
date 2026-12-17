@@ -24,6 +24,12 @@ void IconButton::setIcon(Icon icon) {
   repaint();
 }
 
+void IconButton::setIcon(const char* svg) {
+  icon_.reset();
+  svg_ = svg;
+  repaint();
+}
+
 void IconButton::setActive(bool active) {
   if (active_ == active) return;
   active_ = active;

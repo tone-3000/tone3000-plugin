@@ -31,6 +31,15 @@ inline Note fromFrequency(float hz) {
   return note;
 }
 
+// The flat spelling of a sharp ("C♯" → "D♭"); naturals pass through.
+inline juce::String asFlat(const juce::String& name) {
+  if (name.length() < 2) return name;
+  static const juce::String kLetters("CDEFGAB");
+  // A sharp is never on B, so the next letter always exists.
+  const int next = kLetters.indexOf(name.substring(0, 1)) + 1;
+  return kLetters.substring(next, next + 1) + juce::String::fromUTF8("\xe2\x99\xad");
+}
+
 // Bars lit on the deflection side: blue only near in-tune, all six red at a
 // half-semitone off.
 inline int litCount(float absCents) {
