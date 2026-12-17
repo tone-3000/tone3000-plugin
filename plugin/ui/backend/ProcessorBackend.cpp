@@ -181,21 +181,23 @@ bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
 
 void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetExportDone done) {
   // The worker owns a file-store copy, never an editor or processor pointer.
-  const juce::SharedResourcePointer<PrefsFile> shared;
-  processor_.queuePresetTransfer([store = processor_.presetStoreForTransfer(), file, shared, done = std::move(done)] {
-    UiPrefs prefs(&shared->file, &shared->lock);
+  processor_.queuePresetTransfer([store = processor_.presetStoreForTransfer(), file, done = std::move(done)] {
+    // A worker must not consume change notifications from the editors'
+    // shared copy. They will pick up external changes at their next sync.
+    PrefsFile local;
+    UiPrefs prefs(&local.file, &local.lock);
     juce::String sets, warning;
     const bool read = prefs.readCurrent(kLiveSetlists, sets);
     const auto result = store.exportBackup(file, sets, &warning);
-    if (!read) warning = "Presets only. Could not read setlists.";
+    if (!read) warning = warning.isEmpty() ? "Exported presets only. Could not read setlists."
+                                         : "Exported presets only. Check missing models and setlists.";
     juce::MessageManager::callAsync([done, result, warning] { done(result, warning); });
   });
 }
 
 void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) {
   juce::WeakReference<ProcessorBackend> self(this);
-  const juce::SharedResourcePointer<PrefsFile> shared;
-  processor_.queuePresetTransfer([store = processor_.presetStoreForTransfer(), urls, self, shared, done = std::move(done)] {
+  processor_.queuePresetTransfer([store = processor_.presetStoreForTransfer(), urls, self, done = std::move(done)] {
     // Keep the bookmarked URLs alive and open them through URL, not File: on
     // iOS an iCloud/Files document may be outside the app's sandbox.
     const auto result = [&]() -> juce::Result {
@@ -216,7 +218,8 @@ void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetT
           return juce::Result::fail(url.getFileName() + " is too large or could not be read.");
         files.add(local);
       }
-      UiPrefs prefs(&shared->file, &shared->lock);
+      PrefsFile local;
+      UiPrefs prefs(&local.file, &local.lock);
       PresetManager::Setlists sets;
       const bool read = prefs.readCurrent(kLiveSetlists, sets.snapshot);
       if (read)

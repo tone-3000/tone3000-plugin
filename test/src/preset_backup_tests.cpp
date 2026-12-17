@@ -402,6 +402,26 @@ TEST(PresetBackupTest, ProcessorShutdownCancelsStagingAndDrainsTheWorker) {
   EXPECT_FALSE(archive.exists());
 }
 
+TEST(PresetBackupTest, ImportAtSetlistCapacityDoesNotAddAnySounds) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  const auto id = source.save("Song", preset(3)).id;
+  const auto archive = tmp.dir.getChildFile("show.zip");
+  ASSERT_TRUE(source.exportBackup(archive, concert(id, id)).wasOk());
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  juce::StringArray existing;
+  for (int i = 1; i <= 63; ++i)
+    existing.add("{\"name\":\"Set " + juce::String(i) + "\",\"slots\":[]}");
+  juce::String sets = "[" + existing.joinIntoString(",") + "]";
+  const auto replace = [&](const auto& next) { sets = next; return true; };
+  EXPECT_TRUE(dest.importPresets({archive, archive}, {sets, replace}).getErrorMessage().contains("64"));
+  EXPECT_TRUE(dest.list().empty());
+  ASSERT_TRUE(dest.importPresets(archive, {sets, replace}).wasOk());
+  EXPECT_EQ(juce::JSON::parse(sets).size(), 64);
+  EXPECT_TRUE(dest.importPresets(archive, {sets, replace}).getErrorMessage().contains("64"));
+  EXPECT_EQ(dest.list().size(), 1u);
+}
+
 TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles) {
   TempDir tmp;
   const auto path = tmp.dir.getChildFile("test.settings");
@@ -415,7 +435,8 @@ TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles
   editor.set("unrelated", "keep");
   editor.set(key, "old");
   juce::String snapshot;
-  t3k::ui::UiPrefs worker(&file, &lock);
+  juce::PropertiesFile workerFile(path, options);
+  t3k::ui::UiPrefs worker(&workerFile, &lock);
   ASSERT_TRUE(worker.readCurrent(key, snapshot));
   ASSERT_EQ(snapshot, "old");
   std::thread other([&] {
@@ -425,8 +446,12 @@ TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles
   });
   other.join();
   EXPECT_FALSE(worker.replaceIfCurrent(key, snapshot, "import"));
+  EXPECT_EQ(editor.get(key), "old");
+  editor.sync();
   EXPECT_EQ(editor.get(key), "new");
   EXPECT_TRUE(worker.replaceIfCurrent(key, "new", "import"));
+  editor.sync();
+  EXPECT_EQ(editor.get(key), "import");
   {
     juce::PropertiesFile check(path, options);
     EXPECT_EQ(check.getValue(key), "import");
@@ -481,7 +506,12 @@ TEST(PresetBackupTest, LegacyArchiveWorksButChangedPayloadAndBadPositionsFailBef
   EXPECT_TRUE(store.importPresets(tampered).getErrorMessage().contains("checksum"));
   index["setlists"][0]["slots"].getArray()->set(0, 1);
   const auto bad = tmp.dir.getChildFile("bad.zip");
-  const auto original = store.userPresetsDir().findChildFiles(juce::File::findFiles, false, "*.t3kpreset")[0];
+  const auto original = tmp.dir.getChildFile("original.t3kpreset");
+  std::unique_ptr<juce::InputStream> bytes(zip.createStreamForEntry(zip.getIndexOfFileName(filename)));
+  ASSERT_TRUE(bytes != nullptr);
+  juce::MemoryBlock data;
+  ASSERT_GT(bytes->readIntoMemoryBlock(data), 0u);
+  ASSERT_TRUE(original.replaceWithData(data.getData(), data.getSize()));
   writeZip(bad, juce::JSON::toString(index), {{filename, original}});
   EXPECT_TRUE(store.importPresets({old, bad}).getErrorMessage().contains("missing preset"));
   EXPECT_EQ(store.list().size(), 1u);

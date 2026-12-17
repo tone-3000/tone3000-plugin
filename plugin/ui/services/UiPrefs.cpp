@@ -2,9 +2,8 @@
 
 namespace t3k::ui {
 
-// A transfer and an editor can use the same PropertiesFile on different
-// threads. Keep clear/reload/save together, including for readers. The
-// interprocess lock alone is re-entrant within a process.
+// The editor and transfer worker keep separate copies. Serialize their
+// read-modify-write transactions without blocking ordinary UI reads.
 namespace {
 juce::CriticalSection transactions;
 }
@@ -29,17 +28,12 @@ private:
 UiPrefs::UiPrefs(juce::PropertiesFile* file, juce::InterProcessLock* lock) : file_(file), lock_(lock) {}
 
 UiPrefs::~UiPrefs() {
-  if (file_ != nullptr) {
-    const juce::ScopedLock local(transactions);
-    file_->saveIfNeeded();
-  }
+  if (file_ != nullptr) file_->saveIfNeeded();
 }
 
 juce::String UiPrefs::get(const juce::String& key, const juce::String& fallback) const {
-  if (file_ != nullptr) {
-    const juce::ScopedLock local(transactions);
+  if (file_ != nullptr)
     return file_->containsKey(key) ? file_->getValue(key) : fallback;
-  }
   auto it = memory_.find(key);
   return it == memory_.end() ? fallback : it->second;
 }

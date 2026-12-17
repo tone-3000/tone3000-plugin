@@ -19,7 +19,9 @@ For example, importing a set that plays Verse, Chorus, Verse into a library that
 | Saved scenes inside a preset, if present | Audio device, calibration profiles and MIDI mappings |
 | Custom setlists, repeated positions, program-by-position mode and the factory presets they use | The selected setlist, account session and other app preferences |
 
-Factory sounds used in a set become user copies on import. Unused factory sounds stay out of the archive. A new copy can have a different library program number. Check controllers that address library numbers directly. Scenes and Live each require a build with that feature to play or edit them. A build without Scenes can copy the saved bank during transfer but may drop it when you edit and re-save the preset.
+Factory sounds used in a set become user copies on import. Unused factory sounds stay out of the archive. For a folder with multiple models, only the variants embedded when you saved the preset travel with it. Keep the original folder if you need every variant.
+
+A new copy can have a different library program number. Check controllers that address library numbers directly. Scenes and Live each require a build with that feature to play or edit them. A build without Scenes can copy the saved bank during transfer but may drop it when you edit and re-save the preset.
 
 ## If something is missing
 
