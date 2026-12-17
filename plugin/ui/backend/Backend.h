@@ -71,6 +71,8 @@ public:
   virtual bool clearChainBranch() = 0;
   virtual bool setChainMerge(const juce::String& side, const std::string& afterBlockId) = 0;
   virtual bool clearChainMerge() = 0;
+  // The branch's split, "full" or "crossover" (see Processor.h, setChainSplit).
+  virtual bool setChainSplit(const juce::String& mode) = 0;
   virtual void setStereoMode(bool enabled) = 0;
   virtual void setInputMode(const juce::String& mode) = 0;
   // Spread before the chain (true) or after it (see Processor.h, setSpreadPre).

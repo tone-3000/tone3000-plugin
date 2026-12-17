@@ -21,15 +21,17 @@
 
 #include "GalleryLane.h"
 #include "GalleryTile.h"
+#include "SplitPanel.h"
 #include "StereoPanRail.h"
 #include "services/ChainStore.h"
 #include "services/Services.h"
+#include "widgets/ContextMenu.h"
 #include "widgets/DragScroller.h"
 #include "widgets/AccessibleGroup.h"
 
 namespace t3k::ui {
 
-class ChainView : public juce::Component, public TileDragHost, private ChainStore::Listener {
+class ChainView : public juce::Component, public TileDragHost, private ChainStore::Listener, private UiPrefs::Listener {
 public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::ignoredHandler(*this); }
   // Shared 24px under the header and above the faceplate (Plugin.tsx).
@@ -73,14 +75,15 @@ private:
     std::vector<ChainItem>& of(ChainSide side) { return items[static_cast<size_t>(side)]; }
     const std::vector<ChainItem>& of(ChainSide side) const { return items[static_cast<size_t>(side)]; }
     std::optional<ChainSide> sideOf(const std::string& id) const;
+    std::string lastTone(ChainSide side) const;
     const ChainItem* find(ChainSide side, const std::string& id) const;
   };
-  // A branch or merge point: the dot that removes it (GalleryLane::
+  // A branch or merge point: the dot that controls it (GalleryLane::
   // makeJunction) and, while that routing is set, where the rails meet, in
   // column coordinates: `x`, the shared lane's edge on the middle line and
   // each chain's edge on its row.
   struct Junction {
-    std::unique_ptr<juce::Component> dot;
+    std::unique_ptr<RoutingDot> dot;
     std::optional<int> x;
     int sharedEdge = 0, leftEdge = 0, rightEdge = 0;
   };
@@ -104,6 +107,11 @@ private:
   // The keyboard focus is on a routing dot.
   bool routingFocused() const;
   void focusRouting(const Junction& point, const std::vector<std::string>& ahead);
+  void prefChanged(const juce::String& key) override;
+  void updateBranchControl();
+  void toggleBranchMenu();
+  void openAtBranch(Popover& panel);
+  void removeBranch();
   bool stereo() const { return live(ChainSide::right); }
   int tileSize() const;
 
@@ -134,6 +142,9 @@ private:
   bool restorePending_ = true;
   std::array<std::unique_ptr<GalleryLane>, kNumLanes> laneViews_;  // by ChainSide
   Junction branchPoint_, mergePoint_;
+  bool branchTools_ = false;
+  std::unique_ptr<ContextMenu> branchMenu_;
+  std::unique_ptr<SplitPanel> splitPanel_;
   std::unique_ptr<Ghost> ghost_;
   juce::Point<int> grabOffset_;
 };

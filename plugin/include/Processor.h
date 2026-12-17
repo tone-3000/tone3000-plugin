@@ -29,6 +29,7 @@
 #include "ImageGains.h"
 #include "Spread.h"
 #include "MergeMixer.h"
+#include "SplitCrossover.h"
 #include "StereoOffset.h"
 #include "PresetManager.h"
 #include "TunerDetector.h"
@@ -418,6 +419,31 @@ public:
   bool clearChainBranch();
   bool setChainMerge(const juce::String& side, const std::string& afterBlockId);
   bool clearChainMerge();
+
+  // The branch's split: how the head's output feeds the two chains.
+  //  - Full (the default, "full"): both chains get the whole signal.
+  //  - Crossover ("crossover"): a two-band Linkwitz-Riley crossover
+  //    (SplitCrossover.h) sends the lows to the Left chain and the highs to
+  //    the Right. The bands sum back at unity wherever the chains meet: the
+  //    merge point, or the end of the chains when nothing merges them sooner
+  //    (see chainsMixed). The frequency and slope are host parameters
+  //    (splitFrequency, splitSlope), so they automate and ride presets; the
+  //    mode is routing, like the branch itself: chain snapshot, one undo
+  //    step, mute-spliced.
+  // Set in stereo mode on a branched rig. Rejected otherwise, for an unknown
+  // mode, and when the mode is already in force (a no-op records no undo
+  // step). Removing the branch puts the split back to Full. Mono mode plays
+  // the Left path with the whole signal: a split needs both chains.
+  enum class BranchSplit { Full, Crossover };
+  static std::optional<BranchSplit> branchSplitFromString(const juce::String& s) {
+    if (s == "full") return BranchSplit::Full;
+    if (s == "crossover") return BranchSplit::Crossover;
+    return std::nullopt;
+  }
+  static juce::String branchSplitToString(BranchSplit split) {
+    return split == BranchSplit::Crossover ? "crossover" : "full";
+  }
+  bool setChainSplit(const juce::String& mode);
 
   // How a stereo source feeds the chain(s). Interfaces usually expose stereo
   // pairs (line 1+2) even when only one jack is plugged in, and a DAW's
@@ -835,7 +861,7 @@ private:
     Spread,     // a mono chain that Spread doubles after the chain
     TwoVoices,  // a mono chain run once per channel (see rtTwoVoices)
     TwoChains,  // stereo chains, unmixed
-    Merged,     // stereo chains already mixed at a chain merge (MergeMixer)
+    Merged,     // stereo chains already mixed (MergeMixer): a merge, or a split's bands
   };
   // `spreadOn`: Spread is powered on a rig that can reproduce its double.
   // Two voices already are two real channels, so they outrank it.
@@ -1093,18 +1119,35 @@ private:
   //
   // processChainStage is one fixed sequence over the lanes, where every
   // topology is the same sequence with empty segments:
-  //   head    lane(Head), then (stereo mode) copied to both chains
+  //   head    lane(Head), then (stereo mode) copied to both chains, or split
+  //           into two bands (SplitCrossover) on a crossover split
   //   chains  lane(Left) ∥ lane(Right) in stereo mode, lane(Left) in mono
   //   merge   (stereo mode) both chains mixed onto one bus (MergeMixer)
   //   tail    lane(Tail) on the bus, like a mono chain
+  // `split` is the branch's routing parameter (setChainSplit); the merge
+  // keeps it at Full. Not active ⇒ Full.
   struct SharedLane {
     bool active{false};
     ChainSide home{ChainSide::Left};
+    BranchSplit split{BranchSplit::Full};
   };
   SharedLane chainBranch;  // lane(Head)
   SharedLane chainMerge;   // lane(Tail)
-  // The chains run through the MergeMixer: merged, in stereo mode.
-  bool mergeMixing() const { return chainMerge.active && stereoEnabled.load(); }
+  // The branch splits the head into bands (in stereo mode; mono mode plays
+  // the whole signal through the Left path).
+  bool branchSplitsBands() const {
+    return chainBranch.active && chainBranch.split == BranchSplit::Crossover;
+  }
+  // Entering a live split, under the edit mute and chainMutex. Waking a
+  // dormant Right chain already clears its IR histories in prepareChain.
+  void resetBandInputs(bool rightPrepared = false);
+  // The chains meet at the merge point: merged, or the two bands of a split,
+  // which always sum back (at the end of the chains when nothing merges them
+  // sooner; the Tail is then empty and inactive). Routing only: whether the
+  // chains run as two depends on the mode (see mergeMixing).
+  bool chainsMixed() const { return chainMerge.active || branchSplitsBands(); }
+  // The chains run through the MergeMixer: they meet, in stereo mode.
+  bool mergeMixing() const { return chainsMixed() && stereoEnabled.load(); }
   // The gestures behind the public calls: `laneSide` is the shared lane
   // (Head for a branch, Tail for a merge), `shared` its routing state.
   bool setSharedLane(SharedLane& shared, ChainSide laneSide, const juce::String& side,
@@ -1145,7 +1188,27 @@ private:
   // always happens under silence). Guarded by chainMutex.
   MergeMixer mergeMixer;
   bool mergeMixerSnapPending{true};
-  MergeMixerParams mergeMixerParams(bool stereoBus) const;
+  // Whether the mixer last mixed a split's bands. The law changing with it
+  // (½ or the pans ↔ the band sum) is a routing edit, always under the
+  // chain-edit mute, so the mixer snaps to the new law rather than glide
+  // through a level bump (both bands whole on both sides) in the fade-in.
+  bool mergeMixerBands{false};
+  // `bands`: the chains carry a split's two bands (unity sum).
+  MergeMixerParams mergeMixerParams(bool stereoBus, bool bands) const;
+
+  // The branch's frequency split, at the chain rate. Like the mixer it
+  // snaps to the live parameters whenever it comes into use
+  // (`splitSnapPending`, raised by every callback that does not run it, and
+  // on re-prepare); that always happens under the chain-edit mute. It also
+  // snaps on every callback a splice holds silent, so a restore's new
+  // frequency lands without a sweep. Guarded by chainMutex.
+  SplitCrossover splitCrossover;
+  bool splitSnapPending{true};
+  // Split channel 0 (the head's output) into the low band, left in place,
+  // and the high band on channel 1. During an auto-align probe the split is
+  // held open instead: both chains get the whole sweep, so the probe
+  // measures the chains, not the bands. Caller holds chainMutex.
+  void processSplit(float* low, float* high, int numFrames);
   // Size everything that lives in the chain domain for its current rate and
   // block size. Caller holds chainMutex.
   void prepareChainDomainBuffers();
@@ -1490,6 +1553,8 @@ private:
     std::atomic<float>* pitchTonality = nullptr;
     std::atomic<float>* pitchWindow = nullptr;
     std::atomic<float>* pitchMix = nullptr;
+    std::atomic<float>* splitFrequency = nullptr;
+    std::atomic<float>* splitSlope = nullptr;
   } paramRefs;
   void resolveParamRefs();
 
@@ -1577,6 +1642,8 @@ private:
   float cacheInputCalibrationLevel = 12.0f;
   bool cachePitchEnabled = false;
   PitchShift::Params cachePitch;
+  float cacheSplitFrequency = SplitCrossover::kDefaultHz;  // Hz
+  SplitSlope cacheSplitSlope = SplitCrossover::kDefaultSlope;
 
   void updateEqCoefficients();
   void updateCachedParameters();

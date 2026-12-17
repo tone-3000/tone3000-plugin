@@ -68,7 +68,8 @@ public:
   bool clearChainBranch() override;
   bool setChainMerge(const juce::String& side, const std::string& after) override;
   bool clearChainMerge() override;
-  void setStereoMode(bool) override {}
+  bool setChainSplit(const juce::String& mode) override;
+  void setStereoMode(bool enabled) override;
   void setInputMode(const juce::String& mode) override;
   void setSpreadPre(bool pre) override;
   void setActiveEditChain(const juce::String&) override {}

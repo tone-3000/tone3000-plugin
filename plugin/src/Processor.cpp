@@ -176,6 +176,8 @@ void TONE3000Processor::resolveParamRefs() {
   paramRefs.pitchTonality = get("pitchTonality");
   paramRefs.pitchWindow = get("pitchWindow");
   paramRefs.pitchMix = get("pitchMix");
+  paramRefs.splitFrequency = get("splitFrequency");
+  paramRefs.splitSlope = get("splitSlope");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createParameterLayout() {
@@ -381,6 +383,30 @@ juce::AudioProcessorValueTreeState::ParameterLayout TONE3000Processor::createPar
   // Dry/wet Mix: the same linear blend as a block's Mix (0 = dry, 1 = the
   // pure shift, the default), so the dry signal can be mixed back in.
   layout.add(normParam("pitchMix", 44, 1.0f));
+
+  // Frequency split of a branched rig (setChainSplit; SplitCrossover.h):
+  // where the Linkwitz-Riley crossover parts the lows (Left chain) from the
+  // highs (Right chain), and its slope. Real units on a log map, like the
+  // gate release, so hosts and preset files read Hz. Automatable: the
+  // frequency glides and a slope change crossfades on the audio thread. In
+  // effect only while the branch's split is the crossover; the mode itself
+  // is chain routing, not a parameter.
+  layout.add(std::make_unique<juce::AudioParameterFloat>(
+      juce::ParameterID{"splitFrequency", 45}, "splitFrequency",
+      juce::NormalisableRange<float>(
+          SplitCrossover::kMinHz, SplitCrossover::kMaxHz,
+          [](float start, float end, float norm) { return start * std::pow(end / start, norm); },
+          // Out-of-range input (an imported preset's 0, a negative, a NaN,
+          // a value past the top) lands on the nearest end: never a NaN
+          // from the log, never a proportion outside 0..1.
+          [](float start, float end, float hz) {
+            return hz > start ? std::log(std::min(hz, end) / start) / std::log(end / start) : 0.0f;
+          }),
+      SplitCrossover::kDefaultHz, wholeUnitText("Hz")));
+  layout.add(std::make_unique<juce::AudioParameterChoice>(
+      juce::ParameterID{"splitSlope", 46}, "splitSlope",
+      juce::StringArray{"12 dB/oct", "24 dB/oct", "48 dB/oct"},
+      static_cast<int>(SplitCrossover::kDefaultSlope)));
 
   return layout;
 }
@@ -1016,7 +1042,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     bool merged = false;
     {
       juce::ScopedLock lock(chainMutex);
-      merged = chainMerge.active;
+      merged = chainsMixed();
     }
     const bool stereoRig = stereoOutputDetected.load();
     const auto g = imageStageGains(resolveBusImage(stereoEnabled.load(), merged, dualMonoEngaged(),
@@ -1216,6 +1242,12 @@ void TONE3000Processor::updateCachedParameters() {
   cachePitch.window =
       PitchShift::windowFromIndex(static_cast<int>(std::lround(paramRefs.pitchWindow->load())));
   cachePitch.mix = paramRefs.pitchMix->load();
+
+  // Frequency split: Hz as stored; the slope's choice index, rounded onto
+  // its step like the pitch window.
+  cacheSplitFrequency = paramRefs.splitFrequency->load();
+  cacheSplitSlope =
+      SplitCrossover::slopeFromIndex(static_cast<int>(std::lround(paramRefs.splitSlope->load())));
 }
 
 // ##########################
@@ -1559,7 +1591,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
 // The merge point's controls, from the cached parameters: the same ones
 // the image stage reads for two unmerged chains. The Align deck sections
 // are deliberately not passed (see MergeMixer.h).
-MergeMixerParams TONE3000Processor::mergeMixerParams(bool stereoBus) const {
+MergeMixerParams TONE3000Processor::mergeMixerParams(bool stereoBus, bool bands) const {
   return {.balance = cacheOutputBalance,
           .panLeft = cacheChainPanLeft,
           .panRight = cacheChainPanRight,
@@ -1569,7 +1601,8 @@ MergeMixerParams TONE3000Processor::mergeMixerParams(bool stereoBus) const {
           .invertRight = cacheChainInvertRight,
           .alignEnabled = cacheAlignEnabled,
           .alignOffset = cacheAlignOffset,
-          .stereoBus = stereoBus};
+          .stereoBus = stereoBus,
+          .bands = bands};
 }
 
 int TONE3000Processor::lastNamIndex(const Lane& l) {
@@ -1605,6 +1638,8 @@ void TONE3000Processor::prepareChainDomainBuffers() {
   }
   mergeMixer.prepare(chainSampleRate(), frames);
   mergeMixerSnapPending = true;
+  splitCrossover.prepare(chainSampleRate());
+  splitSnapPending = true;
   mergeProbeTailScratch.setSize(2, frames, false, false, true);
 }
 
@@ -1667,6 +1702,7 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
     for (const ChainSide side : {ChainSide::Head, ChainSide::Left, ChainSide::Tail})
       processLane(side, chainBuffer);
     mergeMixerSnapPending = true;
+    splitSnapPending = true;
     return;
   }
 
@@ -1677,17 +1713,24 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
   juce::AudioBuffer<float> rightBuf(rightPtr, 1, numFrames);
 
   // Head: the shared blocks run once, on one channel, and their output
-  // feeds both chains. A branched stereo rig has a mono source
-  // (branchNeedsMonoInput), so both input channels carry it and channel 0
-  // is it.
+  // feeds both chains: whole, or (a crossover split) as two bands, the lows
+  // to the Left chain and the highs to the Right. A branched stereo rig has
+  // a mono source (branchNeedsMonoInput), so both input channels carry it
+  // and channel 0 is it.
+  const bool bands = branchSplitsBands();
   if (chainBranch.active) {
     processLane(ChainSide::Head, leftBuf);
-    std::memcpy(outputs[1], outputs[0], sizeof(float) * static_cast<size_t>(numFrames));
+    if (bands)
+      processSplit(outputs[0], outputs[1], numFrames);
+    else
+      std::memcpy(outputs[1], outputs[0], sizeof(float) * static_cast<size_t>(numFrames));
   }
+  if (!bands)
+    splitSnapPending = true;
 
   // The two chains are independent and can fork.
   processChainPair(leftBuf, rightBuf);
-  if (!chainMerge.active) {
+  if (!chainsMixed()) {
     mergeMixerSnapPending = true;
     return;
   }
@@ -1696,7 +1739,9 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
   // runs on it like a mono chain past its last NAM: two channels wide on a
   // stereo buffer, IRs per channel or in true stereo. The bus is stereo
   // unless a NAM in the tail or the rig makes what follows mono; then the
-  // mixer sums the chains, so the NAM hears both rather than channel 0.
+  // mixer sums the chains, so the NAM hears both rather than channel 0. A
+  // split's bands always sum back here, at unity, merged or not (an
+  // unmerged split has an empty tail, so this is the end of the chains).
   if (rtMergeProbeBypass) {
     // Auto-align probe in flight (output muted): the two chain signals stay
     // on the output channels for the capture tap, and the tail runs on
@@ -1717,7 +1762,11 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
       static_cast<int>(AutoBalanceState::Listening))
     runAutoBalanceStage(outputs[0], outputs[1], numFrames, chainSampleRate());
 
-  const auto params = mergeMixerParams(rtStereoRig && !mergeTailHasNam());
+  const auto params = mergeMixerParams(rtStereoRig && !mergeTailHasNam(), bands);
+  if (bands != mergeMixerBands) {  // the split turned on or off (see mergeMixerBands)
+    mergeMixerBands = bands;
+    mergeMixerSnapPending = true;
+  }
   if (mergeMixerSnapPending) {
     mergeMixer.snapTo(params);
     mergeMixerSnapPending = false;
@@ -1726,6 +1775,30 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
 
   juce::AudioBuffer<float> tailBuf(outputs, rtChainChannels, numFrames);
   processLane(ChainSide::Tail, tailBuf);
+}
+
+// The crossover between the head and the chains (see processSplit in
+// Processor.h). Outside a probe it snaps to the live parameters the first
+// time it runs after being out of the path, then glides with them. While a
+// splice holds the output silent (a preset, undo or state restore, a
+// routing edit: the chain-edit mute has landed) it snaps on every callback
+// too, so parameters a restore brings jump into place under the mute
+// instead of sweeping the crossover across the fade-in that follows.
+void TONE3000Processor::processSplit(float* low, float* high, int numFrames) {
+  if (rtMergeProbeBypass) {
+    std::memcpy(high, low, sizeof(float) * static_cast<size_t>(numFrames));
+    splitSnapPending = true;
+    return;
+  }
+  const SplitCrossoverParams params{cacheSplitFrequency, cacheSplitSlope};
+  const bool muted = chainEditFadePending.load(std::memory_order_relaxed) &&
+                     chainEditFadeDone.load(std::memory_order_relaxed);
+  if (splitSnapPending || muted) {
+    splitCrossover.snapTo(params);
+    splitSnapPending = false;
+  }
+  T3K_PROFILE_STAGE("Split");
+  splitCrossover.process(low, high, numFrames, params);
 }
 
 // The image matrix's targets for a bus image. Balance trims the two things
@@ -1791,10 +1864,11 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
   // A merged rig reaches this stage already mixed: Align, balance, pan, solo
   // and polarity acted at the merge (MergeMixer), so none of the two-chain
   // work below applies to it, and Spread, a mono chain feature, stays idle
-  // for it like for any stereo-mode rig.
+  // for it like for any stereo-mode rig. So does a split rig: its bands
+  // summed back at the merge point even without a merge (chainsMixed).
   // Placed before the chain, Spread already ran (processBlock) and what
   // arrives here is its two voices.
-  const BusImage busImage = resolveBusImage(rtStereoChains, chainMerge.active, rtTwoVoices,
+  const BusImage busImage = resolveBusImage(rtStereoChains, chainsMixed(), rtTwoVoices,
                                             cacheSpreadEnabled && stereoRig && !rtSpreadPre);
   const bool merged = busImage == BusImage::Merged;
   const bool twoChains = busImage == BusImage::TwoChains;
@@ -1917,6 +1991,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     return;
   }
 
+  // Read the mute request before the parameter cache. A splice publishes
+  // the new cutoff and slope before releasing its mute.
+  const bool chainEditPending = chainEditFadePending.load();
   updateCachedParameters();
 
   // Heartbeat for isAudioActive(): fade handshakes skip their bounded waits
@@ -2072,6 +2149,11 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       numChannels >= 2 && stereoOutputDetected.load(std::memory_order_relaxed);
 
   const auto runChainStage = [&] {
+    // Both mute flags can clear between callbacks. On the first block
+    // returning from silence, retire any in-flight crossover fade once,
+    // before the chain is sliced for oversampling or resampling.
+    if (chainEditFadeGain.getCurrentValue() == 0.0f)
+      splitSnapPending = true;
     // Stereo chains follow the mode alone: on a mono rig both lanes still
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.
@@ -2187,7 +2269,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    throughout the hold, so release ramps in an already-centered signal.
   // ##########
   {
-    const bool editPending = chainEditFadePending.load();
+    const bool editPending = chainEditPending;
     const float fadeTarget = editPending ? 0.0f : 1.0f;
     if (fadeTarget != chainEditFadeGain.getTargetValue()) {
       // The fade changes direction: take this session's ramp length (see

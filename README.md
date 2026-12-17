@@ -319,8 +319,8 @@ flowchart LR
   once and feed both. **Merge here** makes the blocks after that point a
   shared lane behind the two chains: both run through them. Two amps into
   one cab, one pedalboard into two amps, or a parallel path inside one
-  chain when both are set. A rig has one branch and one merge; the dot on a
-  branch or merge point removes it with a click. The shared lanes are drawn
+  chain when both are set. A rig has one branch and one merge. By default,
+  click a junction dot to remove it. The shared lanes are drawn
   centred before and after the chains, and blocks and empty slots drag
   freely between all of them. A merge joins the chains, not the channels:
   balance, pan, solo/Ø and the Align delay place the two chains on a stereo
@@ -329,6 +329,36 @@ flowchart LR
   then the chains are summed, ½(L+R), the same law as the mono fold, and
   the pans go inert behind the MONO chip. Mono mode plays the shared lanes
   around the Left chain. Reference:
+  [`plugin/docs/chain-merge-spec.md`](plugin/docs/chain-merge-spec.md).
+- Enable **Advanced Routing** in **Plugin Settings → Display** to use the
+  extended menu. With the setting off, clicking a full-range fork still removes the branch.
+  In Stereo, click the white dot between two blocks and choose **Branch here**.
+  The white dot at the fork now opens a menu. Choose **Frequency split**,
+  add a tone to either chain, swap the chains or remove the branch. Adding
+  uses the first empty slot on that side or appends a tone if the chain is full.
+  **Use one chain** switches to Mono. The upper chain plays full range
+  between any shared blocks. Select Stereo in the header to bring back the
+  lower chain and its split. **Remove branch** keeps two chains and returns
+  the shared input blocks to their original chain.
+- **Frequency split**. Switch on power in the panel to send lows to the
+  upper chain (LO) and highs to the lower one (HI). Try a clean amp
+  above and fuzz below. Set the frequency
+  (40 Hz to 8 kHz, default 250 Hz) and Linkwitz-Riley slope (12, 24 or
+  48 dB/oct, default 24). Both are saved with presets and support host
+  automation and MIDI mapping.
+  The bands sum at the merge or at the end of the chains. Balance tilts
+  lows against highs, solo and Ø work per band, and the pans are inactive.
+  Toggling the split is one undo step. An active split keeps the dot's
+  menu available even with Advanced Routing off. Removing the branch
+  removes the split.
+  When the split starts, a brief fade clears cabinet and reverb tails in
+  the two parallel chains so old reflections cannot play twice. To let a
+  reverb ring through the switch, place it before the branch or after the
+  merge. Changing frequency or slope leaves tails intact.
+  With no other processing the sum has flat magnitude and rotates phase.
+  Different amps and cabs can change the response around the crossover.
+  Use Align to compensate for a timing offset or Ø for reversed polarity.
+  See the split section of
   [`plugin/docs/chain-merge-spec.md`](plugin/docs/chain-merge-spec.md).
 - **Tone stack**: one global Bass/Middle/Treble EQ after the DC blocker,
   voiced to match the reference
@@ -447,6 +477,12 @@ IR assets in `test/files`:
   `merge_tests.cpp`, `merge_mixer_tests.cpp`, and friends cover the doubler,
   engine-swap fades, and chain routing (a branched-and-merged rig built from
   identical blocks is bit-identical to the mono chain).
+- `split_crossover_tests.cpp` and `split_tests.cpp`: the frequency split's
+  crossover (the bands sum flat at every slope and chain rate, -6 dB at the
+  crossover, click-free frequency and slope moves) and its contracts through
+  the processor (routing rules, undo, state and presets, unity sum merged or
+  not and on a mono rig, per-band solo/balance/polarity, mono mode,
+  auto-align with the split held open, multi-core exactness).
 - `chain_snapshot_migration_tests.cpp`: chain snapshots from builds that
   stored a branch as a tap on one chain restore into the current lanes, and
   save back in the current shape.

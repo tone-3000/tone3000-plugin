@@ -252,6 +252,15 @@ chains are summed to one signal for it.
 - **IRs after the merge** follow the mono chain rule: a mono IR convolves
   each side of the bus on its own, a stereo IR runs in true stereo, as long
   as no NAM follows.
+- **A frequency split's bands** (a branch split into lows on the Left chain
+  and highs on the Right; see the split section of
+  [`chain-merge-spec.md`](chain-merge-spec.md)) are two parts of one
+  signal, not two chains fed one signal, so they sum at unity:
+  `balL·L + balR·R` on both channels, whatever the bus would be, with the
+  pans inert behind the MONO chip. A split rig mixes at the merge point
+  even without a merge (the end of the chains), so everything above holds
+  for it too; Balance tilts the bands against each other and auto balance
+  is not offered.
 
 Behind a merge the image stage is an identity: its own Align and matrix
 idle, so nothing is applied twice. On a mono bus the merged signal is the

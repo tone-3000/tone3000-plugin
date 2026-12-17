@@ -56,6 +56,7 @@ const std::vector<juce::String>& TONE3000Processor::presetParameterIds() {
       "alignDiffuseEnabled",
       "chainPanLeft",   "chainPanRight",    "chainPanLinked",
       "chainInvertLeft", "chainInvertRight",
+      "splitFrequency", "splitSlope",
   };
   return ids;
 }
