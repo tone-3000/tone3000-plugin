@@ -37,6 +37,8 @@ Preset-only ZIPs keep version 1. New exports include a SHA-256 digest per preset
 
 The exporter locks the library while copying the selected presets, then releases it before compressing and reading back the temporary ZIP. The final copy still depends on the destination drive or storage provider.
 
+Use the local preset folder for editing. A filesystem that does not support locking can report a busy library. Closing an editor leaves the transfer with its processor. Removing the plugin cancels preparation and waits for any pending file operation or commit to finish. A slow storage provider can delay this step.
+
 The importer stages the full selection before installing files. It checks the library again under a write lock, writes the new order, then replaces only the setlist preference if it still matches the value read before staging. Lists with only missing or empty positions can travel on their own without changing preset order. A refused write rolls back the added files and the order. The library and settings live in separate files. A process crash or storage failure during the last writes can require manual recovery.
 
 A ZIP can contain up to 4,096 presets, 256 MiB per preset and 2 GiB total, including an index of up to 1 MiB. Keep space for temporary copies on both machines.

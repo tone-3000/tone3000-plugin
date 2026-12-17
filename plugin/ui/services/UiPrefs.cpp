@@ -1,4 +1,7 @@
 #include "UiPrefs.h"
+#include "../../include/StoreLock.h"
+
+#include <optional>
 
 namespace t3k::ui {
 
@@ -8,21 +11,35 @@ namespace {
 juce::CriticalSection transactions;
 }
 
-// Holds the process lock for one read-modify-write (re-entrant, so the
-// PropertiesFile's own locking inside reload() / save() nests). A lock that
-// can't be had within the timeout is skipped rather than waited on: the
-// write still lands, just without the merge.
+// Keep JUCE's lock for compatibility with older hosts. On Unix, also
+// serialize plugin formats in the same process and iOS app extensions.
+// Release before notifying listeners, which may themselves edit preferences.
 class UiPrefs::Guard {
 public:
-  explicit Guard(juce::InterProcessLock* lock) : lock_(lock), held_(lock != nullptr && lock->enter(kLockTimeoutMs)) {}
-  ~Guard() {
+  explicit Guard(const UiPrefs& prefs) : lock_(prefs.lock_) {
+    if (!lock_) return;
+#if !JUCE_WINDOWS
+    const auto folder = prefs.file_->getFile().getParentDirectory();
+    const auto deadline = juce::Time::getMillisecondCounterHiRes() + kLockTimeoutMs;
+    while (!folderLock_.emplace(folder)) {
+      if (juce::Time::getMillisecondCounterHiRes() >= deadline) return;
+      juce::Thread::sleep(5);
+    }
+#endif
+    held_ = lock_->enter(kLockTimeoutMs);
+  }
+  ~Guard() { release(); }
+  void release() {
     if (held_) lock_->exit();
+    held_ = false;
+    folderLock_.reset();
   }
   bool available() const { return lock_ == nullptr || held_; }
 private:
   const juce::ScopedLock local_{transactions};
+  std::optional<StoreLock> folderLock_;
   juce::InterProcessLock* lock_;
-  bool held_;
+  bool held_ = false;
 };
 
 UiPrefs::UiPrefs(juce::PropertiesFile* file, juce::InterProcessLock* lock) : file_(file), lock_(lock) {}
@@ -57,13 +74,15 @@ void UiPrefs::set(const juce::String& key, const juce::String& value) {
     notify({key});
     return;
   }
-  Guard guard(lock_);
+  Guard guard(*this);
+  if (!guard.available()) return;
   auto changed = pullLocked();
   if (!file_->containsKey(key) || file_->getValue(key) != value) {
     file_->setValue(key, value);
     file_->save();
     changed.addIfNotAlreadyThere(key);
   }
+  guard.release();
   notify(changed);
 }
 
@@ -77,11 +96,12 @@ bool UiPrefs::replaceIfCurrent(const juce::String& key, const juce::String& expe
     set(key, next);
     return true;
   }
-  Guard guard(lock_);
+  Guard guard(*this);
   if (!guard.available()) return false;
   bool readFailed = false;
   auto changed = pullLocked(&readFailed);
   if (readFailed || get(key) != expected) {
+    guard.release();
     notify(changed);
     return false;
   }
@@ -95,6 +115,7 @@ bool UiPrefs::replaceIfCurrent(const juce::String& key, const juce::String& expe
     else file_->removeValue(key);
     file_->setNeedsToBeSaved(false);
   }
+  guard.release();
   notify(changed);
   return saved;
 }
@@ -105,13 +126,15 @@ void UiPrefs::remove(const juce::String& key) {
     notify({key});
     return;
   }
-  Guard guard(lock_);
+  Guard guard(*this);
+  if (!guard.available()) return;
   auto changed = pullLocked();
   if (file_->containsKey(key)) {
     file_->removeValue(key);
     file_->save();
     changed.addIfNotAlreadyThere(key);
   }
+  guard.release();
   notify(changed);
 }
 
@@ -122,19 +145,23 @@ bool UiPrefs::readCurrent(const juce::String& key, juce::String& value) {
     value = get(key);
     return true;
   }
-  Guard guard(lock_);
+  Guard guard(*this);
   if (!guard.available()) return false;
   bool failed = false;
   const auto changed = pullLocked(&failed);
   if (!failed) value = get(key);
+  guard.release();
   notify(changed);
   return !failed;
 }
 
 void UiPrefs::sync() {
   if (file_ == nullptr) return;
-  Guard guard(lock_);
-  notify(pullLocked());
+  Guard guard(*this);
+  if (!guard.available()) return;
+  const auto changed = pullLocked();
+  guard.release();
+  notify(changed);
 }
 
 juce::StringArray UiPrefs::pullLocked(bool* readFailed) {

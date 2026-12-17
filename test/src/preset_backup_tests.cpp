@@ -1,4 +1,5 @@
 #include "PresetManager.h"
+#include "StoreLock.h"
 #include "chain_test_helpers.h"
 #include "../../plugin/ui/services/UiPrefs.h"
 
@@ -450,7 +451,8 @@ TEST(PresetBackupTest, ImportAtSetlistCapacityDoesNotAddAnySounds) {
 TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles) {
   TempDir tmp;
   const auto path = tmp.dir.getChildFile("test.settings");
-  juce::InterProcessLock lock("t3k-test-" + juce::Uuid().toString());
+  const auto name = "t3k-test-" + juce::Uuid().toString();
+  juce::InterProcessLock lock(name);
   juce::PropertiesFile::Options options;
   options.millisecondsBeforeSaving = -1;
   options.processLock = &lock;
@@ -460,10 +462,22 @@ TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles
   editor.set("unrelated", "keep");
   editor.set(key, "old");
   juce::String snapshot;
-  juce::PropertiesFile workerFile(path, options);
-  t3k::ui::UiPrefs worker(&workerFile, &lock);
+  juce::InterProcessLock workerLock(name);
+  auto workerOptions = options;
+  workerOptions.processLock = nullptr;
+  juce::PropertiesFile workerFile(path, workerOptions);
+  t3k::ui::UiPrefs worker(&workerFile, &workerLock);
   ASSERT_TRUE(worker.readCurrent(key, snapshot));
   ASSERT_EQ(snapshot, "old");
+#if !JUCE_WINDOWS
+  {
+    // A different plugin format in this DAW has its own static locks.
+    const t3k::StoreLock otherFormat(tmp.dir);
+    ASSERT_TRUE(static_cast<bool>(otherFormat));
+    EXPECT_FALSE(worker.replaceIfCurrent(key, snapshot, "racing edit"));
+    EXPECT_EQ(worker.get(key), "old");
+  }
+#endif
   std::thread other([&] {
     juce::PropertiesFile second(path, options);
     t3k::ui::UiPrefs another(&second, &lock);

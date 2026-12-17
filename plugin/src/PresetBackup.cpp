@@ -1,6 +1,6 @@
 #include "PresetManager.h"
 #include "PresetSetlists.h"
-#include "PresetWriteLock.h"
+#include "StoreLock.h"
 
 #include <algorithm>
 #include <juce_cryptography/juce_cryptography.h>
@@ -160,7 +160,7 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
   {
     // Protect the id-to-file mapping until every selected preset has a
     // private copy. Release before hashing, compression and verification.
-    const t3k::PresetWriteLock lock(userDir);
+    const t3k::StoreLock lock(userDir);
     if (!lock) return fail("The preset library is busy. Try exporting again.");
     const auto all = entries();
     const auto count = std::count_if(all.begin(), all.end(), [](const Entry& e) { return !e.info.factory; });
@@ -325,7 +325,7 @@ juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files, 
     if (incoming.empty()) return fail("Nothing to import.");
     return sets.replace(next) ? juce::Result::ok() : fail("Setlists changed or could not be saved. Try importing again.");
   }
-  const t3k::PresetWriteLock lock(userDir);
+  const t3k::StoreLock lock(userDir);
   if (!lock) return fail("The preset library is busy. Try importing again.");
   const auto currentLibrary = entries();
   if (!std::equal(currentLibrary.begin(), currentLibrary.end(), originalLibrary.begin(), originalLibrary.end(),
