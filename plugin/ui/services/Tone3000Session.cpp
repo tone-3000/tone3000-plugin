@@ -93,6 +93,7 @@ void Tone3000Session::logout() {
   // browser's own tone3000.com session is the user's, and stays.)
   cancelFlow();
   client_.clearTokens();
+  if (client_.authenticated()) return;  // preference write failed, keep the current session intact
   pkce_.reset();
   lastIntent_ = LoginIntent::plain;
   prefs_.remove(UiPrefs::kCachedUser);

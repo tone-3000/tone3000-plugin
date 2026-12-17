@@ -237,7 +237,8 @@ void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetT
         };
       return store.importPresets(files, sets);
     }();
-    if (result.wasOk()) owner->presetsImported();
+    // A concurrent refresh may have observed additions subsequently rolled back.
+    owner->presetsImported();
     juce::MessageManager::callAsync([done, result] { done(result); });
   });
 }

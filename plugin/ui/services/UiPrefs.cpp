@@ -13,7 +13,7 @@ juce::CriticalSection transactions;
 
 // Keep JUCE's lock for compatibility with older hosts. On Unix, also
 // serialize plugin formats in the same process and iOS app extensions.
-// Release before notifying listeners, which may themselves edit preferences.
+// End each transaction before notifying listeners, which may edit preferences.
 class UiPrefs::Guard {
 public:
   explicit Guard(const UiPrefs& prefs) : lock_(prefs.lock_) {
@@ -28,11 +28,8 @@ public:
 #endif
     held_ = lock_->enter(kLockTimeoutMs);
   }
-  ~Guard() { release(); }
-  void release() {
+  ~Guard() {
     if (held_) lock_->exit();
-    held_ = false;
-    folderLock_.reset();
   }
   bool available() const { return lock_ == nullptr || held_; }
 private:
@@ -68,99 +65,91 @@ juce::var UiPrefs::getJson(const juce::String& key) const {
 }
 
 void UiPrefs::set(const juce::String& key, const juce::String& value) {
-  if (file_ == nullptr) {
-    if (auto it = memory_.find(key); it != memory_.end() && it->second == value) return;
-    memory_[key] = value;
-    notify({key});
-    return;
-  }
-  Guard guard(*this);
-  if (!guard.available()) return;
-  auto changed = pullLocked();
-  if (!file_->containsKey(key) || file_->getValue(key) != value) {
-    file_->setValue(key, value);
-    file_->save();
-    changed.addIfNotAlreadyThere(key);
-  }
-  guard.release();
-  notify(changed);
+  if (!write(key, &value) && onWriteFailed) onWriteFailed();
 }
 
 void UiPrefs::setJson(const juce::String& key, const juce::var& value) {
   set(key, juce::JSON::toString(value, true));
 }
 
+void UiPrefs::remove(const juce::String& key) {
+  if (!write(key, nullptr) && onWriteFailed) onWriteFailed();
+}
+
 bool UiPrefs::replaceIfCurrent(const juce::String& key, const juce::String& expected, const juce::String& next) {
+  return write(key, &next, &expected);
+}
+
+// A null value removes the key. Roll back failed writes even for ordinary
+// toggles. A dirty PropertiesFile otherwise retries the entire stale snapshot
+// on destruction, overwriting any setlists another instance just imported.
+bool UiPrefs::write(const juce::String& key, const juce::String* value, const juce::String* expected) {
   if (file_ == nullptr) {
-    if (get(key) != expected) return false;
-    set(key, next);
+    if (expected && get(key) != *expected) return false;
+    if (value) {
+      if (auto it = memory_.find(key); it != memory_.end() && it->second == *value) return true;
+      memory_[key] = *value;
+    } else if (memory_.erase(key) == 0) {
+      return true;
+    }
+    notify({key});
     return true;
   }
-  Guard guard(*this);
-  if (!guard.available()) return false;
-  bool readFailed = false;
-  auto changed = pullLocked(&readFailed);
-  if (readFailed || get(key) != expected) {
-    guard.release();
-    notify(changed);
-    return false;
+  juce::StringArray changed;
+  bool saved = false;
+  {
+    Guard guard(*this);
+    if (!guard.available()) return false;
+    bool failed = false;
+    changed = pullLocked(&failed);
+    const bool existed = file_->containsKey(key);
+    const auto previous = get(key);
+    if (!failed && (!expected || previous == *expected)) {
+      if (value ? (existed && previous == *value) : !existed) {
+        saved = true;
+      } else {
+        if (value) file_->setValue(key, *value);
+        else file_->removeValue(key);
+        saved = file_->save();
+        if (saved) {
+          changed.addIfNotAlreadyThere(key);
+        } else {
+          if (existed) file_->setValue(key, previous);
+          else file_->removeValue(key);
+          file_->setNeedsToBeSaved(false);
+        }
+      }
+    }
   }
-  const bool existed = file_->containsKey(key);
-  file_->setValue(key, next);
-  const bool saved = file_->save();
-  if (saved) {
-    changed.addIfNotAlreadyThere(key);
-  } else {
-    if (existed) file_->setValue(key, expected);
-    else file_->removeValue(key);
-    file_->setNeedsToBeSaved(false);
-  }
-  guard.release();
   notify(changed);
   return saved;
 }
 
-void UiPrefs::remove(const juce::String& key) {
-  if (file_ == nullptr) {
-    if (memory_.erase(key) == 0) return;
-    notify({key});
-    return;
-  }
-  Guard guard(*this);
-  if (!guard.available()) return;
-  auto changed = pullLocked();
-  if (file_->containsKey(key)) {
-    file_->removeValue(key);
-    file_->save();
-    changed.addIfNotAlreadyThere(key);
-  }
-  guard.release();
-  notify(changed);
-}
-
-// Transfers run on a worker. Serialize the entire reload with editor writes
-// in this process as well as other hosts. A failed read is not an empty set.
 bool UiPrefs::readCurrent(const juce::String& key, juce::String& value) {
   if (file_ == nullptr) {
     value = get(key);
     return true;
   }
-  Guard guard(*this);
-  if (!guard.available()) return false;
   bool failed = false;
-  const auto changed = pullLocked(&failed);
-  if (!failed) value = get(key);
-  guard.release();
+  juce::StringArray changed;
+  {
+    Guard guard(*this);
+    if (!guard.available()) return false;
+    changed = pullLocked(&failed);
+    if (!failed) value = get(key);
+  }
   notify(changed);
   return !failed;
 }
 
 void UiPrefs::sync() {
-  if (file_ == nullptr) return;
-  Guard guard(*this);
-  if (!guard.available()) return;
-  const auto changed = pullLocked();
-  guard.release();
+  if (!file_) return;
+  juce::StringArray changed;
+  {
+    Guard guard(*this);
+    if (!guard.available()) return;
+    changed = pullLocked();
+  }
   notify(changed);
 }
 

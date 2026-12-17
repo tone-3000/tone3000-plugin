@@ -51,6 +51,7 @@ public:
   // write instead of losing profiles added or removed in another host.
   bool replaceIfCurrent(const juce::String& key, const juce::String& expected, const juce::String& next);
   void remove(const juce::String& key);
+  std::function<void()> onWriteFailed;
 
   // Editor-lifetime values.
   std::map<juce::String, juce::String> session;
@@ -79,6 +80,7 @@ private:
   static constexpr int kLockTimeoutMs = 500;
 
   class Guard;
+  bool write(const juce::String& key, const juce::String* value, const juce::String* expected = nullptr);
   // Reload the file, dropping our copy first (reload() merges, so a key
   // another process removed would otherwise linger); returns the keys whose
   // values changed. Caller holds the lock.

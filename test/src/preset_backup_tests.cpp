@@ -448,6 +448,34 @@ TEST(PresetBackupTest, ImportAtSetlistCapacityDoesNotAddAnySounds) {
   EXPECT_EQ(dest.list().size(), 1u);
 }
 
+TEST(PresetBackupTest, FailedPreferenceWritesCannotOverwriteAnImportAtEditorClose) {
+  TempDir tmp;
+  const auto path = tmp.dir.getChildFile("prefs.settings");
+  juce::PropertiesFile::Options options;
+  options.millisecondsBeforeSaving = -1;
+  juce::PropertiesFile destination(path, options);
+  t3k::ui::UiPrefs worker(&destination);
+  worker.set("existing", "original");
+  {
+    options.doNotSave = true;
+    juce::PropertiesFile stale(path, options);
+    t3k::ui::UiPrefs editor(&stale);
+    int failures = 0;
+    editor.onWriteFailed = [&] { ++failures; };
+    editor.set("toggle", "on");
+    EXPECT_FALSE(stale.needsToBeSaved());
+    EXPECT_FALSE(stale.containsKey("toggle"));
+    editor.remove("existing");
+    EXPECT_EQ(failures, 2);
+    EXPECT_FALSE(stale.needsToBeSaved());
+    EXPECT_EQ(editor.get("existing"), "original");
+    ASSERT_TRUE(worker.replaceIfCurrent("sets", "", "imported"));
+  }
+  worker.sync();
+  EXPECT_EQ(worker.get("sets"), "imported");
+  EXPECT_EQ(worker.get("existing"), "original");
+}
+
 TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles) {
   TempDir tmp;
   const auto path = tmp.dir.getChildFile("test.settings");
