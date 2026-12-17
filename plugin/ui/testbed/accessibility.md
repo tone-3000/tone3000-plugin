@@ -123,7 +123,8 @@ message) with focus on the dialog itself; Tab moves to its first button.
 - Opening Tuner focuses its reading. Verify note, octave, hertz, and cents
   flat/sharp or in tune (within 5 cents). The first detected note is spoken
   once per opening while the reading has focus; Enter or R repeats. Tab
-  reaches Close tuner; Escape closes. Check no signal after the normal
+  reaches Show flats / Show sharps (the reading then spells accidentals that
+  way), the mute toggle and Close tuner; Escape closes. Check no signal after the normal
   signal hold expires.
 - Branch: in Stereo mode, activate Routing after an effect of either chain
   and pick Branch here from its menu (the menu's rows are pictures; verify
