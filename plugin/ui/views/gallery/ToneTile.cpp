@@ -138,7 +138,7 @@ void ToneTile::pointerMoved(const juce::MouseEvent& e, bool leaving) {
 
 void ToneTile::setHovered(bool hovered) {
   hovered_ = hovered;
-  const bool shown = services().pointer.coarse() || hovered_ || travelling() || hasKeyboardFocus(true);
+  const bool shown = services().pointer.coarse() || hovered_ || travelling();
   chrome_.setAlpha(shown ? 1.0f : 0.0f);
   chrome_.setInterceptsMouseClicks(false, shown);
 }

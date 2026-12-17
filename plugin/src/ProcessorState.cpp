@@ -184,7 +184,7 @@ void TONE3000Processor::seedMachineDefaultParameters() {
   applyMachineDefaultParameters(juce::PropertiesFile(userSettingsOptions()));
 }
 
-juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& block) {
+juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& block, bool history) {
   juce::ValueTree blockState("ChainBlock");
 
   blockState.setProperty("id", juce::String(block.id), nullptr);
@@ -199,7 +199,7 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   blockState.setProperty("outputGain", block.outputGainNormalized, nullptr);
   blockState.setProperty("mix", block.mixNormalized, nullptr);
 
-  if (block.plugin) block.plugin->write(blockState);
+  if (block.plugin) block.plugin->write(blockState, history);
   if (isModel(block.type)) {
     blockState.setProperty("toneId", block.toneId, nullptr);
     blockState.setProperty("toneJson", block.toneJson, nullptr);
@@ -212,21 +212,21 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
 }
 
 void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueTree& blockState) {
-  const auto normalized = [&](const char* key, float fallback) {
-    const auto value = static_cast<double>(blockState.getProperty(key, fallback));
-    return std::isfinite(value) ? static_cast<float>(juce::jlimit(0.0, 1.0, value)) : fallback;
-  };
   block.enabled = static_cast<bool>(blockState.getProperty("enabled", true));
-  block.inputGainNormalized = normalized("inputGain", 0.5f);
-  block.outputGainNormalized = normalized("outputGain", 0.5f);
-  block.mixNormalized = normalized("mix", 1.0f);
+  block.inputGainNormalized = static_cast<float>(blockState.getProperty("inputGain", 0.5f));
+  block.outputGainNormalized = static_cast<float>(blockState.getProperty("outputGain", 0.5f));
+  block.mixNormalized = static_cast<float>(blockState.getProperty("mix", 1.0f));
 
   if (block.type == ChainBlockType::VST3) {
-    block.plugin = HostedPlugin::read(blockState);
-    block.loaded = false;
-    block.modelLoading = supportsHostedPlugins();
-    block.loadFailed = !block.modelLoading;
-    if (block.modelLoading) triggerAsyncUpdate();
+    // Power, order and gain edits belong to the chain. Undoing one must
+    // leave the vendor's live controls and open window alone.
+    if (!block.plugin || !block.plugin->matchesHistory(blockState)) {
+      block.plugin = HostedPlugin::read(blockState);
+      block.loaded = false;
+      block.modelLoading = supportsHostedPlugins();
+      block.loadFailed = !block.modelLoading;
+      if (block.modelLoading) triggerAsyncUpdate();
+    }
   } else {
     block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
     block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
@@ -260,7 +260,7 @@ void TONE3000Processor::serializeChainToTree(
     const ChainBlock* block = committedBlock(*live);
     if (block == nullptr)
       continue;
-    juce::ValueTree blockState = serializeBlockSettings(*block);
+    juce::ValueTree blockState = serializeBlockSettings(*block, !includeModelData);
 
     if (includeModelData && block->type == ChainBlockType::VST3) {
       // Older versions see a free slot here. See chain_snapshot::blockType.

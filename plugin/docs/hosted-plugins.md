@@ -20,7 +20,9 @@ online catalog.
 To hear order matter, put a compressor before an amp, play a short riff,
 then drag it after the amp. The first placement changes how hard the riff
 drives the amp. The second controls the volume of the distorted result.
-Duplicate a tile for two independent settings.
+Duplicate a tile for two independent settings. Undo and Redo change the
+chain. They leave the editor of a retained effect open and preserve edits
+you made there. Use the vendor's own history for changes inside its editor.
 
 ## Save a rig or move it to another computer
 
@@ -52,7 +54,9 @@ slot, so keep a separate copy.
 - Each instance runs at the chain's 48 kHz base rate. The app converts the
   device rate and keeps oversampling outside the plug-in. A mono lane feeds
   both stereo inputs and averages their outputs. A mono effect averages a
-  stereo input and returns the result to both channels.
+  stereo input and returns the result to both channels. Before a single-voice
+  amp or a mono output, the host averages the two channels so even a hard-right
+  return reaches the amp. After the last amp a stereo return stays stereo.
 - The Mix control compensates the effect's reported latency within its
   preallocated delay capacity (at least 4096 samples, at most 48000).
   Bypass returns to the undelayed input. This does not align parallel lanes.
@@ -65,6 +69,8 @@ Run the `HostedPluginTest.*` processor tests to check that an unavailable
 effect passes audio, survives copy and state restore, and ignores paths in
 the saved state. To exercise a vendor editor, run the Windows standalone
 and follow the steps above. Change a control, close and reopen the editor,
-then save and reload a preset. Verify the value. Remove a duplicate while
+then toggle the block's power and undo it with the editor open. Check that
+the same window and control value remain. Save and reload a preset and
+verify that value again. Remove a duplicate while
 its window is open and undo the removal. In a clean profile, verify that
 the slot stays offline until you reconnect the same effect.

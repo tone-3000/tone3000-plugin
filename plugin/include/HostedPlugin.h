@@ -13,7 +13,8 @@ public:
   static Ptr open(const juce::File& file, const HostedPlugin* saved, juce::String& error);
   static Ptr read(const juce::ValueTree&);
   Ptr recall() const;
-  void write(juce::ValueTree&) const;
+  void write(juce::ValueTree&, bool history = false) const;
+  bool matchesHistory(const juce::ValueTree&) const;
   bool capture();
   bool showEditor();
   void closeEditor();
@@ -24,7 +25,8 @@ public:
 
   // Called exclusively by this block's audio lane. Stereo effects receive
   // duplicate input on a single-channel lane, then fold back to mono.
-  bool process(float* const* audio, int channels, int frames) noexcept;
+  enum class Result { processed, unavailable, failed };
+  Result process(float* const* audio, int channels, int frames) noexcept;
   void alignDry(juce::AudioBuffer<float>& dry, int channels, int frames, int factor,
                 juce::LinearSmoothedValue<float> fade) noexcept;
   // Park on the render thread, then flush the vendor's buffers on the
@@ -39,7 +41,12 @@ private:
   struct Engine;
   std::unique_ptr<Engine> engine;
   juce::String key, name;
-  mutable juce::CriticalSection stateLock;
-  juce::var state;
+  // Chain undo owns the slot's settings, never its window or processor.
+  // Presets and clipboard copies get independent state instead.
+  struct Settings final : juce::ReferenceCountedObject {
+    juce::CriticalSection lock;
+    juce::var bytes;
+  };
+  juce::ReferenceCountedObjectPtr<Settings> settings{new Settings()};
   double tail = 0;
 };

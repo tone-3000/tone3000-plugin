@@ -28,9 +28,15 @@ bool TONE3000Processor::capturePluginStates() {
 
 void TONE3000Processor::serviceHostedPlugins() {
   if (!supportsHostedPlugins()) return;
-  // Retire outside chainMutex. This also closes any editors for removed slots.
-  std::erase_if(livePlugins, [](const auto& plugin) { return plugin.use_count() == 1; });
-  for (const auto& plugin : livePlugins) plugin->flush();
+  // A vendor can run a nested message loop while closing its window or
+  // resetting. Never let foreign code run during a vector mutation.
+  std::vector<HostedPlugin::Ptr> retired;
+  for (auto& plugin : livePlugins)
+    if (plugin.use_count() == 1) retired.push_back(std::move(plugin));
+  std::erase(livePlugins, nullptr);
+  retired.clear();
+  const auto current = livePlugins;
+  for (const auto& plugin : current) plugin->flush();
 
   std::vector<std::pair<std::string, HostedPlugin::Ptr>> pending;
   {
@@ -53,6 +59,7 @@ bool TONE3000Processor::attachPlugin(const std::string& id, const HostedPlugin::
   block->loaded = instance != nullptr;
   block->loadFailed = !instance;
   if (instance) {
+    if (expected->ready()) triggerAsyncUpdate();  // retire a failed instance after reconnect
     livePlugins.push_back(instance);
     block->plugin = std::move(instance);
     block->wetFadeGain.setCurrentAndTargetValue(0);
@@ -62,7 +69,7 @@ bool TONE3000Processor::attachPlugin(const std::string& id, const HostedPlugin::
   return block->loaded;
 }
 
-bool TONE3000Processor::reconnectPlugin(const std::string& id, const juce::File& file, juce::String& error) {
+bool TONE3000Processor::reconnectPlugin(std::string id, const juce::File& file, juce::String& error) {
   if (!supportsHostedPlugins()) return false;
   HostedPlugin::Ptr saved;
   {
@@ -85,6 +92,7 @@ bool TONE3000Processor::showHostedEditor(const std::string& id) {
 }
 
 void TONE3000Processor::closeHostedEditors() {
-  for (auto& plugin : livePlugins)
+  const auto current = livePlugins;
+  for (const auto& plugin : current)
     plugin->closeEditor();
 }

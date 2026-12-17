@@ -57,10 +57,32 @@ TEST(HostedPluginTest, UnavailableEffectStaysDryEditableAndPortable) {
     EXPECT_EQ(saved["effectType"].toString(), "vst3");
     EXPECT_EQ(saved["pluginKey"].toString(), "deaf-123456");
     EXPECT_FALSE(saved.hasProperty("pluginPath"));
+    EXPECT_FALSE(saved.hasProperty("pluginHistory"));
     ASSERT_TRUE(saved["pluginState"].isBinaryData());
     EXPECT_TRUE(*saved["pluginState"].getBinaryData() == bytes);
     EXPECT_FLOAT_EQ(static_cast<float>(saved["mix"]), 0.6f);
   }
+}
+
+TEST(HostedPluginTest, HistorySharesSettingsButPortableCopiesAreIndependent) {
+  juce::ValueTree stored("ChainBlock");
+  stored.setProperty("pluginKey", "deaf-123456", nullptr);
+  stored.setProperty("pluginState", juce::var(juce::MemoryBlock("settings", 8)), nullptr);
+  auto slot = HostedPlugin::read(stored);
+  juce::ValueTree history("ChainBlock");
+  slot->write(history, true);
+  EXPECT_FALSE(history.hasProperty("pluginState"));
+  EXPECT_TRUE(slot->matchesHistory(history));
+  EXPECT_FALSE(HostedPlugin::read(stored)->matchesHistory(history));
+  slot.reset();
+  const auto restored = HostedPlugin::read(history);
+  EXPECT_TRUE(restored->matchesHistory(history));
+  juce::ValueTree copy("ChainBlock");
+  restored->write(copy);
+  EXPECT_FALSE(copy.hasProperty("pluginHistory"));
+  ASSERT_TRUE(copy["pluginState"].isBinaryData());
+  EXPECT_TRUE(*copy["pluginState"].getBinaryData() == *stored["pluginState"].getBinaryData());
+  EXPECT_FALSE(HostedPlugin::read(copy)->matchesHistory(history));
 }
 
 TEST(HostedPluginTest, InvalidIdentityOrStateNeverBecomesALoadRequest) {

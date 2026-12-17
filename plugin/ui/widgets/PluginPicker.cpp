@@ -72,7 +72,8 @@ void PluginPicker::choose(juce::File file) {
       return;
     }
     self->chooser_ = std::make_unique<juce::FileChooser>("Choose a trusted VST3 effect", juce::File(), "*.vst3");
-    self->chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+    self->chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
+                                    juce::FileBrowserComponent::canSelectDirectories,
         [self](const juce::FileChooser& chooser) {
           if (!self || chooser.getResult() == juce::File()) return;
           self->choose(chooser.getResult());

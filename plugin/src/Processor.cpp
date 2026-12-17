@@ -1340,35 +1340,39 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
 
     if (block->plugin) {
       // Keep TONE3000's pre/post EQ and input/output controls around the insert.
+      auto status = HostedPlugin::Result::unavailable;
       if (rtParkPlugins) {
         if (block->plugin->park()) triggerAsyncUpdate();
-        block->irBaseRateIsland.reset();
       } else {
-        bool ok = true;
         block->irBaseRateIsland.processBaseRateIsland(
             buffer.getArrayOfWritePointers(), numChannels, numSamples,
             [&](float* const* audio, int frames) {
-              ok = block->plugin->process(audio, numChannels, frames);
+              status = block->plugin->process(audio, numChannels, frames);
             });
-        if (!ok) {
-          for (int c = 0; c < numChannels; ++c)
-            buffer.copyFrom(c, 0, dryScratch, c, 0, numSamples);
+      }
+      if (status != HostedPlugin::Result::processed) {
+        // Never send the preamplified input to the output while a vendor
+        // holds its callback lock. Fade back in when processing resumes.
+        for (int c = 0; c < numChannels; ++c)
+          buffer.copyFrom(c, 0, dryScratch, c, 0, numSamples);
+        block->wetFadeGain.setCurrentAndTargetValue(0);
+        block->irBaseRateIsland.reset();
+        block->plugin->reset();
+        if (status == HostedPlugin::Result::failed) {
           block->loaded = false;
           block->loadFailed = true;
           bumpChainRevision();
-          continue;
         }
-        // A single-voice amp reads channel zero. Keep a right-panned return
-        // audible there and on a mono output, without folding the dry signal.
-        if (numChannels == 2 && !rtDualMono && !rtStereoChains &&
-            (!rtStereoRig || (idx < lastNamIndex && !rtTwoVoices))) {
-          buffer.addFrom(0, 0, buffer, 1, 0, numSamples);
-          buffer.applyGain(0, 0, numSamples, 0.5f);
-          buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
-        }
-        block->plugin->alignDry(dryScratch, numChannels, numSamples,
-                                block->irBaseRateIsland.getFactor(), block->wetFadeGain);
+        continue;
       }
+      // The shared tail can also run in stereo before a single-voice amp.
+      if (numChannels == 2 && !rtDualMono && (!rtStereoRig || (idx < lastNamIndex && !rtTwoVoices))) {
+        buffer.addFrom(0, 0, buffer, 1, 0, numSamples);
+        buffer.applyGain(0, 0, numSamples, 0.5f);
+        buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
+      }
+      block->plugin->alignDry(dryScratch, numChannels, numSamples,
+                              block->irBaseRateIsland.getFactor(), block->wetFadeGain);
     } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
       try {

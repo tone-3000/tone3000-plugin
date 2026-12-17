@@ -460,8 +460,8 @@ std::string TONE3000Processor::landToneBlock(std::unique_ptr<ChainBlock> block,
   return newId;
 }
 
-std::string TONE3000Processor::duplicateChainBlock(const std::string& sourceBlockId,
-                                                   const juce::String& side, int index) {
+std::string TONE3000Processor::duplicateChainBlock(std::string sourceBlockId,
+                                                  juce::String side, int index) {
   if (!capturePluginStates()) return {};
   // Structural like reorder/move (a whole new block splices into the running
   // chain), so mute-splice instead of relying on one block's wet fade.
@@ -505,7 +505,7 @@ std::string TONE3000Processor::duplicateChainBlock(const std::string& sourceBloc
   return newId;
 }
 
-bool TONE3000Processor::copyChainBlock(const std::string& blockId) {
+bool TONE3000Processor::copyChainBlock(std::string blockId) {
   if (!capturePluginStates()) return false;
   juce::ScopedLock lock(chainMutex);
 
@@ -838,7 +838,7 @@ bool TONE3000Processor::switchModel(const std::string& blockId, int modelId,
   return true;
 }
 
-bool TONE3000Processor::removeChainBlock(const std::string& blockId) {
+bool TONE3000Processor::removeChainBlock(std::string blockId) {
   capturePluginStates();
   // Removal is bypass, so glide the block's wet mix to bypass first; then
   // detaching it is inaudible. Bounded wait (~one fade; skipped when audio

@@ -290,17 +290,23 @@ void BlockCard::buildPluginControls() {
   editor_->setComponentID("openPluginEditor");
   editor_->setHelpText("Open the plug-in's own window. Closing the window keeps the effect running.");
   editor_->onClick = [this] {
-    if (!services_.backend.showPlugin(blockId())) services_.toast.show("Could not open the editor.");
+    const juce::Component::SafePointer<BlockCard> self(this);
+    if (!services_.backend.showPlugin(blockId()) && self) services_.toast.show("Could not open the editor.");
   };
   body_.addChildComponent(*editor_);
   if (services_.backend.supportsHostedPlugins()) {
     reconnect_ = std::make_unique<PluginPicker>(services_.backend, "Reconnect");
     reconnect_->onPick = [this](const juce::File& file) {
+      // Vendor setup can pump the message loop and dismiss this card.
+      const juce::Component::SafePointer<BlockCard> self(this);
+      const auto id = blockId();
       juce::String error;
-      if (!services_.backend.reconnectPlugin(blockId(), file, error))
+      const bool connected = services_.backend.reconnectPlugin(id, file, error);
+      if (!self || blockId() != id) return;
+      if (!connected)
         services_.toast.show(error.isEmpty() ? "Could not reconnect the plug-in." : error);
       else
-        services_.backend.showPlugin(blockId());
+        services_.backend.showPlugin(id);
     };
     body_.addChildComponent(*reconnect_);
   }

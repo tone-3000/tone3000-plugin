@@ -127,9 +127,12 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       Ptr plugin(new HostedPlugin());
       auto& engine = *(plugin->engine = std::make_unique<Engine>());
       engine.instance = format.createInstanceFromDescription(*type, kRate, kChunk, error);
-      if (!engine.instance) return {};
+      if (!engine.instance) continue;
       auto& fx = *engine.instance;
-      if (fx.getBusCount(true) == 0 || fx.getBusCount(false) == 0) return {};
+      if (fx.getBusCount(true) == 0 || fx.getBusCount(false) == 0) {
+        error = "Choose an audio effect with a main input and output.";
+        continue;
+      }
       fx.setPlayHead(&engine);
       auto supports = [&](int count) {
         const auto set = juce::AudioChannelSet::canonicalChannelSet(count);
@@ -145,17 +148,20 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
         engine.channels = 1;
         if (!supports(1)) {
           error = "This plug-in needs a different channel layout.";
-          return {};
+          continue;
         }
       }
       fx.setRateAndBufferSizeDetails(kRate, kChunk);
-      if (saved)
-        if (auto* bytes = saved->state.getBinaryData())
+      if (saved) {
+        plugin->settings = saved->settings;
+        // Only the message thread replaces these bytes or opens an instance.
+        if (auto* bytes = saved->settings->bytes.getBinaryData())
           fx.setStateInformation(bytes->getData(), static_cast<int>(bytes->getSize()));
+      }
       fx.prepareToPlay(kRate, kChunk);
       if (fx.getTotalNumInputChannels() != engine.channels || fx.getTotalNumOutputChannels() != engine.channels) {
         error = "This plug-in changed its channel layout.";
-        return {};
+        continue;
       }
       engine.midi.ensureSize(4096);
       fx.addListener(&engine);
@@ -202,7 +208,10 @@ HostedPlugin::Ptr HostedPlugin::read(const juce::ValueTree& tree) {
   if (id.isNotEmpty() && id.length() <= 32 && id.containsOnly("0123456789abcdef-") &&
       (data.isVoid() || (data.isBinaryData() && data.getBinaryData()->getSize() <= kMaxState))) {
     slot->key = id;
-    slot->state = data;
+    if (auto* shared = dynamic_cast<Settings*>(tree["pluginHistory"].getObject()))
+      slot->settings = shared;
+    else
+      slot->settings->bytes = data;
   }
   return slot;
 }
@@ -220,11 +229,19 @@ HostedPlugin::Ptr HostedPlugin::recall() const {
   return {};
 }
 
-void HostedPlugin::write(juce::ValueTree& tree) const {
-  const juce::ScopedLock lock(stateLock);
+bool HostedPlugin::matchesHistory(const juce::ValueTree& tree) const {
+  return tree["pluginHistory"].getObject() == settings.get();
+}
+
+void HostedPlugin::write(juce::ValueTree& tree, bool history) const {
   tree.setProperty("pluginKey", key, nullptr);
   tree.setProperty("pluginName", name, nullptr);
-  if (state.isBinaryData()) tree.setProperty("pluginState", state, nullptr);
+  if (history) {
+    tree.setProperty("pluginHistory", juce::var(settings.get()), nullptr);
+    return;
+  }
+  const juce::ScopedLock lock(settings->lock);
+  if (settings->bytes.isBinaryData()) tree.setProperty("pluginState", settings->bytes, nullptr);
 }
 
 bool HostedPlugin::capture() {
@@ -234,8 +251,8 @@ bool HostedPlugin::capture() {
     engine->instance->getStateInformation(bytes);
     if (bytes.getSize() > kMaxState) return false;
     juce::var captured(bytes);
-    const juce::ScopedLock lock(stateLock);
-    state = std::move(captured);
+    const juce::ScopedLock lock(settings->lock);
+    settings->bytes = std::move(captured);
     return true;
   } catch (...) {
     return false;
@@ -315,14 +332,14 @@ void HostedPlugin::alignDry(juce::AudioBuffer<float>& dry, int channels, int fra
   }
 }
 
-bool HostedPlugin::process(float* const* audio, int channels, int frames) noexcept {
-  if (!engine) return false;
+HostedPlugin::Result HostedPlugin::process(float* const* audio, int channels, int frames) noexcept {
+  if (!engine) return Result::failed;
   auto& e = *engine;
   auto& fx = *e.instance;
   const juce::ScopedTryLock lock(fx.getCallbackLock());
-  if (!lock.isLocked() || e.needsFlush.load() || fx.isSuspended()) return true;
+  if (!lock.isLocked() || e.needsFlush.load() || fx.isSuspended()) return Result::unavailable;
   if (fx.getTotalNumInputChannels() != e.channels || fx.getTotalNumOutputChannels() != e.channels)
-    return false;
+    return Result::failed;
   try {
     for (int offset = 0; offset < frames; offset += kChunk) {
       const auto n = std::min(frames - offset, kChunk);
@@ -344,12 +361,12 @@ bool HostedPlugin::process(float* const* audio, int channels, int frames) noexce
       for (int ch = 0; ch < channels; ++ch) {
         const auto* samples = block.getReadPointer(ch % e.channels);
         for (int i = 0; i < n; ++i)
-          if (!std::isfinite(samples[i])) return false;
+          if (!std::isfinite(samples[i])) return Result::failed;
         juce::FloatVectorOperations::copy(audio[ch] + offset, samples, n);
       }
     }
-    return true;
+    return Result::processed;
   } catch (...) {
-    return false;
+    return Result::failed;
   }
 }
