@@ -44,9 +44,9 @@ public:
   juce::String get(const juce::String& key, const juce::String& fallback = {}) const;
   bool getBool(const juce::String& key, bool fallback) const;
   juce::var getJson(const juce::String& key) const;
-  void set(const juce::String& key, const juce::String& value);
+  bool set(const juce::String& key, const juce::String& value);
   void setBool(const juce::String& key, bool value) { set(key, value ? "true" : "false"); }
-  void setJson(const juce::String& key, const juce::var& value);
+  bool setJson(const juce::String& key, const juce::var& value);
   // For edits to a collection shared between editors, refuse a stale
   // write instead of losing profiles added or removed in another host.
   bool replaceIfCurrent(const juce::String& key, const juce::String& expected, const juce::String& next);

@@ -528,6 +528,12 @@ TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles
   EXPECT_FALSE(worker.readCurrent(key, snapshot));
   EXPECT_FALSE(worker.replaceIfCurrent(key, "import", "stale"));
   EXPECT_FALSE(path.exists());
+  editor.set("volume", "quiet");
+  EXPECT_TRUE(path.existsAsFile());
+  EXPECT_TRUE(editor.get(key).isEmpty());
+  EXPECT_TRUE(worker.readCurrent("volume", snapshot));
+  EXPECT_EQ(snapshot, "quiet");
+  EXPECT_TRUE(worker.get(key).isEmpty());
 }
 
 TEST(PresetBackupTest, SetlistConflictRestoresFilesAndOrder) {

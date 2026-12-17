@@ -64,12 +64,14 @@ juce::var UiPrefs::getJson(const juce::String& key) const {
   return raw.isEmpty() ? juce::var() : juce::JSON::parse(raw);
 }
 
-void UiPrefs::set(const juce::String& key, const juce::String& value) {
-  if (!write(key, &value) && onWriteFailed) onWriteFailed();
+bool UiPrefs::set(const juce::String& key, const juce::String& value) {
+  const bool saved = write(key, &value);
+  if (!saved && onWriteFailed) onWriteFailed();
+  return saved;
 }
 
-void UiPrefs::setJson(const juce::String& key, const juce::var& value) {
-  set(key, juce::JSON::toString(value, true));
+bool UiPrefs::setJson(const juce::String& key, const juce::var& value) {
+  return set(key, juce::JSON::toString(value, true));
 }
 
 void UiPrefs::remove(const juce::String& key) {
@@ -101,7 +103,16 @@ bool UiPrefs::write(const juce::String& key, const juce::String* value, const ju
     Guard guard(*this);
     if (!guard.available()) return false;
     bool failed = false;
-    changed = pullLocked(&failed);
+    // A user reset the file while the editor was open. An ordinary edit can
+    // start a fresh file, but must not resurrect stale sign-ins or setlists.
+    // A transfer still needs the exact snapshot it started with.
+    if (!expected && !file_->getFile().exists()) {
+      changed = file_->getAllProperties().getAllKeys();
+      file_->clear();
+      file_->setNeedsToBeSaved(false);
+    } else {
+      changed = pullLocked(&failed);
+    }
     const bool existed = file_->containsKey(key);
     const auto previous = get(key);
     if (!failed && (!expected || previous == *expected)) {

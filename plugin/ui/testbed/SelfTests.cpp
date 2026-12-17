@@ -1165,6 +1165,25 @@ struct Tone3000SessionTests : juce::UnitTest {
     pump(1500);
     expect(desktop.authenticated() && fallback.phase == Phase::idle);
 
+    beginTest("a failed preference store does not publish an unsaved sign-in");
+    {
+      juce::TemporaryFile temp(".xml");
+      juce::PropertiesFile::Options options;
+      options.doNotSave = true;
+      options.millisecondsBeforeSaving = -1;
+      juce::PropertiesFile readOnly(temp.getFile(), options);
+      UiPrefs prefs(&readOnly);
+      MockBackend isolated(scenario->data.clone());
+      Tone3000Session failed(isolated, prefs, http, config);
+      bool opened = false;
+      failed.onAuthenticated = [&] { opened = true; };
+      failed.login(ToneSession::LoginIntent::browse);
+      pump(1500);
+      expect(!opened && !failed.authenticated());
+      expect(failed.authFlow().phase == Phase::error);
+      expect(failed.authFlow().error.contains("save"));
+    }
+
     session.removeListener(&ears);
     file.deleteFile();
   }
