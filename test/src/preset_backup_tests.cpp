@@ -1,4 +1,5 @@
 #include "PresetManager.h"
+#include "chain_test_helpers.h"
 
 #include <gtest/gtest.h>
 
@@ -197,6 +198,152 @@ TEST(PresetBackupTest, RejectsAFileThatIsNeitherAPresetNorABackup) {
   PresetManager dest(tmp.dir.getChildFile("dest"));
   EXPECT_TRUE(dest.importPresets(file).failed());
   EXPECT_TRUE(dest.list().empty());
+}
+
+juce::String concert(const juce::String& verse, const juce::String& chorus) {
+  return R"([{"name":"Festival","programByPosition":true,"slots":[{"id":")" + verse +
+         R"(","name":"Old name"},{"id":")" + chorus + R"(","name":"Chorus"},{"id":")" +
+         verse + R"(","name":"Old name"}]}])";
+}
+
+TEST(PresetBackupTest, RestoresEachArchiveWithItsOwnIdsRepeatedPositionsAndScenes) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  auto sound = preset(1);
+  auto chain = sound.getChildWithName("ChainSnapshot");
+  juce::ValueTree lane("ChainBlocks");
+  lane.appendChild(makeNamBlockTree("amp", 7, 42), nullptr);
+  lane.appendChild(makeIrBlockTree("cab", 8, 43), nullptr);
+  chain.appendChild(lane, nullptr);
+  juce::ValueTree bank("Scenes");
+  bank.appendChild(juce::ValueTree("Scene").setProperty("name", "Quiet", nullptr), nullptr);
+  chain.appendChild(bank, nullptr);
+  const auto a = source.save("Verse", sound);
+  const auto b = source.save("Chorus", preset(2));
+  const auto archive = tmp.dir.getChildFile("show.zip");
+  const auto result = source.exportBackup(archive, concert(a.id, b.id));
+  ASSERT_TRUE(result.wasOk()) << result.getErrorMessage();
+  ASSERT_TRUE(source.userPresetsDir().deleteRecursively());
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  const auto old = dest.save("Verse", preset(99));
+  juce::String snapshot = R"([{"name":"festival","slots":[],"extra":"kept"}])";
+  const auto imported = dest.importPresets({archive, archive}, {snapshot, [&](const juce::String& next) {
+    snapshot = next;
+    return true;
+  }});
+  ASSERT_TRUE(imported.wasOk()) << imported.getErrorMessage();
+  const auto lists = juce::JSON::parse(snapshot);
+  ASSERT_EQ(lists.size(), 3);
+  EXPECT_EQ(lists[0]["extra"].toString(), "kept");
+  EXPECT_EQ(lists[1]["name"].toString(), "Festival (2)");
+  EXPECT_EQ(lists[2]["name"].toString(), "Festival (3)");
+  EXPECT_NE(lists[1]["slots"][0]["id"].toString(), lists[2]["slots"][0]["id"].toString());
+  for (int i = 1; i <= 2; ++i) {
+    EXPECT_TRUE(static_cast<bool>(lists[i]["programByPosition"]));
+    const auto& slots = lists[i]["slots"];
+    ASSERT_EQ(slots.size(), 3);
+    const auto verse = slots[0]["id"].toString();
+    EXPECT_NE(verse, old.id);
+    EXPECT_NE(verse, a.id);
+    EXPECT_EQ(slots[2]["id"].toString(), verse);
+    EXPECT_EQ(slots[0]["name"].toString(), "Verse (" + juce::String(i + 1) + ")");
+    EXPECT_TRUE(chain.isEquivalentTo(dest.load(verse).getChildWithName("ChainSnapshot")));
+    EXPECT_EQ(dest.load(slots[1]["id"].toString())["name"].toString(), slots[1]["name"].toString());
+  }
+}
+
+TEST(PresetBackupTest, FactoryOnlySetNeedsNoFactoryFolderOnDestination) {
+  TempDir tmp;
+  const auto factory = juce::File(T3K_TEST_FILES_DIR).getParentDirectory().getParentDirectory()
+                           .getChildFile("resources/factory-presets");
+  PresetManager source(tmp.dir.getChildFile("source"), factory);
+  const auto shipped = source.list();
+  ASSERT_GE(shipped.size(), 3u);
+  const auto archive = tmp.dir.getChildFile("factory.zip");
+  const auto result = source.exportBackup(archive, concert(shipped[1].id, shipped[0].id));
+  ASSERT_TRUE(result.wasOk()) << result.getErrorMessage();
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  juce::String snapshot;
+  ASSERT_TRUE(dest.importPresets(archive, {{}, [&](const juce::String& next) {
+    snapshot = next;
+    return true;
+  }}).wasOk());
+  const auto restored = dest.list();
+  ASSERT_EQ(restored.size(), 2u);
+  EXPECT_FALSE(restored[0].factory);
+  const auto lists = juce::JSON::parse(snapshot);
+  EXPECT_EQ(lists[0]["slots"][0]["id"].toString(), restored[1].id);
+  EXPECT_EQ(lists[0]["slots"][0]["name"].toString(), shipped[1].name);
+}
+
+TEST(PresetBackupTest, MissingActiveModelOrDanglingSlotKeepsLastGoodArchive) {
+  TempDir tmp;
+  PresetManager store(tmp.dir.getChildFile("store"));
+  const auto a = store.save("Lead", preset(1));
+  const auto archive = tmp.dir.getChildFile("show.zip");
+  ASSERT_TRUE(store.exportBackup(archive).wasOk());
+  const auto lastGood = tmp.dir.getChildFile("copy.zip");
+  ASSERT_TRUE(archive.copyFileTo(lastGood));
+  EXPECT_TRUE(store.exportBackup(archive, concert(a.id, "user:gone")).failed());
+  EXPECT_TRUE(store.exportBackup(archive, "[{}]").failed());
+  auto incomplete = preset(3);
+  auto block = makeIrBlockTree("cab", 1, 200);
+  block.setProperty("activeModelId", 201, nullptr);
+  juce::ValueTree right("RightChainBlocks");
+  right.appendChild(block, nullptr);
+  incomplete.getChildWithName("ChainSnapshot").appendChild(right, nullptr);
+  store.save("Broken", incomplete);
+  EXPECT_TRUE(store.exportBackup(archive).failed());
+  EXPECT_TRUE(archive.hasIdenticalContentTo(lastGood));
+}
+
+TEST(PresetBackupTest, SetlistConflictRestoresFilesAndOrder) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  const auto a = source.save("Lead", preset(1));
+  const auto archive = tmp.dir.getChildFile("show.zip");
+  ASSERT_TRUE(source.exportBackup(archive, concert(a.id, a.id)).wasOk());
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  const auto existing = dest.save("Previous", preset(2));
+  const auto order = dest.userPresetsDir().getChildFile("order.json");
+  ASSERT_TRUE(order.replaceWithText("[\"" + existing.id + "\"]"));
+  const auto before = order.loadFileAsString();
+  int attempts = 0;
+  EXPECT_TRUE(dest.importPresets(archive).failed());
+  EXPECT_TRUE(dest.importPresets(archive, {{}, [&](const juce::String&) { ++attempts; return false; }}).failed());
+  EXPECT_EQ(attempts, 1);
+  EXPECT_EQ(order.loadFileAsString(), before);
+  ASSERT_EQ(dest.list().size(), 1u);
+  EXPECT_EQ(dest.list()[0].id, existing.id);
+}
+
+TEST(PresetBackupTest, LegacyArchiveWorksButChangedPayloadAndBadPositionsFailBeforeCommit) {
+  TempDir tmp;
+  PresetManager store(tmp.dir.getChildFile("store"));
+  const auto file = tmp.dir.getChildFile("a.t3kpreset");
+  ASSERT_TRUE(t3k::presetfile::write(file, preset(1)));
+  const juce::String prefix = R"({"format":"TONE3000 user preset backup","presets":["a.t3kpreset"],"version":)";
+  const auto old = tmp.dir.getChildFile("old.zip");
+  writeZip(old, prefix + "1}", {{"a.t3kpreset", file}});
+  ASSERT_TRUE(store.importPresets(old).wasOk());
+  const auto good = tmp.dir.getChildFile("good.zip");
+  const auto id = store.list()[0].id;
+  ASSERT_TRUE(store.exportBackup(good, concert(id, id)).wasOk());
+  juce::ZipFile zip(good);
+  std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(zip.getIndexOfFileName("backup.json")));
+  ASSERT_TRUE(input != nullptr);
+  auto index = juce::JSON::parse(input->readEntireStreamAsString());
+  const auto filename = index["presets"][0].toString();
+  const auto tampered = tmp.dir.getChildFile("changed.zip");
+  ASSERT_TRUE(t3k::presetfile::write(file, preset(2)));
+  writeZip(tampered, juce::JSON::toString(index), {{filename, file}});
+  EXPECT_TRUE(store.importPresets(tampered).getErrorMessage().contains("checksum"));
+  index["setlists"][0]["slots"].getArray()->set(0, 1);
+  const auto bad = tmp.dir.getChildFile("bad.zip");
+  const auto original = store.userPresetsDir().findChildFiles(juce::File::findFiles, false, "*.t3kpreset")[0];
+  writeZip(bad, juce::JSON::toString(index), {{filename, original}});
+  EXPECT_TRUE(store.importPresets({old, bad}).getErrorMessage().contains("missing preset"));
+  EXPECT_EQ(store.list().size(), 1u);
 }
 
 } // namespace
