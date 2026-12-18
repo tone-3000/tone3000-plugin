@@ -2,6 +2,7 @@
 
 #include "T3kConfig.h"
 
+#include "HostedPluginView.h"
 #include "WindowKeyEvents.h"
 
 namespace t3k::ui {
@@ -75,6 +76,11 @@ bool ProcessorBackend::reconnectPlugin(const std::string& id, const juce::File& 
 }
 
 bool ProcessorBackend::showPlugin(const std::string& id) { return processor_.showHostedEditor(id); }
+
+std::unique_ptr<PluginView> ProcessorBackend::createPluginView(const std::string& id) {
+  return supportsHostedPlugins() ? makeHostedPluginView(processor_, id) : nullptr;
+}
+
 juce::var ProcessorBackend::loadLocalTonePath(const juce::File& source,
                                               const std::string& targetInsertId) {
   return processor_.loadLocalTonePath(source, targetInsertId);

@@ -162,6 +162,8 @@ void ToneBrowser::syncPlugins() {
         const auto id = services.loadFlow.pickPlugin(file, error);
         if (id.empty())
           services.toast.show(error.isEmpty() ? "Choose an empty slot and try again." : error);
+        else if (services.loadFlow.onPluginAdded)
+          services.loadFlow.onPluginAdded(id);
         else if (!services.backend.showPlugin(id))
           services.toast.show("Plug-in added. Its editor could not open.");
       };

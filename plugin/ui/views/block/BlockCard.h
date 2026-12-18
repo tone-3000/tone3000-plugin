@@ -6,6 +6,11 @@
 //   eq:    BlockEqView, edge to edge
 //   info:  smaller artwork + ToneMeta with BlockInfoPanel; grows past the
 //          fixed height and the owner scrolls it.
+// A hosted effect (Windows standalone) shows its own editor in the centre
+// column instead of the artwork. The card grows to the editor's height and
+// the owner scrolls it. The header's window button moves the editor to its
+// own window; the card then offers it back, and closing the window brings
+// it back too.
 // Controls hold optimistic values and native converges via chain resyncs
 // (setBlock). Catalog metadata (info panel, favorite, model list) is fetched
 // from TONE3000 through the session and never written into chain state;
@@ -22,6 +27,7 @@
 
 #include "BlockEqView.h"
 #include "ToneMeta.h"
+#include "backend/Backend.h"
 #include "core/AsyncScope.h"
 #include "model/ChainState.h"
 #include "model/Tone.h"
@@ -90,6 +96,12 @@ private:
   void buildBody();
   void buildPluginControls();
   void syncPluginControls();
+  void togglePluginWindow();
+  PluginView::Place pluginPlace() const;
+  // The tone view shows the vendor editor itself.
+  bool showsPluginView() const;
+  // The centre column between the In rail and the Mix and Out knobs.
+  static int pluginViewWidth();
   void layoutHeader(juce::Rectangle<int> header);
   void layoutToneBody(juce::Rectangle<int> body);
   int layoutInfoBody(juce::Rectangle<int> body);
@@ -140,6 +152,7 @@ private:
   std::unique_ptr<Indicator> calibration_;
   std::unique_ptr<class PillButton> editor_;
   std::unique_ptr<class PluginPicker> reconnect_;
+  ChromeIconButton popOut_{Icon::ExternalLink, ChromeIconButton::Tone::plain, help::Key::pluginPopOut};
   a11y::AccessibleGroup eqPill_{"EQ"};
   ChromeIconButton eqPower_{Icon::Power, ChromeIconButton::Tone::power, help::Key::eqPower};
   DimGroup preGroup_;
@@ -168,6 +181,7 @@ private:
   ModelSelect select_;
   BusyOverlay infoBusy_{BusyOverlay::Align::centre};
   std::unique_ptr<BlockEqView> eqEditor_;
+  std::unique_ptr<PluginView> pluginView_;  // the vendor editor, where the backend hosts one
 
   // Optimistic UI state
   bool enabled_ = true, normalizeOn_ = true, slimFull_ = false;

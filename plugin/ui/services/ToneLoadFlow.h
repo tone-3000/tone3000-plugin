@@ -35,6 +35,8 @@ public:
 
   // Open (true) or close (false) the in-plugin tone browser.
   std::function<void(bool show)> onShowBrowser;
+  // A picked plug-in landed: open its card, where its editor shows.
+  std::function<void(const std::string& blockId)> onPluginAdded;
 
   // The gallery's + / swap and the detail card's ⇄: `targetId` is an insert
   // slot (add there) or a tone block (replace it). An insert with local

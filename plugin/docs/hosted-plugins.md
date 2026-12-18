@@ -10,19 +10,34 @@ online catalog.
 2. Select the **+** where you want the effect. Choose **Plug-ins** in
    Select tone. The list shows filenames from standard Windows VST3
    folders. Use **Browse for VST3...** for a file elsewhere.
-3. Pick an effect you trust. Its own editor opens in a separate window.
-   If a plug-in has no editor, TONE3000 shows its parameters instead.
-4. Close that window to keep playing. Click the tile and choose **Open
-   editor** to bring it back. The tile also has power, input and output
-   levels, EQ and dry/wet mix. Turning off **Show Plug-ins** hides the
-   picker and keeps existing tiles editable.
+3. Pick an effect you trust. Its card opens with the effect's own editor
+   in place of the artwork, between the input meter and the mix and output
+   controls. If a plug-in has no editor, TONE3000 shows its parameters
+   instead. The card also has power, input and output levels, EQ and
+   dry/wet mix. Turning off **Show Plug-ins** hides the picker and keeps
+   existing tiles editable.
+4. Select the window button in the card header to move the editor to its
+   own window, for example to make it larger. The card then shows
+   **Show in card**. Select it, select the header button again or close the
+   window to bring the editor back. A window stays open when you leave the
+   card.
+
+The editor is the vendor's native window, so TONE3000 cannot transform it
+like its own controls. An editor that supports VST3 content scaling follows
+the window zoom and shrinks to fit the card, down to 60% of the zoom. The
+card grows to the editor's height, up to 560 pixels at 100% zoom, and the
+column scrolls. A larger or fixed-size editor keeps its own size and gets
+scroll bars. Popovers, toasts and dialogs that open over the card cut out the
+part of the editor beneath them. Use the separate window when an editor is
+hard to use at the card's size.
 
 To hear order matter, put a compressor before an amp, play a short riff,
 then drag it after the amp. The first placement changes how hard the riff
 drives the amp. The second controls the volume of the distorted result.
 Duplicate a tile for two independent settings. Undo and Redo change the
 chain. They leave the editor of a retained effect open and preserve edits
-you made there. Use the vendor's own history for changes inside its editor.
+you made there, inline or in a window. Use the vendor's own history for
+changes inside its editor.
 
 ## Save a rig or move it to another computer
 
@@ -70,9 +85,17 @@ slot, so keep a separate copy.
 Run the `HostedPluginTest.*` processor tests to check that an unavailable
 effect passes audio, survives copy and state restore, and ignores paths in
 the saved state. To exercise a vendor editor, run the Windows standalone
-and follow the steps above. Change a control, close and reopen the editor,
-then toggle the block's power and undo it with the editor open. Check that
-the same window and control value remain. Save and reload a preset and
-verify that value again. Remove a duplicate while
-its window is open and undo the removal. In a clean profile, verify that
+and follow the steps above. Change a control inline, move the editor to a
+window and back, then toggle the block's power and undo it with the editor
+open. Check that the same control value remains. Change the window zoom and
+scroll the card under an open toast. Check that the editor scales or scrolls
+and never draws over the header, the toast or a dialog. Save and reload a
+preset and verify that value again. Remove a duplicate while its editor is
+open and undo the removal. Reconnect an offline slot with its card open and
+check that the editor appears in the card. In a clean profile, verify that
 the slot stays offline until you reconnect the same effect.
+
+The `HostedEditorLayoutTest.*` processor tests cover the clip region and
+the scale choice. The UI testbed's **Plug-in card** self-test covers the
+card's inline, window and offline states with a stand-in for the native
+view.

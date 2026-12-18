@@ -5,7 +5,7 @@
 
 // A portable slot contains identity and opaque state, never a path to load.
 // Only the standalone can attach an instance, on the message thread.
-class HostedPlugin {
+class HostedPlugin : public std::enable_shared_from_this<HostedPlugin> {
 public:
   using Ptr = std::shared_ptr<HostedPlugin>;
 
@@ -16,7 +16,15 @@ public:
   void write(juce::ValueTree&, bool history = false) const;
   bool matchesHistory(const juce::ValueTree&) const;
   bool capture();
+  // The vendor editor lives in its own window or docked in a component the
+  // UI owns, never both. Whichever owner goes first deletes it, and the
+  // instance always outlives it. Closing the window deletes the editor so a
+  // card can dock it again. Message thread only; vendor code may pump
+  // messages, so each call keeps this slot alive until it returns.
   bool showEditor();
+  juce::AudioProcessorEditor* dockEditor(juce::Component& host);
+  void undockEditor(const juce::Component& host);
+  bool editorInWindow() const;
   void closeEditor();
   bool ready() const { return engine != nullptr; }
   const juce::String& title() const { return name; }

@@ -390,6 +390,8 @@ target_sources(${PROJECT_NAME}
         include/Processor.h
         src/Processor.cpp
         src/HostedPlugin.cpp
+        include/HostedEditorLayout.h
+        src/HostedEditorLayout.cpp
         src/ProcessorPlugins.cpp
         include/MidiMapper.h
         src/MidiMapper.cpp
@@ -423,6 +425,8 @@ if (NOT HEADLESS)
         PRIVATE
             ui/backend/ProcessorBackend.h
             ui/backend/ProcessorBackend.cpp
+            ui/backend/HostedPluginView.h
+            ui/backend/HostedPluginView.cpp
             ui/NativeEditor.h
             ui/NativeEditor.cpp
     )

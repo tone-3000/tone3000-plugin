@@ -33,6 +33,7 @@ public:
   std::string addPlugin(const juce::File&, const std::string&, juce::String&) override;
   bool reconnectPlugin(const std::string&, const juce::File&, juce::String&) override;
   bool showPlugin(const std::string&) override;
+  std::unique_ptr<PluginView> createPluginView(const std::string&) override;
   juce::var loadLocalTonePath(const juce::File& source, const std::string& targetInsertId) override;
   juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,
                               const std::string& targetInsertId) override;

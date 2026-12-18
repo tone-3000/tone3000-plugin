@@ -83,12 +83,20 @@ bool TONE3000Processor::reconnectPlugin(std::string id, const juce::File& file, 
 }
 
 bool TONE3000Processor::showHostedEditor(const std::string& id) {
-  HostedPlugin::Ptr plugin;
-  {
-    const juce::ScopedLock lock(chainMutex);
-    if (auto* block = findBlockById(id)) plugin = block->plugin;
-  }
+  const auto plugin = hostedPlugin(id);
   return plugin && plugin->showEditor();
+}
+
+HostedPlugin::Ptr TONE3000Processor::hostedPlugin(const std::string& id) {
+  if (!supportsHostedPlugins()) return {};
+  const juce::ScopedLock lock(chainMutex);
+  auto* block = findBlockById(id);
+  // A failed instance stays attached until Reconnect replaces it.
+  return block && block->plugin && block->plugin->ready() && block->loaded ? block->plugin : nullptr;
+}
+
+void TONE3000Processor::serviceHostedPluginsSoon() {
+  if (supportsHostedPlugins()) triggerAsyncUpdate();
 }
 
 void TONE3000Processor::closeHostedEditors() {

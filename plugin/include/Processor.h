@@ -84,6 +84,11 @@ public:
   std::string addPlugin(HostedPlugin::Ptr, const std::string& targetInsertId = {});
   bool supportsHostedPlugins() const;
   bool showHostedEditor(const std::string& blockId);
+  // The block's attached effect, or null while it is offline or loading.
+  // Message thread only. Drop the reference before returning to the loop.
+  HostedPlugin::Ptr hostedPlugin(const std::string& blockId);
+  // Retire effects whose last other owner (an inline editor) just let go.
+  void serviceHostedPluginsSoon();
   bool reconnectPlugin(std::string blockId, const juce::File&, juce::String& error);
   void closeHostedEditors();
   // Load a tone into an insert slot. `targetInsertId` is the insert block the

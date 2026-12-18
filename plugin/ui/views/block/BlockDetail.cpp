@@ -98,15 +98,16 @@ void BlockDetail::layout() {
   const int x = (getWidth() - BlockCard::kWidth) / 2;
   // The back link keeps its place under the header; the card fills the
   // design column exactly, so a stretched column (PluginRoot::setStretch)
-  // centres it in the room below the link. Info view: the pads live in the
-  // scroll content; otherwise the column is pinned under the shared pad and
-  // never scrolls.
+  // centres it in the room below the link. Info view, or a card grown for
+  // a plug-in's editor: the pads live in the scroll content; otherwise the
+  // column is pinned under the shared pad and never scrolls.
   back_->setTopLeftPosition(x, kPadY);
   const int cardTop = back_->getBottom() + kBackGap;
   const int room = getHeight() - cardTop - kPadY - card_->getHeight();
   card_->setTopLeftPosition(x, cardTop + std::max(0, room) / 2);
-  column_.setSize(getWidth(), infoOpen_ ? std::max(card_->getBottom() + kPadY, getHeight()) : getHeight());
-  if (!infoOpen_) scroller_->setViewPosition(0, 0);
+  const bool scrolls = infoOpen_ || card_->getHeight() > BlockCard::kHeight;
+  column_.setSize(getWidth(), scrolls ? std::max(card_->getBottom() + kPadY, getHeight()) : getHeight());
+  if (!scrolls) scroller_->setViewPosition(0, 0);
 }
 
 }  // namespace t3k::ui

@@ -22,16 +22,46 @@ juce::File permission(const juce::String& key) {
       .getChildFile("ApprovedVST3").getChildFile(key + ".xml");
 }
 
+// A nested dispatch inside vendor code can reach the same editor from two
+// owners. The first one to claim it deletes it.
+bool claimEditor(juce::Component* editor) {
+  static const juce::Identifier retired{"t3kRetiredEditor"};
+  if (editor == nullptr || editor->getProperties().contains(retired)) return false;
+  editor->getProperties().set(retired, true);
+  return true;
+}
+
+void retireEditor(juce::Component* editor) {
+  if (claimEditor(editor)) delete editor;
+}
+
+juce::AudioProcessorEditor* makeEditor(juce::AudioPluginInstance& instance) {
+  auto* editor = instance.createEditorAndMakeActive();
+  return editor != nullptr ? editor : new juce::GenericAudioProcessorEditor(instance);
+}
+
 struct PluginWindow final : juce::DocumentWindow {
-  explicit PluginWindow(juce::AudioProcessorEditor* editor)
-      : DocumentWindow(editor->getAudioProcessor()->getName(), juce::Colours::black, closeButton) {
+  PluginWindow(juce::AudioProcessorEditor* editor, std::function<void()> closed)
+      : DocumentWindow(editor->getAudioProcessor()->getName(), juce::Colours::black, closeButton),
+        onClosed(std::move(closed)) {
     setUsingNativeTitleBar(true);
     setResizable(editor->isResizable(), false);
     setContentOwned(editor, true);
     centreWithSize(getWidth(), getHeight());
   }
-  void closeButtonPressed() override { setVisible(false); }
-  ~PluginWindow() override { clearContentComponent(); }
+  // This runs inside the window. Delete it afterwards, so the card that
+  // opened it can show the editor inline again.
+  void closeButtonPressed() override {
+    setVisible(false);
+    juce::MessageManager::callAsync([self = juce::Component::SafePointer<PluginWindow>(this)] {
+      if (self != nullptr) self->onClosed();
+    });
+  }
+  ~PluginWindow() override {
+    claimEditor(getContentComponent());  // only this window ever owns it
+    clearContentComponent();
+  }
+  std::function<void()> onClosed;
 };
 #endif
 }  // namespace
@@ -40,6 +70,10 @@ struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorLis
   std::unique_ptr<juce::AudioPluginInstance> instance;
 #if JUCE_PLUGINHOST_VST3
   std::unique_ptr<PluginWindow> window;
+  // Owned by the UI component it sits in, or deleted here first.
+  juce::Component::SafePointer<juce::AudioProcessorEditor> docked;
+  // An editor is being created or deleted. Vendor code may pump messages.
+  bool busy = false;
 #endif
   juce::AudioBuffer<float> scratch{2, kChunk};
   juce::MidiBuffer midi;
@@ -67,6 +101,7 @@ struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorLis
   ~Engine() override {
 #if JUCE_PLUGINHOST_VST3
     window.reset();
+    retireEditor(docked.getComponent());
 #endif
     if (instance) {
       instance->removeListener(this);
@@ -261,16 +296,67 @@ bool HostedPlugin::capture() {
 
 bool HostedPlugin::showEditor() {
 #if JUCE_PLUGINHOST_VST3
-  if (!engine) return false;
-  auto& window = engine->window;
-  if (!window) {
-    auto* editor = engine->instance->createEditorAndMakeActive();
-    if (!editor) editor = new juce::GenericAudioProcessorEditor(*engine->instance);
-    window = std::make_unique<PluginWindow>(editor);
+  if (!engine || engine->busy) return false;
+  const auto keep = shared_from_this();
+  auto& e = *engine;
+  if (!e.window) {
+    const juce::ScopedValueSetter<bool> busy(e.busy, true);
+    // One editor per instance: take it out of the card first.
+    retireEditor(e.docked.getComponent());
+    auto* editor = makeEditor(*e.instance);
+    e.window = std::make_unique<PluginWindow>(editor, [weak = weak_from_this()] {
+      if (const auto self = weak.lock()) self->closeEditor();
+    });
   }
-  window->setVisible(true);
-  window->toFront(true);
+  e.window->setVisible(true);
+  e.window->toFront(true);
   return true;
+#else
+  return false;
+#endif
+}
+
+juce::AudioProcessorEditor* HostedPlugin::dockEditor(juce::Component& host) {
+#if JUCE_PLUGINHOST_VST3
+  if (!engine || engine->busy || engine->window) return nullptr;
+  const auto keep = shared_from_this();
+  auto& e = *engine;
+  if (e.docked != nullptr && e.docked->getParentComponent() == &host) return e.docked.getComponent();
+  const juce::ScopedValueSetter<bool> busy(e.busy, true);
+  const juce::Component::SafePointer<juce::Component> target(&host);
+  retireEditor(e.docked.getComponent());  // still in a card that is going away
+  auto* editor = makeEditor(*e.instance);
+  if (target == nullptr) {
+    // The card closed while the vendor built its editor.
+    retireEditor(editor);
+    return nullptr;
+  }
+  e.docked = editor;
+  // JUCE attaches the vendor view when the editor becomes visible, so show
+  // it only once it is in the host.
+  editor->setVisible(false);
+  target->addAndMakeVisible(editor);
+  return editor;
+#else
+  juce::ignoreUnused(host);
+  return nullptr;
+#endif
+}
+
+void HostedPlugin::undockEditor(const juce::Component& host) {
+#if JUCE_PLUGINHOST_VST3
+  if (!engine || engine->docked == nullptr || engine->docked->getParentComponent() != &host) return;
+  const auto keep = shared_from_this();
+  const juce::ScopedValueSetter<bool> busy(engine->busy, true);
+  retireEditor(engine->docked.getComponent());
+#else
+  juce::ignoreUnused(host);
+#endif
+}
+
+bool HostedPlugin::editorInWindow() const {
+#if JUCE_PLUGINHOST_VST3
+  return engine && engine->window;
 #else
   return false;
 #endif
@@ -278,7 +364,12 @@ bool HostedPlugin::showEditor() {
 
 void HostedPlugin::closeEditor() {
 #if JUCE_PLUGINHOST_VST3
-  if (engine) engine->window.reset();
+  if (!engine) return;
+  const auto keep = shared_from_this();
+  const juce::ScopedValueSetter<bool> busy(engine->busy, true);
+  // Move out first: a nested dispatch then sees no window to show again.
+  if (auto window = std::move(engine->window)) window.reset();
+  retireEditor(engine->docked.getComponent());
 #endif
 }
 

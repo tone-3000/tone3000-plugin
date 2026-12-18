@@ -66,6 +66,9 @@ PluginRoot::PluginRoot(Services& services)
                                              services_.prefs.getBool(UiPrefs::kShowPlugins, false));
   };
   services_.loadFlow.onShowBrowser = [this](bool show) { setBrowserShown(show); };
+  services_.loadFlow.onPluginAdded = [this](const std::string& id) {
+    if (services_.chain.state().findBlock(id) != nullptr) main_.chainScreen().openDetail(id);
+  };
   // A browse-intent login (a sign-in CTA inside the browser) comes back to
   // the browser.
   services_.session.onAuthenticated = [this] { setBrowserShown(true); };
@@ -112,6 +115,7 @@ PluginRoot::~PluginRoot() {
   if (keyWindow_ != nullptr) keyWindow_->removeKeyListener(&focusPolicy_);
   services_.session.onAuthenticated = nullptr;
   services_.loadFlow.onShowBrowser = nullptr;
+  services_.loadFlow.onPluginAdded = nullptr;
   if (watchedParent_ != nullptr) watchedParent_->removeComponentListener(this);
   services_.backend.removeListener(this);
   services_.session.removeListener(this);
