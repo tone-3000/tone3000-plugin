@@ -8,10 +8,10 @@ Save the preset after editing a plug-in. Export reads the last saved sound. It d
 
 1. Open `backup.json` inside the ZIP. If present, `requiredVst3` lists the distinct plug-in names to check, including bypassed slots and parked lanes. Install compatible versions and any samples on the destination computer.
 2. Import the original ZIP. The transfer needs no installed plug-ins. It keeps a separate copy of the saved data for each occurrence, even if a name appears only once on the checklist.
-3. In a Windows standalone build with plug-in hosting, open the preset. If a slot is offline, use **Reconnect** and pick the matching local VST3. Check one distinctive setting before playing. Live preflight in the combined build refuses presets with hosted VST3s.
+3. In a Windows standalone build with plug-in hosting, open the preset. If a slot is offline, use **Reconnect** and pick the matching local VST3. Check one distinctive setting before playing. Check the destination build for playback support before taking that rig on stage.
 4. On a build missing a feature, you can import and export the saved library again without loading the sound. Avoid overwriting that preset in a build that treats an unfamiliar block as an empty slot.
 
-The checklist is only a reminder. It never authorizes or installs a plug-in. It can omit unusable names and is omitted entirely if the index would be too large. A take marked with incomplete plug-in state triggers an export warning. Check the original rig before relying on that copy.
+The checklist is only a reminder. It never authorizes or installs a plug-in. It can omit unusable names. When space is tight, the ZIP keeps the original preset data and can omit the checklist and plug-in warnings from the index. If a recorder build marks a take’s preset with `pluginStateIncomplete` because a plug-in could not save its settings, exporting that imported preset shows a warning. A normal preset save that fails produces no new preset to back up.
 
 ## Before the show
 

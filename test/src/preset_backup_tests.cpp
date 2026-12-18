@@ -312,6 +312,26 @@ TEST(PresetBackupTest, OptionalChecklistCannotCrowdOutTheLibrary) {
   EXPECT_TRUE(lane.isEquivalentTo(chain.getChildWithName("ChainBlocks")));
 }
 
+TEST(PresetBackupTest, IncompleteTakeWarningsRespectTheExistingIndexLimit) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  auto take = preset(1);
+  take.setProperty("pluginStateIncomplete", true, nullptr);
+  const auto longName = juce::String::repeatedString("x", 60000);
+  for (int i = 0; i < 18; ++i)
+    ASSERT_TRUE(source.save("Take " + juce::String(i) + " " + longName, take).id.isNotEmpty());
+
+  const auto archive = tmp.dir.getChildFile("takes.zip");
+  juce::String warning;
+  ASSERT_TRUE(source.exportBackup(archive, {}, &warning).wasOk());
+  EXPECT_TRUE(warning.contains("plug-in"));
+  EXPECT_LT(warning.length(), 256);
+  EXPECT_EQ(backupIndex(archive)["presets"].size(), 18);
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  ASSERT_TRUE(dest.importPresets(archive).wasOk());
+  EXPECT_EQ(dest.list().size(), 18u);
+}
+
 TEST(PresetBackupTest, IncompleteTakeWarnsAndRemainsRestorable) {
   TempDir tmp;
   PresetManager source(tmp.dir.getChildFile("source"));

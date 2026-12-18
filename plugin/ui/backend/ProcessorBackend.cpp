@@ -189,8 +189,10 @@ void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetExportDo
     juce::String sets, warning;
     const bool read = prefs.readCurrent(kLiveSetlists, sets);
     const auto result = store.exportBackup(file, sets, &warning);
-    if (!read) warning = warning.isEmpty() ? "Exported presets only. Could not read setlists."
-                                         : "Exported presets only. Check missing models and setlists.";
+    if (!read) {
+      if (warning.isEmpty()) warning = "Exported presets only.";
+      warning += " Setlists unavailable.";
+    }
     juce::MessageManager::callAsync([done, result, warning] { done(result, warning); });
   });
 }
