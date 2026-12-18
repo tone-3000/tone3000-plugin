@@ -57,6 +57,21 @@ public:
   virtual bool commitAudition() = 0;
   virtual bool cancelAudition() = 0;
   virtual bool refreshToneMetadata(const juce::String& toneJson) = 0;
+  // Advanced Search by Audio: replace the whole rig with a serial mono chain
+  // of 1..3 resolved online tone JSONs (signal order), all or nothing; see
+  // TONE3000Processor::loadSearchRig. `expectedRevision` is the chain
+  // revision the user approved. `done` runs later on the message thread:
+  // "" once the rig is in (one undo step), else a short reason, with the rig
+  // untouched. Closing the editor cancels a pending load.
+  virtual void cancelSearchRig() {}
+  virtual void loadSearchRig(const juce::StringArray& toneJson, int expectedRevision,
+                             std::function<void(juce::String)> done) {
+    juce::ignoreUnused(toneJson, expectedRevision);
+    juce::MessageManager::callAsync([done = std::move(done)] {
+      if (done)
+        done("Search by audio is unavailable in this preview.");
+    });
+  }
   virtual bool switchModel(const std::string& blockId, int modelId, const juce::var& model) = 0;
   virtual bool retryModelLoad(const std::string& blockId) = 0;
   virtual bool removeChainBlock(const std::string& blockId) = 0;

@@ -248,6 +248,42 @@ public:
   // (empty clipboard, or the right lane while mono).
   std::string pasteChainBlock(const juce::String& side, int index);
 
+  // Advanced Search by Audio: replace the whole rig with a serial mono chain
+  // of the given online tones (1..kMaxSearchRigTones resolved /tones/{id}
+  // payloads, in signal order; each loads its first model, like loadTone).
+  // Atomic: every model is downloaded, built and checked (engine type, NAM
+  // sample rate) while the current rig keeps playing, untouched; only then
+  // does the rig change, spliced like a preset switch (one undo step, mono
+  // mode, no routing). Faceplate parameters, input mode and the Spread
+  // placement stay as they are; no preset or user file is written. The
+  // active preset is cleared (the rig is no longer that preset).
+  //
+  // `expectedRevision` is the chain revision the user approved the rig
+  // against (getChainState's `revision`). The call is rejected when the
+  // revision has already moved, and the result is dropped when the rig's
+  // settings changed before the splice (edits, undo, a preset load, a host
+  // state restore, releaseResources, cancelSearchRig or a newer call).
+  //
+  // Message thread only. `done` always runs later on the message thread,
+  // never inside this call: "" when the new rig was spliced in, otherwise a
+  // short user-facing reason (and the rig is exactly as it was).
+  // Tone JSONs must be catalog tones with an http(s) model_url; local
+  // (file) tones are rejected. Model URLs get the same Bearer rule as every
+  // other model fetch (authorizationHeaderFor).
+  static constexpr int kMaxSearchRigTones = 3;
+  void loadSearchRig(const juce::StringArray& toneJsons, int expectedRevision,
+                     std::function<void(juce::String)> done);
+  // Drop a pending search rig, if any; its `done` reports the cancel. The
+  // editor calls this when it closes. Message thread.
+  void cancelSearchRig();
+  bool isSearchRigPending() const;
+  // Tests: serve model bytes by URL instead of the network (empty = failed
+  // download). Set before loadSearchRig; message thread.
+  using ModelFetcher = std::function<std::vector<uint8_t>(const juce::String& modelUrl)>;
+  void setSearchRigFetcherForTesting(ModelFetcher fetcher) {
+    searchRigFetcherForTesting = std::move(fetcher);
+  }
+
   // TONE3000 OAuth access token and the API origin it was issued for
   // (`https://www.tone3000.com`). Updated by the UI after the Select flow and
   // again on every refresh. `fetchModelFromUrl` attaches it as a Bearer header
@@ -630,6 +666,14 @@ private:
   
   // Tone loading helpers
   std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl);
+  // The network half of fetchModelFromUrl, free of processor state so a
+  // detached thread can run it: GET `modelUrl` with `extraHeaders`. Empty on
+  // any failure, on `shouldAbort` (checked while reading) and past
+  // `maxBytes` (0 = no cap).
+  static std::vector<uint8_t> downloadModelBytes(const juce::String& modelUrl,
+                                                 const juce::String& extraHeaders,
+                                                 const std::function<bool()>& shouldAbort = {},
+                                                 size_t maxBytes = 0);
   // Cache-hit loads bypass fetchModelFromUrl, so this keeps the stash
   // honest for local models: recreates a missing stash copy from the cached
   // bytes and re-stamps an existing one's mtime (the GC's liveness signal).
@@ -706,9 +750,11 @@ private:
   /** CPU/file heavy; call without holding `chainMutex`. NAM engines come out
       at the given slimmable size (the callers read it off the block, so the
       tier selection and prewarm run out here instead of under the apply
-      lock). */
+      lock). `namVoices` > 0 builds that many voices instead of the live
+      requirement (a staged rig that changes the chain mode). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
-                                                const juce::String& filename, double namSlimSize);
+                                                const juce::String& filename, double namSlimSize,
+                                                int namVoices = 0);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The
@@ -1203,6 +1249,9 @@ private:
     int toneId = 0;
     int modelId = 0;
     double slimSize = 0.0;
+    // A fresh tone block (search rig): its mix takes the by-length default
+    // on install, like a loadTone block's first load.
+    bool defaultMix = false;
     std::vector<uint8_t> bytes;
     PreparedBlockModel prepared;
   };
@@ -1256,6 +1305,56 @@ private:
   // The engines the restore in progress may install; set by applyPreset for
   // the span of its restore, under chainMutex.
   std::map<std::string, StagedEngine>* stagedEngines = nullptr;
+
+  // ##########
+  // Search rig (see loadSearchRig in ProcessorPresets.cpp). Three hand-offs:
+  // a detached thread downloads (it holds only the task, never the
+  // processor), presetStagePool builds the engines, the message thread
+  // splices through the staged-preset restore.
+  // ##########
+  struct SearchRigTask {
+    struct Model {
+      std::string blockId;
+      juce::String title, url, authHeader;
+      ChainBlockType type = ChainBlockType::NAM;
+      int modelId = 0;
+    };
+    int generation = 0;
+    int expectedRevision = 0;
+    juce::ValueTree baseline;  // settings snapshot the user approved against
+    juce::ValueTree snapshot;  // the new rig; message thread only
+    std::vector<Model> models;
+    std::map<std::string, StagedEngine> engines;  // by block id
+    int namVoices = 1;  // what the new (mono) rig needs
+    ModelFetcher fetcher;
+    std::atomic<bool> cancelled{false};
+    juce::String error;  // first failure; set by whichever stage hit it
+  };
+  // Download thread entry point; static, so it can't reach the processor.
+  static void downloadSearchRig(const std::shared_ptr<SearchRigTask>& task);
+  void buildSearchRig(const std::shared_ptr<SearchRigTask>& task);
+  void searchRigDownloaded(const std::shared_ptr<SearchRigTask>& task);
+  void applySearchRig(const std::shared_ptr<SearchRigTask>& task);
+  // Answer the pending call for `generation` (no-op when it is no longer
+  // pending). Takes chainMutex; `done` runs later on the message thread.
+  void finishSearchRig(int generation, const juce::String& error);
+  // Drop the pending search rig with `reason`. Caller holds chainMutex.
+  void cancelSearchRigLocked(const juce::String& reason);
+  // The rig still is what the user approved: same revision, or the same
+  // settings (load completions and faceplate moves bump the revision
+  // without changing the rig). Caller holds chainMutex.
+  bool searchRigBaselineHolds(const SearchRigTask& task) const;
+
+  // The call in flight and its completion; guarded by chainMutex.
+  std::shared_ptr<SearchRigTask> pendingSearchRig;
+  std::function<void(juce::String)> pendingSearchRigDone;
+  std::atomic<int> searchRigGeneration{0};
+  // A finished build waiting for the message thread; guarded by
+  // stagedPresetLock like readyStagedPreset.
+  std::shared_ptr<SearchRigTask> readySearchRig;
+  // Expires with the processor; message-thread callbacks check it first.
+  std::shared_ptr<int> searchRigAlive = std::make_shared<int>(0);
+  ModelFetcher searchRigFetcherForTesting;
 
   // Milliseconds timestamp of the last processBlock, for isAudioActive().
   std::atomic<juce::int64> lastAudioCallbackMs{0};

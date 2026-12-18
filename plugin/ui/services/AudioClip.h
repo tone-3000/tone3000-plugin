@@ -1,7 +1,7 @@
 // A recording as TONE3000's search by audio takes it: whatever file was
-// picked, decoded, folded to mono, resampled to 48 kHz and encoded as a
-// 24-bit PCM WAV (the one format POST /api/v1/embeddings accepts), with what
-// the Search by Audio modal shows about it.
+// picked, decoded, folded to mono, resampled to 48 kHz, optionally focused
+// on an instrument and encoded as a 24-bit PCM WAV (the one format POST
+// /api/v1/embeddings accepts), with what the Search by Audio modal shows.
 //
 // A clip is 2 to 30 seconds: a shorter file is refused, as is one more than
 // half a second over (encoders pad), and the first 30 seconds are what is
@@ -19,6 +19,7 @@
 #include <functional>
 #include <vector>
 
+#include "InstrumentFocus.h"
 #include "core/Result.h"
 
 namespace t3k::ui {
@@ -47,7 +48,8 @@ struct AudioClip {
 
   // Decode and convert. Fails with a reason for the log; the modal has one
   // message for every file it cannot use. Any thread.
-  static Result<AudioClip> read(std::unique_ptr<juce::InputStream> source, const juce::String& name);
+  static Result<AudioClip> read(std::unique_ptr<juce::InputStream> source, const juce::String& name,
+                               InstrumentFocus focus = InstrumentFocus::fullMix);
 
   // Mono samples at `sampleRate` as the clip's WAV bytes.
   static juce::MemoryBlock encodeWav24(const std::vector<float>& samples, int sampleRate = kSampleRate);
@@ -66,8 +68,8 @@ struct AudioClip {
 };
 
 // One conversion at a time on a worker thread; a newer load supersedes the
-// one in flight, whose reply is dropped. Destroying the loader waits for the
-// worker (a clip decodes in well under a second).
+// one in flight, whose reply is dropped. Destroying the loader interrupts
+// the spectral analysis and waits for the worker.
 class AudioClipLoader {
 public:
   AudioClipLoader();
@@ -75,7 +77,8 @@ public:
 
   // `file` is a local file URL: a path on the desktop, a security-scoped
   // document URL on iOS. The reply lands on the message thread.
-  void load(const juce::URL& file, std::function<void(Result<AudioClip>)> reply);
+  void load(const juce::URL& file, std::function<void(Result<AudioClip>)> reply,
+            InstrumentFocus focus = InstrumentFocus::fullMix);
   void cancel();
 
 private:

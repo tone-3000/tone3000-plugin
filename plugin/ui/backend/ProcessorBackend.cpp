@@ -27,6 +27,9 @@ ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component
 
 ProcessorBackend::~ProcessorBackend() {
   masterReference.clear();
+  // A search rig still loading belongs to this editor session: the rig stays
+  // as it is when the editor closes before it is ready.
+  processor_.cancelSearchRig();
   // The mapper outlives the editor (it's the processor's): detach our hooks.
   processor_.midiMapper.onChanged = nullptr;
   processor_.midiMapper.onTunerToggle = nullptr;
@@ -74,6 +77,17 @@ bool ProcessorBackend::commitAudition() { return processor_.commitAudition(); }
 bool ProcessorBackend::cancelAudition() { return processor_.cancelAudition(); }
 bool ProcessorBackend::refreshToneMetadata(const juce::String& toneJson) {
   return processor_.refreshToneMetadata(toneJson);
+}
+void ProcessorBackend::loadSearchRig(const juce::StringArray& toneJson, int expectedRevision,
+                                     std::function<void(juce::String)> done) {
+  // The completion may land after this backend (and the UI it calls into)
+  // is gone; it is dropped then.
+  juce::WeakReference<ProcessorBackend> self(this);
+  processor_.loadSearchRig(toneJson, expectedRevision,
+                           [self, done = std::move(done)](juce::String error) {
+                             if (self != nullptr && done)
+                               done(std::move(error));
+                           });
 }
 bool ProcessorBackend::switchModel(const std::string& blockId, int modelId, const juce::var& model) {
   return processor_.switchModel(blockId, modelId, model);

@@ -36,6 +36,9 @@ public:
   bool commitAudition() override;
   bool cancelAudition() override;
   bool refreshToneMetadata(const juce::String& toneJson) override;
+  void cancelSearchRig() override { processor_.cancelSearchRig(); }
+  void loadSearchRig(const juce::StringArray& toneJson, int expectedRevision,
+                     std::function<void(juce::String)> done) override;
   bool switchModel(const std::string& blockId, int modelId, const juce::var& model) override;
   bool retryModelLoad(const std::string& blockId) override;
   bool removeChainBlock(const std::string& blockId) override;

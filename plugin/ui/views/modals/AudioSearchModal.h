@@ -12,14 +12,12 @@
 //              button reads "Searching"; a failure returns to ready with
 //              "Search failed. Try again."
 //
-// Once the vector is in hand the dialog is done: onSearch hands the search
-// to the tone browser, which shows the clip in its search box while the
-// results load. A staged upload works once, so Search after a failure stages
-// the clip again first.
+// The default search hands the vector to the tone browser. Advanced can
+// focus a clip locally before upload or use the vector to suggest rigs.
+// A rig always goes through review before it can replace the chain.
 //
-// A file dropped anywhere on the dialog is taken; one dropped on the tone
-// browser opens the dialog already uploading it (`initialFile`). Search by
-// audio needs a session: the browser only offers it signed in.
+// Drop a file on the picker or directly on the signed-in tone browser to
+// start an upload. A search or a rig review in progress ignores drops.
 #pragma once
 
 #include <functional>
@@ -29,6 +27,7 @@
 #include "core/AsyncScope.h"
 #include "model/AudioSearch.h"
 #include "services/AudioClip.h"
+#include "services/SearchRig.h"
 #include "services/Services.h"
 #include "widgets/HitZone.h"
 #include "widgets/IconButton.h"
@@ -49,39 +48,48 @@ public:
   std::function<void()> onDismiss;
   // The recording is embedded: the browser runs the search.
   std::function<void(AudioSearch)> onSearch;
+  // The user approved a rig and it has finished loading.
+  std::function<void()> onRigLoaded;
 
-  bool isInterestedInFileDrag(const juce::StringArray&) override { return stage_ != Stage::searching; }
+  bool isInterestedInFileDrag(const juce::StringArray&) override;
   void fileDragEnter(const juce::StringArray&, int, int) override { setDragOver(true); }
   void fileDragExit(const juce::StringArray&) override { setDragOver(false); }
   void filesDropped(const juce::StringArray& files, int x, int y) override;
 
 private:
   class Panel;
-  enum class Stage { empty, uploading, ready, searching };
-  enum class Problem { none, file, upload, search };
+  enum class Stage { empty, uploading, ready, searching, review, applying };
 
+  void dismiss();
   void browse();
   // Convert and stage a picked or dropped file.
   void take(const juce::URL& file);
   void stage(std::function<void(float)> progress, std::function<void(Result<juce::String>)> done);
   void search();
   void embed();
-  void setStage(Stage stage, Problem problem = Problem::none);
+  void showResults();
+  void applyRig();
+  void setStage(Stage stage, juce::String error = {});
   void setDragOver(bool over);
-  void refresh();
 
   Services& services_;
   AudioClipLoader loader_;
+  SearchRig rig_;
   AsyncScope scope_;  // the file in hand: a newer one orphans the old one's replies
   std::unique_ptr<juce::FileChooser> chooser_;
 
   Stage stage_ = Stage::empty;
-  Problem problem_ = Problem::none;
+  juce::String error_;
+  juce::URL source_;
+  InstrumentFocus focus_ = InstrumentFocus::fullMix;
+  bool wholeRig_ = false, compare_ = false;
+  int selected_ = -1;
   bool dragOver_ = false;
   juce::String pendingName_;  // while uploading
   float progress_ = 0;
   std::optional<AudioClip> clip_;
   juce::String uploadId_;  // "" once spent
+  juce::var embedding_;  // reusable when returning from rig review
 
   std::unique_ptr<Panel> panel_;
 
