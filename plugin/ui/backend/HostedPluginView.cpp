@@ -18,7 +18,6 @@ namespace {
 
 constexpr int kTickMs = 33;      // follows overlays, the window and the zoom
 constexpr int kBar = 8;          // scrollbar thickness, design px
-constexpr int kMaxHeight = 560;  // the tallest a card grows for an editor, design px
 
 // A native child window around the vendor editor. Windows clips a child
 // window only to its parent window, never to components, so the editor
@@ -120,18 +119,9 @@ public:
     if (self != nullptr) refresh();
   }
 
-  int heightFor(int width) override {
-    const auto* editor = editor_.getComponent();
-    if (editor == nullptr || zoom_ <= 0.0f) return 0;
-    const auto w = static_cast<float>(editor->getWidth()) / zoom_;
-    auto h = static_cast<float>(editor->getHeight()) / zoom_;
-    if (w > static_cast<float>(width) + 0.5f) h += kBar;
-    return juce::jlimit(0, kMaxHeight, static_cast<int>(std::ceil(h)));
-  }
-
   // Vendor scaling waits for the next tick, outside the card's layout.
   void resized() override {
-    if (getWidth() != std::exchange(lastWidth_, getWidth())) refit_ = true;
+    refit_ = true;
     layoutEditor();
   }
 
@@ -194,7 +184,6 @@ private:
       fit();
       if (self == nullptr) return;
       layoutEditor();
-      if (zoomed) triggerAsyncUpdate();  // the editor's height in design px changed
     }
     updateClip();
   }
@@ -221,7 +210,6 @@ private:
     fit();
     if (self == nullptr) return;
     layoutEditor();
-    triggerAsyncUpdate();
     processor_.serviceHostedPluginsSoon();
   }
 
@@ -234,7 +222,6 @@ private:
     if (had) {
       hbar_.setVisible(false);
       vbar_.setVisible(false);
-      if (onChanged) triggerAsyncUpdate();
     }
     if (plugin) {
       const auto host = clip_;
@@ -247,8 +234,8 @@ private:
   // Ask a scale-aware editor for the UI zoom, shrunk to fit the card.
   void fit() {
     auto* editor = editor_.getComponent();
-    if (editor == nullptr || !scales_ || zoom_ <= 0.0f || getWidth() <= 0) return;
-    const juce::Point<float> room(static_cast<float>(getWidth()) * zoom_, static_cast<float>(kMaxHeight) * zoom_);
+    if (editor == nullptr || !scales_ || zoom_ <= 0.0f || getWidth() <= 0 || getHeight() <= 0) return;
+    const juce::Point<float> room(static_cast<float>(getWidth()) * zoom_, static_cast<float>(getHeight()) * zoom_);
     // Use the original dimensions. A vendor may resize asynchronously or
     // round requests to the nearest supported zoom. Height changes alone
     // must not feed back into a new scale request.
@@ -309,9 +296,7 @@ private:
   void componentMovedOrResized(juce::Component&, bool, bool wasResized) override {
     if (!wasResized) return;
     layoutEditor();
-    triggerAsyncUpdate();
   }
-  void componentBeingDeleted(juce::Component&) override { triggerAsyncUpdate(); }
   void scrollBarMoved(juce::ScrollBar*, double) override { layoutEditor(); }
 
   TONE3000Processor& processor_;
@@ -324,7 +309,6 @@ private:
   std::weak_ptr<HostedPlugin> dockedPlugin_;
   Place place_ = Place::none;
   juce::Point<float> natural_;
-  int lastWidth_ = -1;
   float zoom_ = 0.0f, applied_ = 1.0f;
   bool scales_ = true, refreshing_ = false, refit_ = false;
 };

@@ -24,10 +24,10 @@ online catalog.
 
 The editor is the vendor's native window, so TONE3000 cannot transform it
 like its own controls. An editor that supports VST3 content scaling follows
-the window zoom and shrinks to fit the card, down to 60% of the zoom. The
-card grows to the editor's height, up to 560 pixels at 100% zoom, and the
-column scrolls. A larger or fixed-size editor keeps its own size and gets
-scroll bars. Popovers, toasts and dialogs that open over the card cut out the
+window zoom and fits between the knobs. Large editors can shrink to one
+third of their normal size. If the editor needs more room or ignores
+scaling, scroll inside the card or use the window button. The In, Mix and
+Out controls stay in place. Popovers, toasts and dialogs that open over the card cut out the
 part of the editor beneath them. Use the separate window when an editor is
 hard to use at the card's size.
 
@@ -88,7 +88,7 @@ the saved state. To exercise a vendor editor, run the Windows standalone
 and follow the steps above. Change a control inline, move the editor to a
 window and back, then toggle the block's power and undo it with the editor
 open. Check that the same control value remains. Change the window zoom and
-scroll the card under an open toast. Check that the editor scales or scrolls
+open a toast over the card. Check that the editor scales or scrolls
 and never draws over the header, the toast or a dialog. Save and reload a
 preset and verify that value again. Remove a duplicate while its editor is
 open and undo the removal. Reconnect an offline slot with its card open and

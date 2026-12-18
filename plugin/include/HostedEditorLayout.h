@@ -10,7 +10,7 @@ namespace HostedEditorLayout {
 
 // The smallest share of the UI zoom a docked editor shrinks to. Below it
 // the editor keeps that scale and scrolls.
-inline constexpr float kMinFit = 0.6f;
+inline constexpr float kMinFit = 1.0f / 3.0f;
 
 // The part of `target` the screen shows, in its own coordinates: inside
 // every ancestor and outside anything later in z-order above it. A

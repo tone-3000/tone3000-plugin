@@ -7,10 +7,8 @@
 //   info:  smaller artwork + ToneMeta with BlockInfoPanel; grows past the
 //          fixed height and the owner scrolls it.
 // A hosted effect (Windows standalone) shows its own editor in the centre
-// column instead of the artwork. The card grows to the editor's height and
-// the owner scrolls it. The header's window button moves the editor to its
-// own window; the card then offers it back, and closing the window brings
-// it back too.
+// column. Oversized editors scroll inside the card so Mix and the level
+// knobs stay put. Closing a detached editor brings it back to the card.
 // Controls hold optimistic values and native converges via chain resyncs
 // (setBlock). Catalog metadata (info panel, favorite, model list) is fetched
 // from TONE3000 through the session and never written into chain state;
@@ -100,8 +98,6 @@ private:
   PluginView::Place pluginPlace() const;
   // The tone view shows the vendor editor itself.
   bool showsPluginView() const;
-  // The centre column between the In rail and the Mix and Out knobs.
-  static int pluginViewWidth();
   void layoutHeader(juce::Rectangle<int> header);
   void layoutToneBody(juce::Rectangle<int> body);
   int layoutInfoBody(juce::Rectangle<int> body);

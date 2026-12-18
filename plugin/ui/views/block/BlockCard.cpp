@@ -353,10 +353,6 @@ bool BlockCard::showsPluginView() const {
   return body() == Body::tone && block_.loaded && pluginPlace() == PluginView::Place::inside;
 }
 
-int BlockCard::pluginViewWidth() {
-  return kWidth - 2 - 2 * kBodyPadding - 3 * theme::kKnobSizeSecondary - 3 * kBodyGap;
-}
-
 void BlockCard::togglePluginWindow() {
   if (!pluginView_) return;
   // Vendor code can pump messages and close this card.
@@ -695,8 +691,6 @@ void BlockCard::setBodyView() {
 }
 
 int BlockCard::preferredHeight() {
-  if (showsPluginView())
-    return std::max(kHeight, 2 + kHeaderHeight + 2 * kBodyPadding + pluginView_->heightFor(pluginViewWidth()));
   if (body() != Body::info) return kHeight;
   const int metaW = kWidth - 2 - 2 * kBodyPadding - kImageSizeInfo - kBodyGap;
   const int bodyH = kBodyPadding + std::max(kImageSizeInfo, meta_.heightFor(metaW)) + kInfoBottomPad;

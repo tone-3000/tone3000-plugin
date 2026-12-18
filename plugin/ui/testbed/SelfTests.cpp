@@ -4896,7 +4896,6 @@ struct PluginCardTests : juce::UnitTest {
       ++returned;
       where = Place::inside;
     }
-    int heightFor(int) override { return 300; }
     // As the host reports a window closed or an effect going offline.
     void moveTo(Place place) {
       where = place;
@@ -4949,13 +4948,13 @@ struct PluginCardTests : juce::UnitTest {
     auto* card = dynamic_cast<BlockCard*>(
         drive::find(root, [](juce::Component& c) { return dynamic_cast<BlockCard*>(&c) != nullptr; }));
 
-    beginTest("the editor takes the artwork's place and the card grows to fit it");
+    beginTest("the editor fits between the knobs without moving the card");
     expect(card != nullptr && view != nullptr);
     if (card == nullptr || view == nullptr) return;
     expect(view->isShowing());
-    expectEquals(view->getHeight(), 300);
+    expectEquals(view->getHeight(), BlockCard::kBodyHeight - 2 * BlockCard::kBodyPadding - 2);
     expect(card->getLocalBounds().contains(card->getLocalArea(view, view->getLocalBounds())));
-    expectEquals(card->getHeight(), 2 + BlockCard::kHeaderHeight + 2 * BlockCard::kBodyPadding + 300);
+    expectEquals(card->getHeight(), BlockCard::kHeight);
     expect(byHelp(root, help::Key::pluginPopOut) != nullptr);
     expect(editorButton(root) == nullptr);
 

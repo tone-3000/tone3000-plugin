@@ -29,9 +29,7 @@ public:
   // Move the editor to its own window, or close that window and show it here.
   virtual void popOut() = 0;
   virtual void bringBack() = 0;
-  // Design px the docked editor needs at `width`, 0 before it has a size.
-  virtual int heightFor(int width) = 0;
-  // place() or heightFor() changed. Called later, never during a layout.
+  // Only the location of the editor changes the card layout.
   std::function<void()> onChanged;
 };
 

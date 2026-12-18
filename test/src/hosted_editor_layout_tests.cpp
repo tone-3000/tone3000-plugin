@@ -77,6 +77,10 @@ TEST(HostedEditorLayoutTest, FitsTheZoomShrinksToTheRoomAndStopsAtTheFloor) {
   EXPECT_NEAR(fitScale({800, 500}, {586, 560}, 1.0f), 586.0f / 800.0f, 1e-6f);
   // A tall one shrinks to the height limit.
   EXPECT_NEAR(fitScale({500, 800}, {586, 560}, 1.0f), 0.7f, 1e-6f);
+  // The usual card fits a bass amp editor without hiding its lowest row.
+  const float bass = fitScale({1032, 690}, {586, 241}, 1.0f);
+  EXPECT_NEAR(bass, 241.0f / 690, 1e-6f);
+  EXPECT_LE(std::ceil(bass * 1032), 586);
   // Past the floor it keeps a legible size and scrolls.
   EXPECT_FLOAT_EQ(fitScale({2000, 500}, {586, 560}, 1.0f), kMinFit);
   EXPECT_FLOAT_EQ(fitScale({2000, 500}, {586 * 2.0f, 560 * 2.0f}, 2.0f), 2.0f * kMinFit);
