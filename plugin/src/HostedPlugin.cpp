@@ -12,13 +12,21 @@ constexpr int kMaxLv2Controls = 4096;
 constexpr int kChunk = 4096;
 constexpr double kRate = 48000;
 
-// JUCE identifies input control ports by "sym:" + port symbol. Leave
-// patch properties ("des:" + URI) to the plug-in's own state.
+// LV2 identifies input ports by symbol and numeric patch properties by URI.
+// These are opaque lookup keys. Only a parameter declared by the locally
+// approved effect can receive a restored value.
 bool addLv2Control(std::map<juce::String, float>& controls, const juce::String& id, double value) {
-  if (controls.size() >= kMaxLv2Controls || !id.startsWith("sym:") || id.length() <= 4 ||
-      id.length() > 256 || !std::isfinite(value) || value < 0 || value > 1 ||
-      !id.substring(4).containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"))
+  if (controls.size() >= kMaxLv2Controls || id.length() <= 4 || !std::isfinite(value) ||
+      value < 0 || value > 1)
     return false;
+  const auto key = id.substring(4);
+  if (id.startsWith("sym:")) {
+    if (id.length() > 256 || !key.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"))
+      return false;
+  } else if (!id.startsWith("des:") || id.length() > 1024 || key.indexOfChar(':') < 1 ||
+             key.containsAnyOf(" \r\n\t")) {
+    return false;
+  }
   return controls.emplace(id, static_cast<float>(value)).second;
 }
 
@@ -194,7 +202,16 @@ struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorLis
   juce::AudioBuffer<float> dryDelay;
   int cursor = 0, valid = 0, lastChannels = 0, lastFactor = 0;
 
-  void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+  // A patch property may still contain the default until its first update.
+  // Never replay an untouched default over the vendor's state.
+  std::unique_ptr<std::atomic<bool>[]> observed;
+  int observedCount = 0;
+  bool hasValue(int index) const noexcept {
+    return index >= 0 && index < observedCount && observed[index].load(std::memory_order_relaxed);
+  }
+  void audioProcessorParameterChanged(juce::AudioProcessor*, int index, float) override {
+    if (index >= 0 && index < observedCount) observed[index].store(true, std::memory_order_relaxed);
+  }
   void audioProcessorChanged(juce::AudioProcessor* processor, const ChangeDetails& changes) override {
     if (changes.latencyChanged) latency.store(processor->getLatencySamples());
   }
@@ -362,12 +379,19 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       fx.prepareToPlay(kRate, kChunk);
       // JUCE recreates LV2 instances during prepare, resetting its cache
       // from the saved ports. Replay pending edits after that reset.
+      if (kind == "LV2") {
+        engine.observedCount = fx.getParameters().size();
+        engine.observed = std::make_unique<std::atomic<bool>[]>(static_cast<size_t>(engine.observedCount));
+      }
       if (saved && kind == "LV2") {
         const auto& controls = saved->settings->lv2Controls;
         for (int i = 0; i < fx.getParameters().size(); ++i) {
           auto* parameter = fx.getHostedParameter(i);
           const auto it = controls.find(parameter->getParameterID());
-          if (it != controls.end()) parameter->setValue(it->second);
+          if (it != controls.end()) {
+            parameter->setValue(it->second);
+            engine.observed[i].store(true, std::memory_order_relaxed);
+          }
         }
       }
       if (fx.getTotalNumInputChannels() != engine.channels || fx.getTotalNumOutputChannels() != engine.channels) {
@@ -495,7 +519,8 @@ bool HostedPlugin::capture() {
       for (int i = 0; i < fx.getParameters().size(); ++i) {
         const auto* parameter = fx.getHostedParameter(i);
         const auto id = parameter->getParameterID();
-        if (id.startsWith("sym:") && !addLv2Control(controls, id, parameter->getValue())) return false;
+        const bool include = id.startsWith("sym:") || (id.startsWith("des:") && engine->hasValue(i));
+        if (include && !addLv2Control(controls, id, parameter->getValue())) return false;
       }
     }
     juce::var captured(bytes);

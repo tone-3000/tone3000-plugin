@@ -39,7 +39,8 @@ void verifyPortableSlot(const juce::String& format) {
   block.setProperty("pluginPath", "untrusted.vst3", nullptr);
   const juce::MemoryBlock bytes("settings", 8);
   block.setProperty("pluginState", juce::var(bytes), nullptr);
-  block.appendChild(juce::ValueTree("LV2Controls", {}, {lv2Port("sym:gain", 0.75)}), nullptr);
+  block.appendChild(juce::ValueTree("LV2Controls", {}, {lv2Port("sym:gain", 0.75),
+                                                      lv2Port("des:urn:example:cutoff", 0.625)}), nullptr);
   left.appendChild(block, nullptr);
   rig.appendChild(left, nullptr);
   proc.restoreFromTree(rig);
@@ -75,9 +76,11 @@ void verifyPortableSlot(const juce::String& format) {
     const auto controls = saved.getChildWithName("LV2Controls");
     ASSERT_EQ(controls.isValid(), format == "LV2");
     if (controls.isValid()) {
-      ASSERT_EQ(controls.getNumChildren(), 1);
-      EXPECT_EQ(controls.getChild(0)["id"].toString(), "sym:gain");
-      EXPECT_DOUBLE_EQ(static_cast<double>(controls.getChild(0)["value"]), 0.75);
+      ASSERT_EQ(controls.getNumChildren(), 2);
+      const auto gain = controls.getChildWithProperty("id", "sym:gain");
+      const auto cutoff = controls.getChildWithProperty("id", "des:urn:example:cutoff");
+      EXPECT_DOUBLE_EQ(static_cast<double>(gain["value"]), 0.75);
+      EXPECT_DOUBLE_EQ(static_cast<double>(cutoff["value"]), 0.625);
     }
     EXPECT_FLOAT_EQ(static_cast<float>(saved["mix"]), 0.6f);
   }
