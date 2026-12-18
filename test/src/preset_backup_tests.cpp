@@ -350,6 +350,14 @@ TEST(PresetBackupTest, IncompleteTakeWarnsAndRemainsRestorable) {
   ASSERT_TRUE(dest.importPresets(archive).wasOk());
   ASSERT_EQ(dest.list().size(), 1u);
   EXPECT_TRUE(static_cast<bool>(dest.load(dest.list().front().id)["pluginStateIncomplete"]));
+
+  const auto partial = tmp.dir.getChildFile("partial.zip");
+  ASSERT_TRUE(source.exportBackup(partial, "[{}]", &warning).wasOk());
+  EXPECT_TRUE(warning.contains("Presets only"));
+  EXPECT_TRUE(warning.contains("plug-in"));
+  const auto partialIndex = backupIndex(partial);
+  EXPECT_EQ(static_cast<int>(partialIndex["version"]), 1);
+  EXPECT_EQ(partialIndex["warnings"].size(), 2);
 }
 
 TEST(PresetBackupTest, RestoresEachArchiveWithItsOwnIdsRepeatedPositionsAndScenes) {

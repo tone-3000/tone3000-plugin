@@ -564,11 +564,12 @@ TONE3000Processor::~TONE3000Processor() {
     parameters.removeParameterListener(paramId, this);
   // Stage jobs read the processor and re-arm the async update cancelled
   // below, so they stop first.
+  // Cancel transfers before waiting for preset preparation. Let an install
+  // or rollback already in progress finish, even if it exceeds the timeout
+  // that ThreadPool's destructor uses before killing a worker.
+  if (presetTransfers) presetTransfers->removeAllJobs(true, -1);
   supersedeStagedPreset();
   presetStagePool.removeAllJobs(true, 10000);
-  // Cancel staging but let any in-progress install or rollback finish.
-  // ThreadPool's default destructor has a timeout and can kill its worker.
-  if (presetTransfers) presetTransfers->removeAllJobs(true, -1);
   cancelPendingUpdate();
   {
     juce::ScopedLock lock(stagedPresetLock);

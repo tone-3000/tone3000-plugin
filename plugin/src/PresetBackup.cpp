@@ -169,7 +169,9 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
                                          juce::String* warning) const {
   juce::StringArray warnings;
   std::vector<t3k::setlists::List> lists;
-  if (setlists.isNotEmpty() && t3k::setlists::read(juce::JSON::parse(setlists), lists).failed()) {
+  const bool skippedLists = setlists.isNotEmpty() &&
+                            t3k::setlists::read(juce::JSON::parse(setlists), lists).failed();
+  if (skippedLists) {
     lists.clear();
     warnings.add("Presets only. Could not read setlists.");
   }
@@ -232,7 +234,11 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
     *warning = warnings.isEmpty() ? juce::String() : "Exported. " + warnings[0];
     // The editor shows a single line. Keep long names in the index.
     if (!plugins.warnings.isEmpty()) {
-      if (warnings.isEmpty() && plugins.warnings.size() == 1 && plugins.warnings[0].length() <= 48)
+      if (skippedLists)
+        *warning = "Presets only. Check setlists and plug-in settings.";
+      else if (!warnings.isEmpty())
+        *warning = "Check backup.json and plug-in settings.";
+      else if (plugins.warnings.size() == 1 && plugins.warnings[0].length() <= 48)
         *warning = "Exported. " + plugins.warnings[0];
       else
         *warning = "Exported with warnings. Check plug-in settings.";
