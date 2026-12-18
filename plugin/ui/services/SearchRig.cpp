@@ -92,7 +92,8 @@ void SearchRig::apply(int index, Done done) {
   if (services_.audition.active()) return done("Stop auditioning before applying a rig.");
   scope_.reset();
   const auto choice = choices_[static_cast<size_t>(index)];
-  const auto revision = services_.chain.state().revision;
+  loading_ = true;
+  const auto load = services_.backend.approveSearchRig(services_.chain.state().revision);
   struct Pending {
     juce::String json[2];
     int remaining = 2;
@@ -100,15 +101,15 @@ void SearchRig::apply(int index, Done done) {
   auto pending = std::make_shared<Pending>();
   for (int i = 0; i < 2; ++i) {
     const int id = i == 0 ? choice.pedalId : choice.ampId;
-    services_.session.resolveTone(id, scope_.wrap([this, pending, id, i, revision, done](Result<Tone> r) {
+    services_.session.resolveTone(id, scope_.wrap([this, pending, id, i, load, done](Result<Tone> r) {
       if (r && r.value->id == id && matchesGear(*r.value, i == 0) && !r.value->models.empty())
         pending->json[i] = r.value->toJson();
       if (--pending->remaining != 0) return;
-      if (pending->json[0].isEmpty() || pending->json[1].isEmpty())
+      if (pending->json[0].isEmpty() || pending->json[1].isEmpty()) {
+        loading_ = false;
         return done("One capture is unavailable. Try another rig.");
-      loading_ = true;
-      services_.backend.loadSearchRig({pending->json[0], pending->json[1]}, revision,
-                                      scope_.wrap([this, done](juce::String error) {
+      }
+      load({pending->json[0], pending->json[1]}, scope_.wrap([this, done](juce::String error) {
         loading_ = false;
         done(std::move(error));
       }));

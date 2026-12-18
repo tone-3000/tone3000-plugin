@@ -404,6 +404,57 @@ TEST_F(SearchRigTest, StaleRevisionIsRejectedWithoutFetching) {
   expectRigUntouched(before, false);
 }
 
+TEST_F(SearchRigTest, MixEditWhileResolvingCatalogInvalidatesApprovalBeforeFetching) {
+  seedMonoRig(proc);
+  auto catalog = fullCatalog();
+  proc.setSearchRigFetcherForTesting(fetcherFor(catalog));
+
+  const int revision = revisionOf(proc);
+  const auto approval = proc.approveSearchRig(revision);
+  ASSERT_TRUE(proc.setBlockParam("old-cab", "mix", 0.25));
+  ASSERT_EQ(revisionOf(proc), revision);  // the drag has not settled yet
+
+  Answer answer;
+  proc.loadSearchRig(threeToneRig(), approval, answer.callback());
+  ASSERT_TRUE(answer.wait());
+  EXPECT_TRUE(answer.text().contains("changed")) << answer.text();
+  EXPECT_EQ(catalog->fetches.load(), 0);
+  const auto state = proc.getChainState(-1);
+  const auto* cab = toneItem(state, 2);
+  ASSERT_NE(cab, nullptr);
+  EXPECT_FLOAT_EQ(static_cast<float>((*cab)["params"]["mix"]), 0.25f);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_FALSE(proc.undoChain());
+}
+
+TEST_F(SearchRigTest, HostResetWhileResolvingCatalogRequiresFreshApproval) {
+  seedMonoRig(proc);
+  auto catalog = fullCatalog();
+  proc.setSearchRigFetcherForTesting(fetcherFor(catalog));
+  const auto before = rigFingerprint();
+  const int revision = revisionOf(proc);
+  const auto approval = proc.approveSearchRig(revision);
+  ASSERT_FALSE(proc.isSearchRigPending());
+  proc.releaseResources();
+  ASSERT_EQ(revisionOf(proc), revision);
+
+  Answer stale;
+  proc.loadSearchRig(threeToneRig(), approval, stale.callback());
+  ASSERT_TRUE(stale.wait());
+  EXPECT_TRUE(stale.text().contains("changed")) << stale.text();
+  EXPECT_EQ(catalog->fetches.load(), 0);
+  expectRigUntouched(before, false);
+
+  proc.prepareToPlay(kFs, 512);
+  Answer retry;
+  const auto fresh = proc.approveSearchRig(revisionOf(proc));
+  proc.loadSearchRig({threeToneRig()[1]}, fresh, retry.callback());
+  ASSERT_TRUE(retry.wait());
+  EXPECT_EQ(retry.text(), "");
+  EXPECT_EQ(catalog->fetches.load(), 1);
+  EXPECT_EQ(toneIdsOf(proc.getChainState(-1)), std::vector<int>{502});
+}
+
 TEST_F(SearchRigTest, InvalidRequestsAreRejectedWithoutFetching) {
   seedMonoRig(proc);
   const juce::String before = rigFingerprint();

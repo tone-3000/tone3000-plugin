@@ -36,6 +36,7 @@ public:
   bool commitAudition() override;
   bool cancelAudition() override;
   bool refreshToneMetadata(const juce::String& toneJson) override;
+  ApprovedSearchRig approveSearchRig(int expectedRevision) override;
   void cancelSearchRig() override { processor_.cancelSearchRig(); }
   void loadSearchRig(const juce::StringArray& toneJson, int expectedRevision,
                      std::function<void(juce::String)> done) override;

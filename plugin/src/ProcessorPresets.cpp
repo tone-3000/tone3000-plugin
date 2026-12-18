@@ -413,11 +413,13 @@ void TONE3000Processor::cancelSearchRig() {
 }
 
 void TONE3000Processor::cancelSearchRigLocked(const juce::String& reason) {
+  // A host reset or a new chain owner also invalidates an approval still
+  // waiting on the catalog, before there is a pending download to cancel.
+  searchRigGeneration.fetch_add(1);
   if (pendingSearchRig == nullptr)
     return;
   pendingSearchRig->cancelled.store(true);
   pendingSearchRig.reset();
-  searchRigGeneration.fetch_add(1);
   juce::Logger::writeToLog("[SearchRig] Dropped: " + reason);
   deliverSearchRigResult(std::move(pendingSearchRigDone), reason);
   pendingSearchRigDone = nullptr;
@@ -455,7 +457,24 @@ bool TONE3000Processor::searchRigBaselineHolds(const SearchRigTask& task) const 
   return true;
 }
 
+TONE3000Processor::SearchRigApproval TONE3000Processor::approveSearchRig(int expectedRevision) const {
+  JUCE_ASSERT_MESSAGE_THREAD
+  juce::ScopedLock lock(chainMutex);
+  SearchRigApproval approval;
+  approval.revision = expectedRevision;
+  approval.generation = searchRigGeneration.load();
+  if (static_cast<int>(getCurrentChainRevision()) == expectedRevision)
+    approval.baseline = captureChainSnapshot();
+  return approval;
+}
+
 void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons, int expectedRevision,
+                                      std::function<void(juce::String)> done) {
+  loadSearchRig(toneJsons, approveSearchRig(expectedRevision), std::move(done));
+}
+
+void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons,
+                                      const SearchRigApproval& approval,
                                       std::function<void(juce::String)> done) {
   JUCE_ASSERT_MESSAGE_THREAD
   const auto reject = [&done](const juce::String& error) {
@@ -529,7 +548,9 @@ void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons, int ex
 
   {
     juce::ScopedLock lock(chainMutex);
-    if (static_cast<int>(getCurrentChainRevision()) != expectedRevision) {
+    if (!approval.baseline.isValid() || approval.generation != searchRigGeneration.load() ||
+        static_cast<int>(getCurrentChainRevision()) != approval.revision ||
+        !captureChainSnapshot().isEquivalentTo(approval.baseline)) {
       reject("The rig changed. Review the search rig again.");
       return;
     }
@@ -539,8 +560,8 @@ void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons, int ex
     }
     // Last request wins, like preset switches.
     cancelSearchRigLocked("A newer search rig replaced this one.");
-    task->generation = searchRigGeneration.fetch_add(1) + 1;
-    task->baseline = captureChainSnapshot();
+    task->generation = searchRigGeneration.load();
+    task->baseline = approval.baseline;
     if (isSpreadPre())
       task->snapshot.setProperty("spreadPre", true, nullptr);
     task->namVoices = wantedNamVoices(false);

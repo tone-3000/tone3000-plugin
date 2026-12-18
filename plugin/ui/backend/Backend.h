@@ -63,6 +63,16 @@ public:
   // revision the user approved. `done` runs later on the message thread:
   // "" once the rig is in (one undo step), else a short reason, with the rig
   // untouched. Closing the editor cancels a pending load.
+  // Capture approval now and supply resolved tones later. The processor
+  // backend binds its settings snapshot and reset generation to this call.
+  // Preview backends can keep using the revision-only load entry point.
+  using ApprovedSearchRig =
+      std::function<void(const juce::StringArray&, std::function<void(juce::String)>)>;
+  virtual ApprovedSearchRig approveSearchRig(int expectedRevision) {
+    return [this, expectedRevision](const juce::StringArray& tones, std::function<void(juce::String)> done) {
+      loadSearchRig(tones, expectedRevision, std::move(done));
+    };
+  }
   virtual void cancelSearchRig() {}
   virtual void loadSearchRig(const juce::StringArray& toneJson, int expectedRevision,
                              std::function<void(juce::String)> done) {

@@ -272,6 +272,19 @@ public:
   // (file) tones are rejected. Model URLs get the same Bearer rule as every
   // other model fetch (authorizationHeaderFor).
   static constexpr int kMaxSearchRigTones = 3;
+  // Capture approval before resolving catalog metadata. The generation
+  // invalidates this snapshot on host resets even if the chain is identical.
+  struct SearchRigApproval {
+  private:
+    friend class TONE3000Processor;
+    int revision = 0;
+    int generation = 0;
+    juce::ValueTree baseline;
+  };
+  SearchRigApproval approveSearchRig(int expectedRevision) const;
+  void loadSearchRig(const juce::StringArray& toneJsons, const SearchRigApproval& approval,
+                     std::function<void(juce::String)> done);
+  // Convenience for callers that already have both resolved captures.
   void loadSearchRig(const juce::StringArray& toneJsons, int expectedRevision,
                      std::function<void(juce::String)> done);
   // Drop a pending search rig, if any; its `done` reports the cancel. The

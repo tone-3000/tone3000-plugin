@@ -21,6 +21,12 @@ struct RecordingSession : MockSession {
   std::vector<juce::MemoryBlock> uploads;
   int embeddings = 0;
   bool failNext = false;
+  std::function<void()> onResolve;
+
+  void resolveTone(int id, Reply<Tone> reply) override {
+    if (onResolve) onResolve();
+    MockSession::resolveTone(id, std::move(reply));
+  }
 
   void stageAudio(const juce::String& name, const juce::MemoryBlock& wav, std::function<void(float)> progress,
                   Reply<juce::String> reply) override {
@@ -40,9 +46,14 @@ struct RecordingSession : MockSession {
 
 struct RecordingBackend : MockBackend {
   using MockBackend::MockBackend;
-  int loads = 0, cancels = 0;
+  int approvals = 0, loads = 0, cancels = 0;
   juce::StringArray requested;
   std::function<void(juce::String)> reply;
+
+  ApprovedSearchRig approveSearchRig(int revision) override {
+    ++approvals;
+    return Backend::approveSearchRig(revision);
+  }
 
   void cancelSearchRig() override { ++cancels; }
 
@@ -168,9 +179,16 @@ struct AudioRigModalTests : juce::UnitTest {
     beginTest("Compare requires approval, allows retry and reports success only after loading");
     press("Rig 2");
     expect(button("Rig 2")->getToggleState() && !button("Rig 1")->getToggleState());
-    expect(backend.loads == 0 && loaded == 0);
+    expect(backend.approvals == 0 && backend.loads == 0 && loaded == 0);
+    int resolutions = 0;
+    session.onResolve = [&] {
+      ++resolutions;
+      expect(backend.approvals == 1 && backend.loads == 0);
+    };
     press("Apply rig");
     if (!require(until([&] { return backend.loads == 1; }))) return;
+    session.onResolve = {};
+    expect(resolutions == 2 && backend.approvals == 1);
     expect(backend.requested.size() == 2 && static_cast<int>(juce::JSON::parse(backend.requested[0])["id"]) == 1 &&
            static_cast<int>(juce::JSON::parse(backend.requested[1])["id"]) == 3);
     expect(loaded == 0 && button("Apply rig") && !button("Apply rig")->isEnabled());

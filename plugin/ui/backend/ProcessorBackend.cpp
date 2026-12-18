@@ -78,16 +78,22 @@ bool ProcessorBackend::cancelAudition() { return processor_.cancelAudition(); }
 bool ProcessorBackend::refreshToneMetadata(const juce::String& toneJson) {
   return processor_.refreshToneMetadata(toneJson);
 }
+Backend::ApprovedSearchRig ProcessorBackend::approveSearchRig(int expectedRevision) {
+  juce::WeakReference<ProcessorBackend> self(this);
+  const auto approval = processor_.approveSearchRig(expectedRevision);
+  return [self, approval](const juce::StringArray& tones, std::function<void(juce::String)> done) {
+    // Both catalog resolution and the load can outlive the editor.
+    if (self == nullptr)
+      return;
+    self->processor_.loadSearchRig(tones, approval, [self, done = std::move(done)](juce::String error) {
+      if (self != nullptr && done)
+        done(std::move(error));
+    });
+  };
+}
 void ProcessorBackend::loadSearchRig(const juce::StringArray& toneJson, int expectedRevision,
                                      std::function<void(juce::String)> done) {
-  // The completion may land after this backend (and the UI it calls into)
-  // is gone; it is dropped then.
-  juce::WeakReference<ProcessorBackend> self(this);
-  processor_.loadSearchRig(toneJson, expectedRevision,
-                           [self, done = std::move(done)](juce::String error) {
-                             if (self != nullptr && done)
-                               done(std::move(error));
-                           });
+  approveSearchRig(expectedRevision)(toneJson, std::move(done));
 }
 bool ProcessorBackend::switchModel(const std::string& blockId, int modelId, const juce::var& model) {
   return processor_.switchModel(blockId, modelId, model);
