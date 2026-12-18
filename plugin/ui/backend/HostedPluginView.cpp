@@ -257,8 +257,13 @@ private:
     const auto plugin = dockedPlugin_.lock();
     if (!plugin) return;
     const auto host = clip_;
-    applied_ = scale;
-    plugin->setDockScale(host->content, scale);
+    const juce::Component::SafePointer<juce::Component> self(this);
+    const bool sent = plugin->setDockScale(host->content, scale);
+    if (self == nullptr) return;
+    if (sent)
+      applied_ = scale;
+    else
+      refit_ = true;  // A nested vendor callback can temporarily own the editor.
   }
 
   // The editor sits in desktop units inside the clip: centred when it fits,

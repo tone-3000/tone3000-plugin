@@ -359,14 +359,16 @@ juce::AudioProcessorEditor* HostedPlugin::dockEditor(juce::Component& host) {
 #endif
 }
 
-void HostedPlugin::setDockScale(const juce::Component& host, float scale) {
+bool HostedPlugin::setDockScale(const juce::Component& host, float scale) {
 #if JUCE_PLUGINHOST_VST3
-  if (!engine || engine->busy || !engine->docked || engine->docked->getParentComponent() != &host) return;
+  if (!engine || engine->busy || !engine->docked || engine->docked->getParentComponent() != &host) return false;
   const auto keep = shared_from_this();
   Engine::EditorCall call(*engine);
   engine->docked->setScaleFactor(scale);
+  return true;
 #else
   juce::ignoreUnused(host, scale);
+  return false;
 #endif
 }
 
