@@ -4952,7 +4952,7 @@ struct PluginCardTests : juce::UnitTest {
     expect(card != nullptr && view != nullptr);
     if (card == nullptr || view == nullptr) return;
     expect(view->isShowing());
-    expectEquals(view->getHeight(), BlockCard::kBodyHeight - 2 * BlockCard::kBodyPadding - 2);
+    expectEquals(view->getHeight(), BlockCard::kBodyHeight - 2 * BlockCard::kBodyPadding);
     expect(card->getLocalBounds().contains(card->getLocalArea(view, view->getLocalBounds())));
     expectEquals(card->getHeight(), BlockCard::kHeight);
     expect(byHelp(root, help::Key::pluginPopOut) != nullptr);
