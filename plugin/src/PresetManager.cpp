@@ -1,4 +1,5 @@
 #include "PresetManager.h"
+#include "StoreLock.h"
 #include "AppData.h"
 // For TONE3000Processor::ensureWritableDir: preset saves share the app-data
 // folder whose permissions a sudo'd install script can mangle (github
@@ -260,7 +261,8 @@ juce::File PresetManager::fileForId(const juce::String& id) const {
 // Order
 
 bool PresetManager::move(const juce::String& id, int delta) const {
-  if (delta == 0)
+  const t3k::StoreLock lock(userDir);
+  if (!lock || delta == 0)
     return false;
 
   const std::vector<Info> presets = list();
@@ -332,6 +334,8 @@ PresetManager::Info PresetManager::save(const juce::String& name, juce::ValueTre
     return {};
   }
 
+  const t3k::StoreLock lock(userDir);
+  if (!lock) return {};
   // Same-name save overwrites that preset (keeps its id); this is the update
   // path. A legacy file picks up its stem as the stored id here, so the id
   // the UI and any DAW project already hold stays valid.
@@ -362,6 +366,8 @@ PresetManager::Info PresetManager::save(const juce::String& name, juce::ValueTre
 }
 
 bool PresetManager::rename(const juce::String& id, const juce::String& newName) const {
+  const t3k::StoreLock lock(userDir);
+  if (!lock) return false;
   const juce::String trimmed = newName.trim();
   if (!id.startsWith(kUserPrefix) || trimmed.isEmpty())
     return false;
@@ -376,6 +382,8 @@ bool PresetManager::rename(const juce::String& id, const juce::String& newName) 
 }
 
 bool PresetManager::remove(const juce::String& id) const {
+  const t3k::StoreLock lock(userDir);
+  if (!lock) return false;
   if (!id.startsWith(kUserPrefix))
     return false;
   const juce::File file = fileForId(id);

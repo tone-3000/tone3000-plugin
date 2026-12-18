@@ -506,6 +506,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE NAM_ENABLE_A2_FAST)
 target_link_libraries(${PROJECT_NAME}
     PRIVATE
         juce::juce_core
+        juce::juce_cryptography
         juce::juce_dsp
         juce::juce_events
         juce::juce_audio_utils

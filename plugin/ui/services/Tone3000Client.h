@@ -75,7 +75,7 @@ public:
 
   bool authenticated() const { return tokens().has_value(); }
   std::optional<Tokens> tokens() const;
-  void setTokens(const Tokens& tokens);
+  bool setTokens(const Tokens& tokens);
   void clearTokens();
 
   // A valid access token, refreshing first when it is near expiry; concurrent

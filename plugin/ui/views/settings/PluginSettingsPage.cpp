@@ -340,7 +340,7 @@ void PluginSettingsPage::exportPresets() {
   const auto name = "TONE3000-presets-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + ".zip";
   const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile(name, {});
   const auto temp = std::make_shared<juce::TemporaryFile>(file, file);
-  services_.backend.exportPresetBackup(file, [self, temp](juce::Result result) {
+  services_.backend.exportPresetBackup(file, [self, temp](juce::Result result, juce::String warning) {
     if (self == nullptr) return;
     if (result.failed()) {
       self->setPresetTransferBusy(false);
@@ -358,19 +358,20 @@ void PluginSettingsPage::exportPresets() {
     self->presetChooser_->launchAsync(juce::FileBrowserComponent::saveMode |
                                      juce::FileBrowserComponent::canSelectFiles |
                                      juce::FileBrowserComponent::warnAboutOverwriting,
-        [self, temp](const juce::FileChooser& chooser) {
+        [self, temp, message = warning.isEmpty() ? juce::String("Presets exported") : warning]
+        (const juce::FileChooser& chooser) {
           if (self == nullptr) return;
           const auto url = chooser.getURLResult();
           if (!url.isEmpty()) {
 #if JUCE_IOS
             // JUCE passes the existing ZIP to Apple's export-as-copy picker;
             // Apple has already copied it to Files/iCloud before this callback.
-            self->services_.toast.show("Presets exported");
+            self->services_.toast.show(message);
 #else
             const auto target = chooser.getResult();
             juce::TemporaryFile output(target);
             const bool saved = temp->getFile().copyFileTo(output.getFile()) && output.overwriteTargetFileWithTemporary();
-            self->services_.toast.show(saved ? "Presets exported" : "Could not save the presets");
+            self->services_.toast.show(saved ? message : "Could not save the presets");
 #endif
           }
           // Never destroy the chooser inside its own callback.
@@ -406,7 +407,6 @@ void PluginSettingsPage::importPresets() {
           self->services_.backend.importPresets(urls, [self](juce::Result result) {
             if (self == nullptr) return;
             self->setPresetTransferBusy(false);
-            self->services_.presets.refresh();
             self->services_.toast.show(result.wasOk() ? "Presets imported" : result.getErrorMessage());
           });
         });

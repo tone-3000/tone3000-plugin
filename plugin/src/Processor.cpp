@@ -419,6 +419,13 @@ void TONE3000Processor::handleAsyncUpdate() {
   applyOversamplingSettings();
   updateLatency();
 
+  // Refresh the library before resolving any deferred host program.
+  if (presetImportFinished.exchange(false)) {
+    hostProgramInfoCache.clear();
+    if (onPresetLibraryChanged) onPresetLibraryChanged();
+    updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+  }
+
   // A host called setCurrentProgram off the message thread: apply the
   // deferred program change here (last one wins, like MidiMapper's PC path).
   if (const int program = pendingHostProgram.exchange(-1); program >= 0)
@@ -557,6 +564,10 @@ TONE3000Processor::~TONE3000Processor() {
     parameters.removeParameterListener(paramId, this);
   // Stage jobs read the processor and re-arm the async update cancelled
   // below, so they stop first.
+  // Cancel transfers before waiting for preset preparation. Let an install
+  // or rollback already in progress finish, even if it exceeds the timeout
+  // that ThreadPool's destructor uses before killing a worker.
+  if (presetTransfers) presetTransfers->removeAllJobs(true, -1);
   supersedeStagedPreset();
   presetStagePool.removeAllJobs(true, 10000);
   cancelPendingUpdate();

@@ -105,8 +105,9 @@ public:
 
   // Completion runs on the message thread. File work runs in the background.
   using PresetTransferDone = std::function<void(juce::Result)>;
-  virtual void exportPresetBackup(const juce::File&, PresetTransferDone done) {
-    done(juce::Result::fail("Preset backup is unavailable in this preview."));
+  using PresetExportDone = std::function<void(juce::Result, juce::String)>;
+  virtual void exportPresetBackup(const juce::File&, PresetExportDone done) {
+    done(juce::Result::fail("Preset backup is unavailable in this preview."), {});
   }
   // Backup ZIPs and preset files; their presets are added.
   virtual void importPresets(const juce::Array<juce::URL>&, PresetTransferDone done) {

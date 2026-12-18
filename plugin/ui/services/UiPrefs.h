@@ -39,14 +39,19 @@ public:
   // call it before acting on a value another host may have moved on
   // (the tokens).
   void sync();
+  bool readCurrent(const juce::String& key, juce::String& value);
 
   juce::String get(const juce::String& key, const juce::String& fallback = {}) const;
   bool getBool(const juce::String& key, bool fallback) const;
   juce::var getJson(const juce::String& key) const;
-  void set(const juce::String& key, const juce::String& value);
+  bool set(const juce::String& key, const juce::String& value);
   void setBool(const juce::String& key, bool value) { set(key, value ? "true" : "false"); }
-  void setJson(const juce::String& key, const juce::var& value);
+  bool setJson(const juce::String& key, const juce::var& value);
+  // For edits to a collection shared between editors, refuse a stale
+  // write instead of losing profiles added or removed in another host.
+  bool replaceIfCurrent(const juce::String& key, const juce::String& expected, const juce::String& next);
   void remove(const juce::String& key);
+  std::function<void()> onWriteFailed;
 
   // Editor-lifetime values.
   std::map<juce::String, juce::String> session;
@@ -75,10 +80,11 @@ private:
   static constexpr int kLockTimeoutMs = 500;
 
   class Guard;
+  bool write(const juce::String& key, const juce::String* value, const juce::String* expected = nullptr);
   // Reload the file, dropping our copy first (reload() merges, so a key
   // another process removed would otherwise linger); returns the keys whose
   // values changed. Caller holds the lock.
-  juce::StringArray pullLocked();
+  juce::StringArray pullLocked(bool* readFailed = nullptr);
   void notify(const juce::StringArray& keys);
 
   juce::PropertiesFile* file_;

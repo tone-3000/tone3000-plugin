@@ -38,9 +38,10 @@ Tone3000Client::Tone3000Client(HttpTransport& http, UiPrefs& prefs, juce::String
 
 std::optional<Tokens> Tone3000Client::tokens() const { return Tokens::fromVar(prefs_.getJson(UiPrefs::kTokens)); }
 
-void Tone3000Client::setTokens(const Tokens& tokens) {
-  prefs_.setJson(UiPrefs::kTokens, tokens.toVar());
+bool Tone3000Client::setTokens(const Tokens& tokens) {
+  if (!prefs_.setJson(UiPrefs::kTokens, tokens.toVar())) return false;
   if (onTokensUpdated) onTokensUpdated(tokens);
+  return true;
 }
 
 void Tone3000Client::clearTokens() { prefs_.remove(UiPrefs::kTokens); }
@@ -73,8 +74,8 @@ void Tone3000Client::refresh(const juce::String& refreshToken) {
   form.set("client_id", key_);
   postTokenForm(form, [this, refreshToken](Result<Tokens> result) {
     if (result) {
-      setTokens(*result);
-      settleRefresh(Result<juce::String>::ok(result->access));
+      settleRefresh(setTokens(*result) ? Result<juce::String>::ok(result->access)
+                                       : Result<juce::String>::fail("token_refresh_failed"));
       return;
     }
     // If another host rotated the pair meanwhile, ours was stale: theirs is
@@ -241,7 +242,10 @@ void Tone3000Client::fetch(const juce::String& path, const juce::String& method,
         return;
       }
       stored->expiresAtMs = 0;
-      self->setTokens(*stored);
+      if (!self->setTokens(*stored)) {
+        cb(Result<HttpResponse>::fail("token_refresh_failed"));
+        return;
+      }
       self->getAccessToken([self, path, method, jsonBody, timeoutMs, cb](Result<juce::String> fresh) {
         if (self == nullptr) return;
         if (!fresh) {
