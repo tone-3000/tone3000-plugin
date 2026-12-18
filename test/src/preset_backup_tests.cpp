@@ -209,6 +209,129 @@ juce::String concert(const juce::String& verse, const juce::String& chorus) {
          verse + R"(","name":"Old name"}]}])";
 }
 
+juce::var backupIndex(const juce::File& archive) {
+  juce::ZipFile zip(archive);
+  const int index = zip.getIndexOfFileName("backup.json");
+  if (index < 0) return {};
+  std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(index));
+  return input ? juce::JSON::parse(input->readEntireStreamAsString()) : juce::var{};
+}
+
+// No VST3 SDK or vendor binary is needed to move a sound between libraries.
+TEST(PresetBackupTest, OfflineRoundTripKeepsEveryInsertAndListsVst3sOnce) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  auto sound = preset(1);
+  auto chain = sound.getChildWithName("ChainSnapshot");
+  int position = 0;
+  for (const auto* tag : {"HeadChainBlocks", "ChainBlocks", "RightChainBlocks", "TailChainBlocks"}) {
+    juce::ValueTree lane(tag);
+    juce::ValueTree slot("ChainBlock");
+    slot.setProperty("type", "insert", nullptr);
+    slot.setProperty("effectType", "vst3", nullptr);
+    slot.setProperty("pluginName", position == 2 ? "Cabinet" : "Bass Foundry", nullptr);
+    slot.setProperty("pluginKey", position == 2 ? "ab-20" : "cd-31", nullptr);
+    slot.setProperty("enabled", position != 2, nullptr);
+    const unsigned char bytes[] = {0, 255, static_cast<unsigned char>(position++), 0, 123};
+    slot.setProperty("pluginState", juce::MemoryBlock(bytes, sizeof(bytes)), nullptr);
+    slot.setProperty("mix", 0.25 * position, nullptr);
+    lane.appendChild(slot, nullptr);
+    chain.appendChild(lane, nullptr);
+  }
+  auto left = chain.getChildWithName("ChainBlocks");
+  juce::ValueTree delay("ChainBlock");
+  delay.setProperty("type", "insert", nullptr);
+  delay.setProperty("effectType", "delay", nullptr);
+  delay.setProperty("fxTime", 312.5, nullptr);
+  left.appendChild(delay, nullptr);
+  // A transfer-only build must also retain settings it does not understand.
+  juce::ValueTree future("ChainBlock");
+  future.setProperty("type", "insert", nullptr);
+  future.setProperty("effectType", "future", nullptr);
+  future.appendChild(juce::ValueTree("Extra").setProperty("depth", 0.73, nullptr), nullptr);
+  left.appendChild(future, nullptr);
+
+  const auto original = source.save("Stage", sound);
+  const auto archive = tmp.dir.getChildFile("one.zip");
+  juce::String warning;
+  ASSERT_TRUE(source.exportBackup(archive, {}, &warning).wasOk());
+  EXPECT_TRUE(warning.isEmpty());
+  const auto index = backupIndex(archive);
+  EXPECT_EQ(static_cast<int>(index["version"]), 1);
+  EXPECT_EQ(juce::ZipFile(archive).getNumEntries(), 2);
+  ASSERT_EQ(index["requiredVst3"].size(), 2);
+  EXPECT_EQ(index["requiredVst3"][0].toString(), "Bass Foundry");
+  EXPECT_EQ(index["requiredVst3"][1].toString(), "Cabinet");
+  EXPECT_FALSE(index.hasProperty("pluginState"));
+
+  PresetManager relay(tmp.dir.getChildFile("relay"));
+  ASSERT_TRUE(relay.importPresets(archive).wasOk());
+  ASSERT_EQ(relay.list().size(), 1u);
+  const auto copy = relay.list().front().id;
+  EXPECT_NE(original.id, copy);
+  EXPECT_TRUE(chain.isEquivalentTo(relay.load(copy).getChildWithName("ChainSnapshot")));
+  const auto second = tmp.dir.getChildFile("two.zip");
+  ASSERT_TRUE(relay.exportBackup(second, concert(copy, copy)).wasOk());
+  const auto secondIndex = backupIndex(second);
+  EXPECT_EQ(static_cast<int>(secondIndex["version"]), 2);
+  EXPECT_EQ(secondIndex["requiredVst3"], index["requiredVst3"]);
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  juce::String restored;
+  ASSERT_TRUE(dest.importPresets(second, {{}, [&](const juce::String& s) {
+    restored = s;
+    return true;
+  }}).wasOk());
+  ASSERT_EQ(dest.list().size(), 1u);
+  const auto id = dest.list().front().id;
+  EXPECT_EQ(juce::JSON::parse(restored)[0]["slots"][2]["id"].toString(), id);
+  EXPECT_TRUE(chain.isEquivalentTo(dest.load(id).getChildWithName("ChainSnapshot")));
+}
+
+TEST(PresetBackupTest, OptionalChecklistCannotCrowdOutTheLibrary) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  auto sound = preset(1);
+  juce::ValueTree lane("ChainBlocks");
+  const auto prefix = juce::String::repeatedString(juce::String::fromUTF8("\xe2\x99\xab"), 120);
+  for (int i = 0; i < 3000; ++i) {
+    juce::ValueTree slot("ChainBlock");
+    slot.setProperty("type", "insert", nullptr);
+    slot.setProperty("effectType", "vst3", nullptr);
+    slot.setProperty("pluginName", prefix + juce::String(i), nullptr);
+    lane.appendChild(slot, nullptr);
+  }
+  sound.getChildWithName("ChainSnapshot").appendChild(lane, nullptr);
+  source.save("Large", sound);
+  const auto archive = tmp.dir.getChildFile("large.zip");
+  ASSERT_TRUE(source.exportBackup(archive).wasOk());
+  EXPECT_FALSE(backupIndex(archive).hasProperty("requiredVst3"));
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  ASSERT_TRUE(dest.importPresets(archive).wasOk());
+  ASSERT_EQ(dest.list().size(), 1u);
+  const auto chain = dest.load(dest.list().front().id).getChildWithName("ChainSnapshot");
+  EXPECT_TRUE(lane.isEquivalentTo(chain.getChildWithName("ChainBlocks")));
+}
+
+TEST(PresetBackupTest, IncompleteTakeWarnsAndRemainsRestorable) {
+  TempDir tmp;
+  PresetManager source(tmp.dir.getChildFile("source"));
+  auto take = preset(1);
+  take.setProperty("pluginStateIncomplete", true, nullptr);
+  source.save("Encore", take);
+  const auto archive = tmp.dir.getChildFile("take.zip");
+  juce::String warning;
+  ASSERT_TRUE(source.exportBackup(archive, {}, &warning).wasOk());
+  EXPECT_TRUE(warning.contains("Encore"));
+  const auto index = backupIndex(archive);
+  ASSERT_EQ(index["warnings"].size(), 1);
+  EXPECT_TRUE(index["warnings"][0].toString().contains("Encore"));
+  EXPECT_FALSE(index.hasProperty("requiredVst3"));
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  ASSERT_TRUE(dest.importPresets(archive).wasOk());
+  ASSERT_EQ(dest.list().size(), 1u);
+  EXPECT_TRUE(static_cast<bool>(dest.load(dest.list().front().id)["pluginStateIncomplete"]));
+}
+
 TEST(PresetBackupTest, RestoresEachArchiveWithItsOwnIdsRepeatedPositionsAndScenes) {
   TempDir tmp;
   PresetManager source(tmp.dir.getChildFile("source"));

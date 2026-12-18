@@ -2,6 +2,17 @@
 
 **Export Presets** writes one ZIP you can carry on a USB drive. **Import Presets** adds copies to the destination library. You can try the restore without replacing an existing sound.
 
+## Moving a preset with plug-ins
+
+Save the preset after editing a plug-in. Export reads the last saved sound. It does not ask any running plug-in for new settings. A plug-in can include file references or private information in its own saved data, so share backups only with people you trust.
+
+1. Open `backup.json` inside the ZIP. If present, `requiredVst3` lists the distinct plug-in names to check, including bypassed slots and parked lanes. Install compatible versions and any samples on the destination computer.
+2. Import the original ZIP. The transfer needs no installed plug-ins. It keeps a separate copy of the saved data for each occurrence, even if a name appears only once on the checklist.
+3. In a Windows standalone build with plug-in hosting, open the preset. If a slot is offline, use **Reconnect** and pick the matching local VST3. Check one distinctive setting before playing. Live preflight in the combined build refuses presets with hosted VST3s.
+4. On a build missing a feature, you can import and export the saved library again without loading the sound. Avoid overwriting that preset in a build that treats an unfamiliar block as an empty slot.
+
+The checklist is only a reminder. It never authorizes or installs a plug-in. It can omit unusable names and is omitted entirely if the index would be too large. A take marked with incomplete plug-in state triggers an export warning. Check the original rig before relying on that copy.
+
 ## Before the show
 
 1. Save each rig as a named preset. If your build has Scenes, store the scenes first, then save or update the preset. An unsaved edit in the current window stays on that machine.
@@ -16,6 +27,8 @@ For example, importing a set that plays Verse, Chorus, Verse into a library that
 | Included | Stays on this device |
 | --- | --- |
 | Saved user presets in library order, with embedded NAM and IR data | Unsaved changes, undo history, audio recordings and DAW sessions |
+| Built-in effect order, settings, block EQ, routing and bypass state | Running delay and reverb tails, A/B scratch copies and MIDI assignments |
+| VST3 slot identity and the state each plug-in saved | Plug-in software, licenses, local approval records and external sample libraries |
 | Saved scenes inside a preset, if present | Audio device, calibration profiles and MIDI mappings |
 | Custom setlists, repeated positions, program-by-position mode and the factory presets they use | The selected setlist, account session and other app preferences |
 

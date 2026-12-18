@@ -3,10 +3,12 @@
 #include "StoreLock.h"
 
 #include <algorithm>
+#include <set>
 #include <juce_cryptography/juce_cryptography.h>
 
 namespace {
 constexpr int kMaxPresets = 4096;
+constexpr int kMaxIndexBytes = 1024 * 1024;
 constexpr juce::int64 kMaxPresetBytes = 256LL * 1024 * 1024;
 constexpr juce::int64 kMaxBackupBytes = 2LL * 1024 * 1024 * 1024;
 constexpr const char* kManifest = "backup.json";
@@ -57,12 +59,24 @@ private:
   std::unique_ptr<juce::FileInputStream> input;
 };
 
-// A local cache can hide a missing active model on the original machine.
-bool hasActiveModels(const juce::ValueTree& tree) {
+// Inspect the saved tree directly. A transfer never needs a VST3 host or
+// permission to instantiate anything. The full state stays in each slot.
+void inspectPreset(const juce::ValueTree& tree, const juce::String& name,
+                   std::set<juce::String>& plugins, juce::StringArray& warnings) {
+  bool missingModel = false;
   for (const auto& lane : tree.getChildWithName("ChainSnapshot")) {
     if (!lane.getType().toString().endsWith("ChainBlocks")) continue;
     for (const auto& block : lane) {
-      if (block.getProperty("type").toString() == "insert") continue;
+      const bool insert = block["type"].toString() == "insert";
+      if (insert && block["effectType"].toString() == "vst3") {
+        const auto label = block["pluginName"].toString().trim();
+        if (plugins.size() <= kMaxPresets && label.isNotEmpty() && label.length() <= 128 &&
+            !label.containsAnyOf("/\\\r\n"))
+          plugins.insert(label);
+        continue;
+      }
+      // Built-in effects also use insert slots. They have no model file.
+      if (insert || missingModel) continue;
       const auto active = block.getProperty("activeModelId");
       bool found = false;
       for (const auto& model : block.getChildWithName("ModelCache")) {
@@ -70,10 +84,12 @@ bool hasActiveModels(const juce::ValueTree& tree) {
         const auto* bytes = model.getProperty("data").getBinaryData();
         if (bytes != nullptr && bytes->getSize() > 0) { found = true; break; }
       }
-      if (!found) return false;
+      if (!found) missingModel = true;
     }
   }
-  return true;
+  if (missingModel) warnings.add("Missing model in " + name);
+  if (static_cast<bool>(tree["pluginStateIncomplete"]))
+    warnings.add("Check plug-in settings in " + name);
 }
 
 struct Index {
@@ -94,7 +110,7 @@ juce::Result readBackupIndex(juce::ZipFile& zip, Index& index) {
     if (entry->isSymbolicLink || name.isEmpty() || name.containsAnyOf("/\\:") ||
         name == "." || name == ".." || !names.insert(name).second ||
         (name != kManifest && !name.endsWith(PresetManager::kFileExtension)) || entry->uncompressedSize <= 0 ||
-        entry->uncompressedSize > (name == kManifest ? 1024 * 1024 : kMaxPresetBytes) ||
+        entry->uncompressedSize > (name == kManifest ? kMaxIndexBytes : kMaxPresetBytes) ||
         (total += entry->uncompressedSize) > kMaxBackupBytes)
       return fail("The backup contains invalid or oversized files.");
   }
@@ -156,6 +172,7 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
   juce::ZipFile::Builder zip;
   juce::Array<juce::var> files, hashes;
   std::map<juce::String, int> positions;
+  std::set<juce::String> plugins;
   juce::int64 total = 0;
   {
     // Protect the id-to-file mapping until every selected preset has a
@@ -176,7 +193,7 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
         return fail("The presets are too large for one backup.");
       auto tree = t3k::presetfile::read(entry.file);
       if (!validPreset(tree)) return fail("Could not read preset: " + entry.info.name);
-      if (!hasActiveModels(tree)) warnings.add("Missing model in " + entry.info.name);
+      inspectPreset(tree, entry.info.name, plugins, warnings);
       // Pin legacy/duplicate-file ids before changing filenames inside the ZIP.
       tree.setProperty("id", entry.info.id.fromFirstOccurrenceOf(":", false, false), nullptr);
       tree.setProperty("name", entry.info.name, nullptr);
@@ -204,11 +221,23 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
   if (!warnings.isEmpty()) manifest->setProperty("warnings", warnings);
   if (warning) *warning = warnings.isEmpty() ? juce::String() : "Exported. " + warnings[0];
   manifest->setProperty("presets", files); // array order is the user/MIDI order
+  // The checklist is advisory. Never let it displace a preset or turn a
+  // previously valid export into an oversized one.
+  if (!plugins.empty() && plugins.size() <= kMaxPresets) {
+    juce::Array<juce::var> names;
+    for (const auto& name : plugins) names.add(name);
+    manifest->setProperty("requiredVst3", names);
+  }
+  const auto budget = static_cast<size_t>(std::min<juce::int64>(kMaxIndexBytes, kMaxBackupBytes - total));
+  auto json = juce::JSON::toString(juce::var(manifest.get()));
+  if (json.getNumBytesAsUTF8() > budget && manifest->hasProperty("requiredVst3")) {
+    manifest->removeProperty("requiredVst3");
+    json = juce::JSON::toString(juce::var(manifest.get()));
+  }
+  if (json.getNumBytesAsUTF8() > budget) return fail("The backup index or presets are too large.");
   const auto manifestFile = scratch.dir.getChildFile(kManifest);
-  if (!manifestFile.replaceWithText(juce::JSON::toString(juce::var(manifest.get()))))
+  if (!manifestFile.replaceWithData(json.toRawUTF8(), json.getNumBytesAsUTF8()))
     return fail("Could not write the backup index.");
-  if (manifestFile.getSize() > 1024 * 1024 || total + manifestFile.getSize() > kMaxBackupBytes)
-    return fail("The backup index or presets are too large.");
   zip.addFile(manifestFile, 6, kManifest);
   juce::TemporaryFile output(archive);
   if (cancelled()) return fail("Export cancelled.");
