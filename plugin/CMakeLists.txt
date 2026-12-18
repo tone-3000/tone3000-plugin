@@ -389,6 +389,7 @@ target_sources(${PROJECT_NAME}
         src/PresetManager.cpp
         include/Processor.h
         src/Processor.cpp
+        src/InputLoop.cpp
         include/MidiMapper.h
         src/MidiMapper.cpp
         src/ProcessorChain.cpp

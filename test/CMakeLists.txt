@@ -78,6 +78,8 @@ target_sources(DspTests PRIVATE
     ../plugin/src/PresetBackup.cpp
     ../plugin/src/PresetManager.cpp
     ../plugin/src/Processor.cpp
+    ../plugin/src/InputLoop.cpp
+    src/input_loop_tests.cpp
     ../plugin/src/ProcessorChain.cpp
     ../plugin/src/ProcessorHistory.cpp
     ../plugin/src/ProcessorModelLoader.cpp

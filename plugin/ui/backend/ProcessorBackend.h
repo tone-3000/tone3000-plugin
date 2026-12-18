@@ -18,6 +18,7 @@ public:
   // forwarding needs.
   ProcessorBackend(TONE3000Processor& processor, juce::Component& peerHost);
   ~ProcessorBackend() override;
+  InputLoop* practiceLoop() override { return processor_.practiceLoop(); }
 
   juce::RangedAudioParameter* parameter(const juce::String& id) override;
 

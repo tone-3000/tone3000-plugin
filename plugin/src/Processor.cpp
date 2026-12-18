@@ -885,6 +885,7 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   hostSampleRate = sampleRate;
+  inputLoop.prepare(sampleRate);
   maxBlockSize = samplesPerBlock;
 
   tuner.prepare(sampleRate);
@@ -1063,6 +1064,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // RELEASE RESOURCES
 // #################
 void TONE3000Processor::releaseResources() {
+  inputLoop.prepare(0);
   juce::Logger::writeToLog("[Processor] releaseResources() called");
 
   // The worker pool only lives while the host is running audio callbacks
@@ -1963,6 +1965,10 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
   }
 
+  // Loop the selected DI before the controls being auditioned. The output
+  // pass starts on the same callback and sample as the next loop boundary.
+  const int printOffset = inputLoop.input(buffer, stereoEnabled.load() || rtDualMono);
+
   // #########################
   // Input gain + noise gate
   // #########################
@@ -2255,6 +2261,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     outputMeterLevelL.store(peakToDb(peakL));
     outputMeterLevelR.store(peakToDb(peakR));
   }
+  if (printOffset >= 0) inputLoop.output(buffer, printOffset);
 }
 
 // ##################
@@ -2433,6 +2440,7 @@ constexpr float kAutoOffsetSilentMs = 0.05f;
 }  // namespace
 
 void TONE3000Processor::startAutoOffset() {
+  inputLoop.stop();
   // Offline renders must never print the probe's silence into the bounce,
   // and the measurement needs two live chains.
   if (isNonRealtime() || !stereoEnabled.load())

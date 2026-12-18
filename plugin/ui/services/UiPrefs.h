@@ -59,6 +59,7 @@ public:
   static constexpr const char* kShowBlockNormalizeControl = "t3k.showBlockNormalizeControl";
   static constexpr const char* kShowBlockSizeControl = "t3k.showBlockSizeControl";
   // Faceplate effect groups (view only; a powered effect shows regardless).
+  static constexpr const char* kShowLoop = "t3k.showLoop";
   static constexpr const char* kShowGateControl = "t3k.showGateControl";
   static constexpr const char* kShowPitchControl = "t3k.showPitchControl";
   static constexpr const char* kShowPresetPcNumbers = "t3k.showPresetPcNumbers";

@@ -92,6 +92,8 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
       showPitch_("Show Pitch Shift",
                  "Transpose your instrument up or down without retuning or use a MIDI expression pedal for "
                  "whammy-style effects."),
+      showLoop_("Show Loop Player",
+                "Record a riff or play audio and MIDI files at Input. Record one processed pass at Output."),
       namSize_("NAM A2 Size",
                "Default size for new NAM blocks. Existing blocks keep their own, so presets load as saved."),
       lite_("A2-Lite", "Sounds great and uses less CPU"),
@@ -160,6 +162,10 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   showPitch_.onChange = [this](bool on) { services_.prefs.setBool(UiPrefs::kShowPitchControl, on); };
   add(display_, showGate_);
   add(display_, showPitch_);
+  if (services_.backend.practiceLoop()) {
+    showLoop_.onChange = [this](bool on) { services_.prefs.setBool(UiPrefs::kShowLoop, on); };
+    add(display_, showLoop_);
+  }
 
   // NAM A2 Size.
   namSize_.setInlineLabel();
@@ -269,7 +275,7 @@ PluginSettingsPage::~PluginSettingsPage() {
 }
 
 void PluginSettingsPage::prefChanged(const juce::String& key) {
-  if (key == UiPrefs::kShowHints || key == UiPrefs::kShowGateControl || key == UiPrefs::kShowPitchControl ||
+  if (key == UiPrefs::kShowLoop || key == UiPrefs::kShowHints || key == UiPrefs::kShowGateControl || key == UiPrefs::kShowPitchControl ||
       key == UiPrefs::kShowBlockSizeControl || key == UiPrefs::kShowBlockNormalizeControl)
     syncPrefs();
 }
@@ -278,6 +284,7 @@ void PluginSettingsPage::syncPrefs() {
   infoBar_.setValue(services_.hints.enabled());
   showGate_.setValue(services_.prefs.getBool(UiPrefs::kShowGateControl, true));
   showPitch_.setValue(services_.prefs.getBool(UiPrefs::kShowPitchControl, false));
+  showLoop_.setValue(services_.prefs.getBool(UiPrefs::kShowLoop, false));
   const bool size = services_.prefs.getBool(UiPrefs::kShowBlockSizeControl, false);
   blockSize_.setValue(size);
   blockSize_.setExpanded(size);
