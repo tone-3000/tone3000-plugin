@@ -9,12 +9,13 @@
 
 namespace t3k::ui {
 
-class AddTile : public GalleryTile {
+class AddTile : public GalleryTile, private UiPrefs::Listener {
 public:
   // Which tile edges get a routing line into the plus circle.
   enum class Routing { none, left, right, both };
 
   AddTile(Services& services, std::string blockId, int size);
+  ~AddTile() override;
 
   void setRouting(Routing routing);
   // Paste the copied block into this slot; unset while there's nothing valid
@@ -31,6 +32,8 @@ protected:
   std::vector<ContextMenu::Item> menuItems() override;
 
 private:
+  void prefChanged(const juce::String& key) override;
+
   Routing routing_ = Routing::none;
   bool canPaste_ = false;
 };

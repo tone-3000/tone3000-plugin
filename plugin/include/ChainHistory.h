@@ -8,8 +8,8 @@
  *
  * Ownership/threading: owned by the processor and only touched while
  * `chainMutex` is held, so it needs no locking of its own. Entries are
- * settings-only ValueTrees (tone JSON + params, never model bytes), so a full
- * stack costs at most a few hundred KB.
+ * settings-only ValueTrees (tone JSON + params, never model bytes). A hosted
+ * effect shares one settings record across edits to the same instance.
  *
  * Undo model: mutators push the *pre-mutation* snapshot. Undo hands back the
  * top entry and stores the caller's current snapshot on the redo stack; redo

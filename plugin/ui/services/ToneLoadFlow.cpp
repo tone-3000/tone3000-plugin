@@ -38,22 +38,37 @@ ToneLoadFlow::ToneLoadFlow(ChainStore& chain, ConnectionGate& connection, ToneSe
 
 ToneLoadFlow::~ToneLoadFlow() { session_.onToneSelected = nullptr; }
 
-void ToneLoadFlow::select(ChainSide side, const std::string& targetId) {
+void ToneLoadFlow::select(ChainSide side, const std::string& targetId, bool offerPlugins) {
   const auto* item = chain_.state().findBlock(targetId);
+  if (item != nullptr && item->isPlugin()) return;
   if (item != nullptr && item->isTone()) swapBlock(targetId);
-  else addModel(side, targetId);
+  else addModel(side, targetId, offerPlugins);
 }
 
 // Add: remember the clicked insert slot, then open the browser. The slot's
 // lane goes to native state as the fallback for when the slot id goes stale,
 // e.g. undone away mid-flow.
-void ToneLoadFlow::addModel(ChainSide side, const std::string& insertBlockId) {
-  connection_.requireConnection([this, side, insertBlockId] {
+void ToneLoadFlow::addModel(ChainSide side, const std::string& insertBlockId, bool offerPlugins) {
+  auto open = [this, side, insertBlockId] {
     pendingSwapId_.clear();
     pendingInsertId_ = insertBlockId;
     if (chain_.state().severalLanes()) chain_.setActiveSide(side);
     if (onShowBrowser) onShowBrowser(true);
-  });
+  };
+  if (offerPlugins && !insertBlockId.empty() && !session_.online()) open();
+  else connection_.requireConnection(std::move(open));
+}
+
+std::string ToneLoadFlow::pickPlugin(const juce::File& file, juce::String& error) {
+  if (!hasInsertTarget()) return {};
+  audition_.stop();
+  const auto slot = pendingInsertId_;
+  auto id = chain_.addPlugin(file, slot, error);
+  if (!id.empty()) {
+    pendingInsertId_.clear();
+    if (onShowBrowser) onShowBrowser(false);
+  }
+  return id;
 }
 
 // Swap: remember the target block, stand the browser where its tone came

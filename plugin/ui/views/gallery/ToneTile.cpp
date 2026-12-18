@@ -62,19 +62,25 @@ ToneTile::~ToneTile() {
 
 void ToneTile::setBlock(const ChainItem& block) {
   // A local file wears the TONE3000 tone it matches.
-  block_ = services().identity.shown(block);
+  block_ = block.isPlugin() ? block : services().identity.shown(block);
   enabled_ = block.params.enabled;
   const auto& tone = block_.tone;
-  setHelpText(help::toneTile(tone.title));
+  setHelpText(block.isPlugin() ? tone.title + ". Click to edit this plug-in." : help::toneTile(tone.title));
   setTitle(tone.title);
   power_.setTitle("Enable " + tone.title);
-  swap_.setTitle("Replace " + tone.title);
   remove_.setTitle("Remove " + tone.title);
-  image_.setTone(tone.artwork(), tone.gear, tone.local, kGlyphSize);
+  swap_.setVisible(!block.isPlugin());
+  if (block.isPlugin()) {
+    image_.setPlugin(block);
+  } else {
+    swap_.setTitle("Replace " + tone.title);
+    image_.setTone(tone.artwork(), tone.gear, tone.local, kGlyphSize);
+  }
   syncState();
 }
 
 void ToneTile::toneIdentityChanged() {
+  if (block_.isPlugin()) return;
   if (const auto* block = services().chain.state().findBlock(block_.blockId)) setBlock(*block);
 }
 
@@ -82,12 +88,12 @@ void ToneTile::toneIdentityChanged() {
 // (the previous model keeps playing, so `loaded` stays true) and `!loaded`
 // covers fresh blocks that have nothing to play yet.
 void ToneTile::syncState() {
-  const bool busy = block_.modelLoading || (!block_.loaded && !block_.loadFailed);
+  const bool busy = !block_.isPlugin() && (block_.modelLoading || (!block_.loaded && !block_.loadFailed));
   const bool armed = dropArmed();
   image_.setVisible(!armed);
   imageFade_.animateTo(enabled_ && !busy && !block_.loadFailed ? 1.0f : kDimmedImage, kImageFadeMs);
   dots_.setVisible(!armed && busy && !block_.loadFailed);
-  retry_.setVisible(!armed && block_.loadFailed);
+  retry_.setVisible(!armed && block_.loadFailed && !block_.isPlugin());
   chrome_.setVisible(!armed);
   ledSlot_.setVisible(!armed);
   power_.setOn(enabled_);
@@ -110,7 +116,14 @@ std::vector<ContextMenu::Item> ToneTile::menuItems() {
       {"Copy", Icon::Copy, help::Key::copyBlock,
        [this] { this->services().chain.copyBlock(blockId()); }},
   };
-  for (auto& item : localLoadItems()) items.push_back(std::move(item));
+  if (block_.isPlugin()) {
+    items.push_back({enabled_ ? "Bypass" : "Enable", Icon::Power, help::Key::blockPower,
+                     [this, wasOn = enabled_] { if (enabled_ == wasOn) togglePower(); }});
+    items.push_back({"Remove", Icon::Trash2, help::Key::removeBlock,
+                     [this] { services().chain.removeBlock(blockId()); }});
+  } else {
+    for (auto& item : localLoadItems()) items.push_back(std::move(item));
+  }
   return items;
 }
 

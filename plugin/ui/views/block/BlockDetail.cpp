@@ -69,7 +69,11 @@ void BlockDetail::sync() {
     if (onBack) onBack();
     return;
   }
-  if (!card_) {
+  // Undo or a session restore can reuse a slot id with a different set of
+  // controls. Keep the current card (and keyboard focus) on ordinary edits.
+  if (!card_ || card_->isPlugin() != found.item->isPlugin()) {
+    infoOpen_ = false;
+    setTitle(found.item->isPlugin() ? found.item->tone.title + " editor" : "Tone editor");
     card_ = std::make_unique<BlockCard>(services_, *found.item, found.namDownstream);
     card_->onSwap = [this] {
       if (onSwap) onSwap(blockId_);

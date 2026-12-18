@@ -35,6 +35,21 @@
  */
 namespace chain_snapshot {
 
+// On disk an effect occupies an insert slot. Readers predating effects
+// play that slot dry (an unknown block type would be read as a missing IR).
+// Undo snapshots and the block clipboard use the live type directly.
+inline juce::String blockType(const juce::ValueTree& block) {
+  const auto type = block.getProperty("type").toString();
+  if (type == "insert") {
+    const auto effect = block.getProperty("effectType").toString();
+    // Keep the original internal slot type for history and the clipboard.
+    if (effect == "plugin" && block.hasProperty("pluginFormat")) return "vst3";
+    if (effect == "vst3")
+      return effect;
+  }
+  return type;
+}
+
 inline juce::ValueTree migrated(const juce::ValueTree& snapshot) {
   static const juce::Identifier legacyTap("branchAfterBlockId"), branchSide("branchSide");
   if (!snapshot.hasProperty(legacyTap))
