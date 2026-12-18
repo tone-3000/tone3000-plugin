@@ -34,9 +34,8 @@ LoopPanel::LoopPanel(InputLoop& deck)
   file_.onClick = [this] { choose(deck_.saved(out_) != nullptr); };
   clear_.onClick = [this] {
     if (confirming_) {
-      deck_.clear(out_);
+      notice_ = deck_.clear(out_) ? "" : "Wait until playback stops, then clear again.";
       confirming_ = false;
-      notice_.clear();
     } else {
       confirming_ = true;
     }
@@ -165,9 +164,12 @@ void LoopPanel::timerCallback() {
     if (button.getButtonText() != caption) button.setLabel(caption);
   };
   if (out_) {
-    title_ = s.hasPrint ? "Output recorded" : s.mode == Mode::waiting ? "Waiting for next loop"
+    const auto pass = deck_.saved(true);
+    const bool partial = pass && pass->frames != pass->audio.getNumSamples();
+    title_ = partial ? "Partial pass" : s.hasPrint ? "Output recorded" : s.mode == Mode::waiting ? "Waiting for next loop"
              : printing ? "Recording output" : "Record one pass";
-    detail_ = s.hasPrint ? "Save this pass before closing the app."
+    detail_ = partial ? "Stopped early. Save the captured section or clear it."
+              : s.hasPrint ? "Save this pass before closing the app."
               : printing ? "Stop keeps the audio recorded so far."
               : s.mode == Mode::playing ? "Starts at the next loop boundary."
                                         : "Play a loop at Input first.";
@@ -186,13 +188,16 @@ void LoopPanel::timerCallback() {
   }
   file_.setVisible(!out_);
   file_.setEnabled(!busy_ && !recording && (source || s.rate > 0));
-  clear_.setVisible(available && !recording);
+  clear_.setVisible(available && (out_ || !recording));
   clear_.setEnabled(!busy_ && (out_ || !running));
   label(clear_, confirming_ ? "Clear now" : "Clear");
   primary_.setBounds(18, 132, 112, 34);
   file_.setBounds(138, 132, 110, 34);
   clear_.setBounds(264, 132, 106, 34);
-  if (busy_) detail_ = "Working…";
+  if (deck_.blocked() && (!out_ || !s.hasPrint)) {
+    primary_.setEnabled(false);
+    detail_ = "Close the tuner or finish alignment first.";
+  } else if (busy_) detail_ = "Working…";
   else if (confirming_) detail_ = "Clear this audio? This cannot be undone.";
   else if (notice_.isNotEmpty()) detail_ = notice_;
   const auto description = title_ + ". " + detail_;

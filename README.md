@@ -185,6 +185,10 @@ device without any conversions") open the card exclusively, which takes the
 whole interface away from every other app while the standalone runs. The
 JACK driver shares it.
 
+## Practice with a loop
+
+In the desktop standalone app, turn on **Plugin Settings → Show Loop Player**. Record a dry riff beside Input or open an audio or MIDI file. Press **Loop** or **Play** and adjust your sound. At Output, **Record pass** captures one processed loop. Save both WAV files before closing the app. See the [Loop Player guide](plugin/docs/loop-player.md).
+
 ## Audio processing
 
 The plugin is a JUCE processor running a chain of NAM and IR blocks, anchored

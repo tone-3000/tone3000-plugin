@@ -454,10 +454,7 @@ void Faceplate::resized() {
   // [=][Bal][Output]: the (=) sits on the outer edge, keeping Bal next to the
   // main knob.
   autoBalance_.setTopLeftPosition(at(x), chromeY);
-  if (loop_) {
-    const int dx = balance_.isVisible() ? 0 : secondary + kGroupGap;
-    loop_->output.setTopLeftPosition(at(x) + dx, chromeY + box + 4);
-  }
+  if (loop_) loop_->output.setTopLeftPosition(at(x), chromeY + box + 4);
   balance_.setTopLeftPosition(at(x) + box + kGroupGap, knobY(secondary));
   output_.setTopLeftPosition(at(x) + box + kGroupGap + secondary + kGroupGap, knobY(primary));
 

@@ -23,10 +23,10 @@ TEST(InputLoopTest, DryInputIsUnchangedAndCannotBeReplacedByMistake) {
   deck.prepare(8000);
   Buffer live(1, 467);
   for (int i = 0; i < 467; ++i) live.setSample(0, i, i * 0.001f);
-  EXPECT_EQ(deck.input(live, false), -1);
+  EXPECT_EQ(deck.input(live, InputLoop::Route::sum), -1);
   ASSERT_TRUE(deck.record());
   EXPECT_FALSE(deck.play());
-  EXPECT_EQ(deck.input(live, false), -1);
+  EXPECT_EQ(deck.input(live, InputLoop::Route::sum), -1);
   EXPECT_EQ(deck.saved(false), nullptr);
   ASSERT_TRUE(deck.play());
   const auto clip = deck.saved(false);
@@ -51,13 +51,13 @@ TEST(InputLoopTest, RenderStartsMidCallbackAndEndsAtTheExactFrame) {
   ASSERT_TRUE(deck.play());
   Buffer live(2, 200);
   live.clear();
-  deck.input(live, true);
+  deck.input(live, InputLoop::Route::stereo);
   EXPECT_FLOAT_EQ(live.getSample(0, 100), 0.25f);
   EXPECT_FLOAT_EQ(live.getSample(1, 100), -0.5f);
   ASSERT_TRUE(deck.printPass());
   for (int b = 0; b < 7; ++b) {
     live.clear();
-    const int offset = deck.input(live, true);
+    const int offset = deck.input(live, InputLoop::Route::stereo);
     if (b == 2) EXPECT_EQ(offset, 173);
     for (int i = 0; i < 200; ++i)
       for (int c = 0; c < 2; ++c) live.setSample(c, i, float(b * 200 + i + c));
@@ -71,13 +71,35 @@ TEST(InputLoopTest, RenderStartsMidCallbackAndEndsAtTheExactFrame) {
   EXPECT_FALSE(deck.printPass());
   for (int i = 0; i < 773; ++i) ASSERT_EQ(pass->audio.getSample(1, i), float(574 + i));
   live.clear();
-  deck.input(live, false);
+  deck.input(live, InputLoop::Route::sum);
   EXPECT_FLOAT_EQ(live.getSample(0, 100), -0.125f);
   EXPECT_FLOAT_EQ(live.getSample(1, 100), -0.125f);
   deck.stop();
   live.clear();
-  deck.input(live, true);
+  deck.input(live, InputLoop::Route::stereo);
   EXPECT_EQ(live.getSample(0, 100), 0);
+}
+
+TEST(InputLoopTest, PrintCompensatesReportedLatencyAcrossCallbacks) {
+  InputLoop deck;
+  deck.prepare(8000);
+  deck.setLatency(316);
+  ASSERT_TRUE(deck.load(riff(773)));
+  ASSERT_TRUE(deck.play());
+  Buffer live(2, 200);
+  live.clear();
+  deck.input(live, InputLoop::Route::sum);
+  ASSERT_TRUE(deck.printPass());
+  for (int b = 0; b < 9; ++b) {
+    const auto offset = deck.input(live, InputLoop::Route::sum);
+    for (int i = 0; i < 200; ++i) live.setSample(0, i, float(b * 200 + i));
+    deck.output(live, offset);
+  }
+  const auto pass = deck.saved(true);
+  ASSERT_TRUE(pass);
+  EXPECT_EQ(pass->frames, 773);
+  EXPECT_EQ(pass->audio.getSample(0, 0), 889);
+  EXPECT_EQ(pass->audio.getSample(0, 772), 1661);
 }
 
 TEST(InputLoopTest, RestartAndPartialPassKeepTheOriginalRate) {
@@ -87,10 +109,10 @@ TEST(InputLoopTest, RestartAndPartialPassKeepTheOriginalRate) {
   ASSERT_TRUE(deck.play());
   Buffer live(2, 241);
   live.clear();
-  deck.input(live, false);
+  deck.input(live, InputLoop::Route::sum);
   ASSERT_TRUE(deck.printPass());
   for (int i = 0; i < 3; ++i) {
-    const auto offset = deck.input(live, false);
+    const auto offset = deck.input(live, InputLoop::Route::sum);
     deck.output(live, offset);
   }
   EXPECT_EQ(deck.status().mode, Mode::printing);
@@ -113,7 +135,7 @@ TEST(InputLoopTest, RecordLimitAndLargeBlocks) {
   Buffer live(2, 480057);
   live.clear();
   ASSERT_TRUE(deck.record());
-  deck.input(live, false);
+  deck.input(live, InputLoop::Route::sum);
   EXPECT_EQ(deck.status().mode, Mode::stopped);
   ASSERT_TRUE(deck.saved(false));
   EXPECT_EQ(deck.saved(false)->frames, 480000);
@@ -138,6 +160,25 @@ TEST(InputLoopTest, StereoWavRoundTripResamplingAndInvalidFile) {
   ASSERT_TRUE(file.getFile().replaceWithText("No audio"));
   EXPECT_TRUE(InputLoop::read(file.getFile(), 48000, decoded).failed());
   EXPECT_EQ(decoded->frames, 4800);
+}
+
+TEST(InputLoopTest, RateConversionPreservesBothEndsAndRejectsUltrasonicContent) {
+  juce::TemporaryFile file(".wav");
+  const auto clip = riff();
+  clip->audio.clear();
+  clip->audio.setSample(0, 0, 1.0f);
+  clip->audio.setSample(0, 799, 1.0f);
+  ASSERT_TRUE(InputLoop::write(file.getFile(), *clip).wasOk());
+  InputLoop::Audio decoded;
+  ASSERT_TRUE(InputLoop::read(file.getFile(), 48000, decoded).wasOk());
+  EXPECT_GT(decoded->audio.getSample(0, 0), 0.9f);
+  EXPECT_GT(decoded->audio.getSample(0, 4794), 0.9f);
+  clip->rate = 96000;
+  for (int i = 0; i < 800; ++i)
+    clip->audio.setSample(0, i, std::sin(i * juce::MathConstants<float>::twoPi / 3.0f));
+  ASSERT_TRUE(InputLoop::write(file.getFile(), *clip).wasOk());
+  ASSERT_TRUE(InputLoop::read(file.getFile(), 48000, decoded).wasOk());
+  EXPECT_LT(decoded->audio.getMagnitude(0, 100, 200), 0.001f);
 }
 
 TEST(InputLoopTest, MidiNotesRespectTempoAndEndOfTrack) {
@@ -170,6 +211,36 @@ TEST(InputLoopTest, MidiNotesRespectTempoAndEndOfTrack) {
 }
 
 #if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
+TEST(InputLoopTest, RightInputFeedsTheSharedBranchFromAStereoFile) {
+  using AP = juce::AudioProcessor;
+  AP::setTypeOfNextNewPlugin(AP::wrapperType_Standalone);
+  auto proc = std::make_unique<TONE3000Processor>();
+  AP::setTypeOfNextNewPlugin(AP::wrapperType_Undefined);
+  proc->prepareToPlay(48000, 128);
+  proc->setStereoMode(true);
+  auto state = proc->getChainState(-1);
+  ASSERT_TRUE(proc->setChainBranch("left", (*state["chain"].getArray())[0]["blockId"].toString().toStdString()));
+  proc->setInputMode(TONE3000Processor::InputMode::Right);
+  auto* deck = proc->practiceLoop();
+  ASSERT_TRUE(deck);
+  auto clip = riff(24000, 48000);
+  clip->audio.clear();
+  for (int i = 0; i < 24000; ++i) clip->audio.setSample(1, i, 0.2f * std::sin(i * 0.05f));
+  ASSERT_TRUE(deck->load(clip));
+  ASSERT_TRUE(deck->play());
+  Buffer live(2, 128);
+  juce::MidiBuffer midi;
+  for (int i = 0; i < 100; ++i) {
+    live.clear();
+    proc->processBlock(live, midi);
+  }
+  EXPECT_GT(live.getMagnitude(0, 0, 128), 0.1f);
+  EXPECT_GT(live.getMagnitude(1, 0, 128), 0.1f);
+  proc->startAutoOffset();
+  EXPECT_FALSE(deck->play());
+  proc->releaseResources();
+}
+
 TEST(InputLoopTest, StandaloneTapsTheActualProcessorAndStopsForTuner) {
   using AP = juce::AudioProcessor;
   AP::setTypeOfNextNewPlugin(AP::wrapperType_Standalone);
@@ -208,6 +279,9 @@ TEST(InputLoopTest, StandaloneTapsTheActualProcessorAndStopsForTuner) {
   for (int i = 0; i < 1536; ++i) ASSERT_EQ(pass->audio.getSample(0, i), heard.getSample(0, i));
   proc->setTunerEnabled(true);
   EXPECT_EQ(deck->status().mode, Mode::stopped);
+  EXPECT_FALSE(deck->play());
+  proc->setTunerEnabled(false);
+  EXPECT_TRUE(deck->play());
   proc->releaseResources();
   EXPECT_FALSE(deck->play());
   auto hosted = std::make_unique<TONE3000Processor>();

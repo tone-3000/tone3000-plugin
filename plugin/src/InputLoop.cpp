@@ -2,6 +2,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace {
@@ -26,11 +27,17 @@ void InputLoop::stop() {
   halt();
 }
 
-void InputLoop::clear(bool output) {
-  Audio retired;
-  const juce::SpinLock::ScopedLockType guard(lock);
-  if (output ? printing() : mode != Mode::stopped || active.load()) return;
-  retired.swap(output ? printed : source);
+bool InputLoop::clear(bool output) {
+  // A finished output is never touched by the render callback again. Do
+  // not interrupt playback just to retire it.
+  if (output) {
+    if (printing()) return false;
+    printed.reset();
+    return true;
+  }
+  if (mode != Mode::stopped || active.load()) return false;
+  source.reset();
+  return true;
 }
 
 InputLoop::Status InputLoop::status() const {
@@ -52,6 +59,7 @@ InputLoop::Saved InputLoop::saved(bool output) const {
 }
 
 bool InputLoop::record() {
+  if (blocked()) return false;
   const auto s = status();
   if (s.mode != Mode::stopped || s.duration > 0) return false;
   const auto hz = s.rate;
@@ -80,8 +88,10 @@ bool InputLoop::load(Audio clip) {
 }
 
 bool InputLoop::play() {
+  if (blocked()) return false;
   const juce::SpinLock::ScopedLockType guard(lock);
-  if (!source || !source->frames || source->rate != rate || printing()) return false;
+  if (!source || !source->frames || source->rate != rate ||
+      (mode != Mode::recording && (mode != Mode::stopped || active.load()))) return false;
   cursor = 0;
   display.store(0);
   mode = Mode::playing;
@@ -90,17 +100,19 @@ bool InputLoop::play() {
 }
 
 bool InputLoop::printPass() {
+  if (blocked()) return false;
   const auto s = status();
   if (s.mode != Mode::playing || s.hasPrint || !s.compatible) return false;
   auto clip = std::make_shared<Clip>(s.rate, 2, static_cast<int>(std::llround(s.duration * s.rate)), "Output");
-  const juce::SpinLock::ScopedLockType guard(lock);
-  if (mode != Mode::playing || rate != s.rate || source->frames != clip->audio.getNumSamples()) return false;
+  // Only the message thread arms capture. Publish the buffer and countdown
+  // together without contending with pass-through or loop playback.
   printed.swap(clip);
-  mode = Mode::waiting;
-  return true;
+  printDelay = -1;
+  auto playing = Mode::playing;
+  return mode.compare_exchange_strong(playing, Mode::waiting);
 }
 
-int InputLoop::input(juce::AudioBuffer<float>& buffer, bool stereo) {
+int InputLoop::input(juce::AudioBuffer<float>& buffer, Route route) {
   if (!active.load() || !buffer.getNumChannels()) return -1;
   const juce::SpinLock::ScopedTryLockType guard(lock);
   if (!guard.isLocked() || !source || rate <= 0) return -1;
@@ -125,18 +137,28 @@ int InputLoop::input(juce::AudioBuffer<float>& buffer, bool stereo) {
   const float step = static_cast<float>(1.0 / (0.005 * rate));
   const auto* l = clip.audio.getReadPointer(0);
   const auto* r = clip.audio.getReadPointer(clip.audio.getNumChannels() - 1);
+  if (route == Route::left) r = l;
+  if (route == Route::right) l = r;
   auto* dest = buffer.getArrayOfWritePointers();
   int start = mode == Mode::printing ? 0 : -1;
+  bool waiting = mode == Mode::waiting;
   for (int i = 0; i < count; ++i) {
-    if (!cursor && mode == Mode::waiting && blend >= 1.0f) {
-      mode = Mode::printing;
-      start = i;
+    if (waiting) {
+      if (printDelay < 0 && !cursor && blend >= 1.0f)
+        printDelay = std::max(0, latency.load());
+      if (printDelay == 0) {
+        mode = Mode::printing;
+        waiting = false;
+        start = i;
+      } else if (printDelay > 0) {
+        --printDelay;
+      }
     }
     const float gain = static_cast<float>(std::min({cursor, clip.frames - 1 - cursor, edge})) / edge;
     blend = juce::jlimit(0.0f, 1.0f, blend + (stopping ? -step : step));
     const auto mid = (l[cursor] + r[cursor]) * 0.5f;
     for (int c = 0; c < channels; ++c) {
-      const auto sample = stereo && channels == 2 ? (c ? r[cursor] : l[cursor]) : mid;
+      const auto sample = route == Route::sum ? mid : (c ? r[cursor] : l[cursor]);
       dest[c][i] += blend * (sample * gain - dest[c][i]);
     }
     if (++cursor == clip.frames) cursor = 0;
@@ -164,6 +186,11 @@ namespace {
 using Clip = InputLoop::Clip;
 using Audio = InputLoop::Audio;
 
+bool cancelled() {
+  if (const auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob()) return job->shouldExit();
+  return false;
+}
+
 // A MIDI file is a performance, not a recording. Render notes to a dry
 // plucked string off-thread. Never feed song CCs or program changes to the rig.
 juce::Result readMidi(const juce::File& file, double rate, Audio& clip) {
@@ -171,8 +198,19 @@ juce::Result readMidi(const juce::File& file, double rate, Audio& clip) {
   juce::MidiFile midi;
   int type = 0;
   if (!input.openedOk() || file.getSize() > 2 * 1024 * 1024 ||
-      !midi.readFrom(input, true, &type) || type == 2 || !midi.getTimeFormat())
+      !midi.readFrom(input, false, &type) || type == 2 || !midi.getTimeFormat())
     return juce::Result::fail("Choose a type 0 or 1 MIDI file up to 2 MB.");
+  // Limit work before JUCE walks the tempo map once per event.
+  int events = 0, changes = 0;
+  const auto complex = juce::Result::fail("Choose a simpler MIDI part.");
+  for (int t = 0; t < midi.getNumTracks(); ++t) {
+    auto& track = *midi.getTrack(t);
+    if ((events += track.getNumEvents()) > 32768 || cancelled()) return complex;
+    for (int i = 0; i < track.getNumEvents(); ++i) {
+      const auto& m = track.getEventPointer(i)->message;
+      if ((m.isTempoMetaEvent() || m.isTimeSignatureMetaEvent()) && ++changes > 512) return complex;
+    }
+  }
   midi.convertTimestampTicksToSeconds();
   const auto duration = midi.getLastTimestamp();
   if (!std::isfinite(duration) || duration <= 0 || duration > InputLoop::maxSeconds)
@@ -187,14 +225,19 @@ juce::Result readMidi(const juce::File& file, double rate, Audio& clip) {
   juce::int64 remaining = static_cast<juce::int64>(count) * 32;
   for (int t = 0; t < midi.getNumTracks(); ++t) {
     auto& track = *midi.getTrack(t);
-    for (int i = 0; i < track.getNumEvents(); ++i) {
-      auto* event = track.getEventPointer(i);
-      if (!event->message.isNoteOn()) continue;
-      const auto* release = event->noteOffObject;
-      const double begin = event->message.getTimeStamp();
-      const double end = release ? release->message.getTimeStamp() : duration;
+    // Pair backwards in one pass. A retrigger releases the previous note.
+    std::array<double, 16 * 128> ends;
+    ends.fill(duration);
+    for (int i = track.getNumEvents(); --i >= 0;) {
+      const auto& message = track.getEventPointer(i)->message;
+      if (!message.isNoteOnOrOff()) continue;
+      if (!juce::isPositiveAndBelow(message.getNoteNumber(), 128) || message.getChannel() < 1) continue;
+      auto& next = ends[static_cast<size_t>((message.getChannel() - 1) * 128 + message.getNoteNumber())];
+      const double begin = message.getTimeStamp();
+      const double end = std::exchange(next, begin);
+      if (!message.isNoteOn()) continue;
       if (!(begin >= 0 && end <= duration && end > begin)) continue;
-      const double hz = juce::MidiMessage::getMidiNoteInHertz(event->message.getNoteNumber());
+      const double hz = juce::MidiMessage::getMidiNoteInHertz(message.getNoteNumber());
       if (hz > rate * 0.4) continue;
       const int start = juce::roundToInt(begin * rate);
       const int stop = juce::roundToInt(end * rate);
@@ -204,8 +247,9 @@ juce::Result readMidi(const juce::File& file, double rate, Audio& clip) {
         return juce::Result::fail("Choose a simpler MIDI part.");
       const double step = juce::MathConstants<double>::twoPi * hz / rate;
       const double decay = std::exp(-2.2 / rate);
-      double level = 0.24 * event->message.getFloatVelocity();
+      double level = 0.24 * message.getFloatVelocity();
       for (int j = start; j < last; ++j) {
+        if ((j & 8191) == 0 && cancelled()) return complex;
         const double phase = (j - start) * step;
         const double attack = std::min(1.0, (j - start) / (rate * 0.003));
         const double tail = j < stop ? 1.0 : (last - j) / static_cast<double>(last - stop);
@@ -222,6 +266,43 @@ juce::Result readMidi(const juce::File& file, double rate, Audio& clip) {
   rendered->frames = count;
   clip = std::move(rendered);
   return juce::Result::ok();
+}
+
+// Centred, windowed sinc for offline files. Scale the passband down before
+// decimation. Looking both ways avoids shifting the attack or losing the tail.
+bool convertRate(const juce::AudioBuffer<float>& in, double ratio, juce::AudioBuffer<float>& out) {
+  constexpr int phases = 512;
+  const double scale = std::max(1.0, ratio);
+  const double cutoff = 0.94 / scale;
+  const int radius = static_cast<int>(std::ceil(24 * scale));
+  juce::AudioBuffer<float> table(phases, 2 * radius);
+  for (int phase = 0; phase < phases; ++phase) {
+    auto* taps = table.getWritePointer(phase);
+    double sum = 0;
+    for (int j = 0; j < 2 * radius; ++j) {
+      const double x = juce::MathConstants<double>::pi * (j + 1 - radius - double(phase) / phases);
+      const auto weight = (x == 0 ? cutoff : std::sin(x * cutoff) / x) *
+                          (0.5 + 0.5 * std::cos(x / radius));
+      taps[j] = static_cast<float>(weight);
+      sum += weight;
+    }
+    juce::FloatVectorOperations::multiply(taps, static_cast<float>(1.0 / sum), 2 * radius);
+  }
+  for (int c = 0; c < in.getNumChannels(); ++c) {
+    const auto* src = in.getReadPointer(c);
+    auto* dest = out.getWritePointer(c);
+    for (int i = 0; i < out.getNumSamples(); ++i) {
+      if ((i & 8191) == 0 && cancelled()) return false;
+      const auto pos = std::llround(i * ratio * phases);
+      const int first = static_cast<int>(pos / phases) - radius + 1;
+      const auto* taps = table.getReadPointer(static_cast<int>(pos % phases));
+      float value = 0;
+      const int limit = std::min(radius * 2, in.getNumSamples() - first);
+      for (int j = std::max(0, -first); j < limit; ++j) value += taps[j] * src[first + j];
+      dest[i] = value;
+    }
+  }
+  return true;
 }
 }  // namespace
 
@@ -243,16 +324,18 @@ juce::Result InputLoop::read(const juce::File& file, double hz, Audio& result) {
   juce::AudioBuffer<float> original;
   if (hz != reader->sampleRate) original.setSize(clip->audio.getNumChannels(), n);
   auto& decoded = original.getNumSamples() ? original : clip->audio;
-  if (!reader->read(&decoded, 0, n, 0, true, true)) return juce::Result::fail(invalid);
-  for (int c = 0; c < clip->audio.getNumChannels(); ++c) {
-    auto* data = decoded.getWritePointer(c);
-    for (int i = 0; i < n; ++i)
-      if (!std::isfinite(data[i])) return juce::Result::fail("The audio contains invalid samples.");
-    if (original.getNumSamples()) {
-      juce::WindowedSincInterpolator resampler;
-      resampler.process(ratio, data, clip->audio.getWritePointer(c), count, n, 0);
+  for (int i = 0; i < n; i += 8192) {
+    const int size = std::min(n - i, 8192);
+    if (cancelled() || !reader->read(&decoded, i, size, i, true, true)) return juce::Result::fail(invalid);
+    for (int c = 0; c < decoded.getNumChannels(); ++c) {
+      const auto* data = decoded.getReadPointer(c, i);
+      for (int f = 0; f < size; ++f)
+        if (!std::isfinite(data[f]) || std::abs(data[f]) > 64.0f)
+          return juce::Result::fail("The audio contains invalid samples.");
     }
   }
+  if (original.getNumSamples() && !convertRate(original, ratio, clip->audio))
+    return juce::Result::fail("Import cancelled.");
   clip->frames = count;
   result = std::move(clip);
   return juce::Result::ok();

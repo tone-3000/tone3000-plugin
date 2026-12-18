@@ -15,11 +15,11 @@ struct LoopControlsTests final : juce::UnitTest {
     expect(deck.record());
     juce::AudioBuffer<float> data(2, 256);
     data.clear();
-    deck.input(data, true);
+    deck.input(data, InputLoop::Route::stereo);
     expect(deck.play());
-    deck.input(data, true);
+    deck.input(data, InputLoop::Route::stereo);
     expect(deck.printPass());
-    deck.output(data, deck.input(data, true));
+    deck.output(data, deck.input(data, InputLoop::Route::stereo));
     expect(deck.status().hasPrint);
     panel.showButtons(false);
     expect(!panel.input.isVisible() && !panel.output.isVisible());

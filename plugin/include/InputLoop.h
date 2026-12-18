@@ -1,7 +1,7 @@
 #pragma once
 
 #include <juce_audio_basics/juce_audio_basics.h>
-#include <array>
+#include <functional>
 #include <memory>
 
 // Standalone practice transport. A clip is immutable once recording stops.
@@ -28,9 +28,13 @@ public:
     bool hasPrint, compatible;
   };
 
+  // Only transport commands consult the interlock, on the message thread.
+  explicit InputLoop(std::function<bool()> blocked = {}) : blocked_(std::move(blocked)) {}
+  bool blocked() const { return blocked_ && blocked_(); }
   void prepare(double hz);
   void stop();
-  void clear(bool output);
+  bool clear(bool output);
+  void setLatency(int frames) { latency.store(frames); }
   bool record();
   bool play();
   bool printPass();
@@ -39,19 +43,22 @@ public:
   Status status() const;
 
   // Returns an output offset only when this buffer contains a print.
-  int input(juce::AudioBuffer<float>&, bool stereo);
+  enum class Route { left, right, sum, stereo };
+  int input(juce::AudioBuffer<float>&, Route);
   void output(const juce::AudioBuffer<float>&, int offset);
 
   static juce::Result read(const juce::File&, double rate, Audio&);
   static juce::Result write(const juce::File&, const Clip&);
 
 private:
-  mutable juce::SpinLock lock;
+  std::function<bool()> blocked_;
+  juce::SpinLock lock;
   std::atomic<bool> active{false};
   std::atomic<Mode> mode{Mode::stopped};
   std::atomic<double> rate{0};
   std::atomic<int> display{0};
-  int cursor = 0;
+  std::atomic<int> latency{0};
+  int cursor = 0, printDelay = -1;
   float blend = 0;
   Audio source, printed;
   bool printing() const { return mode == Mode::waiting || mode == Mode::printing; }
