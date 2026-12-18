@@ -216,6 +216,7 @@ void BlockCard::buildHeader() {
 
   info_.onClick = [this] { setShowInfo(!showInfo_); };
   addChildComponent(info_);
+  popOut_.setComponentID("togglePluginWindow");
   popOut_.onClick = [this] { togglePluginWindow(); };
   addChildComponent(popOut_);
   share_.onClick = [this] { share(); };

@@ -9,7 +9,9 @@ void subtractCover(const juce::Component& target, const juce::Component& cover, 
   if (area.isEmpty() || !cover.isVisible() || cover.getAlpha() <= 0.0f) return;
   bool self = false, children = false;
   cover.getInterceptsMouseClicks(self, children);
-  if (self) {
+  // A toast paints its own bounds but passes all pointer events through.
+  // A transparent overlay container only covers through its children.
+  if (self || !children) {
     area.subtract(target.getLocalArea(&cover, cover.getLocalBounds()));
     return;
   }

@@ -30,6 +30,8 @@ public:
     if (auto* peer = content.getPeer()) setHWND(peer->getNativeHandle());
   }
 
+  ~Clip() override { setHWND(nullptr); }
+
   // Reparented under the app window. Showing the content any earlier would
   // flash it as a top-level window.
   bool attached() const {
@@ -43,6 +45,12 @@ public:
     if (hwnd == nullptr || peer == nullptr || getWidth() <= 0 || getHeight() <= 0) return;
     // The same physical box HWNDComponent gives the window.
     const auto box = peer->getAreaCoveredBy(*this).toFloat() * static_cast<float>(peer->getPlatformScaleFactor());
+    // A transform on NativeEditor can change the physical rectangle with
+    // no logical resize notification on the card.
+    if (box != previousBox_) {
+      previousBox_ = box;
+      updateHWNDBounds();
+    }
     const auto scale = juce::AffineTransform::scale(box.getWidth() / static_cast<float>(getWidth()),
                                                     box.getHeight() / static_cast<float>(getHeight()));
     juce::Array<juce::Rectangle<int>> rects;
@@ -65,6 +73,7 @@ public:
   } content;
 
 private:
+  juce::Rectangle<float> previousBox_;
   juce::Array<juce::Rectangle<int>> applied_{juce::Rectangle<int>(-1, -1, 0, 0)};
 };
 
@@ -76,7 +85,7 @@ class HostedPluginView final : public PluginView,
 public:
   HostedPluginView(TONE3000Processor& processor, std::string blockId)
       : processor_(processor), id_(std::move(blockId)) {
-    addAndMakeVisible(clip_);
+    addAndMakeVisible(*clip_);
     for (auto* bar : {&hbar_, &vbar_}) {
       bar->addListener(this);
       addChildComponent(*bar);
@@ -119,14 +128,14 @@ public:
 
   // Vendor scaling waits for the next tick, outside the card's layout.
   void resized() override {
-    refit_ = true;
+    if (getWidth() != std::exchange(lastWidth_, getWidth())) refit_ = true;
     layoutEditor();
   }
 
 private:
   // Moves the clip region with the scrolling column at once, not a tick later.
   struct Watcher final : juce::ComponentMovementWatcher {
-    explicit Watcher(HostedPluginView& v) : ComponentMovementWatcher(&v.clip_), view(v) {}
+    explicit Watcher(HostedPluginView& v) : ComponentMovementWatcher(v.clip_.get()), view(v) {}
     void componentMovedOrResized(bool, bool) override { view.updateClip(); }
     void componentPeerChanged() override {}
     void componentVisibilityChanged() override { view.updateClip(); }
@@ -166,7 +175,7 @@ private:
         undock();
         if (self == nullptr) return;
       }
-      if (place == Place::inside && editor_ == nullptr && isShowing() && clip_.attached()) {
+      if (place == Place::inside && editor_ == nullptr && isShowing() && clip_->attached()) {
         dock(plugin);
         if (self == nullptr) return;
       }
@@ -177,7 +186,7 @@ private:
     }  // never hold the effect between ticks
     const auto zoom = juce::Component::getApproximateScaleFactorForComponent(this);
     const bool zoomed = std::abs(zoom - zoom_) > 0.001f;
-    if (zoomed || std::exchange(refit_, false)) {
+    if (std::exchange(refit_, false) || zoomed) {
       zoom_ = zoom;
       fit();
       if (self == nullptr) return;
@@ -189,12 +198,19 @@ private:
 
   void dock(const HostedPlugin::Ptr& plugin) {
     const juce::Component::SafePointer<juce::Component> self(this);
-    clip_.content.setVisible(true);
-    auto* editor = plugin->dockEditor(clip_.content);
-    if (self == nullptr || editor == nullptr) return;
+    const auto host = clip_;
+    host->content.setVisible(true);
+    if (!self) return;
+    auto* editor = plugin->dockEditor(host->content);
+    if (self == nullptr) {
+      plugin->undockEditor(host->content);
+      return;
+    }
+    if (editor == nullptr) return;
     editor_ = editor;
     dockedPlugin_ = plugin;
     editor->addComponentListener(this);
+    natural_ = {static_cast<float>(editor->getWidth()), static_cast<float>(editor->getHeight())};
     applied_ = 1.0f;
     // The generic editor scales by transform, which the layout does not measure.
     scales_ = dynamic_cast<juce::GenericAudioProcessorEditor*>(editor) == nullptr;
@@ -210,17 +226,18 @@ private:
     const bool had = editor_ != nullptr;
     if (auto* editor = editor_.getComponent()) editor->removeComponentListener(this);
     editor_ = nullptr;
-    if (const auto plugin = dockedPlugin_.lock()) {
-      dockedPlugin_.reset();
-      plugin->undockEditor(clip_.content);
-      // This view may have held the last reference to a removed effect.
-      processor_.serviceHostedPluginsSoon();
-    }
+    const auto plugin = dockedPlugin_.lock();
     dockedPlugin_.reset();
     if (had) {
       hbar_.setVisible(false);
       vbar_.setVisible(false);
       triggerAsyncUpdate();
+    }
+    if (plugin) {
+      const auto host = clip_;
+      const juce::Component::SafePointer<juce::Component> self(this);
+      plugin->undockEditor(host->content);
+      if (self != nullptr) processor_.serviceHostedPluginsSoon();
     }
   }
 
@@ -228,17 +245,17 @@ private:
   void fit() {
     auto* editor = editor_.getComponent();
     if (editor == nullptr || !scales_ || zoom_ <= 0.0f || getWidth() <= 0) return;
-    const juce::Point<float> size(static_cast<float>(editor->getWidth()), static_cast<float>(editor->getHeight()));
     const juce::Point<float> room(static_cast<float>(getWidth()) * zoom_, static_cast<float>(kMaxHeight) * zoom_);
-    const auto scale = HostedEditorLayout::fitScale(size / applied_, room, zoom_);
+    // Use the original dimensions. A vendor may resize asynchronously or
+    // round requests to the nearest supported zoom. Height changes alone
+    // must not feed back into a new scale request.
+    const auto scale = HostedEditorLayout::fitScale(natural_, room, zoom_);
     if (std::abs(scale - applied_) < 0.005f) return;
-    const juce::Component::SafePointer<juce::Component> self(this);
-    editor->setScaleFactor(scale);
-    if (self == nullptr || editor_ == nullptr) return;
-    // A plug-in without content scaling keeps its size. It scrolls instead.
-    const juce::Point<float> now(static_cast<float>(editor_->getWidth()), static_cast<float>(editor_->getHeight()));
-    if (std::abs(scale / applied_ - 1.0f) > 0.05f && now.getDistanceFrom(size) < 2.0f) scales_ = false;
+    const auto plugin = dockedPlugin_.lock();
+    if (!plugin) return;
+    const auto host = clip_;
     applied_ = scale;
+    plugin->setDockScale(host->content, scale);
   }
 
   // The editor sits in desktop units inside the clip: centred when it fits,
@@ -249,7 +266,7 @@ private:
     if (editor == nullptr || zoom_ <= 0.0f) {
       hbar_.setVisible(false);
       vbar_.setVisible(false);
-      clip_.setBounds(area);
+      clip_->setBounds(area);
       updateClip();
       return;
     }
@@ -262,7 +279,7 @@ private:
     if (wide) hbar_.setBounds(area.removeFromBottom(kBar));
     vbar_.setVisible(tall);
     hbar_.setVisible(wide);
-    clip_.setBounds(area);
+    clip_->setBounds(area);
 
     const double viewW = area.getWidth() * zoom_, viewH = area.getHeight() * zoom_;
     hbar_.setRangeLimits(0.0, editor->getWidth(), juce::dontSendNotification);
@@ -278,7 +295,7 @@ private:
   }
 
   void updateClip() {
-    if (clip_.isShowing()) clip_.setVisibleArea(HostedEditorLayout::visibleArea(clip_));
+    if (clip_->isShowing()) clip_->setVisibleArea(HostedEditorLayout::visibleArea(*clip_));
   }
 
   void componentMovedOrResized(juce::Component&, bool, bool wasResized) override {
@@ -291,12 +308,15 @@ private:
 
   TONE3000Processor& processor_;
   const std::string id_;
-  Clip clip_;
+  // Keep the native parent alive if the view is dismissed inside a vendor callback.
+  std::shared_ptr<Clip> clip_ = std::make_shared<Clip>();
   Watcher watcher_{*this};
   juce::ScrollBar hbar_{false}, vbar_{true};
   juce::Component::SafePointer<juce::AudioProcessorEditor> editor_;
   std::weak_ptr<HostedPlugin> dockedPlugin_;
   Place place_ = Place::none;
+  juce::Point<float> natural_;
+  int lastWidth_ = -1;
   float zoom_ = 0.0f, applied_ = 1.0f;
   bool scales_ = true, refreshing_ = false, refit_ = false;
 };

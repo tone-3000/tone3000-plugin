@@ -23,6 +23,7 @@ public:
   // messages, so each call keeps this slot alive until it returns.
   bool showEditor();
   juce::AudioProcessorEditor* dockEditor(juce::Component& host);
+  void setDockScale(const juce::Component& host, float scale);
   void undockEditor(const juce::Component& host);
   bool editorInWindow() const;
   void closeEditor();

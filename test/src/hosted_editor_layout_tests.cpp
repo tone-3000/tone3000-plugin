@@ -25,6 +25,7 @@ struct Tree {
     overlay.setBounds(root.getLocalBounds());
     overlay.setInterceptsMouseClicks(false, true);
     overlay.addChildComponent(toast);
+    toast.setInterceptsMouseClicks(false, false);  // as in ToastView
     toast.setBounds(150, 450, 200, 50);
   }
 };

@@ -73,7 +73,23 @@ struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorLis
   // Owned by the UI component it sits in, or deleted here first.
   juce::Component::SafePointer<juce::AudioProcessorEditor> docked;
   // An editor is being created or deleted. Vendor code may pump messages.
-  bool busy = false;
+  bool busy = false, closeRequested = false;
+
+  // A vendor can dispatch Back, Close or a preset change while inside
+  // createEditor, setScaleFactor or a native window notification. Do not
+  // destroy its editor until the outermost call returns.
+  struct EditorCall {
+    explicit EditorCall(Engine& owner) : e(owner) { e.busy = true; }
+    ~EditorCall() {
+      if (e.closeRequested) {
+        e.window.reset();
+        retireEditor(e.docked.getComponent());
+        e.closeRequested = false;
+      }
+      e.busy = false;
+    }
+    Engine& e;
+  };
 #endif
   juce::AudioBuffer<float> scratch{2, kChunk};
   juce::MidiBuffer midi;
@@ -299,8 +315,8 @@ bool HostedPlugin::showEditor() {
   if (!engine || engine->busy) return false;
   const auto keep = shared_from_this();
   auto& e = *engine;
+  Engine::EditorCall call(e);
   if (!e.window) {
-    const juce::ScopedValueSetter<bool> busy(e.busy, true);
     // One editor per instance: take it out of the card first.
     retireEditor(e.docked.getComponent());
     auto* editor = makeEditor(*e.instance);
@@ -309,8 +325,8 @@ bool HostedPlugin::showEditor() {
     });
   }
   e.window->setVisible(true);
-  e.window->toFront(true);
-  return true;
+  if (!e.closeRequested) e.window->toFront(true);
+  return !e.closeRequested;
 #else
   return false;
 #endif
@@ -322,7 +338,7 @@ juce::AudioProcessorEditor* HostedPlugin::dockEditor(juce::Component& host) {
   const auto keep = shared_from_this();
   auto& e = *engine;
   if (e.docked != nullptr && e.docked->getParentComponent() == &host) return e.docked.getComponent();
-  const juce::ScopedValueSetter<bool> busy(e.busy, true);
+  Engine::EditorCall call(e);
   const juce::Component::SafePointer<juce::Component> target(&host);
   retireEditor(e.docked.getComponent());  // still in a card that is going away
   auto* editor = makeEditor(*e.instance);
@@ -336,10 +352,21 @@ juce::AudioProcessorEditor* HostedPlugin::dockEditor(juce::Component& host) {
   // it only once it is in the host.
   editor->setVisible(false);
   target->addAndMakeVisible(editor);
-  return editor;
+  return e.closeRequested ? nullptr : e.docked.getComponent();
 #else
   juce::ignoreUnused(host);
   return nullptr;
+#endif
+}
+
+void HostedPlugin::setDockScale(const juce::Component& host, float scale) {
+#if JUCE_PLUGINHOST_VST3
+  if (!engine || engine->busy || !engine->docked || engine->docked->getParentComponent() != &host) return;
+  const auto keep = shared_from_this();
+  Engine::EditorCall call(*engine);
+  engine->docked->setScaleFactor(scale);
+#else
+  juce::ignoreUnused(host, scale);
 #endif
 }
 
@@ -347,7 +374,11 @@ void HostedPlugin::undockEditor(const juce::Component& host) {
 #if JUCE_PLUGINHOST_VST3
   if (!engine || engine->docked == nullptr || engine->docked->getParentComponent() != &host) return;
   const auto keep = shared_from_this();
-  const juce::ScopedValueSetter<bool> busy(engine->busy, true);
+  if (engine->busy) {
+    engine->closeRequested = true;
+    return;
+  }
+  Engine::EditorCall call(*engine);
   retireEditor(engine->docked.getComponent());
 #else
   juce::ignoreUnused(host);
@@ -366,7 +397,11 @@ void HostedPlugin::closeEditor() {
 #if JUCE_PLUGINHOST_VST3
   if (!engine) return;
   const auto keep = shared_from_this();
-  const juce::ScopedValueSetter<bool> busy(engine->busy, true);
+  if (engine->busy) {
+    engine->closeRequested = true;
+    return;
+  }
+  Engine::EditorCall call(*engine);
   // Move out first: a nested dispatch then sees no window to show again.
   if (auto window = std::move(engine->window)) window.reset();
   retireEditor(engine->docked.getComponent());
