@@ -216,6 +216,7 @@ TEST(InputLoopTest, RightInputFeedsTheSharedBranchFromAStereoFile) {
   AP::setTypeOfNextNewPlugin(AP::wrapperType_Standalone);
   auto proc = std::make_unique<TONE3000Processor>();
   AP::setTypeOfNextNewPlugin(AP::wrapperType_Undefined);
+  proc->setPlayConfigDetails(2, 2, 48000, 128);
   proc->prepareToPlay(48000, 128);
   proc->setStereoMode(true);
   auto state = proc->getChainState(-1);
@@ -241,11 +242,56 @@ TEST(InputLoopTest, RightInputFeedsTheSharedBranchFromAStereoFile) {
   proc->releaseResources();
 }
 
+TEST(InputLoopTest, PrintedPulseStaysAlignedAtDeviceRates) {
+  for (int hz : {44100, 48000, 96000}) {
+    SCOPED_TRACE(hz);
+    using AP = juce::AudioProcessor;
+    AP::setTypeOfNextNewPlugin(AP::wrapperType_Standalone);
+    auto proc = std::make_unique<TONE3000Processor>();
+    AP::setTypeOfNextNewPlugin(AP::wrapperType_Undefined);
+    proc->parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+    proc->setPlayConfigDetails(2, 2, hz, 128);
+    proc->prepareToPlay(hz, 128);
+    auto* deck = proc->practiceLoop();
+    ASSERT_NE(deck, nullptr);
+    constexpr int frames = 6011, pulse = 2731;
+    auto clip = riff(frames, hz);
+    clip->audio.clear();
+    // A one-frame impulse can fall between decimation phases at 96 kHz.
+    // A short, smooth pulse survives the trip through the 48 kHz chain.
+    for (int c = 0; c < 2; ++c)
+      for (int i = -24; i <= 24; ++i)
+        clip->audio.setSample(c, pulse + i, 0.5f * static_cast<float>(std::exp(-0.5 * i * i / 16.0)));
+    ASSERT_TRUE(deck->load(clip));
+    ASSERT_TRUE(deck->play());
+    Buffer live(2, 128);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 240; ++i) {
+      if (i == 112) ASSERT_TRUE(deck->printPass());
+      live.clear();
+      proc->processBlock(live, midi);
+    }
+    const auto pass = deck->saved(true);
+    ASSERT_TRUE(pass);
+    ASSERT_EQ(pass->frames, frames);
+    for (int c = 0; c < 2; ++c) {
+      const auto* samples = pass->audio.getReadPointer(c);
+      int peak = 0;
+      for (int i = 1; i < frames; ++i)
+        if (std::abs(samples[i]) > std::abs(samples[peak])) peak = i;
+      EXPECT_GT(samples[peak], 0.1f);
+      EXPECT_NEAR(peak, pulse, 1);
+    }
+    proc->releaseResources();
+  }
+}
+
 TEST(InputLoopTest, StandaloneTapsTheActualProcessorAndStopsForTuner) {
   using AP = juce::AudioProcessor;
   AP::setTypeOfNextNewPlugin(AP::wrapperType_Standalone);
   auto proc = std::make_unique<TONE3000Processor>();
   AP::setTypeOfNextNewPlugin(AP::wrapperType_Undefined);
+  proc->setPlayConfigDetails(2, 2, 48000, 128);
   proc->prepareToPlay(48000, 128);
   auto* deck = proc->practiceLoop();
   ASSERT_TRUE(deck);
@@ -281,6 +327,11 @@ TEST(InputLoopTest, StandaloneTapsTheActualProcessorAndStopsForTuner) {
   EXPECT_EQ(deck->status().mode, Mode::stopped);
   EXPECT_FALSE(deck->play());
   proc->setTunerEnabled(false);
+  // Finish the handoff to live input before restarting from frame zero.
+  for (int i = 0; i < 3; ++i) {
+    live.clear();
+    proc->processBlock(live, midi);
+  }
   EXPECT_TRUE(deck->play());
   proc->releaseResources();
   EXPECT_FALSE(deck->play());
