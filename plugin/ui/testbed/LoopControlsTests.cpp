@@ -27,6 +27,10 @@ struct LoopControlsTests final : juce::UnitTest {
     panel.showButtons(true);
     expect(deck.saved(false) && deck.saved(true));
     expect(deck.status().mode == InputLoop::Mode::stopped);
+    // Hide requests a fade back to live input. A restart during that
+    // fade would jump straight to the start at the old playback gain.
+    expect(!deck.play());
+    deck.input(data, InputLoop::Route::stereo);
     beginTest("Closing the editor cannot leave the loop running");
     {
       LoopPanel other(deck);
