@@ -1,5 +1,7 @@
 #include "PluginPicker.h"
 
+#include "../../include/PluginFormats.h"
+
 #include "DragScroller.h"
 #include "MenuRow.h"
 #include "Popover.h"
@@ -15,8 +17,8 @@ struct PluginPicker::Menu final : Popover {
     auto addRow = [&](juce::String label, juce::File file) {
       auto row = std::make_unique<MenuRow>(label, std::nullopt);
       row->setTitle(label);
-      row->setHelpText(file == juce::File() ? "Select a local VST3 file or bundle."
-                                            : "Load this VST3 from " + file.getFullPathName());
+      row->setHelpText(file == juce::File() ? "Select a local audio plug-in file or bundle."
+                                            : "Load this " + plugin_formats::label(file) + " from " + file.getFullPathName());
       row->onClick = [this, &picker, file] {
         if (!isOpen()) return;
         close();
@@ -26,8 +28,9 @@ struct PluginPicker::Menu final : Popover {
       content.addAndMakeVisible(*row);
       rows.push_back(std::move(row));
     };
-    for (const auto& file : files) addRow(file.getFileNameWithoutExtension(), file);
-    addRow("Browse for VST3...", {});
+    for (const auto& file : files)
+      addRow(file.getFileNameWithoutExtension() + "  (" + plugin_formats::label(file) + ")", file);
+    addRow("Browse for plug-in...", {});
     content.setSize(width, rows.back()->getBottom());
     viewport.setViewedComponent(&content, false);
     viewport.setBounds(inset, inset + heading, width, std::min(content.getHeight(), MenuRow::kHeight * 7));
@@ -39,7 +42,7 @@ struct PluginPicker::Menu final : Popover {
     auto box = getLocalBounds().toFloat();
     paint::fill(g, box, theme::kPanelCorner, theme::kPanelBg);
     paint::border(g, box, theme::kPanelCorner, theme::kBorder);
-    paint::text(g, "INSTALLED VST3", {20, 8, getWidth() - 40, 30}, Fonts::mono(12), theme::kMuted);
+    paint::text(g, "INSTALLED EFFECTS", {20, 8, getWidth() - 40, 30}, Fonts::mono(12), theme::kMuted);
   }
 
   std::vector<std::unique_ptr<MenuRow>> rows;
@@ -50,7 +53,7 @@ struct PluginPicker::Menu final : Popover {
 PluginPicker::PluginPicker(Backend& backend, const juce::String& label) : PillButton(label, Style::outline) {
   setComponentID("hostPlugins");
   setTitle(label);
-  setHelpText("Choose a trusted VST3 effect. It runs inside TONE3000 and can reopen with this rig.");
+  setHelpText("Choose a trusted audio effect. It runs inside TONE3000 and can reopen with this rig.");
   onClick = [this, &backend] {
     if (menu_ && menu_->isOpen()) return close();
     menu_ = std::make_unique<Menu>(*this, backend.installedPlugins());
@@ -71,7 +74,11 @@ void PluginPicker::choose(juce::File file) {
       if (auto pick = self->onPick) pick(file);
       return;
     }
-    self->chooser_ = std::make_unique<juce::FileChooser>("Choose a trusted VST3 effect", juce::File(), "*.vst3");
+    juce::String filter = "*.vst3;*.lv2";
+    if (plugin_formats::supported("AU")) filter += ";*.component";
+    if (plugin_formats::supported("LADSPA")) filter += ";*.so";
+    // Windows' native folder picker cannot also select single-file effects.
+    self->chooser_ = std::make_unique<juce::FileChooser>("Choose a trusted audio effect", juce::File(), filter, false);
     self->chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
                                     juce::FileBrowserComponent::canSelectDirectories,
         [self](const juce::FileChooser& chooser) {

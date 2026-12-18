@@ -6,7 +6,7 @@
 //   eq:    BlockEqView, edge to edge
 //   info:  smaller artwork + ToneMeta with BlockInfoPanel; grows past the
 //          fixed height and the owner scrolls it.
-// A hosted effect (Windows standalone) shows its own editor in the centre
+// A hosted effect (desktop standalone) shows its own editor in the centre
 // column. Oversized editors scroll inside the card so Mix and the level
 // knobs stay put. Closing a detached editor brings it back to the card.
 // Controls hold optimistic values and native converges via chain resyncs

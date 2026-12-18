@@ -264,7 +264,7 @@ void TONE3000Processor::serializeChainToTree(
 
     if (includeModelData && block->type == ChainBlockType::VST3) {
       // Older versions see a free slot here. See chain_snapshot::blockType.
-      blockState.setProperty("effectType", chainBlockTypeToString(block->type), nullptr);
+      blockState.setProperty("effectType", blockState.hasProperty("pluginFormat") ? "plugin" : "vst3", nullptr);
       blockState.setProperty("type", "insert", nullptr);
     }
 

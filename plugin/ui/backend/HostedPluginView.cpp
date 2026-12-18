@@ -3,9 +3,11 @@
 #include "HostedEditorLayout.h"
 #include "Processor.h"
 
-#if JUCE_PLUGINHOST_VST3 && JUCE_WINDOWS
+#if JUCE_PLUGINHOST_VST3
 #include <juce_gui_extra/juce_gui_extra.h>
+#if JUCE_WINDOWS
 #include <windows.h>
+#endif
 
 #include <cmath>
 #include <utility>
@@ -13,12 +15,13 @@
 
 namespace t3k::ui {
 
-#if JUCE_PLUGINHOST_VST3 && JUCE_WINDOWS
+#if JUCE_PLUGINHOST_VST3
 namespace {
 
 constexpr int kTickMs = 33;      // follows overlays, the window and the zoom
 constexpr int kBar = 8;          // scrollbar thickness, design px
 
+#if JUCE_WINDOWS
 // A native child window around the vendor editor. Windows clips a child
 // window only to its parent window, never to components, so the editor
 // lives in this window and its region is cut to what the user can see.
@@ -75,6 +78,18 @@ private:
   juce::Rectangle<float> previousBox_;
   juce::Array<juce::Rectangle<int>> applied_{juce::Rectangle<int>(-1, -1, 0, 0)};
 };
+
+#else
+// The portable card uses JUCE parameter controls. They follow the editor's
+// transform and clipping. The native UI has a peer of its own on pop-out.
+class Clip final : public juce::Component {
+public:
+  Clip() { addAndMakeVisible(content); }
+  bool attached() const { return getPeer() != nullptr; }
+  void resized() override { content.setBounds(getLocalBounds()); }
+  juce::Component content;
+};
+#endif
 
 class HostedPluginView final : public PluginView,
                                private juce::Timer,
@@ -177,7 +192,7 @@ private:
         triggerAsyncUpdate();
       }
     }  // never hold the effect between ticks
-    const auto zoom = juce::Component::getApproximateScaleFactorForComponent(this);
+    const auto zoom = cardZoom();
     const bool zoomed = std::abs(zoom - zoom_) > 0.001f;
     if (std::exchange(refit_, false) || zoomed) {
       zoom_ = zoom;
@@ -186,6 +201,14 @@ private:
       layoutEditor();
     }
     updateClip();
+  }
+
+  float cardZoom() const {
+#if JUCE_WINDOWS
+    return juce::Component::getApproximateScaleFactorForComponent(this);
+#else
+    return 1.0f;
+#endif
   }
 
   void dock(const HostedPlugin::Ptr& plugin) {
@@ -206,7 +229,7 @@ private:
     applied_ = 1.0f;
     // The generic editor scales by transform, which the layout does not measure.
     scales_ = dynamic_cast<juce::GenericAudioProcessorEditor*>(editor) == nullptr;
-    zoom_ = juce::Component::getApproximateScaleFactorForComponent(this);
+    zoom_ = cardZoom();
     fit();
     if (self == nullptr) return;
     layoutEditor();
@@ -290,7 +313,9 @@ private:
   }
 
   void updateClip() {
+#if JUCE_WINDOWS
     if (clip_->isShowing()) clip_->setVisibleArea(HostedEditorLayout::visibleArea(*clip_));
+#endif
   }
 
   void componentMovedOrResized(juce::Component&, bool, bool wasResized) override {
@@ -317,7 +342,7 @@ private:
 #endif
 
 std::unique_ptr<PluginView> makeHostedPluginView(TONE3000Processor& processor, const std::string& blockId) {
-#if JUCE_PLUGINHOST_VST3 && JUCE_WINDOWS
+#if JUCE_PLUGINHOST_VST3
   return std::make_unique<HostedPluginView>(processor, blockId);
 #else
   juce::ignoreUnused(processor, blockId);

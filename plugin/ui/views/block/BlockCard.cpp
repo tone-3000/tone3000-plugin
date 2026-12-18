@@ -332,7 +332,7 @@ void BlockCard::syncPluginControls() {
   const auto place = pluginPlace();
   const bool windowed = place == PluginView::Place::window;
   if (editor_) {
-    editor_->setLabel(!block_.loaded ? (block_.modelLoading ? "Loading..." : "Windows standalone only")
+    editor_->setLabel(!block_.loaded ? (block_.modelLoading ? "Loading..." : "Desktop app only")
                       : windowed     ? "Show in card"
                                      : "Open editor");
     editor_->setHelpText(windowed ? help::text(help::Key::pluginDockInline)

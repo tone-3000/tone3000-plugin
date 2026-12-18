@@ -62,7 +62,7 @@ void ToneImage::setTone(const juce::String& imageUrl, const juce::String& gear, 
 }
 
 juce::String ToneImage::pluginStatus(const ChainItem& block) {
-  return block.loaded ? "VST3" : block.modelLoading ? "Loading" : "Offline";
+  return block.loaded ? block.tone.format.toUpperCase() : block.modelLoading ? "Loading" : "Offline";
 }
 
 void ToneImage::setPlugin(const ChainItem& block) {

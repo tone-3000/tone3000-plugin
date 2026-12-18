@@ -1,4 +1,5 @@
 #include "chain_test_helpers.h"
+#include "PluginFormats.h"
 
 namespace {
 
@@ -15,7 +16,8 @@ void expectHit(const std::vector<float>& out, int sample) {
   EXPECT_LT(leak, 0.001f);
 }
 
-TEST(HostedPluginTest, UnavailableEffectStaysDryEditableAndPortable) {
+void verifyPortableSlot(const juce::String& format) {
+  const bool legacy = format == "VST3";
   ChainTestProcessor proc;
   proc.setPlayConfigDetails(2, 2, 48000, 512);
   proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
@@ -24,7 +26,8 @@ TEST(HostedPluginTest, UnavailableEffectStaysDryEditableAndPortable) {
   EXPECT_TRUE(proc.addPlugin({}).empty());
   juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks"), block("ChainBlock");
   block.setProperty("type", "insert", nullptr);
-  block.setProperty("effectType", "vst3", nullptr);
+  block.setProperty("effectType", legacy ? "vst3" : "plugin", nullptr);
+  if (!legacy) block.setProperty("pluginFormat", format, nullptr);
   block.setProperty("id", "example", nullptr);
   block.setProperty("pluginName", "Offline echo", nullptr);
   block.setProperty("pluginKey", "deaf-123456", nullptr);
@@ -36,6 +39,7 @@ TEST(HostedPluginTest, UnavailableEffectStaysDryEditableAndPortable) {
   proc.restoreFromTree(rig);
   const auto item = proc.getChainState(-1)["chain"][0];
   EXPECT_EQ(item["pluginName"].toString(), "Offline echo");
+  EXPECT_EQ(item["pluginFormat"].toString(), format);
   EXPECT_EQ(item["kind"].toString(), "vst3");
   EXPECT_FALSE(static_cast<bool>(item["loaded"]));
   EXPECT_FALSE(static_cast<bool>(item["modelLoading"]));
@@ -54,7 +58,9 @@ TEST(HostedPluginTest, UnavailableEffectStaysDryEditableAndPortable) {
   for (int i = 0; i < 2; ++i) {
     const auto saved = lane.getChild(i);
     EXPECT_EQ(saved["type"].toString(), "insert");
-    EXPECT_EQ(saved["effectType"].toString(), "vst3");
+    EXPECT_EQ(saved["effectType"].toString(), legacy ? "vst3" : "plugin");
+    EXPECT_EQ(saved.hasProperty("pluginFormat"), !legacy);
+    if (!legacy) EXPECT_EQ(saved["pluginFormat"].toString(), format);
     EXPECT_EQ(saved["pluginKey"].toString(), "deaf-123456");
     EXPECT_FALSE(saved.hasProperty("pluginPath"));
     EXPECT_FALSE(saved.hasProperty("pluginHistory"));
@@ -102,6 +108,31 @@ TEST(HostedPluginTest, InvalidIdentityOrStateNeverBecomesALoadRequest) {
   block.setProperty("pluginKey", "dead-beef", nullptr);
   block.setProperty("pluginState", "not binary", nullptr);
   verify();
+}
+
+TEST(HostedPluginTest, UnavailableEffectStaysDryEditableAndPortable) { verifyPortableSlot("VST3"); }
+
+TEST(HostedPluginTest, OtherFormatsKeepTheirStateEvenOnAnUnsupportedPlatform) {
+  for (const auto* kind : {"LV2", "AU", "LADSPA"}) {
+    SCOPED_TRACE(kind);
+    verifyPortableSlot(kind);
+  }
+}
+
+TEST(HostedPluginTest, ReadsOnlyRecognisedFormatNamesAndNeverReadsAnImportedPath) {
+  const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory);
+  EXPECT_EQ(plugin_formats::label(dir.getChildFile("Example.VST3")), "VST3");
+  EXPECT_EQ(plugin_formats::label(dir.getChildFile("Test.component")), "AU");
+  EXPECT_EQ(plugin_formats::label(dir.getChildFile("Test.lv2")), "LV2");
+  EXPECT_EQ(plugin_formats::label(dir.getChildFile("Test.so")), "LADSPA");
+  EXPECT_FALSE(plugin_formats::selectable(dir.getChildFile("TONE3000.lv2")));
+  EXPECT_FALSE(plugin_formats::selectable(dir.getChildFile("effect.zip")));
+  juce::ValueTree data("ChainBlock");
+  data.setProperty("pluginFormat", "../VST3", nullptr);
+  data.setProperty("pluginKey", "deaf-123456", nullptr);
+  juce::ValueTree result("ChainBlock");
+  HostedPlugin::read(data)->write(result);
+  EXPECT_TRUE(result["pluginKey"].toString().isEmpty());
 }
 
 }  // namespace

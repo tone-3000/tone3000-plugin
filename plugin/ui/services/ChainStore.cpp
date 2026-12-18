@@ -39,7 +39,7 @@ juce::String ChainStore::loadingFeedback(const ChainState& before, const ChainSt
       if (old != nullptr && old->isTone() && status(*old) == status(item) && !changedModel) continue;
       const auto label = item.tone.title + ", " + where + "position " + juce::String(static_cast<int>(i) + 1);
       if (item.isPlugin() && status(item) == 2)
-        failures.add(label + " is offline. Open the block in Windows standalone and choose Reconnect.");
+        failures.add(label + " is offline. Open the block in the desktop app and choose Reconnect.");
       else if (status(item) == 2) failures.add("Could not load " + label + ". Use Retry load to try again.");
       else if (status(item) == 0) loading.add(label);
       else loaded.add(label);

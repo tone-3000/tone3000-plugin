@@ -1229,7 +1229,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     juce::String id;
     bool isInsert = false;
     bool plugin = false;
-    juce::String pluginName;
+    juce::String pluginName, pluginFormat;
     juce::var toneSummary;
     int toneId = 0;
     int activeModelId = 0;
@@ -1312,6 +1312,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
         if (block->plugin) {
           row.plugin = true;
           row.pluginName = block->plugin->title();
+          row.pluginFormat = block->plugin->formatName();
         }
         row.toneSummary = block->toneSummary;
         row.toneId = block->toneId;
@@ -1393,6 +1394,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
       if (row.plugin) {
         item->setProperty("kind", "vst3");
         item->setProperty("pluginName", row.pluginName);
+        item->setProperty("pluginFormat", row.pluginFormat);
       } else {
         item->setProperty("kind", "tone");
 

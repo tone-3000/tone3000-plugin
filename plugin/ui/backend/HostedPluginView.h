@@ -1,5 +1,5 @@
-// The Windows standalone's inline host for a VST3 editor (see PluginView in
-// Backend.h). The vendor editor is a native child window, so the host puts
+// Desktop standalone host. Linux and Mac use parameter controls inline (see
+// Backend.h). On Windows the vendor editor is a native child, so the host puts
 // it in a window of its own whose region follows what the card shows:
 // clipped by the scrolling column and cut around popovers, toasts and
 // dialogs drawn above it. Editors with content-scale support follow the UI

@@ -1,5 +1,6 @@
 #include "HostedPlugin.h"
 #include "Processor.h"
+#include "PluginFormats.h"
 
 namespace {
 constexpr int kMaxState = 16 * 1024 * 1024;
@@ -7,19 +8,29 @@ constexpr int kChunk = 4096;
 constexpr double kRate = 48000;
 
 #if JUCE_PLUGINHOST_VST3
-bool selectable(const juce::File& file) {
-  return file.hasFileExtension("vst3") && !file.getFileNameWithoutExtension().equalsIgnoreCase("TONE3000");
+std::unique_ptr<juce::AudioPluginFormat> makeFormat(const juce::String& name) {
+  if (name == "VST3") return std::make_unique<juce::VST3PluginFormat>();
+  if (name == "LV2") return std::make_unique<juce::LV2PluginFormat>();
+#if JUCE_PLUGINHOST_AU
+  if (name == "AU") return std::make_unique<juce::AudioUnitPluginFormat>();
+#endif
+#if JUCE_PLUGINHOST_LADSPA
+  if (name == "LADSPA") return std::make_unique<juce::LADSPAPluginFormat>();
+#endif
+  return {};
 }
 
 juce::String identity(const juce::PluginDescription& type) {
   // A file can export several classes. Match the class, never the list index.
+  // Permissions are also separated by format. Preserve existing VST3 keys.
   return juce::String::toHexString(type.uniqueId) + "-" +
          juce::String::toHexString((type.manufacturerName + "/" + type.name).hashCode64());
 }
 
-juce::File permission(const juce::String& key) {
+juce::File permission(const juce::String& format, const juce::String& key) {
+  jassert(plugin_formats::supported(format));
   return TONE3000Processor::getSettingsFile().getParentDirectory()
-      .getChildFile("ApprovedVST3").getChildFile(key + ".xml");
+      .getChildFile("Approved" + format).getChildFile(key + ".xml");
 }
 
 // A nested dispatch inside vendor code can reach the same editor from two
@@ -67,6 +78,10 @@ struct PluginWindow final : juce::DocumentWindow {
 }  // namespace
 
 struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorListener {
+#if JUCE_PLUGINHOST_VST3
+  // The LV2 instance may refer to metadata in its format's world.
+  std::unique_ptr<juce::AudioPluginFormat> hostFormat;
+#endif
   std::unique_ptr<juce::AudioPluginInstance> instance;
 #if JUCE_PLUGINHOST_VST3
   std::unique_ptr<PluginWindow> window;
@@ -133,17 +148,36 @@ HostedPlugin::~HostedPlugin() = default;
 juce::Array<juce::File> HostedPlugin::installed() {
   juce::Array<juce::File> files;
 #if JUCE_PLUGINHOST_VST3
-  juce::VST3PluginFormat format;
-  auto paths = format.getDefaultLocationsToSearch();
+  // Enumerate file names only. In particular, do not instantiate Audio
+  // Units or load LV2 bundle metadata just to populate the menu.
+  const auto collect = [&](const juce::File& path, const juce::String& glob, int flags) {
+    for (const auto& file : path.findChildFiles(flags, false, glob))
+      if (plugin_formats::selectable(file)) files.addIfNotAlreadyThere(file);
+  };
+  juce::VST3PluginFormat vst;
+  auto paths = vst.getDefaultLocationsToSearch();
+#if JUCE_WINDOWS
   const auto local = juce::SystemStats::getEnvironmentVariable("LOCALAPPDATA", {});
   if (juce::File::isAbsolutePath(local))
     paths.addIfNotAlreadyThere(juce::File(local).getChildFile("Programs/Common/VST3"));
-  // Enumerate names only. Scanning every binary would execute code just
-  // because the user opened the menu.
-  for (const auto& path : format.searchPathsForPlugins(paths, true, false)) {
+#endif
+  for (const auto& path : vst.searchPathsForPlugins(paths, true, false)) {
     const juce::File file(path);
-    if (selectable(file)) files.addIfNotAlreadyThere(file);
+    if (plugin_formats::selectable(file)) files.addIfNotAlreadyThere(file);
   }
+  const auto lv2 = juce::LV2PluginFormat().getDefaultLocationsToSearch();
+  for (int i = 0; i < lv2.getNumPaths(); ++i)
+    collect(lv2[i], "*.lv2", juce::File::findDirectories);
+#if JUCE_PLUGINHOST_AU
+  collect(juce::File("/Library/Audio/Plug-Ins/Components"), "*.component", juce::File::findDirectories);
+  collect(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Library/Audio/Plug-Ins/Components"),
+          "*.component", juce::File::findDirectories);
+#endif
+#if JUCE_PLUGINHOST_LADSPA
+  const auto ladspa = juce::LADSPAPluginFormat().getDefaultLocationsToSearch();
+  for (int i = 0; i < ladspa.getNumPaths(); ++i)
+    collect(ladspa[i], "*.so", juce::File::findFiles);
+#endif
   std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
     return a.getFileName().compareNatural(b.getFileName()) < 0;
   });
@@ -159,25 +193,31 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
                                        juce::String& error, bool remember) {
 #if JUCE_PLUGINHOST_VST3
   jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
-  error = "Choose an installed VST3 audio effect.";
-  if (!selectable(file) || !file.exists()) return {};
+  error = "Choose an installed audio effect in a supported format.";
+  const auto kind = plugin_formats::label(file);
+  if (!plugin_formats::selectable(file) || !file.exists()) return {};
+  if (saved && saved->format != kind) {
+    error = "Choose the original " + saved->format + " version of this effect.";
+    return {};
+  }
   try {
-    juce::VST3PluginFormat format;
+    auto host = makeFormat(kind);
+    if (!host) return {};
     juce::OwnedArray<juce::PluginDescription> types;
-    format.findAllTypesForFile(types, file.getFullPathName());
+    host->findAllTypesForFile(types, file.getFullPathName());
     for (const auto* type : types) {
       // Some bundles (including Bass Foundry) advertise zero channels in
       // moduleinfo.json. Negotiate the actual main buses after instantiation.
       if (type->isInstrument || type->name.equalsIgnoreCase("TONE3000")) continue;
       const auto key = identity(*type);
       if (saved && key != saved->key) {
-        error = "Choose the same VST3 effect that was saved in this slot.";
+        error = "Choose the same effect that was saved in this slot.";
         continue;
       }
 
       Ptr plugin(new HostedPlugin());
       auto& engine = *(plugin->engine = std::make_unique<Engine>());
-      engine.instance = format.createInstanceFromDescription(*type, kRate, kChunk, error);
+      engine.instance = host->createInstanceFromDescription(*type, kRate, kChunk, error);
       if (!engine.instance) continue;
       auto& fx = *engine.instance;
       if (fx.getBusCount(true) == 0 || fx.getBusCount(false) == 0) {
@@ -220,6 +260,7 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       // Reserve space for changing look-ahead without allocating during playback.
       const int capacity = juce::jlimit(4096, 48000, fx.getLatencySamples());
       engine.dryDelay.setSize(2, capacity * ChainOversampler::kMaxFactor);
+      plugin->format = kind;
       plugin->name = type->name;
       plugin->key = key;
       const double tail = fx.getTailLengthSeconds();
@@ -231,13 +272,18 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       // Only a local selection grants permission. Never take a path from
       // an imported preset or a host session, even if it looks installed.
       if (remember) {
-        const auto target = permission(key);
+        const auto target = permission(kind, key);
+        auto approval = type->createXml();
+        // AU and LV2 use identifiers rather than paths in PluginDescription.
+        // Store the selected bundle path in the local approval only.
+        approval->setAttribute("localBundle", file.getFullPathName());
         if (!target.getParentDirectory().createDirectory() ||
-            !target.replaceWithText(type->createXml()->toString())) {
+            !target.replaceWithText(approval->toString())) {
           error = "Could not remember this plug-in on this computer.";
           return {};
         }
       }
+      engine.hostFormat = std::move(host);
       error.clear();
       return plugin;
     }
@@ -246,14 +292,17 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
   }
 #else
   juce::ignoreUnused(file, saved, remember);
-  error = "Plug-in hosting needs the Windows standalone app.";
+  error = "Plug-in hosting needs the desktop standalone app.";
 #endif
   return {};
 }
 
 HostedPlugin::Ptr HostedPlugin::read(const juce::ValueTree& tree) {
   Ptr slot(new HostedPlugin());
-  slot->name = tree.getProperty("pluginName", "VST3").toString().substring(0, 128);
+  const auto kind = tree.getProperty("pluginFormat", "VST3").toString();
+  if (kind != "VST3" && kind != "LV2" && kind != "AU" && kind != "LADSPA") return slot;
+  slot->format = kind;
+  slot->name = tree.getProperty("pluginName", kind).toString().substring(0, 128);
   const auto id = tree["pluginKey"].toString();
   const auto data = tree["pluginState"];
   if (id.isNotEmpty() && id.length() <= 32 && id.containsOnly("0123456789abcdef-") &&
@@ -269,13 +318,14 @@ HostedPlugin::Ptr HostedPlugin::read(const juce::ValueTree& tree) {
 
 HostedPlugin::Ptr HostedPlugin::recall() const {
 #if JUCE_PLUGINHOST_VST3
-  if (key.isEmpty()) return {};
+  if (key.isEmpty() || !plugin_formats::supported(format)) return {};
   juce::PluginDescription type;
-  const auto xml = juce::XmlDocument::parse(permission(key));
-  if (xml && type.loadFromXml(*xml) && identity(type) == key && juce::File::isAbsolutePath(type.fileOrIdentifier)) {
-    juce::String error;
-    return create(juce::File(type.fileOrIdentifier), this, error, false);
-  }
+  const auto xml = juce::XmlDocument::parse(permission(format, key));
+  if (!xml || !type.loadFromXml(*xml) || identity(type) != key) return {};
+  const auto path = xml->getStringAttribute("localBundle", type.fileOrIdentifier);
+  if (!juce::File::isAbsolutePath(path)) return {};
+  juce::String error;
+  return create(juce::File(path), this, error, false);
 #endif
   return {};
 }
@@ -285,6 +335,7 @@ bool HostedPlugin::matchesHistory(const juce::ValueTree& tree) const {
 }
 
 void HostedPlugin::write(juce::ValueTree& tree, bool history) const {
+  if (format != "VST3") tree.setProperty("pluginFormat", format, nullptr);
   tree.setProperty("pluginKey", key, nullptr);
   tree.setProperty("pluginName", name, nullptr);
   if (history) {
@@ -341,7 +392,14 @@ juce::AudioProcessorEditor* HostedPlugin::dockEditor(juce::Component& host) {
   Engine::EditorCall call(e);
   const juce::Component::SafePointer<juce::Component> target(&host);
   retireEditor(e.docked.getComponent());  // still in a card that is going away
+#if JUCE_WINDOWS
   auto* editor = makeEditor(*e.instance);
+#else
+  // Native X11 and Cocoa peers can obscure the surrounding JUCE overlays.
+  // Show the same instance's parameters here and its own UI in the window.
+  auto* editor = new juce::GenericAudioProcessorEditor(*e.instance);
+  editor->setSize(host.getWidth(), host.getHeight());
+#endif
   if (target == nullptr) {
     // The card closed while the vendor built its editor.
     retireEditor(editor);

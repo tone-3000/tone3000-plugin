@@ -28,6 +28,7 @@ public:
   bool editorInWindow() const;
   void closeEditor();
   bool ready() const { return engine != nullptr; }
+  const juce::String& formatName() const { return format; }
   const juce::String& title() const { return name; }
   double tailSeconds() const { return tail; }
   ~HostedPlugin();
@@ -49,7 +50,7 @@ private:
   static Ptr create(const juce::File&, const HostedPlugin*, juce::String& error, bool remember);
   struct Engine;
   std::unique_ptr<Engine> engine;
-  juce::String key, name;
+  juce::String key, name, format{"VST3"};
   // Chain undo owns the slot's settings, never its window or processor.
   // Presets and clipboard copies get independent state instead.
   struct Settings final : juce::ReferenceCountedObject {
