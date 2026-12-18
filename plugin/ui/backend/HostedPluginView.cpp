@@ -95,6 +95,9 @@ public:
   }
 
   ~HostedPluginView() override {
+    // Closing a vendor editor may dispatch pending messages. The card
+    // that owns this view is already being destroyed.
+    onChanged = nullptr;
     stopTimer();
     cancelPendingUpdate();
     undock();
@@ -231,7 +234,7 @@ private:
     if (had) {
       hbar_.setVisible(false);
       vbar_.setVisible(false);
-      triggerAsyncUpdate();
+      if (onChanged) triggerAsyncUpdate();
     }
     if (plugin) {
       const auto host = clip_;
