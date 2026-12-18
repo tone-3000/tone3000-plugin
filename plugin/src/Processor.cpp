@@ -564,14 +564,16 @@ TONE3000Processor::~TONE3000Processor() {
   parameters.removeParameterListener("osFactor", this);
   for (const auto& paramId : presetParameterIds())
     parameters.removeParameterListener(paramId, this);
-  // Pending search-rig hand-offs to the message thread stand down (their
-  // download thread holds only its task), then any search rig in flight is
-  // dropped with the staged preset.
-  searchRigAlive.reset();
-  // Stage jobs read the processor and re-arm the async update cancelled
-  // below, so they stop first.
-  supersedeStagedPreset();
-  presetStagePool.removeAllJobs(true, 10000);
+  // No editor remains to receive a cancellation during destruction. Drain
+  // downloads before stage jobs: a finishing download can enqueue a build,
+  // and a build can wake this processor's AsyncUpdater.
+  {
+    juce::ScopedLock lock(chainMutex);
+    pendingSearchRigDone = nullptr;
+    supersedeStagedPreset();
+  }
+  loadingThreadPool.removeAllJobs(true, -1);
+  presetStagePool.removeAllJobs(true, -1);
   cancelPendingUpdate();
   {
     juce::ScopedLock lock(stagedPresetLock);

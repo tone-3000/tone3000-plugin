@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <thread>
 
 namespace {
 
@@ -33,6 +34,13 @@ struct FakeCatalog {
   std::atomic<int> fetches{0};
   std::atomic<bool> hold{false};
   std::atomic<bool> inFetch{false};
+
+  bool waitForFetch() const {
+    const auto deadline = juce::Time::getMillisecondCounter() + 2000;
+    while (!inFetch.load() && juce::Time::getMillisecondCounter() < deadline)
+      juce::Thread::sleep(5);
+    return inFetch.load();
+  }
 
   void serveFile(const juce::String& url, const char* fileName) {
     juce::MemoryBlock bytes;
@@ -46,7 +54,7 @@ struct FakeCatalog {
 };
 
 TONE3000Processor::ModelFetcher fetcherFor(const std::shared_ptr<FakeCatalog>& catalog) {
-  // Shared ownership: the download thread may outlive the test's frame.
+  // A cancelled load can still be returning from a fetch.
   return [catalog](const juce::String& url) -> std::vector<uint8_t> {
     catalog->fetches.fetch_add(1);
     catalog->inFetch.store(true);
@@ -236,6 +244,84 @@ TEST_F(SearchRigTest, ReplacesStereoRigWithSerialMonoChainAndOneUndoRestoresIt) 
   EXPECT_FALSE(static_cast<bool>(proc.getChainState(-1)["canUndo"]));
   EXPECT_EQ(catalog->fetches.load(), fetchesAfterLoad);
   EXPECT_NEAR(outputLevel->getValue(), 0.35f, 1e-4f);
+
+  // The fake catalog serves only the initial search. Ordinary model loads
+  // cannot resolve the synthetic URLs, so both directions need cached bytes.
+  for (int pass = 0; pass < 2; ++pass) {
+    ASSERT_TRUE(proc.redoChain());
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_EQ(toneIdsOf(proc.getChainState(-1)), (std::vector<int>{501, 502, 503}));
+    ASSERT_TRUE(proc.undoChain());
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_EQ(rigFingerprint(), before);
+  }
+}
+
+TEST_F(SearchRigTest, StereoToMonoInstallsTwoVoiceNamWithoutRebuildingUnderMute) {
+  proc.setSearchRigFetcherForTesting(fetcherFor(fullCatalog()));
+  for (const bool spreadPre : {false, true}) {
+    SCOPED_TRACE(spreadPre);
+    seedStereoChains(proc, {"left-a"}, {"right-a"});
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    if (spreadPre)
+      proc.setSpreadPre(true);
+    else
+      proc.setInputMode(TONE3000Processor::InputMode::DualMono);
+
+    Answer answer;
+    proc.loadSearchRig({threeToneRig()[0]}, revisionOf(proc), answer.callback());
+    ASSERT_TRUE(answer.wait());
+    ASSERT_EQ(answer.text(), "");
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
+    const auto state = proc.getChainState(-1);
+    const auto* amp = toneItem(state, 501);
+    ASSERT_NE(amp, nullptr);
+    EXPECT_EQ(proc.namEngineVoiceCount((*amp)["blockId"].toString().toStdString()), 2);
+  }
+}
+
+TEST_F(SearchRigTest, ChangedTargetVoiceCountLeavesCurrentRigPlaying) {
+  seedStereoChains(proc, {"left-a"}, {"right-a"});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto before = rigFingerprint();
+  auto catalog = fullCatalog();
+  catalog->hold.store(true);
+  proc.setSearchRigFetcherForTesting(fetcherFor(catalog));
+  Answer answer;
+  proc.loadSearchRig({threeToneRig()[0]}, revisionOf(proc), answer.callback());
+  ASSERT_TRUE(catalog->waitForFetch());
+  proc.setInputMode(TONE3000Processor::InputMode::DualMono);
+  catalog->hold.store(false);
+
+  ASSERT_TRUE(answer.wait());
+  EXPECT_TRUE(answer.text().contains("changed")) << answer.text();
+  expectRigUntouched(before, false);
+}
+
+TEST_F(SearchRigTest, HostResetOnProgramChangeCannotCancelAnInstalledRig) {
+  struct ResetOnChange final : juce::AudioProcessorListener {
+    bool reset = false;
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged(juce::AudioProcessor* processor,
+                               const juce::AudioProcessorListener::ChangeDetails& details) override {
+      if (details.programChanged && !reset) {
+        reset = true;
+        processor->releaseResources();
+      }
+    }
+  } listener;
+  proc.setSearchRigFetcherForTesting(fetcherFor(fullCatalog()));
+  proc.addListener(&listener);
+  Answer answer;
+  proc.loadSearchRig({threeToneRig()[1]}, revisionOf(proc), answer.callback());
+  const bool answered = answer.wait();
+  proc.removeListener(&listener);
+  ASSERT_TRUE(answered);
+  EXPECT_TRUE(listener.reset);
+  EXPECT_EQ(answer.text(), "");
+  EXPECT_EQ(*answer.calls, 1);
+  EXPECT_EQ(toneIdsOf(proc.getChainState(-1)), std::vector<int>{502});
 }
 
 TEST_F(SearchRigTest, SingleToneRigPlaysAudio) {
@@ -371,6 +457,30 @@ TEST_F(SearchRigTest, RigEditWhileLoadingWins) {
   EXPECT_FALSE(proc.undoChain());
 }
 
+TEST_F(SearchRigTest, MixEditBeforeDeferredRevisionBumpWins) {
+  seedMonoRig(proc);
+  auto catalog = fullCatalog();
+  catalog->hold.store(true);
+  proc.setSearchRigFetcherForTesting(fetcherFor(catalog));
+
+  Answer answer;
+  const int approved = revisionOf(proc);
+  proc.loadSearchRig({threeToneRig()[1]}, approved, answer.callback());
+  ASSERT_TRUE(catalog->waitForFetch());
+  ASSERT_TRUE(proc.setBlockParam("old-cab", "mix", 0.25));
+  EXPECT_EQ(revisionOf(proc), approved);
+  catalog->hold.store(false);
+
+  ASSERT_TRUE(answer.wait());
+  EXPECT_TRUE(answer.text().contains("changed")) << answer.text();
+  const auto state = proc.getChainState(-1);
+  const auto* cab = toneItem(state, 2);
+  ASSERT_NE(cab, nullptr);
+  EXPECT_FLOAT_EQ(static_cast<float>((*cab)["params"]["mix"]), 0.25f);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_FALSE(proc.undoChain());
+}
+
 TEST_F(SearchRigTest, PresetLoadOrUndoWhileLoadingCancels) {
   seedMonoRig(proc);
   ASSERT_TRUE(proc.setBlockParam("old-cab", "enabled", 0.0));  // something to undo
@@ -444,22 +554,21 @@ TEST(SearchRigLifecycleTest, ProcessorDestroyedWhileDownloading) {
   auto catalog = fullCatalog();
   catalog->hold.store(true);
   Answer answer;
-  {
-    ChainTestProcessor proc;
-    proc.setSearchRigFetcherForTesting(fetcherFor(catalog));
-    proc.loadSearchRig(threeToneRig(), static_cast<int>(proc.getChainState(-1)["revision"]),
-                       answer.callback());
-    const auto deadline = juce::Time::getMillisecondCounter() + 2000;
-    while (!catalog->inFetch.load() && juce::Time::getMillisecondCounter() < deadline)
-      juce::Thread::sleep(5);
-    ASSERT_TRUE(catalog->inFetch.load());
-  }  // the processor goes away with the download parked
-  catalog->hold.store(false);
-  // The download thread finishes and posts back to a dead processor.
-  pumpMessages(500);
-  EXPECT_LE(*answer.calls, 1);
-  if (answer.error->has_value())
-    EXPECT_TRUE(answer.text().isNotEmpty());
+  auto proc = std::make_unique<ChainTestProcessor>();
+  proc->setSearchRigFetcherForTesting(fetcherFor(catalog));
+  proc->loadSearchRig(threeToneRig(), revisionOf(*proc), answer.callback());
+  ASSERT_TRUE(catalog->waitForFetch());
+  // Release the blocked fetch from another thread. Destruction must wait
+  // for it and leave no processor callback for the message loop to run.
+  std::thread unblock([catalog] {
+    juce::Thread::sleep(100);
+    catalog->hold.store(false);
+  });
+  proc.reset();
+  EXPECT_FALSE(catalog->inFetch.load());
+  unblock.join();
+  pumpMessages(100);
+  EXPECT_EQ(*answer.calls, 0);
 }
 
 }  // namespace

@@ -377,8 +377,8 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
 //
 //   1. loadSearchRig (message thread) validates the tones, checks the
 //      approved revision and writes the new rig as a chain snapshot.
-//   2. A detached thread downloads every model. It holds only the task, so
-//      an editor or processor going away under it is harmless.
+//   2. The processor's loading pool downloads every model. Cancellation
+//      stops further reads and teardown waits for the worker to return.
 //   3. presetStagePool builds every engine and checks it (engine type, NAM
 //      sample rate) while the current rig keeps playing.
 //   4. The message thread splices: one undo step, the snapshot restored with
@@ -438,9 +438,21 @@ void TONE3000Processor::finishSearchRig(int generation, const juce::String& erro
 }
 
 bool TONE3000Processor::searchRigBaselineHolds(const SearchRigTask& task) const {
-  if (static_cast<int>(chainRevision.load()) == task.expectedRevision)
-    return true;
-  return captureChainSnapshot().isEquivalentTo(task.baseline);
+  // A knob or EQ gesture updates the block immediately and its revision
+  // later. Faceplate edits can conversely move the revision alone.
+  if (!captureChainSnapshot().isEquivalentTo(task.baseline))
+    return false;
+
+  // A staged NAM with stale requirements would be discarded and requeued
+  // during install, leaving a partially loaded rig after a reported success.
+  const int voices = wantedNamVoices(false);
+  const int factor = chainOversampleFactor.load();
+  for (const auto& entry : task.engines) {
+    const auto& nam = entry.second.prepared.namEngine;
+    if (nam && (nam->getVoiceCount() != voices || nam->getOversampleFactor() != factor))
+      return false;
+  }
+  return true;
 }
 
 void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons, int expectedRevision,
@@ -457,7 +469,6 @@ void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons, int ex
   }
 
   auto task = std::make_shared<SearchRigTask>();
-  task->expectedRevision = expectedRevision;
   task->fetcher = searchRigFetcherForTesting;
 
   juce::String token, apiOrigin;
@@ -514,11 +525,7 @@ void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons, int ex
 
   task->snapshot = juce::ValueTree("ChainSnapshot");
   task->snapshot.setProperty("stereoEnabled", false, nullptr);
-  if (isSpreadPre())
-    task->snapshot.setProperty("spreadPre", true, nullptr);
   task->snapshot.appendChild(lane, nullptr);
-  // The voices the mono rig will run (wantedNamVoices once it is live).
-  task->namVoices = getInputMode() == InputMode::DualMono || isSpreadPre() ? 2 : 1;
 
   {
     juce::ScopedLock lock(chainMutex);
@@ -534,19 +541,18 @@ void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons, int ex
     cancelSearchRigLocked("A newer search rig replaced this one.");
     task->generation = searchRigGeneration.fetch_add(1) + 1;
     task->baseline = captureChainSnapshot();
+    if (isSpreadPre())
+      task->snapshot.setProperty("spreadPre", true, nullptr);
+    task->namVoices = wantedNamVoices(false);
     pendingSearchRig = task;
     pendingSearchRigDone = std::move(done);
   }
 
   juce::Logger::writeToLog("[SearchRig] Loading " + juce::String(toneJsons.size()) + " tone(s)");
-  juce::Thread::launch([task, alive = std::weak_ptr<int>(searchRigAlive), this] {
+  loadingThreadPool.addJob([this, task] {
     downloadSearchRig(task);
-    // Back on the message thread; the processor is only touched there, and
-    // only while it is alive (it dies on the message thread too).
-    juce::MessageManager::callAsync([task, alive, this] {
-      if (alive.lock() != nullptr)
-        searchRigDownloaded(task);
-    });
+    if (!task->cancelled.load())
+      presetStagePool.addJob([this, task] { buildSearchRig(task); });
   });
 }
 
@@ -567,15 +573,6 @@ void TONE3000Processor::downloadSearchRig(const std::shared_ptr<SearchRigTask>& 
     }
     task->engines[model.blockId].bytes = std::move(bytes);
   }
-}
-
-void TONE3000Processor::searchRigDownloaded(const std::shared_ptr<SearchRigTask>& task) {
-  if (task->cancelled.load())
-    return;  // its call was already answered
-  if (task->error.isNotEmpty()) {
-    finishSearchRig(task->generation, task->error);
-    return;
-  }
 
   // The bytes ride the snapshot as each block's ModelCache, so the restore
   // seeds the blocks' caches with them: duplicate, model reloads and preset
@@ -590,8 +587,6 @@ void TONE3000Processor::searchRigDownloaded(const std::shared_ptr<SearchRigTask>
     cache.appendChild(cached, nullptr);
     blockState.appendChild(cache, nullptr);
   }
-
-  presetStagePool.addJob([this, task] { buildSearchRig(task); });
 }
 
 void TONE3000Processor::buildSearchRig(const std::shared_ptr<SearchRigTask>& task) {
@@ -600,6 +595,8 @@ void TONE3000Processor::buildSearchRig(const std::shared_ptr<SearchRigTask>& tas
   for (const auto& model : task->models) {
     if (task->cancelled.load())
       return;
+    if (task->error.isNotEmpty())
+      break;  // failed download, report it through the same hand-off
     StagedEngine& engine = task->engines[model.blockId];
     const juce::String filename =
         "model " + juce::String(engine.modelId) + (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
@@ -630,6 +627,8 @@ void TONE3000Processor::buildSearchRig(const std::shared_ptr<SearchRigTask>& tas
 
   {
     juce::ScopedLock lock(stagedPresetLock);
+    if (task->cancelled.load())
+      return;
     readySearchRig = task;
   }
   triggerAsyncUpdate();
@@ -644,6 +643,8 @@ void TONE3000Processor::applySearchRig(const std::shared_ptr<SearchRigTask>& tas
   }
   {
     juce::ScopedLock lock(chainMutex);
+    if (pendingSearchRig != task)
+      return;
     if (!searchRigBaselineHolds(*task)) {
       cancelSearchRigLocked("The rig changed before the search rig was ready.");
       return;
@@ -654,10 +655,11 @@ void TONE3000Processor::applySearchRig(const std::shared_ptr<SearchRigTask>& tas
   ChainEditFade editFade(*this, kSwitchFadeSeconds);
 
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
+  std::function<void(juce::String)> done;
   {
     juce::ScopedLock lock(chainMutex);
     // The fade waited without the lock; re-check what it may have let in.
-    if (task->cancelled.load() || task->generation != searchRigGeneration.load())
+    if (pendingSearchRig != task)
       return;
     if (!searchRigBaselineHolds(*task)) {
       cancelSearchRigLocked("The rig changed before the search rig was ready.");
@@ -667,23 +669,27 @@ void TONE3000Processor::applySearchRig(const std::shared_ptr<SearchRigTask>& tas
     // the rig's model bytes (what a preset save embeds): every block it
     // holds is retired below, caches and all, and undo must bring the rig
     // back without a network round trip.
-    chainHistory.push(captureChainSnapshot(true), {});
+    chainHistory.push(captureChainSnapshot(true), {}, true);
     stagedEngines = &task->engines;
     retired = restoreChainSnapshot(task->snapshot);
     stagedEngines = nullptr;
     activePresetId.clear();
     activePresetName.clear();
+
+    // Commit the answer with the splice. A host reset or a reentrant
+    // display listener must never cancel an already installed rig.
+    pendingSearchRig.reset();
+    done = std::move(pendingSearchRigDone);
+    pendingSearchRigDone = nullptr;
   }
   retired.clear();
   // The outgoing engines the install swapped out die here, off the lock.
   task->engines.clear();
 
-  updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
-  // Immediate when every engine installed; a requirement that moved since
-  // the build (oversampling) re-queues from the seeded cache and holds the
-  // mute until it lands.
   editFade.releaseWhenChainLoadsSettle();
-  finishSearchRig(task->generation, {});
+  juce::Logger::writeToLog("[SearchRig] Applied");
+  updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+  deliverSearchRigResult(std::move(done), {});
 }
 
 void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {
