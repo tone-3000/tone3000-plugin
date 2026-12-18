@@ -63,11 +63,11 @@ private:
 };
 
 struct PluginNotes {
-  std::set<juce::String> names;
+  std::set<juce::String> names, otherFormats;
   juce::StringArray warnings;
 };
 
-// Inspect the saved tree directly. A transfer never needs a VST3 host or
+// Inspect the saved tree directly. A transfer never needs a plug-in host or
 // permission to instantiate anything. The full state stays in each slot.
 void inspectPreset(const juce::ValueTree& tree, const juce::String& name,
                    PluginNotes& plugins, juce::StringArray& warnings) {
@@ -76,12 +76,16 @@ void inspectPreset(const juce::ValueTree& tree, const juce::String& name,
     if (!lane.getType().toString().endsWith("ChainBlocks")) continue;
     for (const auto& block : lane) {
       const bool insert = block["type"].toString() == "insert";
-      if (insert && block["effectType"].toString() == "vst3") {
+      const auto effect = block["effectType"].toString();
+      if (insert && (effect == "vst3" || effect == "plugin")) {
+        const auto format = effect == "vst3" ? juce::String("VST3") : block["pluginFormat"].toString();
+        if (format != "VST3" && format != "AU" && format != "LV2" && format != "LADSPA") continue;
         const auto label = block["pluginName"].toString().trim();
         // One extra entry distinguishes a full list from an incomplete one.
-        if (plugins.names.size() <= kMaxPresets && label.isNotEmpty() &&
+        auto& checklist = format == "VST3" ? plugins.names : plugins.otherFormats;
+        if (checklist.size() <= kMaxPresets && label.isNotEmpty() &&
             !juce::File::isAbsolutePath(label) && !label.containsAnyOf("\\\r\n"))
-          plugins.names.insert(label.substring(0, 128));
+          checklist.insert(format == "VST3" ? label.substring(0, 128) : format + " / " + label.substring(0, 128));
         continue;
       }
       // Built-in effects also use insert slots. They have no model file.
@@ -251,11 +255,14 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
   // warning. If they do not fit, write the original index without them.
   if (!warnings.isEmpty()) manifest->setProperty("warnings", warnings);
   if (kMaxBackupBytes - total >= kIndexHeadroom) {
-    if (!plugins.names.empty() && plugins.names.size() <= kMaxPresets) {
+    const auto addList = [&](const juce::Identifier& property, const auto& entries) {
+      if (entries.empty() || entries.size() > kMaxPresets) return;
       juce::Array<juce::var> names;
-      for (const auto& name : plugins.names) names.add(name);
-      manifest->setProperty("requiredVst3", names);
-    }
+      for (const auto& name : entries) names.add(name);
+      manifest->setProperty(property, names);
+    };
+    addList("requiredVst3", plugins.names);
+    addList("otherPlugins", plugins.otherFormats);
     if (!plugins.warnings.isEmpty()) {
       plugins.warnings.addArray(warnings);
       manifest->setProperty("warnings", plugins.warnings);
@@ -264,6 +271,7 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
   auto json = juce::JSON::toString(juce::var(manifest.get()));
   if (json.getNumBytesAsUTF8() > kMaxIndexBytes) {
     manifest->removeProperty("requiredVst3");
+    manifest->removeProperty("otherPlugins");
     if (warnings.isEmpty()) manifest->removeProperty("warnings");
     else manifest->setProperty("warnings", warnings);
     json = juce::JSON::toString(juce::var(manifest.get()));

@@ -244,6 +244,14 @@ TEST(PresetBackupTest, OfflineRoundTripKeepsEveryInsertAndListsVst3sOnce) {
   delay.setProperty("effectType", "delay", nullptr);
   delay.setProperty("fxTime", 312.5, nullptr);
   left.appendChild(delay, nullptr);
+  for (const auto* format : {"AU", "LV2", "LADSPA"}) {
+    auto other = left.getChild(0).createCopy();
+    other.setProperty("effectType", "plugin", nullptr);
+    other.setProperty("pluginFormat", format, nullptr);
+    other.setProperty("pluginName", "Echo", nullptr);
+    other.setProperty("id", juce::String("echo-") + format, nullptr);
+    left.appendChild(other, nullptr);
+  }
   // A transfer-only build must also retain settings it does not understand.
   juce::ValueTree future("ChainBlock");
   future.setProperty("type", "insert", nullptr);
@@ -259,6 +267,10 @@ TEST(PresetBackupTest, OfflineRoundTripKeepsEveryInsertAndListsVst3sOnce) {
   const auto index = backupIndex(archive);
   EXPECT_EQ(static_cast<int>(index["version"]), 1);
   EXPECT_EQ(juce::ZipFile(archive).getNumEntries(), 2);
+  ASSERT_EQ(index["otherPlugins"].size(), 3);
+  EXPECT_EQ(index["otherPlugins"][0].toString(), "AU / Echo");
+  EXPECT_EQ(index["otherPlugins"][1].toString(), "LADSPA / Echo");
+  EXPECT_EQ(index["otherPlugins"][2].toString(), "LV2 / Echo");
   ASSERT_EQ(index["requiredVst3"].size(), 2);
   EXPECT_EQ(index["requiredVst3"][0].toString(), "Bass Foundry");
   EXPECT_EQ(index["requiredVst3"][1].toString(), "Cabinet");
