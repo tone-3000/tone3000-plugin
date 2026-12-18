@@ -191,6 +191,7 @@ void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetExportDo
     const auto result = store.exportBackup(file, sets, &warning);
     if (!read) {
       if (warning.isEmpty()) warning = "Exported presets only.";
+      if (!warning.endsWithChar('.')) warning += ".";
       warning += " Setlists unavailable.";
     }
     juce::MessageManager::callAsync([done, result, warning] { done(result, warning); });

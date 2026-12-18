@@ -325,7 +325,7 @@ TEST(PresetBackupTest, IncompleteTakeWarningsRespectTheExistingIndexLimit) {
   juce::String warning;
   ASSERT_TRUE(source.exportBackup(archive, {}, &warning).wasOk());
   EXPECT_TRUE(warning.contains("plug-in"));
-  EXPECT_LT(warning.length(), 256);
+  EXPECT_LE(warning.length(), 60);
   EXPECT_EQ(backupIndex(archive)["presets"].size(), 18);
   PresetManager dest(tmp.dir.getChildFile("dest"));
   ASSERT_TRUE(dest.importPresets(archive).wasOk());

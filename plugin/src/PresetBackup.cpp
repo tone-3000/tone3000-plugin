@@ -96,7 +96,7 @@ void inspectPreset(const juce::ValueTree& tree, const juce::String& name,
       if (!found) missingModel = true;
     }
   }
-  if (missingModel) warnings.add("Missing model in " + name);
+  if (missingModel) warnings.add("Missing model in " + name.substring(0, 128));
   if (static_cast<bool>(tree["pluginStateIncomplete"]))
     plugins.warnings.add("Check plug-in settings in " + name.substring(0, 128));
 }
@@ -230,9 +230,14 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
   manifest->setProperty("presets", files); // array order is the user/MIDI order
   if (warning) {
     *warning = warnings.isEmpty() ? juce::String() : "Exported. " + warnings[0];
+    // The editor shows a single line. Keep long names in the index.
     if (!plugins.warnings.isEmpty()) {
-      if (warning->isEmpty()) *warning = "Exported. " + plugins.warnings[0];
-      else *warning += " (check plug-in settings too)";
+      if (warnings.isEmpty() && plugins.warnings.size() == 1 && plugins.warnings[0].length() <= 48)
+        *warning = "Exported. " + plugins.warnings[0];
+      else
+        *warning = "Exported with warnings. Check plug-in settings.";
+    } else if (warning->length() > 60) {
+      *warning = "Exported with warnings. Check backup.json.";
     }
   }
 
