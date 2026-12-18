@@ -243,7 +243,10 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
         auto layout = fx.getBusesLayout();
         if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty()) return false;
         for (auto* buses : {&layout.inputBuses, &layout.outputBuses}) {
-          buses->set(0, set);
+          // LV2 ports without a speaker designation use discrete channels.
+          // Keep the advertised layout when it already has the requested width.
+          if (kind != "LV2" || (*buses)[0] != juce::AudioChannelSet::discreteChannels(count))
+            buses->set(0, set);
           for (int i = 1; i < buses->size(); ++i) buses->set(i, juce::AudioChannelSet::disabled());
         }
         return fx.setBusesLayout(layout);
