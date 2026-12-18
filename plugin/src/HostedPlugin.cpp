@@ -2,6 +2,10 @@
 #include "Processor.h"
 #include "PluginFormats.h"
 
+#if JUCE_PLUGINHOST_LADSPA
+#include JUCE_LADSPA_INCLUDE_PATH
+#endif
+
 namespace {
 constexpr int kMaxState = 16 * 1024 * 1024;
 constexpr int kMaxLv2Controls = 4096;
@@ -34,6 +38,29 @@ std::map<juce::String, float> readLv2Controls(const juce::ValueTree& tree) {
 }
 
 #if JUCE_PLUGINHOST_VST3
+#if JUCE_PLUGINHOST_LADSPA
+// JUCE's scan first instantiates descriptor zero at 44.1 kHz. A failure
+// there must not hide other effects in the same library.
+struct LadspaFormat final : juce::LADSPAPluginFormat {
+  void findAllTypesForFile(juce::OwnedArray<juce::PluginDescription>& types,
+                           const juce::String& path) override {
+    juce::DynamicLibrary library(path);
+    const auto descriptor = reinterpret_cast<LADSPA_Descriptor_Function>(library.getFunction("ladspa_descriptor"));
+    if (!descriptor) return;
+    for (int index = 0;; ++index) {
+      const auto* effect = descriptor(static_cast<unsigned long>(index));
+      if (!effect) break;
+      if (LADSPA_IS_INPLACE_BROKEN(effect->Properties)) continue;
+      auto* type = types.add(std::make_unique<juce::PluginDescription>());
+      type->fileOrIdentifier = path;
+      type->pluginFormatName = getName();
+      type->name = effect->Name ? effect->Name : "Unknown";
+      type->uniqueId = type->deprecatedUid = index;
+    }
+  }
+};
+#endif
+
 std::shared_ptr<juce::AudioPluginFormat> makeFormat(const juce::String& name) {
   if (name == "VST3") return std::make_shared<juce::VST3PluginFormat>();
   if (name == "LV2") {
@@ -50,7 +77,7 @@ std::shared_ptr<juce::AudioPluginFormat> makeFormat(const juce::String& name) {
   if (name == "AU") return std::make_shared<juce::AudioUnitPluginFormat>();
 #endif
 #if JUCE_PLUGINHOST_LADSPA
-  if (name == "LADSPA") return std::make_shared<juce::LADSPAPluginFormat>();
+  if (name == "LADSPA") return std::make_shared<LadspaFormat>();
 #endif
   return {};
 }
@@ -93,7 +120,11 @@ void retireEditor(juce::Component* editor) {
   if (claimEditor(editor)) delete editor;
 }
 
-juce::AudioProcessorEditor* makeEditor(juce::AudioPluginInstance& instance) {
+juce::AudioProcessorEditor* makeEditor(juce::AudioPluginInstance& instance, const juce::String& format) {
+  // Native LV2 views enqueue their writes for the next process block. While
+  // stopped or bypassed a save would miss those changes. The host editor
+  // writes through the same parameter cache that capture() reads.
+  if (format == "LV2") return new juce::GenericAudioProcessorEditor(instance);
   auto* editor = instance.createEditorAndMakeActive();
   return editor != nullptr ? editor : new juce::GenericAudioProcessorEditor(instance);
 }
@@ -269,8 +300,8 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       // Some bundles (including Bass Foundry) advertise zero channels in
       // moduleinfo.json. Negotiate the actual main buses after instantiation.
       if (type->isInstrument || type->name.equalsIgnoreCase("TONE3000")) continue;
-      // JUCE's LADSPA scan returns the descriptor index for instantiation.
-      // Only the instance reports the stable UniqueID, maker and label.
+      // JUCE needs the LADSPA descriptor index for instantiation. Read
+      // the stable UniqueID, maker and label from the actual instance.
       if (saved && kind != "LADSPA" && identity(*type) != saved->key) {
         error = "Choose the same effect that was saved in this slot.";
         continue;
@@ -486,7 +517,7 @@ bool HostedPlugin::showEditor() {
   if (!e.window) {
     // One editor per instance: take it out of the card first.
     retireEditor(e.docked.getComponent());
-    auto* editor = makeEditor(*e.instance);
+    auto* editor = makeEditor(*e.instance, format);
     e.window = std::make_unique<PluginWindow>(editor, [weak = weak_from_this()] {
       if (const auto self = weak.lock()) self->closeEditor();
     });
@@ -509,7 +540,7 @@ juce::AudioProcessorEditor* HostedPlugin::dockEditor(juce::Component& host) {
   const juce::Component::SafePointer<juce::Component> target(&host);
   retireEditor(e.docked.getComponent());  // still in a card that is going away
 #if JUCE_WINDOWS
-  auto* editor = makeEditor(*e.instance);
+  auto* editor = makeEditor(*e.instance, format);
 #else
   // Native X11 and Cocoa peers can obscure the surrounding JUCE overlays.
   // Show the same instance's parameters here and its own UI in the window.

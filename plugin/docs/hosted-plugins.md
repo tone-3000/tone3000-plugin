@@ -10,8 +10,10 @@ online catalog.
 | macOS | VST3, LV2 and Audio Unit v2 components | The plug-in parameters |
 | Linux | VST3, LV2 and optionally LADSPA | The plug-in parameters |
 
-Select the window button for the vendor editor on any desktop. An effect
-with no custom interface uses its parameters there too. The Linux build
+Select the window button to open the editor separately. VST3 and Audio
+Unit effects can show their own interfaces. LV2 uses the host parameter
+controls in both places so a change made during bypass can be saved before
+the next audio block. Vendor-only LV2 controls are unavailable. The Linux build
 detects the LADSPA SDK header at configure time. Install the development
 package before configuring if you need this format. LADSPA effects must
 support in-place processing and have matching mono or stereo input and
