@@ -1,6 +1,6 @@
 # Loop Player
 
-Play a phrase once and use both hands to adjust the rig. The player runs in the desktop standalone app. **Plugin Settings → Show Loop Player** adds a loop button beside Input and a record button near Output. It starts off.
+Play a phrase once and use both hands to adjust the rig. The player runs in the desktop standalone app. **Plugin Settings → Show Loop Player** adds a loop button beside Input and a record button near Output. It starts off. The controls stay out of hosted plug-ins and mobile builds.
 
 ## Record a riff
 
@@ -8,7 +8,7 @@ Play a phrase once and use both hands to adjust the rig. The player runs in the 
 2. Press **Loop** at the end of the phrase. The loop replaces the live input. Change the amp, move a block or adjust the output while the same performance plays.
 3. Press **Stop** to return to live input. **Play** restarts at the beginning. Closing the popover keeps the music going.
 
-Recording stops at 60 seconds. A short fade on both ends softens the join. Keep a little space around the phrase. This is a free-running loop without overdubbing or beat quantization.
+A stereo file follows the input channel selection. When the device has one input, the app averages the two channels. Recording stops at 60 seconds. A short fade on both ends softens the join. Keep a little space around the phrase. This is a free-running loop without overdubbing or beat quantization.
 
 ## Play a file
 

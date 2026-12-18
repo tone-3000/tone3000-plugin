@@ -389,7 +389,6 @@ target_sources(${PROJECT_NAME}
         src/PresetManager.cpp
         include/Processor.h
         src/Processor.cpp
-        src/InputLoop.cpp
         include/MidiMapper.h
         src/MidiMapper.cpp
         src/ProcessorChain.cpp
@@ -403,6 +402,7 @@ target_sources(${PROJECT_NAME}
         include/TunerDetector.h
         src/TunerDetector.cpp
         include/PitchShift.h
+        src/InputLoop.cpp
         src/PitchShift.cpp
 )
 

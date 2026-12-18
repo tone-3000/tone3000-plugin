@@ -1943,11 +1943,12 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // stage below always agree on it (a mode change landing between the two
   // reads could otherwise fold the input and then run two voices on it).
   rtDualMono = numChannels > 1 && dualMonoEngaged();
+  const bool monoDevice = standaloneMonoInput.load();
   const auto mode = getInputMode();
   const bool sumToMono = !stereoEnabled.load() &&
       (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtDualMono));
   if (numChannels > 1) {
-    if (standaloneMonoInput.load()) {
+    if (monoDevice) {
       buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
     } else {
       switch (mode) {
@@ -1968,8 +1969,11 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // Loop the selected DI before the controls being auditioned. The output
   // pass starts on the same callback and sample as the next loop boundary.
   using Route = InputLoop::Route;
-  const auto route = mode == InputMode::Left ? Route::left : mode == InputMode::Right ? Route::right
-                     : sumToMono || numChannels < 2 ? Route::sum : Route::stereo;
+  // A mono device hides the Left/Right selector. Never let a stale
+  // selection silence one side of an imported stereo file.
+  const auto route = monoDevice || numChannels < 2 ? Route::sum
+                   : mode == InputMode::Left ? Route::left : mode == InputMode::Right ? Route::right
+                   : sumToMono ? Route::sum : Route::stereo;
   const int printOffset = inputLoop.input(buffer, route);
 
   // #########################

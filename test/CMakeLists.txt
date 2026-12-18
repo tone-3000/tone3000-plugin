@@ -78,8 +78,6 @@ target_sources(DspTests PRIVATE
     ../plugin/src/PresetBackup.cpp
     ../plugin/src/PresetManager.cpp
     ../plugin/src/Processor.cpp
-    ../plugin/src/InputLoop.cpp
-    src/input_loop_tests.cpp
     ../plugin/src/ProcessorChain.cpp
     ../plugin/src/ProcessorHistory.cpp
     ../plugin/src/ProcessorModelLoader.cpp
@@ -91,6 +89,8 @@ target_sources(DspTests PRIVATE
     # is iOS-standalone-only and this suite never runs there (the stub is
     # also what the plugin itself compiles to everywhere but iOS).
     ../plugin/src/StandaloneStateAutosave.cpp
+    ../plugin/src/InputLoop.cpp
+    src/input_loop_tests.cpp
     ../plugin/src/PitchShift.cpp
     ../plugin/src/StereoOffset.cpp
     ../plugin/src/TunerDetector.cpp

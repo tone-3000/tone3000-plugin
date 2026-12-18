@@ -79,7 +79,7 @@ void LoopPanel::toggle(bool outputPanel) {
   auto& button = out_ ? output : input;
   button.setOpen(true);
   setTitle(out_ ? "Record output loop" : "Input loop");
-  open(button, out_ ? Align::right : Align::left, 12, 0, Placement::above);
+  open(button, out_ ? Align::right : Align::left, 72, 0, Placement::above);
   timerCallback();
 }
 
@@ -111,11 +111,11 @@ void LoopPanel::choose(bool save) {
       save ? "Save loop as WAV" : "Open an audio or MIDI file",
       save ? start.getNonexistentChildFile(out_ ? "Output loop" : "Input loop", ".wav") : start,
       save ? "*.wav" : "*.wav;*.aif;*.aiff;*.mid;*.midi");
-  const auto flags = juce::FileBrowserComponent::canSelectFiles |
+  const auto options = juce::FileBrowserComponent::canSelectFiles |
                      (save ? juce::FileBrowserComponent::saveMode |
                              juce::FileBrowserComponent::warnAboutOverwriting
                            : juce::FileBrowserComponent::openMode);
-  chooser_->launchAsync(flags, [self = juce::Component::SafePointer<LoopPanel>(this), save, outputClip = out_]
+  chooser_->launchAsync(options, [self = juce::Component::SafePointer<LoopPanel>(this), save, outputClip = out_]
                         (const juce::FileChooser& picker) {
     const auto target = picker.getResult();
     if (self && self->input.isVisible() && target != juce::File()) self->transfer(target, save, outputClip);
@@ -189,7 +189,7 @@ void LoopPanel::timerCallback() {
   file_.setVisible(!out_);
   file_.setEnabled(!busy_ && !recording && (source || s.rate > 0));
   clear_.setVisible(available && (out_ || !recording));
-  clear_.setEnabled(!busy_ && (out_ || !running));
+  clear_.setEnabled(!busy_ && (out_ ? !printing : !running));
   label(clear_, confirming_ ? "Clear now" : "Clear");
   primary_.setBounds(18, 132, 112, 34);
   file_.setBounds(138, 132, 110, 34);

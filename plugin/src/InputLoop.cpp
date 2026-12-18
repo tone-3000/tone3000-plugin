@@ -35,8 +35,10 @@ bool InputLoop::clear(bool output) {
     printed.reset();
     return true;
   }
+  Audio retired;
+  const juce::SpinLock::ScopedLockType guard(lock);
   if (mode != Mode::stopped || active.load()) return false;
-  source.reset();
+  source.swap(retired);
   return true;
 }
 
@@ -61,7 +63,7 @@ InputLoop::Saved InputLoop::saved(bool output) const {
 bool InputLoop::record() {
   if (blocked()) return false;
   const auto s = status();
-  if (s.mode != Mode::stopped || s.duration > 0) return false;
+  if (s.mode != Mode::stopped || s.duration > 0 || active.load()) return false;
   const auto hz = s.rate;
   if (!validRate(hz)) return false;
   auto clip = std::make_shared<Clip>(hz, 2, static_cast<int>(hz * maxSeconds), "Recorded input");
@@ -80,7 +82,7 @@ bool InputLoop::load(Audio clip) {
       clip->frames > clip->rate * maxSeconds || clip->frames > clip->audio.getNumSamples() ||
       !juce::isPositiveAndBelow(clip->audio.getNumChannels() - 1, 2)) return false;
   const juce::SpinLock::ScopedLockType guard(lock);
-  if (rate != clip->rate || mode != Mode::stopped || (source && source->frames)) return false;
+  if (rate != clip->rate || mode != Mode::stopped || active.load() || (source && source->frames)) return false;
   source.swap(clip);
   cursor = 0;
   display.store(0);
