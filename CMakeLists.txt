@@ -184,6 +184,26 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# Preserve integer LV2 values across the host's normalised parameter API.
+if (NOT HEADLESS AND (WIN32 OR CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$"))
+    find_package(Git REQUIRED)
+    set(_lv2_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/juce-lv2-integer-controls.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_lv2_patch}")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --reverse --check "${_lv2_patch}"
+        WORKING_DIRECTORY "${LIB_DIR}/juce"
+        RESULT_VARIABLE _lv2_patched
+        ERROR_QUIET
+    )
+    if (NOT _lv2_patched STREQUAL "0")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change "${_lv2_patch}"
+            WORKING_DIRECTORY "${LIB_DIR}/juce"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+    endif()
+endif()
+
 # JUCE creates the LADSPA handle before the instance knows its sample rate.
 # Supply the requested rate at construction, before any control ports bind.
 # JUCE processes in place, so refuse descriptors that forbid it.

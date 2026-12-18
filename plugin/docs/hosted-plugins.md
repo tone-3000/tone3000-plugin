@@ -112,6 +112,12 @@ open and undo the removal. Reconnect an offline slot with its card open and
 check that the editor appears in the card. In a clean profile, verify that
 the slot stays offline until you reconnect the same effect.
 
+To check LV2 parameter recall, use a test effect with a writable integer
+patch property spanning 0 through 22. Set it to 13 with playback stopped.
+Save the preset, reload it and check both the displayed step and the first
+processed block. A gain of 13 must turn 0.005 into 0.065. Repeat with a
+continuous gain of 1.5 to check that fractional settings are unchanged.
+
 The `HostedEditorLayoutTest.*` processor tests cover the clip region and
 the scale choice. The UI testbed's **Plug-in card** self-test covers the
 card's inline, window and offline states with a stand-in for the native
