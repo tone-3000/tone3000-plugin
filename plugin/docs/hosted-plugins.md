@@ -1,19 +1,31 @@
-# Use a VST3 in the signal chain
+# Use an installed effect in the signal chain
 
-The Windows standalone app can host installed VST3 audio effects. This is
-optional and starts off. You can play a saved rig without browsing the
+Turn on **Show Plug-ins** in the standalone app to add effects from your
+computer. It starts off. You can play a saved rig without browsing the
 online catalog.
+
+| Desktop app | Installed effects | Controls inside the card |
+| --- | --- | --- |
+| Windows | VST3 and LV2 | The plug-in editor or its parameters |
+| macOS | VST3, LV2 and Audio Unit v2 components | The plug-in parameters |
+| Linux | VST3, LV2 and optionally LADSPA | The plug-in parameters |
+
+Select the window button for the vendor editor on any desktop. An effect
+with no custom interface uses its parameters there too. The Linux build
+detects the LADSPA SDK header at configure time. Install the development
+package before configuring if you need this format. Supported inserts are
+independent of the formats in which a DAW can load TONE3000. You cannot
+insert CLAP, VST2, AUv3 or AAX binaries.
 
 ## Add and edit an effect
 
 1. Open **Plugin Settings → Display** and enable **Show Plug-ins**.
 2. Select the **+** where you want the effect. Choose **Plug-ins** in
-   Select tone. The list shows filenames from standard Windows VST3
-   folders. Use **Browse for VST3...** for a file elsewhere.
-3. Pick an effect you trust. Its card opens with the effect's own editor
-   in place of the artwork, between the input meter and the mix and output
-   controls. If a plug-in has no editor, TONE3000 shows its parameters
-   instead. The card also has power, input and output levels, EQ and
+   Select tone. The list shows names and formats from standard folders.
+   For a different location use **Browse for plug-in...**. Choose the
+   whole .vst3, .lv2 or .component bundle, or a supported single file.
+3. Pick an effect you trust. Its controls appear between the input meter
+   and the mix and output controls. The card also has power, EQ and
    dry/wet mix. Turning off **Show Plug-ins** hides the picker and keeps
    existing tiles editable.
 4. Select the window button in the card header to move the editor to its
@@ -22,7 +34,7 @@ online catalog.
    window to bring the editor back. A window stays open when you leave the
    card.
 
-The editor is the vendor's native window, so TONE3000 cannot transform it
+On Windows the editor is a native window, so TONE3000 cannot transform it
 like its own controls. An editor that supports VST3 content scaling follows
 window zoom and fits between the knobs. Large editors can shrink to one
 third of their normal size. If the editor needs more room or ignores
@@ -50,11 +62,12 @@ license or include samples and other external dependencies.
 Selecting a file records a local approval for that effect on this computer.
 Only this local record can supply a path for automatic recall. On a new
 computer, a missing or unapproved slot says **Offline** and passes audio
-through. Open the tile, select **Reconnect** and pick the original effect.
+through. Open the tile, select **Reconnect** and pick the original effect in the same format.
 Another effect cannot claim its settings. Keep the original preset until
 you have checked the sound.
 
-Other platforms and plug-in builds of TONE3000 preserve these slots offline.
+Mobile, DAW builds and desktops without the required format keep the slot offline.
+A Mac Audio Unit cannot substitute for a VST3 with the same name.
 Older versions see an empty insert. Saving with an older version loses the
 slot, so keep a separate copy.
 
@@ -84,7 +97,7 @@ slot, so keep a separate copy.
 
 Run the `HostedPluginTest.*` processor tests to check that an unavailable
 effect passes audio, survives copy and state restore, and ignores paths in
-the saved state. To exercise a vendor editor, run the Windows standalone
+the saved state. To exercise a vendor editor, run the desktop standalone
 and follow the steps above. Change a control inline, move the editor to a
 window and back, then toggle the block's power and undo it with the editor
 open. Check that the same control value remains. Change the window zoom and

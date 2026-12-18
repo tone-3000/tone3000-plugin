@@ -165,7 +165,20 @@ juce::Array<juce::File> HostedPlugin::installed() {
     const juce::File file(path);
     if (plugin_formats::selectable(file)) files.addIfNotAlreadyThere(file);
   }
-  const auto lv2 = juce::LV2PluginFormat().getDefaultLocationsToSearch();
+  // Constructing JUCE's LV2 format also parses every installed bundle.
+  // Leave that work until a player explicitly selects an LV2.
+  auto extra = juce::SystemStats::getEnvironmentVariable("LV2_PATH", {});
+#if JUCE_WINDOWS
+  juce::FileSearchPath lv2(extra);
+  for (auto location : {juce::File::userApplicationDataDirectory, juce::File::windowsProgramFilesCommon})
+    lv2.addIfNotAlreadyThere(juce::File::getSpecialLocation(location).getChildFile("LV2"));
+#else
+  juce::FileSearchPath lv2(extra.replaceCharacter(':', ';'));
+  lv2.addPath(juce::FileSearchPath("~/.lv2;/usr/local/lib/lv2;/usr/lib/lv2;/usr/local/lib64/lv2;/usr/lib64/lv2"));
+#if JUCE_MAC
+  lv2.addPath(juce::FileSearchPath("~/Library/Audio/Plug-Ins/LV2;/Library/Audio/Plug-Ins/LV2"));
+#endif
+#endif
   for (int i = 0; i < lv2.getNumPaths(); ++i)
     collect(lv2[i], "*.lv2", juce::File::findDirectories);
 #if JUCE_PLUGINHOST_AU
