@@ -4,20 +4,67 @@
 
 namespace {
 constexpr int kMaxState = 16 * 1024 * 1024;
+constexpr int kMaxLv2Controls = 4096;
 constexpr int kChunk = 4096;
 constexpr double kRate = 48000;
 
+// JUCE identifies input control ports by "sym:" + port symbol. Leave
+// patch properties ("des:" + URI) to the plug-in's own state.
+bool addLv2Control(std::map<juce::String, float>& controls, const juce::String& id, double value) {
+  if (controls.size() >= kMaxLv2Controls || !id.startsWith("sym:") || id.length() <= 4 ||
+      id.length() > 256 || !std::isfinite(value) || value < 0 || value > 1 ||
+      !id.substring(4).containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"))
+    return false;
+  return controls.emplace(id, static_cast<float>(value)).second;
+}
+
+// Ignore a malformed supplement without losing the opaque plug-in state.
+std::map<juce::String, float> readLv2Controls(const juce::ValueTree& tree) {
+  std::map<juce::String, float> result;
+  const auto controls = tree.getChildWithName("LV2Controls");
+  if (controls.getNumChildren() > kMaxLv2Controls) return {};
+  for (const auto& port : controls) {
+    const auto id = port["id"];
+    const auto value = port["value"];
+    if (!port.hasType("Port") || !id.isString() || !value.isDouble() ||
+        !addLv2Control(result, id.toString(), static_cast<double>(value)))
+      return {};
+  }
+  return result;
+}
+
 #if JUCE_PLUGINHOST_VST3
-std::unique_ptr<juce::AudioPluginFormat> makeFormat(const juce::String& name) {
-  if (name == "VST3") return std::make_unique<juce::VST3PluginFormat>();
-  if (name == "LV2") return std::make_unique<juce::LV2PluginFormat>();
+std::shared_ptr<juce::AudioPluginFormat> makeFormat(const juce::String& name) {
+  if (name == "VST3") return std::make_shared<juce::VST3PluginFormat>();
+  if (name == "LV2") {
+    // Construction scans every LV2 bundle. Reuse the world on the message
+    // thread until the last instance closes. JUCE loads selected bundles
+    // individually too, so a newly installed effect can still be opened.
+    static std::weak_ptr<juce::LV2PluginFormat> world;
+    if (auto existing = world.lock()) return existing;
+    auto host = std::make_shared<juce::LV2PluginFormat>();
+    world = host;
+    return host;
+  }
 #if JUCE_PLUGINHOST_AU
-  if (name == "AU") return std::make_unique<juce::AudioUnitPluginFormat>();
+  if (name == "AU") return std::make_shared<juce::AudioUnitPluginFormat>();
 #endif
 #if JUCE_PLUGINHOST_LADSPA
-  if (name == "LADSPA") return std::make_unique<juce::LADSPAPluginFormat>();
+  if (name == "LADSPA") return std::make_shared<juce::LADSPAPluginFormat>();
 #endif
   return {};
+}
+
+// JUCE's LADSPA reader consumes one normalised float per parameter and
+// ignores the supplied byte count, even when the descriptor has changed.
+bool validLadspaState(const juce::MemoryBlock& bytes, int count) {
+  if (bytes.getSize() != static_cast<size_t>(count) * sizeof(float)) return false;
+  const auto* data = static_cast<const char*>(bytes.getData());
+  for (int i = 0; i < count; ++i) {
+    const auto value = juce::readUnaligned<float>(data + i * sizeof(float));
+    if (!std::isfinite(value) || value < 0 || value > 1) return false;
+  }
+  return true;
 }
 
 juce::String identity(const juce::PluginDescription& type) {
@@ -80,7 +127,7 @@ struct PluginWindow final : juce::DocumentWindow {
 struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorListener {
 #if JUCE_PLUGINHOST_VST3
   // The LV2 instance may refer to metadata in its format's world.
-  std::unique_ptr<juce::AudioPluginFormat> hostFormat;
+  std::shared_ptr<juce::AudioPluginFormat> hostFormat;
 #endif
   std::unique_ptr<juce::AudioPluginInstance> instance;
 #if JUCE_PLUGINHOST_VST3
@@ -222,8 +269,9 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       // Some bundles (including Bass Foundry) advertise zero channels in
       // moduleinfo.json. Negotiate the actual main buses after instantiation.
       if (type->isInstrument || type->name.equalsIgnoreCase("TONE3000")) continue;
-      const auto key = identity(*type);
-      if (saved && key != saved->key) {
+      // JUCE's LADSPA scan returns the descriptor index for instantiation.
+      // Only the instance reports the stable UniqueID, maker and label.
+      if (saved && kind != "LADSPA" && identity(*type) != saved->key) {
         error = "Choose the same effect that was saved in this slot.";
         continue;
       }
@@ -233,12 +281,22 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       engine.instance = host->createInstanceFromDescription(*type, kRate, kChunk, error);
       if (!engine.instance) continue;
       auto& fx = *engine.instance;
+      const auto description = kind == "LADSPA" ? fx.getPluginDescription() : *type;
+      const auto key = identity(description);
+      if (saved && key != saved->key) {
+        error = "Choose the same effect that was saved in this slot.";
+        continue;
+      }
       if (fx.getBusCount(true) == 0 || fx.getBusCount(false) == 0) {
         error = "Choose an audio effect with a main input and output.";
         continue;
       }
       fx.setPlayHead(&engine);
       auto supports = [&](int count) {
+        // A LADSPA effect has fixed ports. JUCE may accept a wider bus
+        // here and silently reset it to the native width in prepareToPlay.
+        if (kind == "LADSPA")
+          return fx.getTotalNumInputChannels() == count && fx.getTotalNumOutputChannels() == count;
         const auto set = juce::AudioChannelSet::canonicalChannelSet(count);
         auto layout = fx.getBusesLayout();
         if (layout.inputBuses.isEmpty() || layout.outputBuses.isEmpty()) return false;
@@ -262,10 +320,25 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       if (saved) {
         plugin->settings = saved->settings;
         // Only the message thread replaces these bytes or opens an instance.
-        if (auto* bytes = saved->settings->bytes.getBinaryData())
+        if (auto* bytes = saved->settings->bytes.getBinaryData()) {
+          if (kind == "LADSPA" && !validLadspaState(*bytes, fx.getParameters().size())) {
+            error = "The saved LADSPA settings do not match this effect.";
+            return {};
+          }
           fx.setStateInformation(bytes->getData(), static_cast<int>(bytes->getSize()));
+        }
       }
       fx.prepareToPlay(kRate, kChunk);
+      // JUCE recreates LV2 instances during prepare, resetting its cache
+      // from the saved ports. Replay pending edits after that reset.
+      if (saved && kind == "LV2") {
+        const auto& controls = saved->settings->lv2Controls;
+        for (int i = 0; i < fx.getParameters().size(); ++i) {
+          auto* parameter = fx.getHostedParameter(i);
+          const auto it = controls.find(parameter->getParameterID());
+          if (it != controls.end()) parameter->setValue(it->second);
+        }
+      }
       if (fx.getTotalNumInputChannels() != engine.channels || fx.getTotalNumOutputChannels() != engine.channels) {
         error = "This plug-in changed its channel layout.";
         continue;
@@ -289,7 +362,7 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
       // an imported preset or a host session, even if it looks installed.
       if (remember) {
         const auto target = permission(kind, key);
-        auto approval = type->createXml();
+        auto approval = description.createXml();
         // AU and LV2 use identifiers rather than paths in PluginDescription.
         // Store the selected bundle path in the local approval only.
         approval->setAttribute("localBundle", file.getFullPathName());
@@ -315,8 +388,13 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
 
 HostedPlugin::Ptr HostedPlugin::read(const juce::ValueTree& tree) {
   Ptr slot(new HostedPlugin());
-  const auto kind = tree.getProperty("pluginFormat", "VST3").toString();
-  if (kind != "VST3" && kind != "LV2" && kind != "AU" && kind != "LADSPA") return slot;
+  // Preserve future formats offline. Only supported formats can reach
+  // permission lookup or instantiation.
+  const auto label = tree.getProperty("pluginFormat", "VST3");
+  const auto kind = label.toString();
+  if (!label.isString() || kind.isEmpty() || kind.length() > 32 ||
+      !kind.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"))
+    return slot;
   slot->format = kind;
   slot->name = tree.getProperty("pluginName", kind).toString().substring(0, 128);
   const auto id = tree["pluginKey"].toString();
@@ -324,10 +402,12 @@ HostedPlugin::Ptr HostedPlugin::read(const juce::ValueTree& tree) {
   if (id.isNotEmpty() && id.length() <= 32 && id.containsOnly("0123456789abcdef-") &&
       (data.isVoid() || (data.isBinaryData() && data.getBinaryData()->getSize() <= kMaxState))) {
     slot->key = id;
-    if (auto* shared = dynamic_cast<Settings*>(tree["pluginHistory"].getObject()))
+    if (auto* shared = dynamic_cast<Settings*>(tree["pluginHistory"].getObject())) {
       slot->settings = shared;
-    else
+    } else {
       slot->settings->bytes = data;
+      if (kind == "LV2") slot->settings->lv2Controls = readLv2Controls(tree);
+    }
   }
   return slot;
 }
@@ -354,12 +434,20 @@ void HostedPlugin::write(juce::ValueTree& tree, bool history) const {
   if (format != "VST3") tree.setProperty("pluginFormat", format, nullptr);
   tree.setProperty("pluginKey", key, nullptr);
   tree.setProperty("pluginName", name, nullptr);
+  if (const auto previous = tree.getChildWithName("LV2Controls"); previous.isValid())
+    tree.removeChild(previous, nullptr);
   if (history) {
     tree.setProperty("pluginHistory", juce::var(settings.get()), nullptr);
     return;
   }
   const juce::ScopedLock lock(settings->lock);
   if (settings->bytes.isBinaryData()) tree.setProperty("pluginState", settings->bytes, nullptr);
+  if (format == "LV2" && !settings->lv2Controls.empty()) {
+    juce::ValueTree controls("LV2Controls");
+    for (const auto& [id, value] : settings->lv2Controls)
+      controls.appendChild(juce::ValueTree("Port", {{"id", id}, {"value", value}}), nullptr);
+    tree.appendChild(controls, nullptr);
+  }
 }
 
 bool HostedPlugin::capture() {
@@ -368,9 +456,21 @@ bool HostedPlugin::capture() {
     juce::MemoryBlock bytes;
     engine->instance->getStateInformation(bytes);
     if (bytes.getSize() > kMaxState) return false;
+    // LV2 getStateInformation reads the ports last consumed by processBlock.
+    // The host can edit the parameter cache while audio is stopped or bypassed.
+    std::map<juce::String, float> controls;
+    if (format == "LV2") {
+      auto& fx = *engine->instance;
+      for (int i = 0; i < fx.getParameters().size(); ++i) {
+        const auto* parameter = fx.getHostedParameter(i);
+        const auto id = parameter->getParameterID();
+        if (id.startsWith("sym:") && !addLv2Control(controls, id, parameter->getValue())) return false;
+      }
+    }
     juce::var captured(bytes);
     const juce::ScopedLock lock(settings->lock);
     settings->bytes = std::move(captured);
+    settings->lv2Controls = std::move(controls);
     return true;
   } catch (...) {
     return false;

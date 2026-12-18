@@ -13,7 +13,9 @@ online catalog.
 Select the window button for the vendor editor on any desktop. An effect
 with no custom interface uses its parameters there too. The Linux build
 detects the LADSPA SDK header at configure time. Install the development
-package before configuring if you need this format. Supported inserts are
+package before configuring if you need this format. LADSPA effects must
+support in-place processing and have matching mono or stereo input and
+output widths. The host gives them the 48 kHz processing rate at creation. Supported inserts are
 independent of the formats in which a DAW can load TONE3000. You cannot
 insert CLAP, VST2, AUv3 or AAX binaries.
 

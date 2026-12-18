@@ -1,9 +1,10 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <map>
 #include <memory>
 
-// A portable slot contains identity and opaque state, never a path to load.
+// A portable slot contains identity and settings, never a path to load.
 // Only the standalone can attach an instance, on the message thread.
 class HostedPlugin : public std::enable_shared_from_this<HostedPlugin> {
 public:
@@ -56,6 +57,7 @@ private:
   struct Settings final : juce::ReferenceCountedObject {
     juce::CriticalSection lock;
     juce::var bytes;
+    std::map<juce::String, float> lv2Controls;
   };
   juce::ReferenceCountedObjectPtr<Settings> settings{new Settings()};
   double tail = 0;
