@@ -23,6 +23,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../NativeUi.cmake")
 t3k_add_native_ui(UiTestbed)
 
 target_sources(UiTestbed PRIVATE
+    ../../src/InputLoop.cpp
+    LoopControlsTests.cpp
     Main.cpp
     Bench.h
     Bench.cpp

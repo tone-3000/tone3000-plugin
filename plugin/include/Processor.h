@@ -32,6 +32,7 @@
 #include "StereoOffset.h"
 #include "PresetManager.h"
 #include "TunerDetector.h"
+#include "InputLoop.h"
 
 class TONE3000Processor;
 
@@ -564,11 +565,19 @@ public:
     hostProgramInfoCache.clear();
   }
 
+  InputLoop* practiceLoop() {
+#if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
+    if (wrapperType == wrapperType_Standalone) return &inputLoop;
+#endif
+    return nullptr;
+  }
+
   // Tuner: enabled by the UI while the tuner screen is visible. Reads the raw
   // (pre-gain, pre-gate) input so gating never starves the pitch detector.
   // Closing the tuner also clears the mute, so the output can't stay silenced
   // once the screen that offers the toggle is gone.
   void setTunerEnabled(bool enabled) {
+    if (enabled) inputLoop.stop();
     tuner.setEnabled(enabled);
     if (!enabled) tunerMuted.store(false);
   }
@@ -1644,6 +1653,9 @@ private:
   void updateStereoIoDetection();
 
   // Tuner pitch detection (fed from processBlock when enabled)
+  InputLoop inputLoop{[this] {
+    return tuner.isEnabled() || autoOffset.state() != AutoOffset::State::Idle;
+  }};
   TunerDetector tuner;
 
   // Auto balance measurement state.
