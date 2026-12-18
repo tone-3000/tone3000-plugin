@@ -932,6 +932,13 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
                              "auth token: " + url.getOrigin());
   }
 
+  return downloadModelBytes(modelUrl, extraHeaders);
+}
+
+std::vector<uint8_t> TONE3000Processor::downloadModelBytes(
+    const juce::String& modelUrl, const juce::String& extraHeaders,
+    const std::function<bool()>& shouldAbort, size_t maxBytes) {
+  juce::URL url(modelUrl);
   int statusCode = 0;
   auto options =
       juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
@@ -964,6 +971,8 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   const juce::uint32 readDeadline = juce::Time::getMillisecondCounter() + 120000;
 
   while (!stream->isExhausted()) {
+    if (shouldAbort && shouldAbort())
+      return {};
     if (juce::Time::getMillisecondCounter() > readDeadline) {
       juce::Logger::writeToLog("[ModelLoader] Model download timed out: " + modelUrl);
       return {};
@@ -971,6 +980,12 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     int bytesRead = stream->read(buffer, blockSize);
     if (bytesRead > 0) {
       memoryBlock.append(buffer, bytesRead);
+      if (maxBytes > 0 && memoryBlock.getSize() > maxBytes) {
+        juce::Logger::writeToLog("[ModelLoader] Model download exceeds " +
+                                 juce::String(static_cast<juce::int64>(maxBytes)) +
+                                 " bytes: " + modelUrl);
+        return {};
+      }
     } else {
       break;
     }
@@ -1015,7 +1030,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize,
+    int namVoices) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1046,7 +1062,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // read once here and baked into the engine; the apply path re-queues
       // the build if either requirement moved while it was in flight.
       const int oversampleFactor = chainOversampleFactor.load();
-      const int voices = wantedNamVoices();
+      const int voices = namVoices > 0 ? namVoices : wantedNamVoices();
       const bool phaseSafe = oversampleFactor > 1 && namConfigIsPhaseSafe(config);
       const int phaseCount = phaseSafe ? oversampleFactor : 1;
       const int instanceCount = phaseCount * voices;

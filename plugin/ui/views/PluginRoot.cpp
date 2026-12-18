@@ -176,6 +176,15 @@ void PluginRoot::openAudioSearch() {
     });
   };
   modal->onDismiss = close;
+  modal->onRigLoaded = [self = juce::Component::SafePointer(this)] {
+    juce::MessageManager::callAsync([self] {
+      if (self == nullptr) return;
+      self->services_.loadFlow.clearPendingTargets();
+      self->setBrowserShown(false);
+      self->services_.chain.refresh(true);
+      self->services_.toast.show("Rig loaded. Undo restores the previous rig.");
+    });
+  };
   modal->onSearch = [self = juce::Component::SafePointer(this), close](AudioSearch search) {
     if (self != nullptr && self->browser_ != nullptr) self->browser_->startAudioSearch(std::move(search));
     close();

@@ -54,6 +54,7 @@ target_sources(DspTests PRIVATE
     src/pitch_shift_tests.cpp
     src/preset_tests.cpp
     src/preset_backup_tests.cpp
+    src/search_rig_tests.cpp
     src/processor_tests.cpp
     src/spread_pre_tests.cpp
     src/spread_tests.cpp
