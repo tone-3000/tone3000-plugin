@@ -52,12 +52,12 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
   chainHistory.push(captureChainSnapshot(), coalesceKey);
 }
 
-void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
-  if (block.dynamicSettings.layout) {
+void TONE3000Processor::queueActiveModelLoad(ChainBlock& block, bool anchorOnly) {
+  if (block.dynamicSettings.layout && !anchorOnly) {
     queueDynamicAmpLoad(block, block.dynamicSettings, false);
     return;
   }
-  block.dynamicRequest = 0;
+  block.setModelRequest(0);
   // Every bail below leaves the block unloadable, so flag it so the UI shows
   // the retry affordance instead of a loader that can never resolve, and log
   // at release level (these paths are the needle for "stuck loading after
@@ -87,12 +87,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
       const juce::String modelUrl = modelObj->getProperty("model_url").toString();
       const juce::String modelName = modelObj->getProperty("name").toString();
 
-      // switchModelInBackground prefers the block's in-memory model cache and
-      // only hits the network when the bytes are gone: ideal for undo/redo.
-      loadingThreadPool.addJob(std::function<void()>(
-          [this, blockId = block.id, modelId = block.activeModelId, modelUrl, modelName]() {
-            switchModelInBackground(blockId, modelId, modelUrl, modelName);
-          }));
+      queueModelLoad(block, modelUrl, modelName);
       return;
     }
   }
@@ -108,11 +103,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
     juce::Logger::writeToLog("[ModelLoader] Active model " + juce::String(block.activeModelId) +
                              " missing from stored tone JSON; loading from cached bytes (block " +
                              juce::String(block.id) + ")");
-    loadingThreadPool.addJob(std::function<void()>(
-        [this, blockId = block.id, modelId = block.activeModelId]() {
-          switchModelInBackground(blockId, modelId, juce::String(),
-                                  "model " + juce::String(modelId));
-        }));
+    queueModelLoad(block, {}, "model " + juce::String(block.activeModelId));
     return;
   }
 
@@ -178,8 +169,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     // Engines survive only when the loaded model is still the right one.
     // Everything else (fresh block, model switch, load still in flight)
     // goes through the background loader: cache-first, network fallback.
-    if (modelChanged || bankChanged || !block->loaded ||
-        (block->modelLoading && block->dynamicSettings.layout)) {
+    if (modelChanged || bankChanged || !block->loaded || block->modelLoading) {
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
       block->modelLoading = true;

@@ -256,11 +256,28 @@ struct ChainBlock {
   DynamicAmpSettings dynamicSettings;
   std::unique_ptr<DynamicAmp> dynamicAmp;
   juce::String dynamicError;
-  // Only the most recent request may publish a bank on this block. As with
-  // a tone swap, the old DSP can keep running after its settings are gone.
-  juce::uint64 dynamicRequest = 0;
+  // One owner for ordinary and bank loads, including their swap fades.
+  // Under chainMutex a new owner cancels the previous fade immediately.
+  // Late jobs never clear a successor's fade. Zero means no loader.
+  juce::uint64 modelRequest = 0;
+  bool dynamicLoading = false;
+  void setModelRequest(juce::uint64 request, bool dynamic = false) {
+    modelRequest = request;
+    dynamicLoading = dynamic;
+    swapFadePending.store(false);
+    swapFadeDone.store(false);
+    swapMuteWet.store(false);
+  }
+  bool beginSwapFade(juce::uint64 request, bool muteWetOnly) {
+    if (modelRequest != request)
+      return false;
+    swapMuteWet.store(muteWetOnly);
+    swapFadeDone.store(false);
+    swapFadePending.store(true);
+    return true;
+  }
   void clearDynamicSettings() {
-    dynamicRequest = 0;
+    setModelRequest(0);
     dynamicError.clear();
     dynamicSettings = {};
   }

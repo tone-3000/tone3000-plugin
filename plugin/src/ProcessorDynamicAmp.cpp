@@ -42,8 +42,10 @@ bool TONE3000Processor::setDynamicAmp(const std::string& blockId, const juce::va
       bumpChainRevision();
       return true;
     }
-    block->dynamicRequest = 0;  // cancel even if no bank has landed yet
+    block->setModelRequest(0);  // cancel even if no bank has landed yet
     if (!block->dynamicAmp) {
+      if (block->dynamicSettings.layout)
+        pushChainHistory();
       block->clearDynamicSettings();
       bumpChainRevision();
       return true;
@@ -131,15 +133,15 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareDynamicAmp(
 void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSettings settings,
                                             bool userEdit) {
   block.dynamicError.clear();
-  block.dynamicRequest = ++dynamicGeneration;
+  block.setModelRequest(++modelGeneration, true);
   loadingThreadPool.addJob(std::function<void()>(
-      [this, blockId = block.id, request = block.dynamicRequest, size = block.namSlimSize,
-       settings = std::move(settings), userEdit]() {
+      [this, blockId = block.id, request = block.modelRequest, size = block.namSlimSize,
+       settings = std::move(settings), userEdit]() mutable {
         // A superseded load (tone/model switch, undo, removal or a later
         // request) never publishes its cache, engine, error or history.
         const auto current = [&]() -> ChainBlock* {
           auto* live = findBlockById(blockId);
-          return live && live->dynamicRequest == request ? live : nullptr;
+          return live && live->modelRequest == request ? live : nullptr;
         };
         CaptureBytes bytes;
         juce::String error;
@@ -178,30 +180,38 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
           if (!live)
             return;
           if (!prepared.success) {
-            live->dynamicRequest = 0;
+            live->setModelRequest(0);
             live->dynamicError = error;
-            if (!userEdit) {
-              // No live bank to retain after a failed restore. Let the
-              // regular loader recover the stored single model instead.
-              live->dynamicSettings = {};
-              queueActiveModelLoad(*live);
+            if (!userEdit && !live->loaded) {
+              // Park the saved bank intact while its single model plays.
+              // The next save or retry must still name every capture.
+              for (auto& [id, data] : bytes)
+                if (!data.empty())
+                  live->modelCache.try_emplace(id, std::move(data));
+              queueActiveModelLoad(*live, true);
+            } else if (!userEdit) {
+              live->modelLoading = false;
             }
             bumpChainRevision();
             return;
           }
         }
 
-        requestSwapFadeAndWait(blockId, true);
+        requestSwapFadeAndWait(blockId, true, request);
         juce::ScopedLock lock(chainMutex);
         auto* live = current();
-        if (!live) {
-          if (auto* other = findBlockById(blockId))
-            other->swapFadePending.store(false);
+        if (!live)
           return;
-        }
-        live->dynamicRequest = 0;
-        if (userEdit)
+        if (userEdit) {
           pushChainHistory();
+          // Keep moves made on the playing bank while its replacement
+          // loaded, including MIDI. New axes start on the anchor.
+          const auto& playing = live->dynamicSettings;
+          if (playing.layout)
+            for (int a = 0; a < capturegrid::numAxes; ++a)
+              if (playing.layout->grid.active[a] && layout.grid.active[a])
+                settings.position[a] = playing.position[a];
+        }
         live->dynamicSettings = settings;
         live->modelCache.merge(bytes);
         applyPreparedModelToChainBlock(*live, ChainBlockType::NAM, prepared);

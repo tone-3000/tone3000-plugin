@@ -246,9 +246,8 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
-      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId &&
-          kept->dynamicSettings.matches(blockState) &&
-          (!kept->dynamicSettings.layout || !kept->modelLoading))
+      if (kept != nullptr && kept->loaded && !kept->modelLoading &&
+          kept->activeModelId == engine.modelId && kept->dynamicSettings.matches(blockState))
         continue;
 
       juce::String error;
@@ -300,6 +299,16 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
       juce::String error;
       engine.prepared = prepareDynamicAmp(engine.dynamicSettings, engine.dynamicBytes,
                                           engine.slimSize, error);
+      if (engine.prepared.success) {
+        // A later remove/undo has a settings-only snapshot and no live
+        // cache. Heal local files here as on the ordinary background path.
+        const auto& layout = *engine.dynamicSettings.layout;
+        for (int i = 0; i < layout.grid.count; ++i) {
+          const auto url = layout.models[i]["model_url"].toString();
+          if (url.isNotEmpty())
+            refreshLocalStashCopy(url, engine.dynamicBytes.at(layout.id(i)));
+        }
+      }
       engine.dynamicBytes.clear();
     } else {
       engine.prepared =

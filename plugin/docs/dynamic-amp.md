@@ -23,12 +23,12 @@ Every selected engine processes the signal continuously, including captures with
 
 Map an expression pedal to a Dynamic Amp control in MIDI settings. CC values span the captured range. A learned note toggles between endpoints. Each mapping addresses the first enabled bank exposing that control, in Head, Left, Right, Tail order. The right lane participates only in stereo mode. A missing control has no effect.
 
-The bank, its settings and the model files travel with presets, preset backups and DAW state. MIDI mappings follow the session. Editing the layout or dragging a knob supports chain undo. Performance MIDI moves do not fill the undo stack. A save while a new bank is loading keeps the last committed settings. Older projects continue to use a single model.
+The bank, its settings and the model files travel with presets, preset backups and DAW state. MIDI mappings follow the session. Editing the layout or dragging a knob supports chain undo. Performance MIDI moves do not fill the undo stack. A save while a new bank is loading keeps the last committed settings. Replacement banks retain each shared control's latest position as a fraction of its range. Older projects continue to use a single model.
 
 ## Implementation notes
 
-The loader builds and probes the bank off the audio thread. It compares responses to a deterministic noise signal, corrects a polarity reversal and rejects weak or time-shifted matches. The probe cannot establish that two files came from the same amplifier.
+The loader builds and probes the bank off the audio thread. It compares each pair at two drive levels in both size tiers. A consistent global polarity reversal can be corrected. Weak or time-shifted matches are rejected. This reduces cancellation risk, though two probes cannot predict the phase response to every performance.
 
-Each engine uses the existing per-model calibration, level smoothing, phase interleaving and voice scheduling. Weights ramp together for 30 ms. The shared input gain and optional pre-EQ run before the bank. Post-EQ, dry/wet mix and output gain run once after summing. The bank adds no lookahead. A failed restore falls back to the original model when it is available.
+Each engine uses the existing per-model calibration, level smoothing, phase interleaving and voice scheduling. Weights ramp together for 30 ms. The shared input gain and optional pre-EQ run before the bank. Post-EQ, dry/wet mix and output gain run once after summing. The bank adds no lookahead. A failed restore plays the original model when available and retains the bank settings and available files for retry.
 
 The `DynamicAmpTest.*` and `CaptureGridTest.*` filters in `DspTests` cover the processor and grid respectively.

@@ -261,13 +261,6 @@ public:
                                              const juce::String& token,
                                              const juce::String& apiOrigin);
   
-  // Background loading (called by thread pool jobs)
-  void loadToneInBackground(const std::string& blockId, int firstModelId,
-                            const juce::String& modelUrl, const juce::String& modelName,
-                            ChainBlockType type);
-  void switchModelInBackground(const std::string& blockId, int modelId, 
-                               const juce::String& modelUrl, const juce::String& modelName);
-
   // Chain state for the UI. `knownRevision` is the last revision the caller
   // saw (-1 for "give me everything"); when the chain hasn't changed since,
   // a minimal { revision, unchanged: true } object is returned so the UI's
@@ -740,7 +733,8 @@ private:
       Returns immediately when the block isn't audibly processing or no
       audio callbacks are running (the change is inaudible then anyway).
       Must be called WITHOUT holding chainMutex. */
-  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false);
+  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false,
+                              juce::uint64 request = 0);
 
   /** Same idea for structural edits that can't be expressed as one block's
       wet fade (reorder, cross-lane move): glide the whole chain output to
@@ -999,9 +993,12 @@ private:
   // resolved from the stored tone JSON (corrupt/legacy state), the block is
   // flagged loadFailed so the UI shows the retry affordance instead of an
   // eternal loader.
-  void queueActiveModelLoad(ChainBlock& block);
+  void queueActiveModelLoad(ChainBlock& block, bool anchorOnly = false);
   using CaptureBytes = std::map<int, std::vector<uint8_t>>;
-  juce::uint64 dynamicGeneration = 0;
+  juce::uint64 modelGeneration = 0;
+  void queueModelLoad(ChainBlock& block, const juce::String& url, const juce::String& name);
+  void loadModelInBackground(const std::string& blockId, juce::uint64 request, int modelId,
+                             const juce::String& modelUrl, const juce::String& modelName);
   void queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSettings settings, bool userEdit);
   void applyDynamicMidi(int axis, int value);
   PreparedBlockModel prepareDynamicAmp(const DynamicAmpSettings& settings, const CaptureBytes& bytes,
@@ -1306,16 +1303,6 @@ private:
   static constexpr juce::int64 kGestureSettleMs = 400;
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
   void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
-
-  // Queue a background download+prepare of a tone's model for `blockId`.
-  // Shared by loadTone (new block) and swapTone (existing block).
-  void queueToneLoad(const std::string& blockId, int modelId, const juce::String& modelUrl,
-                     const juce::String& modelName, ChainBlockType type);
-
-  // Flip a block's loadFailed flag (with a revision bump) after a background
-  // download/prepare failure, so the UI can offer a retry instead of showing
-  // loading dots forever. No-op if the block is gone.
-  void markBlockLoadFailed(const std::string& blockId);
 
   // Chain-domain resampling boundary (see ChainDomain.h).
   // Engaged (non-null) only when the host rate differs from the chain base

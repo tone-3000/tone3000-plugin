@@ -1,4 +1,6 @@
 #include "chain_test_helpers.h"
+#include "AppData.h"
+#include "NAM/slimmable.h"
 #include "json.hpp"
 #include <limits>
 
@@ -10,9 +12,12 @@ juce::ValueTree fixture(double scale) {
   auto block = makeNamBlockTree("amp", 7, 100);
   auto tone = juce::JSON::parse(block["toneJson"].toString());
   auto models = juce::JSON::parse(R"([
-    {"id":100,"name":"Atlas Gain 2","model_url":"file:///missing/a.nam"},
-    {"id":101,"name":"Atlas Gain 8","model_url":"file:///missing/b.nam"}
+    {"id":100,"name":"Atlas Gain 2"},
+    {"id":101,"name":"Atlas Gain 8"}
   ])");
+  const auto url = juce::URL(testFile("a2-amp-test.nam")).toString(false);
+  for (auto& m : *models.getArray())
+    m.getDynamicObject()->setProperty("model_url", url);
   tone.getDynamicObject()->setProperty("models", models);
   block.setProperty("toneJson", juce::JSON::toString(tone), nullptr);
 
@@ -29,6 +34,43 @@ juce::ValueTree fixture(double scale) {
   block.getChildWithName("ModelCache").appendChild(cached, nullptr);
   return block;
 }
+
+// Simulate a preset copied from another machine whose stash is gone.
+// Each test owns exactly these two previously absent filenames.
+struct ImportedBank {
+  juce::File temp = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getChildFile("t3k-import-" + juce::Uuid().toString());
+  juce::File local = t3k::appdata::root().getChildFile("LocalModels");
+  juce::File files[2] = {local.getChildFile(juce::Uuid().toString() + ".nam"),
+                         local.getChildFile(juce::Uuid().toString() + ".nam")};
+  juce::ValueTree snapshot{"ChainSnapshot"};
+
+  explicit ImportedBank(bool complete) {
+    auto block = fixture(0.5);
+    auto tone = juce::JSON::parse(block["toneJson"].toString());
+    tone.getDynamicObject()->setProperty("local", true);
+    const auto& models = tone["models"];
+    for (int i = 0; i < 2; ++i) {
+      const auto foreign = temp.getChildFile(files[i].getFileName());
+      models[i].getDynamicObject()->setProperty("model_url", juce::URL(foreign).toString(false));
+    }
+    block.setProperty("toneJson", juce::JSON::toString(tone), nullptr);
+    if (!complete)
+      block.getChildWithName("ModelCache").removeChild(1, nullptr);
+    juce::String error;
+    auto settings = DynamicAmpSettings::make(models, "", 100, error);
+    settings.position[0] = 0.625f;
+    settings.write(block);
+    juce::ValueTree lane("ChainBlocks");
+    lane.appendChild(block, nullptr);
+    snapshot.appendChild(lane, nullptr);
+  }
+  ~ImportedBank() {
+    for (const auto& file : files)
+      file.deleteFile();
+    temp.deleteRecursively();
+  }
+};
 
 juce::var bank(TONE3000Processor& proc) {
   const auto state = proc.getChainState(-1);
@@ -70,6 +112,51 @@ protected:
     ASSERT_TRUE(loaded(proc));
   }
 };
+
+TEST_F(DynamicAmpTest, ChecksEveryCorrectedPairEvenWhenBothCapturesMatchTheAnchor) {
+  // The two nonlinear responses x +/- 2|x| both correlate with x (0.70
+  // and 0.66 on the probe), but with one another at -0.08. They must be
+  // rejected even if the disagreement occurs only in one tier.
+  struct Asymmetric : nam::DSP, nam::SlimmableModel {
+    Asymmetric(double lite, double full, double polarity)
+        : nam::DSP(1, 1, kFs), lo(lite), hi(full), sign(polarity) {}
+    void SetSlimmableSize(double size) override { drive = size < 0.5 ? lo : hi; }
+    void process(NAM_SAMPLE** in, NAM_SAMPLE** out, int frames) override {
+      for (int n = 0; n < frames; ++n) {
+        const auto x = in[0][n];
+        out[0][n] = sign * (x + drive * std::abs(x));
+      }
+    }
+    double lo, hi, sign, drive = 0;
+  };
+  const auto engine = [](double lite, double full, double sign = 1.0) {
+    std::vector<std::unique_ptr<nam::DSP>> instances;
+    instances.push_back(std::make_unique<Asymmetric>(lite, full, sign));
+    auto result = std::make_unique<NamEngine>(std::move(instances), 1);
+    result->prepare(127);
+    return result;
+  };
+  models = juce::JSON::parse(R"([
+    {"id":101,"name":"Atlas Gain 5","model_url":"file:///missing/b.nam"},
+    {"id":100,"name":"Atlas Gain 2","model_url":"file:///missing/a.nam"},
+    {"id":102,"name":"Atlas Gain 8","model_url":"file:///missing/c.nam"}
+  ])");
+  juce::String error;
+  const auto settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr);
+  const auto check = [&](double lite, double full) {
+    auto anchor = engine(0, 0);
+    DynamicAmp::Engines extras;
+    extras[0] = engine(2, 2);
+    // Include a global polarity reversal that is safe to correct.
+    extras[2] = engine(lite, full, -1.0);
+    DynamicAmp amp(std::move(extras), settings);
+    return amp.validateAndPrepare(*anchor, 127);
+  };
+  EXPECT_TRUE(check(1.5, 1.5).isEmpty());
+  EXPECT_TRUE(check(-2, 1.5).isNotEmpty());
+  EXPECT_TRUE(check(1.5, -2).isNotEmpty());
+}
 
 TEST_F(DynamicAmpTest, WeightRampRunsBothEnginesAcrossShortAndPartialSlices) {
   const auto raw = fixture(1.0);
@@ -176,13 +263,104 @@ TEST_F(DynamicAmpTest, UndoRedoAndOfflineProjectRetainCapturedRangeAndPosition) 
 TEST_F(DynamicAmpTest, MidiCcSelectsMeasuredControlAndCoalescesBursts) {
   ASSERT_NO_FATAL_FAILURE(load());
   ASSERT_TRUE(proc.midiMapper.setCcMapping("dynamicGain", 14));
+  ASSERT_TRUE(proc.setDynamicAmp("amp", models, ""));
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.5));
   juce::MidiBuffer midi;
   for (int v : {100, 38})
     midi.addEvent(juce::MidiMessage::controllerEvent(1, 14, v), 0);
   juce::AudioBuffer<float> buffer(2, 512);
   buffer.clear();
   proc.processBlock(buffer, midi);
+  ASSERT_TRUE(loaded(proc));
   EXPECT_NEAR(static_cast<float>(bank(proc)["axes"][0]["value"]), 38.0f / 127.0f, 1.0e-6f);
+}
+
+TEST_F(DynamicAmpTest, StaleFailureCannotStartBypassFadeOrDisturbBankSwap) {
+  // Isolate both orderings of the fade handshake without a timing race.
+  ChainBlock block("amp", ChainBlockType::NAM);
+  block.setModelRequest(1);
+  ASSERT_TRUE(block.beginSwapFade(1, false));
+  block.setModelRequest(2, true);
+  EXPECT_FALSE(block.swapFadePending.load());
+  EXPECT_FALSE(block.beginSwapFade(1, false));
+  EXPECT_FALSE(block.swapFadePending.load());
+  ASSERT_TRUE(block.beginSwapFade(2, true));
+  block.swapFadeDone.store(true);
+  EXPECT_FALSE(block.beginSwapFade(1, false));
+  EXPECT_TRUE(block.swapFadePending.load());
+  EXPECT_TRUE(block.swapMuteWet.load());
+  EXPECT_TRUE(block.swapFadeDone.load());
+
+  ASSERT_NO_FATAL_FAILURE(load());
+  const auto dead = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getChildFile(juce::Uuid().toString() + ".nam");
+  auto missing = models[0].clone();
+  missing.getDynamicObject()->setProperty("id", 999);
+  missing.getDynamicObject()->setProperty("model_url", juce::URL(dead).toString(false));
+  ASSERT_TRUE(proc.switchModel("amp", 999, missing));
+  ASSERT_TRUE(proc.undoChain());
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_TRUE(static_cast<bool>(bank(proc)["enabled"]));
+  EXPECT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
+  EXPECT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.75));
+}
+
+TEST_F(DynamicAmpTest, StagedLocalBankHealsEveryFileBeforeRemoveAndUndo) {
+  ImportedBank imported(true);
+  proc.setPresetStoreForTesting(imported.temp);
+  juce::ValueTree preset(PresetManager::kPresetTag);
+  preset.setProperty("schemaVersion", 1, nullptr);
+  preset.appendChild(imported.snapshot, nullptr);
+  preset.appendChild(juce::ValueTree("Params"), nullptr);
+  const auto saved = proc.presetStoreForTransfer().save("Imported", preset);
+  ASSERT_TRUE(saved.id.isNotEmpty());
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  auto* messages = juce::MessageManager::getInstance();
+  processStereo(proc, makeNoise(512, 32, 0.01f));
+  ASSERT_TRUE(proc.loadPreset(saved.id));
+  // With callbacks active this must stage, then splice on the message thread.
+  ASSERT_NE(proc.getChainState(-1)["preset"]["id"].toString(), saved.id);
+  for (int i = 0; i < 1000 && proc.getChainState(-1)["preset"]["id"].toString() != saved.id; ++i)
+    messages->runDispatchLoopUntil(10);
+  ASSERT_EQ(proc.getChainState(-1)["preset"]["id"].toString(), saved.id);
+  ASSERT_TRUE(loaded(proc));
+  for (const auto& file : imported.files)
+    ASSERT_TRUE(file.existsAsFile());
+  ASSERT_TRUE(proc.removeChainBlock("amp"));
+  ASSERT_TRUE(proc.undoChain());
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_TRUE(static_cast<bool>(bank(proc)["enabled"]));
+  EXPECT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
+  EXPECT_NEAR(static_cast<float>(bank(proc)["axes"][0]["value"]), 0.625f, 1.0e-6f);
+}
+
+TEST_F(DynamicAmpTest, FailedRestoreKeepsTheBankAndPositionThroughSaveAndRetry) {
+  ImportedBank imported(false);
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  proc.restoreFromTree(imported.snapshot);
+  ASSERT_TRUE(loaded(proc));
+  const auto missing = bank(proc);
+  ASSERT_TRUE(static_cast<bool>(missing["enabled"]));
+  EXPECT_TRUE(static_cast<bool>(missing["unavailable"]));
+  EXPECT_TRUE(missing["error"].toString().isNotEmpty());
+  juce::MemoryBlock data;
+  proc.getStateInformation(data);
+  const auto state = juce::ValueTree::readFromData(static_cast<const char*>(data.getData()) + 4,
+                                                   data.getSize() - 4);
+  const auto block = state.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks").getChild(0);
+  EXPECT_EQ(block.getChildWithName("ModelCache").getNumChildren(), 1);
+  const auto parked = block.getChildWithName("DynamicAmp");
+  ASSERT_TRUE(parked.isValid());
+  EXPECT_EQ(juce::JSON::parse(parked["models"].toString()).size(), 2);
+  EXPECT_NEAR(static_cast<float>(parked["gain"]), 0.625f, 1.0e-6f);
+  ASSERT_TRUE(testFile("a2-amp-test.nam").copyFileTo(imported.files[1]));
+  ASSERT_TRUE(proc.retryModelLoad("amp"));
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
+  EXPECT_TRUE(bank(proc)["error"].toString().isEmpty());
+  EXPECT_NEAR(static_cast<float>(bank(proc)["axes"][0]["value"]), 0.625f, 1.0e-6f);
 }
 
 TEST_F(DynamicAmpTest, PresetBackupCarriesCustomMapAndOnlyReferencedFiles) {

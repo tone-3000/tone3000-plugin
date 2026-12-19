@@ -155,13 +155,13 @@ namespace {
 constexpr int probeLength = 4096;
 using Response = std::array<float, probeLength>;
 
-Response probe(NamEngine& engine) {
+Response probe(NamEngine& engine, float drive) {
   const int factor = engine.getOversampleFactor();
   juce::AudioBuffer<float> buffer(1, probeLength * factor);
   juce::Random random(19233);
   float x = 0.0f;
   for (int n = 0; n < probeLength; ++n) {
-    x += 0.6f * (0.08f * (random.nextFloat() - 0.5f) - x);
+    x += 0.6f * (drive * (random.nextFloat() - 0.5f) - x);
     std::fill_n(buffer.getWritePointer(0, n * factor), factor, x);
   }
   engine.process(buffer);
@@ -193,7 +193,9 @@ float relativePolarity(const Response& reference, const Response& response) {
       zero = r;
     peak = std::max(peak, std::abs(r));
   }
-  if (std::abs(zero) < 0.4 || std::abs(zero) < 0.9 * peak)
+  // The maximum must occur at zero lag. Even a small offset between
+  // closely related takes can produce deep notches in the blend.
+  if (std::abs(zero) < 0.6 || std::abs(zero) < peak)
     return 0;
   return zero < 0.0 ? -1.0f : 1.0f;
 }
@@ -203,18 +205,38 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
   // The card can switch tiers in place. Check both while the engines are
   // private to the loader, and require a consistent polarity correction.
   const double size = anchor.getSlimmableSize();
-  for (int tier = 0; tier < 2; ++tier) {
-    anchor.setSlimmableSize(tier);
-    setSlimmableSize(tier);
-    const auto reference = probe(anchor);
+  std::vector<Response> responses(static_cast<size_t>(count));
+  const auto check = [&](float drive, bool first) -> juce::String {
+    const auto reference = probe(anchor, drive);
     for (int i = 0; i < count; ++i) {
       if (!engines[i])
         continue;
-      const float sign = relativePolarity(reference, probe(*engines[i]));
-      if (sign == 0 || (tier == 1 && sign != polarity[i]))
+      auto& response = responses[i];
+      response = probe(*engines[i], drive);
+      const float sign = relativePolarity(reference, response);
+      if (sign == 0 || (!first && sign != polarity[i]))
         return "Captures differ in timing or response. Choose aligned takes of the same amp.";
       polarity[i] = sign;
+      if (sign < 0.0f)
+        for (auto& sample : response)
+          sample = -sample;
+      // The anchor can have zero weight between two other captures.
+      // Their corrected responses must agree without another sign flip.
+      for (int j = 0; j < i; ++j)
+        if (engines[j] && relativePolarity(responses[j], response) != 1.0f)
+          return "Two captures conflict when blended. Choose aligned takes of the same amp.";
     }
+    return {};
+  };
+  for (int tier = 0; tier < 2; ++tier) {
+    anchor.setSlimmableSize(tier);
+    setSlimmableSize(tier);
+    // Test quiet and driven inputs. Nonlinear captures can agree at one
+    // level and change their response or polarity as the amp saturates.
+    if (auto error = check(0.08f, tier == 0); error.isNotEmpty())
+      return error;
+    if (auto error = check(0.8f, false); error.isNotEmpty())
+      return error;
   }
   // Reset every engine after probing, before any probe history can be heard.
   anchor.setSlimmableSize(size);

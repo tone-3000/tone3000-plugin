@@ -1271,27 +1271,25 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
-  // No callbacks running → nothing audible; the change can apply directly
-  // (and a click gesture on the message thread shouldn't stall on the
-  // timeout below).
-  if (!isAudioActive())
-    return;
-
+void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly,
+                                              juce::uint64 request) {
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
     if (block == nullptr)
       return;
+    // A structural removal (zero) supersedes loaders. A loader must still
+    // own the block here and when committing after the wait.
+    if (request == 0)
+      block->setModelRequest(0);
+    if (!isAudioActive())
+      return;
     // Nothing audible to fade: fresh block, failed/unloaded block, powered
     // off, or no engine yet. The change can splice in directly.
     const bool audible = block->loaded && block->enabled &&
                          (block->namEngine != nullptr || block->convolverMono != nullptr);
-    if (!audible)
+    if (!audible || !block->beginSwapFade(request, muteWetOnly))
       return;
-    block->swapMuteWet.store(muteWetOnly);
-    block->swapFadeDone.store(false);
-    block->swapFadePending.store(true);
   }
 
   // The audio thread completes the fade within a few callbacks; the deadline
@@ -1303,7 +1301,7 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
     juce::Thread::sleep(2);
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr || block->swapFadeDone.load())
+    if (block == nullptr || block->modelRequest != request || block->swapFadeDone.load())
       return;
   }
 }
@@ -1453,9 +1451,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // engine fades in below.
   const bool muteWetSwap = block.swapFadePending.load() && block.swapMuteWet.load();
   block.modelLoading = false;
-  block.swapFadePending.store(false);
-  block.swapFadeDone.store(false);
-  block.swapMuteWet.store(false);
+  block.setModelRequest(0);
 
   if (!prepared.success) {
     // Corrupt/unreadable model: surface the retry UI. The UI already shows
