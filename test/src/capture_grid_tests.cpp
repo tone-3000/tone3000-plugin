@@ -131,9 +131,11 @@ TEST(CaptureGridTest, LinkedDialsUseEveryMeasuredAxisAndReturnExactlyToEachCaptu
   checkAnchors(grid);
   EXPECT_FALSE(grid.rectangular);
   for (int a = 0; a < numAxes; ++a) {
+    SCOPED_TRACE(labels[a]);
     EXPECT_TRUE(grid.active[a]);
     auto x = grid.position(0);
-    x[a] = 0.5f;
+    // Bass and Treble already start at the midpoint. Move to the farther endpoint.
+    x[a] = x[a] < 0.5f ? 1.0f : 0.0f;
     EXPECT_LT(grid.weights(x)[0], 1.0f);
     auto before = grid.weights(x);
     for (int i = 0; i <= 100; ++i) {
