@@ -3285,6 +3285,140 @@ struct ToneInfoKeyboardTests : juce::UnitTest {
 static SwapBrowserViewTests swapBrowserViewTests;
 static ToneInfoKeyboardTests toneInfoKeyboardTests;
 
+struct DynamicAmpTests : juce::UnitTest {
+  DynamicAmpTests() : juce::UnitTest("Dynamic Amp controls and accessibility", "ui") {}
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    beginTest("The current model stays single until the player accepts the proposal");
+    const auto* scenario = fixtures.find("main-detail-dynamic-auto");
+    expect(scenario != nullptr);
+    if (!scenario) return;
+    MockBackend backend(scenario->data.clone());
+    ScaledHost host(backend, *scenario, fixtures.root);
+    auto& root = host.pluginRoot();
+    auto& chain = root.services().chain;
+    auto state = [&] { return chain.state().findBlock("blk-2")->dynamicAmp; };
+    auto press = [&](const char* name) {
+      auto* target = drive::buttonNamed(root, name);
+      expect(target && target->isEnabled(), name);
+      if (target && target->isEnabled()) drive::click(root, *target);
+    };
+    drive::wait(80);
+    expect(chain.state().findBlock("blk-2") != nullptr);
+    if (!chain.state().findBlock("blk-2")) return;
+    press("DYNAMIC AMP");
+    expect(!state().enabled);
+    expect(drive::unnamedFocusables(root).isEmpty());
+    press("Enable");
+    const auto loaded = state();
+    expect(loaded.enabled && loaded.manualAxis.isEmpty());
+    expectEquals(static_cast<int>(loaded.models.size()), 4);
+    for (const auto& model : loaded.models) expect(model.name.startsWith("Lead"));
+    expectEquals(static_cast<int>(loaded.axes.size()), 7);
+    expect(!loaded.rectangular);
+    if (!loaded.enabled || loaded.axes.size() != 7) return;
+
+    beginTest("All measured controls have named sliders, keyboard input and MIDI targets");
+    for (size_t i = 0; i < loaded.axes.size(); ++i) {
+      const auto& axis = loaded.axes[i];
+      auto* knob = dynamic_cast<Knob*>(drive::find(root, [&](juce::Component& c) {
+        return c.getHelpText().startsWith("Amp " + axis.label + ":");
+      }));
+      expect(knob != nullptr, axis.label);
+      const auto* target = midi::targetById("dynamic" + axis.label);
+      expect(target && target->kind == midi::TargetKind::continuous);
+      if (!knob) continue;
+      auto handler = knob->createAccessibilityHandler();
+      expect(handler && handler->getRole() == juce::AccessibilityRole::slider && handler->getTitle() == axis.label);
+      expect(knob->keyPressed(juce::KeyPress(juce::KeyPress::homeKey)));
+      expect(knob->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)));
+      chain.refresh();
+      expectWithinAbsoluteError(state().axes[i].value, 0.01, 0.0001);
+    }
+
+    beginTest("Bad manual dial values block Apply. An edit survives an unrelated chain refresh.");
+    press("Edit captures");
+    press("MANUAL");
+    auto* field = drive::inputTitled(root, "Capture 1 Gain");
+    auto* apply = drive::buttonNamed(root, "Apply");
+    expect(field && apply);
+    if (!field || !apply) return;
+    expectEquals(apply->getButtonText(), juce::String("Apply"));
+    for (const auto* invalid : {"11", "5.5.5", "-1", "", "2dB"}) {
+      field->setText(invalid, true);
+      drive::wait(20);
+      expect(!apply->isEnabled(), invalid);
+    }
+    field->setText("5,5", true);
+    drive::wait(20);
+    chain.refresh(true);
+    expectEquals(field->getText(), juce::String("5,5"));
+    expect(apply->isEnabled());
+    expect(drive::unnamedFocusables(root).isEmpty());
+    drive::click(root, *apply);
+    const auto edited = state();
+    expectEquals(edited.manualAxis, juce::String("custom"));
+    if (edited.models.empty()) return;
+    expectWithinAbsoluteError(static_cast<double>(edited.models.front().raw["dynamicValues"]["gain"]), 0.55, 0.0001);
+    press("Turn off");
+    expect(!state().enabled && state().axes.empty());
+
+    beginTest("An unlabelled catalog pack supports a manual, gain-only sweep");
+    const auto* detail = fixtures.find("main-detail");
+    expect(detail != nullptr);
+    if (detail) {
+      MockBackend catalogBackend(detail->data.clone());
+      ScaledHost catalogHost(catalogBackend, *detail, fixtures.root);
+      auto& catalog = catalogHost.pluginRoot();
+      drive::wait(100);
+      auto* open = drive::buttonNamed(catalog, "DYNAMIC AMP");
+      expect(open != nullptr);
+      if (!open) return;
+      drive::click(catalog, *open);
+      auto* picker = dynamic_cast<SelectField*>(drive::find(catalog, [](juce::Component& c) {
+        return c.getTitle() == "Capture 2";
+      }));
+      expect(picker != nullptr);
+      if (!picker) return;
+      drive::click(catalog, *picker);
+      auto* choice = drive::buttonNamed(catalog, "AC30-6 TB Brl 4");
+      expect(choice != nullptr);
+      if (!choice) return;
+      drive::click(catalog, *choice);
+      auto* low = drive::inputTitled(catalog, "Capture 1 Gain");
+      auto* high = drive::inputTitled(catalog, "Capture 2 Gain");
+      auto* enable = drive::buttonNamed(catalog, "Enable");
+      expect(low && high && enable && !enable->isEnabled());
+      if (!low || !high || !enable) return;
+      low->setText("3", true);
+      high->setText("4", true);
+      drive::wait(30);
+      expect(enable->isEnabled());
+      drive::click(catalog, *enable);
+      drive::wait(50);
+      const auto& bank = catalog.services().chain.state().findBlock("blk-2")->dynamicAmp;
+      expect(bank.enabled && bank.rectangular && bank.axes.size() == 1);
+      if (bank.axes.size() == 1) {
+        expectEquals(bank.axes[0].id, juce::String("gain"));
+        expectWithinAbsoluteError(bank.axes[0].low, 0.3, 0.0001);
+        expectWithinAbsoluteError(bank.axes[0].high, 0.4, 0.0001);
+      }
+    }
+
+    beginTest("A single local file has no Dynamic Amp action");
+    const auto* single = fixtures.find("main-detail-local");
+    expect(single != nullptr);
+    if (single) {
+      MockBackend singleBackend(single->data.clone());
+      ScaledHost singleHost(singleBackend, *single, fixtures.root);
+      drive::wait(80);
+      expect(drive::buttonNamed(singleHost.pluginRoot(), "DYNAMIC AMP") == nullptr);
+    }
+  }
+};
+static DynamicAmpTests dynamicAmpTests;
+
 struct BrowseInfoTests : juce::UnitTest {
   BrowseInfoTests() : juce::UnitTest("Browse tone information", "ui") {}
   void runTest() override {

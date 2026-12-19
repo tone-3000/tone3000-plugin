@@ -1734,6 +1734,111 @@
    "hasDrive": true
   },
   {
+   "id": "main-detail-dynamic-auto",
+   "section": "main",
+   "title": "Dynamic Amp, Review the proposed compatible capture set",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [
+        {"id": 8101, "name": "Lead Gain2 Bass3 Mid5 Treble4 Pres3 Depth4 MV4", "model_url": "file:///stash/8101.nam"},
+        {"id": 8102, "name": "Lead Gain5 Bass5 Mid6 Treble7 Pres4 Depth6 MV6", "model_url": "file:///stash/8102.nam"},
+        {"id": 8103, "name": "Lead Gain6 Bass4 Mid4 Treble6 Pres6 Depth7 MV5", "model_url": "file:///stash/8103.nam"},
+        {"id": 8104, "name": "Lead Gain8 Bass7 Mid7 Treble8 Pres5 Depth5 MV7", "model_url": "file:///stash/8104.nam"},
+        {"id": 8105, "name": "Clean Gain4 Bass6 Mid5 Treble5 Pres5 Depth4 MV7", "model_url": "file:///stash/8105.nam"}
+       ]
+      },
+      "activeModelId": 8102,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-manual",
+   "section": "main",
+   "title": "Dynamic Amp, Manually edit the measured settings",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [
+        {"id": 8101, "name": "Lead Gain2 Bass3 Mid5 Treble4 Pres3 Depth4 MV4", "model_url": "file:///stash/8101.nam"},
+        {"id": 8102, "name": "Lead Gain5 Bass5 Mid6 Treble7 Pres4 Depth6 MV6", "model_url": "file:///stash/8102.nam"},
+        {"id": 8103, "name": "Lead Gain6 Bass4 Mid4 Treble6 Pres6 Depth7 MV5", "model_url": "file:///stash/8103.nam"},
+        {"id": 8104, "name": "Lead Gain8 Bass7 Mid7 Treble8 Pres5 Depth5 MV7", "model_url": "file:///stash/8104.nam"},
+        {"id": 8105, "name": "Clean Gain4 Bass6 Mid5 Treble5 Pres5 Depth4 MV7", "model_url": "file:///stash/8105.nam"}
+       ]
+      },
+      "activeModelId": 8102,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-knobs",
+   "section": "main",
+   "title": "Dynamic Amp, Play the loaded captures and adjust Gain",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [
+        {"id": 8101, "name": "Lead Gain2 Bass3 Mid5 Treble4 Pres3 Depth4 MV4", "model_url": "file:///stash/8101.nam"},
+        {"id": 8102, "name": "Lead Gain5 Bass5 Mid6 Treble7 Pres4 Depth6 MV6", "model_url": "file:///stash/8102.nam"},
+        {"id": 8103, "name": "Lead Gain6 Bass4 Mid4 Treble6 Pres6 Depth7 MV5", "model_url": "file:///stash/8103.nam"},
+        {"id": 8104, "name": "Lead Gain8 Bass7 Mid7 Treble8 Pres5 Depth5 MV7", "model_url": "file:///stash/8104.nam"},
+        {"id": 8105, "name": "Clean Gain4 Bass6 Mid5 Treble5 Pres5 Depth4 MV7", "model_url": "file:///stash/8105.nam"}
+       ]
+      },
+      "activeModelId": 8102,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
    "id": "main-detail-local",
    "section": "main",
    "title": "Block detail card, local file",

@@ -1,4 +1,5 @@
 #include "BlockCard.h"
+#include "DynamicAmpView.h"
 
 #include "widgets/Accessible.h"
 
@@ -45,6 +46,14 @@ Knob::Options trimKnob(const char* label, const KnobScale& scale, float defaultV
 // Centre `child` horizontally in a column and pin its bottom to `bottom`.
 void pinBottom(juce::Component& child, int columnX, int columnW, int bottom) {
   child.setTopLeftPosition(columnX + (columnW - child.getWidth()) / 2, bottom - child.getHeight());
+}
+
+Model localModel(const ToneModelRef& ref) {
+  auto* obj = new juce::DynamicObject();
+  obj->setProperty("id", ref.id);
+  obj->setProperty("name", ref.name);
+  obj->setProperty("model_url", ref.modelUrl);
+  return Model::parse(juce::var(obj));
 }
 }  // namespace
 
@@ -172,6 +181,10 @@ void BlockCard::buildHeader() {
   calibration_ = std::make_unique<Indicator>();
   addChildComponent(*calibration_);
 
+  amp_.setTitle("Dynamic Amp");
+  amp_.onClick = [this] { setShowAmp(!showAmp_); };
+  addChildComponent(amp_);
+
   addAndMakeVisible(eqPill_);
   eqPill_.setInterceptsMouseClicks(false, true);
   eqPower_.onClick = [this] {
@@ -280,6 +293,10 @@ void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
   // (or losing it at sign-out) is a tone change like any swap.
   const ChainItem block = services_.identity.shown(raw);
   const bool toneChanged = block.tone.id != block_.tone.id || block.tone.local != block_.tone.local;
+  if (toneChanged || block.activeModelId != block_.activeModelId) {
+    if (showAmp_) setShowAmp(false);
+    ampEditor_.reset();
+  }
   block_ = block;
   namDownstream_ = namDownstream;
 
@@ -446,6 +463,7 @@ void BlockCard::syncMeta() {
 }
 
 void BlockCard::syncModelSelect() {
+  syncAmp();
   // Local tones own their model list; catalog tones show the full catalog
   // once loaded, just the active model until then.
   std::vector<ModelSelect::Option> options;
@@ -528,7 +546,43 @@ juce::String BlockCard::tonePageUrl() const {
 }
 
 // Views
+void BlockCard::syncAmp() {
+  const auto& state = block_.dynamicAmp;
+  const auto hasPack = [this](const auto& models) {
+    return models.size() > 1 && std::any_of(models.begin(), models.end(), [this](const auto& model) {
+      return model.id == block_.activeModelId;
+    });
+  };
+  const bool available = isLocal() ? hasPack(block_.tone.models) : authenticated() && hasPack(models_);
+  const bool visible = isNam() && (available || state.enabled || state.loading || state.error.isNotEmpty());
+  if (!visible && showAmp_) setShowAmp(false);
+  amp_.setVisible(visible);
+  amp_.setEnabled(showAmp_ || state.enabled || state.loading || (!modelBusy() && !block_.loadFailed));
+  amp_.setArmed(state.enabled);
+  if (ampEditor_) ampEditor_->sync(state, available, models_);
+}
+
+void BlockCard::setShowAmp(bool show) {
+  if (show && showInfo_) setShowInfo(false);
+  if (show) {
+    showEq_ = false;
+    std::vector<Model> models;
+    if (isLocal()) {
+      for (const auto& ref : block_.tone.models) models.push_back(localModel(ref));
+    } else {
+      models = models_;
+    }
+    ampEditor_ = std::make_unique<DynamicAmpView>(services_, block_, std::move(models));
+    body_.addAndMakeVisible(*ampEditor_);
+  }
+  showAmp_ = show;
+  if (show) syncAmp();
+  setBodyView();
+  if (show && amp_.hasKeyboardFocus(false)) ampEditor_->focusContent();
+}
+
 void BlockCard::setShowEq(bool show) {
+  if (show) showAmp_ = false;
   showEq_ = show;
   if (show) showInfo_ = false;
   if (show && !eqEditor_) {
@@ -548,6 +602,7 @@ void BlockCard::setShowEq(bool show) {
 void BlockCard::setShowInfo(bool show) {
   if (show == showInfo_) return;
   if (show) {
+    showAmp_ = false;
     showEq_ = false;
     showInfo_ = true;
     if (authenticated() && (!infoTone_ || infoTone_->id != block_.tone.id)) fetchInfo(/*background=*/false);
@@ -561,14 +616,16 @@ void BlockCard::setShowInfo(bool show) {
 
 void BlockCard::setBodyView() {
   const auto view = body();
+  amp_.setOpen(showAmp_);
+  if (ampEditor_) ampEditor_->setVisible(view == Body::amp);
   if (eqEditor_) eqEditor_->setVisible(view == Body::eq);
   for (auto* c : std::initializer_list<juce::Component*>{&inMeter_, &outMeter_, &in_, &out_, &mix_, &selectWrap_})
     c->setVisible(view == Body::tone);
   normalizeWrap_.setVisible(showsNormalize());
   irImage_->setVisible(showsIrImage());
   outMeterR_.setVisible(view == Body::tone && irRunsStereo());
-  imageFrame_.setVisible(view != Body::eq);
-  meta_.setVisible(view != Body::eq);
+  imageFrame_.setVisible(view == Body::tone || view == Body::info);
+  meta_.setVisible(view == Body::tone || view == Body::info);
   syncHeader();
   syncMeta();
   setSize(kWidth, preferredHeight());
@@ -592,6 +649,7 @@ void BlockCard::resized() {
   body_.setBounds(bodyArea);
   const auto local = body_.getLocalBounds();
   if (eqEditor_) eqEditor_->setBounds(local);
+  if (ampEditor_) ampEditor_->setBounds(local);
   infoBusy_.setBounds(local);
   if (body() == Body::info)
     layoutInfoBody(local);
@@ -612,7 +670,11 @@ void BlockCard::layoutHeader(juce::Rectangle<int> header) {
     centreAt(*size_, x);
     x += size_->getWidth() + kHeaderGap;
   }
-  if (calibration_->isVisible()) centreAt(*calibration_, x);
+  if (calibration_->isVisible()) {
+    centreAt(*calibration_, x);
+    x += calibration_->getWidth() + kHeaderGap;
+  }
+  centreAt(amp_, x);
 
   // Right cluster, laid right to left; EQ stays rightmost in its pill so
   // opening grows left only.
@@ -837,16 +899,7 @@ void BlockCard::switchModel(const juce::String& idText) {
   if (isLocal()) {
     for (const auto& m : block_.tone.models) {
       if (m.id != newId) continue;
-      Model local;
-      local.id = m.id;
-      local.name = m.name;
-      local.modelUrl = m.modelUrl;
-      auto* obj = new juce::DynamicObject();
-      obj->setProperty("id", m.id);
-      obj->setProperty("name", m.name);
-      obj->setProperty("model_url", m.modelUrl);
-      local.raw = juce::var(obj);
-      model = local;
+      model = localModel(m);
     }
   } else {
     for (const auto& m : models_)

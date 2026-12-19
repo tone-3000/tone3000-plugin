@@ -249,6 +249,7 @@ std::map<Key, String> buildTable() {
   t[Key::blockCalibrated] =
       U("Calibration: active. Levels set from this model’s calibration data.");
   t[Key::blockUncalibrated] = U("Calibration: inactive. This model has no calibration data.");
+  t[Key::dynamicAmp] = U("Dynamic Amp: choose captures of the same amp and blend between their settings.");
   t[Key::eqToggle] = U("EQ: 6-band EQ editor. Outline: EQ shaping the sound.");
   t[Key::toneInfo] = U("Info: tone description, makes, and tags from TONE3000.");
   t[Key::toneInfoLogin] = U("Log In: sign in to TONE3000 to see tone details.");
