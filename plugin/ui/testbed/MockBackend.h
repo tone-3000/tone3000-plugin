@@ -16,6 +16,7 @@ class MockBackend : public Backend {
 public:
   explicit MockBackend(const juce::var& scenario);
   ~MockBackend() override;
+  PracticePlayer* practicePlayer() override { return practice_.get(); }
 
   // Live pokes for drive steps.
   void setChain(juce::var chain);
@@ -179,6 +180,7 @@ private:
   juce::var autoMeasure_;
   juce::String version_;
   std::unique_ptr<MockSignal> signal_;
+  std::unique_ptr<PracticePlayer> practice_;
 };
 
 }  // namespace t3k::ui::testbed

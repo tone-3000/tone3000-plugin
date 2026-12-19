@@ -26,6 +26,7 @@
 #include "MidiMapper.h"
 #include "NoiseGate.h"
 #include "PitchShift.h"
+#include "PracticePlayer.h"
 #include "ImageGains.h"
 #include "Spread.h"
 #include "MergeMixer.h"
@@ -44,6 +45,7 @@ public:
 
   void prepareToPlay(double sampleRate, int samplesPerBlock) override;
   void releaseResources() override;
+  t3k::PracticePlayer* practicePlayer() const { return practice.get(); }
 
   bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
 
@@ -1065,6 +1067,7 @@ private:
   // speakers. Without this, a mono interface/mic only ever feeds the left
   // channel and an empty (or IR-only) chain plays back one-sided.
   std::atomic<bool> standaloneMonoInput{false};
+  std::unique_ptr<t3k::PracticePlayer> practice;
 
   // Output-side twin: the standalone app with a one-channel output device.
   // The buffer can still be stereo then (the device only plays channel 0),
