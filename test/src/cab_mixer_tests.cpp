@@ -387,6 +387,8 @@ TEST(CabMixerTest, InPlaceAuditionKeepsOnlyCommittedCabBOnCancelAndConfirm) {
       }
       ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
       EXPECT_EQ(static_cast<bool>(mixer(*proc)["active"]), paired);
+      // A delayed picker result must not replace the committed B during a preview.
+      EXPECT_FALSE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test.wav"))));
       if (pending == Pending::restore) checkSaves(*proc, 1);
       ASSERT_TRUE(confirm ? proc->commitAudition() : proc->cancelAudition());
       ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));

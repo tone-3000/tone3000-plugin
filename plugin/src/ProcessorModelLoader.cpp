@@ -1277,6 +1277,9 @@ bool TONE3000Processor::loadCabB(const std::string& blockId, const juce::URL& fi
   if (!block || block->type != ChainBlockType::IR || !block->loaded || block->modelLoading)
     return false;
 
+  // A file chooser can outlive the card that opened it. The audition
+  // temporarily shares the committed mixer and cannot replace its B.
+  if (audition && audition->blockId == blockId) return false;
   queueCabB(*block, false, file);
   bumpChainRevision();
   return true;
