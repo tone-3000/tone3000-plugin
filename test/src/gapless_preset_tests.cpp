@@ -39,6 +39,32 @@ struct TempPresetDir {
   juce::File dir;
 };
 
+TEST(MidiExpressionTest, SavePresetCapturesHostWriteWhileStopped) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  seedStereoChains(proc, {"cab"}, {});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  proc.midiMapper.setAdvanced(true);
+  auto* mix = proc.midiMapper.blockParameter("block1Mix");
+  ASSERT_NE(mix, nullptr);
+
+  // No processBlock or project save between the host write and Save Preset.
+  mix->setValueNotifyingHost(0.35f);
+  const auto saved = proc.savePreset("Stopped automation");
+  ASSERT_TRUE(saved.isObject());
+  ASSERT_TRUE(proc.setBlockParam("cab", "mix", 0.75));
+  ASSERT_TRUE(proc.loadPreset(saved["id"].toString()));
+  const auto state = proc.getChainState(-1);
+  const auto* lane = state["chain"].getArray();
+  ASSERT_NE(lane, nullptr);
+  ASSERT_FALSE(lane->isEmpty());
+  EXPECT_NEAR(static_cast<float>((*lane)[0]["params"]["mix"]), 0.35f, 1e-6f);
+  EXPECT_NEAR(mix->getValue(), 0.35f, 1e-6f);
+}
+
 // Restore an amp + cab rig with the given block ids / capture and save it as
 // a preset (model bytes embedded). Different ids and tones per preset, so a
 // switch between two of them has to build every engine.
