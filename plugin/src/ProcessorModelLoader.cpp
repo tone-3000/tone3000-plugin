@@ -423,37 +423,16 @@ juce::var localToneError(const juce::String& title, const juce::String& message)
   return juce::var(err.get());
 }
 
-}  // namespace
-
-float TONE3000Processor::computeIrNormalizationGain(const juce::File& irFile,
-                                                    size_t maxIrFileSamples) {
-  juce::AudioFormatManager formatManager;
-  formatManager.registerBasicFormats();
-  std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(irFile));
-
-  if (!reader || reader->lengthInSamples <= 0 || reader->numChannels <= 0) {
-    return 1.0f;
-  }
-
-  const juce::int64 totalSamples =
-      std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(maxIrFileSamples));
-  juce::AudioBuffer<float> tmp(static_cast<int>(reader->numChannels),
-                               static_cast<int>(totalSamples));
-  reader->read(&tmp, 0, static_cast<int>(totalSamples), 0, true, true);
-
+// Normalize over all file channels before trim, even though only the first
+// two can feed the convolver. The file-rate length cap has already been applied.
+float computeIrNormalizationGain(const juce::AudioBuffer<float>& fileIr, double fileSampleRate) {
   double sumSquares = 0.0;
-  juce::int64 count = 0;
-  for (int ch = 0; ch < tmp.getNumChannels(); ++ch) {
-    const float* data = tmp.getReadPointer(ch);
-    for (int i = 0; i < tmp.getNumSamples(); ++i) {
+  for (int ch = 0; ch < fileIr.getNumChannels(); ++ch) {
+    const float* data = fileIr.getReadPointer(ch);
+    for (int i = 0; i < fileIr.getNumSamples(); ++i) {
       const float sample = data[i];
       sumSquares += static_cast<double>(sample) * static_cast<double>(sample);
-      ++count;
     }
-  }
-
-  if (count <= 0) {
-    return 1.0f;
   }
 
   // The convolver resamples the IR to the base rate (IR convolution always
@@ -463,8 +442,7 @@ float TONE3000Processor::computeIrNormalizationGain(const juce::File& irFile,
   // fileRate/baseRate. Fold that in so the gain matches what the engine
   // actually convolves regardless of the file's sample rate (a no-op for
   // 48 kHz files).
-  const double rateScale =
-      reader->sampleRate > 0.0 ? reader->sampleRate / kChainBaseSampleRate : 1.0;
+  const double rateScale = fileSampleRate / kChainBaseSampleRate;
   const double l2norm = std::sqrt(sumSquares * rateScale);
   if (!std::isfinite(l2norm) || l2norm <= 0.0) {
     return 1.0f;
@@ -482,6 +460,8 @@ float TONE3000Processor::computeIrNormalizationGain(const juce::File& irFile,
 
   return static_cast<float>(linearClamped);
 }
+
+}  // namespace
 
 juce::var TONE3000Processor::loadLocalTone(const juce::String& title, const juce::var& files,
                                            const std::string& targetInsertId) {
@@ -781,9 +761,8 @@ bool TONE3000Processor::ensureWritableDir(const juce::File& dir) {
 int TONE3000Processor::sweepLeakedIrTempFiles(const juce::File& tempDir) {
   // Builds through v0.0.2 wrote one "<uuid>_ir.wav" per IR engine build into
   // the OS temp dir and never deleted it (github issue #25: hundreds of MB
-  // after a session of preset browsing). The loader scopes its temp file
-  // to the engine build (see prepareBlockModelOffThread), so anything
-  // matching the pattern is that legacy bloat or a crash leftover. Nothing
+  // after a session of preset browsing). Later builds scoped the file to
+  // the engine build, and the current loader decodes in memory. Nothing
   // ever reads these files after the build, so deleting them is safe even
   // under a running older build; the hour of grace covers the only live
   // window, a concurrent instance mid-build, whose file is seconds old.
@@ -1103,28 +1082,19 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
 
       out.success = true;
     } else {
-      // IRs go through the JUCE convolution/format-reader API, which wants a
-      // file. The TemporaryFile's random leaf name (plus the right extension)
-      // keeps the model's display name (which may contain characters that are
-      // illegal in file names) out of the path, and its destructor deletes
-      // the file on every exit path (success, early return, exception).
-      // Nothing needs the file after this scope: loadImpulseResponse copies
-      // the bytes into memory when prepare() drains the convolver's queue,
-      // and later re-prepares rebuild from that copy, never from the file.
-      // (Files leaked here by older builds are swept at startup, see
-      // cleanLeakedIrTempFiles.)
-      const juce::TemporaryFile scopedIrFile("_ir.wav");
-      const juce::File& tempFile = scopedIrFile.getFile();
-
-      if (!tempFile.replaceWithData(modelData.data(), modelData.size())) {
-        juce::Logger::writeToLog("[ModelLoader] Failed to create temporary IR file: " +
-                                 tempFile.getFullPathName());
-        return out;
-      }
-
+      // Match the readers JUCE would try for a .wav file, including platform
+      // codecs. Only the synchronous decode borrows the caller's bytes.
       juce::AudioFormatManager formatManager;
       formatManager.registerBasicFormats();
-      std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(tempFile));
+      std::unique_ptr<juce::AudioFormatReader> reader;
+      for (auto* format : formatManager) {
+        if (!format->getFileExtensions().contains(".wav", true))
+          continue;
+        reader.reset(format->createReaderFor(
+            new juce::MemoryInputStream(modelData.data(), modelData.size(), false), true));
+        if (reader)
+          break;
+      }
 
       if (!reader) {
         juce::Logger::writeToLog("[ModelLoader] Failed to read IR file: " + filename);
@@ -1132,14 +1102,12 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       }
 
       // The load cap is a time bound, not a fixed sample count; truncating
-      // a multi-second reverb IR audibly chops its decay. It is passed to
-      // JUCE in *file-rate* samples (truncation happens before the convolver
-      // resamples to the base rate).
+      // a multi-second reverb IR audibly chops its decay. Truncate in
+      // *file-rate* samples before the convolver resamples to the base rate.
       const double fileSampleRate =
           reader->sampleRate > 0.0 ? reader->sampleRate : kChainBaseSampleRate;
-      const auto maxIrFileSamples = static_cast<size_t>(kMaxIrSeconds * fileSampleRate);
       const juce::int64 fileSamplesToLoad = std::min<juce::int64>(
-          reader->lengthInSamples, static_cast<juce::int64>(maxIrFileSamples));
+          reader->lengthInSamples, static_cast<juce::int64>(kMaxIrSeconds * fileSampleRate));
       // Upper bound on the engine's kernel length at the base rate; the
       // authoritative (trimmed) length is read back off the built engine
       // below; a cab IR padded with trailing silence must still classify
@@ -1193,14 +1161,31 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       };
 
       using Conv = juce::dsp::Convolution;
-      juce::AudioBuffer<float> fileIr(irNumChannels, engineLongIr ? int(fileSamplesToLoad) : 0);
-      reader->read(fileIr.getArrayOfWritePointers(), irNumChannels, 0, fileIr.getNumSamples());
+      juce::AudioBuffer<float> fileIr(static_cast<int>(reader->numChannels),
+                                      static_cast<int>(fileSamplesToLoad));
+      if (!reader->read(fileIr.getArrayOfWritePointers(), fileIr.getNumChannels(), 0,
+                        fileIr.getNumSamples())) {
+        juce::Logger::writeToLog("[ModelLoader] Failed to decode IR file: " + filename);
+        return out;
+      }
+      out.irNormalizationGainLinear = computeIrNormalizationGain(fileIr, fileSampleRate);
+
       auto buildConvolver = [&](Conv::Stereo stereo, std::unique_ptr<Conv>& head,
                                 std::unique_ptr<IrTail>& tail) {
         head = std::make_unique<Conv>();
         int kernelSamples = 0;
         if (!engineLongIr) {
-          head->loadImpulseResponse(tempFile, stereo, Conv::Trim::yes, maxIrFileSamples,
+          // Give each queued load its own samples. Keep the original for
+          // stereo when building the mono fallback first. JUCE trims each
+          // independently and retains the kernel across later prepare() calls.
+          juce::AudioBuffer<float> samples;
+          if (stereo == Conv::Stereo::no && irNumChannels > 1) {
+            samples.setSize(1, fileIr.getNumSamples());
+            samples.copyFrom(0, 0, fileIr, 0, 0, fileIr.getNumSamples());
+          } else {
+            samples = std::move(fileIr);
+          }
+          head->loadImpulseResponse(std::move(samples), fileSampleRate, stereo, Conv::Trim::yes,
                                     Conv::Normalise::no);
         } else {
           auto kernel = baseRateKernel(fileIr, stereo == Conv::Stereo::yes ? irNumChannels : 1,
@@ -1246,7 +1231,6 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       out.irNumChannels = irNumChannels;
       out.irLengthBaseSamples = irLengthBaseSamples;
       out.irIsLongByLength = irLengthBaseSamples > kShortIrMaxBaseSamples;
-      out.irNormalizationGainLinear = computeIrNormalizationGain(tempFile, maxIrFileSamples);
 
       juce::Logger::writeToLog(
           "[ModelLoader] IR prepared: " + juce::String(irNumChannels) + " ch, " +

@@ -1,15 +1,14 @@
-// IR loader temp-file hygiene (github issue #25). Every IR engine build
-// round-trips the model bytes through a "*_ir.wav" file in the OS temp dir;
-// builds through v0.0.2 never deleted it, leaving hundreds of MB behind after
-// a session of preset browsing. Pins that (a) loads clean up after
-// themselves, on success and on failure, and (b) the startup sweep removes
-// older builds' leftovers without touching in-flight or foreign files.
+// IRs load directly from the model cache. Older builds used "*_ir.wav"
+// temp files and builds through v0.0.2 never deleted them (github issue #25).
+// Keep covering their startup sweep alongside the in-memory loader.
 
 #include "chain_test_helpers.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <initializer_list>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -17,8 +16,7 @@ namespace {
 
 juce::File osTempDir() { return juce::File::getSpecialLocation(juce::File::tempDirectory); }
 
-// Leaf names of every "*_ir.wav" in the OS temp dir: the loader's file
-// pattern, old (uuid) and new (TemporaryFile) naming alike.
+// Both the UUID and the TemporaryFile names used by older loaders end in "_ir.wav".
 std::set<juce::String> irTempLeaves() {
   std::set<juce::String> names;
   for (const auto& f : osTempDir().findChildFiles(juce::File::findFiles, false, "*_ir.wav"))
@@ -60,14 +58,33 @@ void restoreMonoChain(ChainTestProcessor& proc, std::initializer_list<juce::Valu
   proc.restoreFromTree(state);
 }
 
-// An IR block whose ModelCache holds unreadable bytes: the loader writes
-// them to its temp file, fails to open a reader, and must still clean up.
+// An IR block whose ModelCache holds unreadable bytes.
 juce::ValueTree makeJunkIrBlockTree(const juce::String& blockId, int toneId, int modelId) {
   juce::ValueTree block = makeIrBlockTree(blockId, toneId, modelId);
   juce::MemoryBlock junk(256);
   junk.fillWith(0x5a);  // no RIFF header, so no WAV reader will open it
   block.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(junk), nullptr);
   return block;
+}
+
+// Exercise the real cache path with an IR whose rate and taps we control.
+void restoreIr(ChainTestProcessor& proc, const juce::AudioBuffer<float>& samples, double rate) {
+  juce::MemoryBlock bytes;
+  std::unique_ptr<juce::OutputStream> stream =
+      std::make_unique<juce::MemoryOutputStream>(bytes, false);
+  const auto options = juce::AudioFormatWriterOptions{}
+                           .withSampleRate(rate)
+                           .withNumChannels(samples.getNumChannels())
+                           .withBitsPerSample(16);
+  {
+    auto writer = juce::WavAudioFormat().createWriterFor(stream, options);
+    ASSERT_NE(writer, nullptr);
+    ASSERT_TRUE(writer->writeFromAudioSampleBuffer(samples, 0, samples.getNumSamples()));
+  }
+  auto block = makeIrBlockTree("blk-ir", 1, 100);
+  block.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(bytes), nullptr);
+  restoreMonoChain(proc, {block});
+  ASSERT_TRUE(waitForChainLoaded(proc));
 }
 
 // Wait until the block reports loadFailed through the UI-facing chain state.
@@ -92,12 +109,67 @@ TEST(IrTempFileTest, SuccessfulIrLoadsLeaveNoTempFiles) {
 
   ChainTestProcessor proc;
   // A short cab IR and a long stereo reverb IR: the reverb also builds the
-  // true-stereo convolver, the second file-reading path in the loader.
+  // true-stereo convolver alongside the mono fallback.
   restoreMonoChain(proc, {makeIrBlockTree("blk-cab", 1, 100, "cab-ir-test.wav"),
                           makeIrBlockTree("blk-verb", 2, 101, "reverb-ir-stereo-test.wav")});
   ASSERT_TRUE(waitForChainLoaded(proc));
 
   EXPECT_TRUE(noNewIrTempFilesSettle(before));
+}
+
+TEST(IrLoadTest, ShortStereoKeepsBothKernelsAfterHostBlockSizeChange) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 256);
+  proc.prepareToPlay(kFs, 256);
+
+  // The stereo trim starts at the right tap. The left tap follows 64
+  // file samples later, or 32 samples after resampling to the chain rate.
+  juce::AudioBuffer<float> taps(2, 256);
+  taps.clear();
+  taps.setSample(1, 32, 0.75f);
+  taps.setSample(0, 96, 0.75f);
+  taps.setSample(0, 224, 0.001f);  // leave room for the downsampling filter after the main taps
+  ASSERT_NO_FATAL_FAILURE(restoreIr(proc, taps, 96000));
+  proc.setPlayConfigDetails(2, 2, kFs, 64);
+  proc.prepareToPlay(kFs, 64);
+
+  const auto in = makeNoise(32768, 42, 0.2f);
+  const auto [left, right] = processStereo(proc, in, 64);
+  EXPECT_EQ(bestCorrelationLag(left, right, 16384, 8192, 64), 32);
+  EXPECT_GT(settledMaxChannelDiff(left, right, 16384), 1e-3f);
+
+  ASSERT_TRUE(proc.setBlockIrStereo("blk-ir", false));
+  const auto [monoL, monoR] = processStereo(proc, in, 64);
+  // Independent channel processing can differ by roundoff on Apple Silicon.
+  // Require exact temporal alignment and less than -120 dBFS residual.
+  EXPECT_EQ(bestCorrelationLag(monoL, monoR, 16384, 8192, 64), 0);
+  EXPECT_LT(settledMaxChannelDiff(monoL, monoR, 16384), 1e-6f);
+  EXPECT_GT(*std::max_element(monoL.begin() + 16384, monoL.end()), 1e-4f);
+}
+
+TEST(IrLoadTest, CapsAtTenFileSecondsBeforeTrimAndResampling) {
+  constexpr int rate = 22050;
+  juce::AudioBuffer<float> taps(1, 11 * rate);
+  taps.clear();
+  taps.setSample(0, rate, 0.5f);
+  taps.setSample(0, 10 * rate - 1, 0.5f);
+  taps.setSample(0, 11 * rate - 1, 0.5f);
+  ChainTestProcessor proc;
+  ASSERT_NO_FATAL_FAILURE(restoreIr(proc, taps, rate));
+  EXPECT_DOUBLE_EQ(proc.getTailLengthSeconds(), 9.0);
+}
+
+TEST(IrLoadTest, SilentKernelStaysSilent) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 256);
+  proc.prepareToPlay(kFs, 256);
+  juce::AudioBuffer<float> taps(1, 4096);
+  taps.clear();
+  ASSERT_NO_FATAL_FAILURE(restoreIr(proc, taps, kFs));
+  const auto [left, right] = processStereo(proc, makeNoise(65536, 7, 0.25f), 256);
+  for (const auto* channel : {&left, &right})
+    for (size_t i = 48000; i < channel->size(); ++i)
+      ASSERT_NEAR((*channel)[i], 0.0f, 1e-6f);
 }
 
 TEST(IrTempFileTest, FailedIrLoadLeavesNoTempFile) {
