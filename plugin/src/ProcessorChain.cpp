@@ -1152,6 +1152,16 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 // check converges everyone on the final values with a single full resync.
 // Called by the editor's push timer and by getChainState.
 juce::uint32 TONE3000Processor::getCurrentChainRevision() const {
+  if (expressionDirty.load()) {
+    // Keep clock reads off the render path. A write during the quiet period
+    // remains pending so the last pedal position always reaches the UI.
+    const auto now = juce::Time::getMillisecondCounter();
+    const auto last = lastExpressionBumpMs.load();
+    if ((last == 0 || now - last >= 100) && expressionDirty.exchange(false)) {
+      lastExpressionBumpMs.store(now);
+      bumpChainRevision();
+    }
+  }
   if (const auto pendingAt = pendingParamBumpAt.load(); pendingAt != 0 &&
       juce::Time::currentTimeMillis() - pendingAt >= kGestureSettleMs) {
     pendingParamBumpAt.store(0);
@@ -1875,9 +1885,8 @@ void TONE3000Processor::exchangeBlockExpression(bool reset) {
     }
     while (index < kPositions) visit(nullptr);
   }
-  // Existing drag gestures keep their optimistic value. External control has
-  // no optimistic UI, so let the next normal poll see the new values.
-  if (changed) bumpChainRevision();
+  if (changed) expressionDirty.store(true);
+  if (reset) expressionDirty.store(false);  // the restore publishes its own revision
 }
 
 bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {

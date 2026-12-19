@@ -1282,6 +1282,11 @@ private:
   mutable std::atomic<juce::uint32> chainRevision{1};
   void bumpChainRevision() const { chainRevision.fetch_add(1); }
 
+  // External automation has no local drag feedback. Publish at most ten
+  // full snapshots per second while moving, including a final settled value.
+  mutable std::atomic<bool> expressionDirty{false};
+  mutable std::atomic<juce::uint32> lastExpressionBumpMs{0};
+
   // Deferred revision bump for continuous gestures (knob/EQ drags). Bumping
   // per drag tick would make every 500 ms poll re-serialize and re-ship the
   // whole chain mid-gesture; instead the mutator records "params changed at

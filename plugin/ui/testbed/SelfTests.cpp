@@ -4936,6 +4936,20 @@ struct MidiMapCommitTests : juce::UnitTest {
     expect(row != nullptr && row->getBounds().contains(remove->getBounds()));
     expect(row != nullptr && row->getWidth() == row->getParentComponent()->getWidth() - 2);
 
+    beginTest("Automation preserves existing controls and a changed slot label refreshes them");
+    auto chain = backend.getChainState(-1).clone();
+    auto& first = chain["chain"].getArray()->getReference(0);
+    first["params"].getDynamicObject()->setProperty("mix", 0.25);
+    backend.setChain(chain);
+    root.services().chain.refresh();
+    expect(remove != nullptr && remove.getComponent() == named(root, "Remove"));
+    first["tone"].getDynamicObject()->setProperty("title", "New slot title");
+    backend.setChain(chain);
+    root.services().chain.refresh();
+    expect(remove == nullptr);
+    remove = named(root, "Remove");
+    expect(remove != nullptr);
+
     beginTest("Remove outlives its own click, then the list empties");
     auto* removeButton = dynamic_cast<juce::Button*>(remove.getComponent());
     expect(removeButton != nullptr && removeButton->onClick != nullptr);

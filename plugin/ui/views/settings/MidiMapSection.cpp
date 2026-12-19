@@ -59,6 +59,12 @@ public:
   const juce::String& targetId() const { return targetId_; }
   const juce::String& targetTitle() const { return title_; }
   const juce::String& context() const { return context_; }
+  void setLearningContext(juce::String context) {
+    context_ = std::move(context);
+    const auto where = spokenContext(context_);
+    setDescription(where.isNotEmpty() ? where + ", listening for MIDI" : juce::String("Listening for MIDI"));
+    repaint();
+  }
   void setFirst(bool first) { first_ = first; }
 
   // Two lines: title and subtitle.
@@ -205,8 +211,7 @@ public:
     cc_.onEnter = std::move(onCommit);
     cancel_.onClick = std::move(onCancel);
     cancel_.setTitle("Cancel learning " + targetTitle());
-    const auto where = spokenContext(Row::context());
-    setDescription(where.isNotEmpty() ? where + ", listening for MIDI" : juce::String("Listening for MIDI"));
+    setLearningContext(Row::context());
     cancel_.fitToContent();
     addAndMakeVisible(cc_);
     addAndMakeVisible(cancel_);
@@ -347,12 +352,27 @@ MidiMapSection::MidiMapSection(Services& services)
 
   services_.midiMap.addListener(this);
   services_.chain.addListener(this);
-  rebuild();
+  chainChanged(services_.chain.state());
 }
 
 MidiMapSection::~MidiMapSection() {
   services_.chain.removeListener(this);
   services_.midiMap.removeListener(this);
+}
+
+void MidiMapSection::chainChanged(const ChainState& chain) {
+  // Position labels and available targets depend only on the visible lanes
+  // and their ordered tone titles. A moving pedal must leave focused rows,
+  // the Learn field and any open picker intact.
+  decltype(slotTitles_) titles;
+  for (size_t i = 0; i < kNumLanes; ++i)
+    for (const auto& item : chain.lane(kChainSides[i]))
+      if (item.isTone()) titles[i].push_back(item.tone.title);
+  const bool stereo = chain.chainRight.has_value();
+  if (seenState_ && stereo == stereo_ && titles == slotTitles_) return;
+  stereo_ = stereo;
+  slotTitles_ = std::move(titles);
+  rebuild();
 }
 
 juce::String MidiMapSection::targetContext(const juce::String& targetId) const {
@@ -387,7 +407,10 @@ void MidiMapSection::rebuild() {
   if (learning != nullptr && dynamic_cast<LearningRow*>(learning.get()) == nullptr) learning.reset();
   if (learning == nullptr) ccDraft_.clear();
   auto makeLearning = [&](const juce::String& targetId) -> std::unique_ptr<Row> {
-    if (learning != nullptr) return std::move(learning);
+    if (learning != nullptr) {
+      learning->setLearningContext(targetContext(targetId));
+      return std::move(learning);
+    }
     return std::make_unique<LearningRow>(
         targetId, targetContext(targetId),
         [this](const juce::String& draft) {
@@ -439,7 +462,7 @@ void MidiMapSection::rebuild() {
   setShown(picker_, anyOptions);
 
   channelSelect_.setValue(juce::String(state->channel));
-  armTimeout();
+  if (learn != seenLearn_) armTimeout();
   announceChanges(*state);
 }
 
