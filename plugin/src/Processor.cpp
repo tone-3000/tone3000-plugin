@@ -1269,7 +1269,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     const bool muteSwap = swapPending && block->swapMuteWet.load();
     const bool wantsWet = block->enabled && !(swapPending && !muteSwap);
     block->wetFadeGain.setTargetValue(block->loaded && wantsWet ? 1.0f : 0.0f);
-    block->swapWetMuteGain.setTargetValue(muteSwap ? 0.0f : 1.0f);
+    block->swapWetMuteGain.setTargetValue((muteSwap || block->cabMuteWet()) ? 0.0f : 1.0f);
     const bool wetSilent =
         !block->wetFadeGain.isSmoothing() && block->wetFadeGain.getCurrentValue() <= 0.001f;
     if (wetSilent)
@@ -1472,8 +1472,9 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
               }
               // A mono device and post-chain Spread both consume only
               // channel zero. Hard right must never silence a cab there.
-              const bool pan = stereo && rtStereoRig &&
-                               !(cacheSpreadEnabled && !rtSpreadPre && !rtStereoChains);
+              const bool postSpread = resolveBusImage(rtStereoChains, chainMerge.active, rtTwoVoices,
+                  cacheSpreadEnabled && rtStereoRig && !rtSpreadPre) == BusImage::Spread;
+              const bool pan = stereo && rtStereoRig && !postSpread;
               block->cabMixer->process(
                   irBlock, block->cabSettings, pan, block->irNormalizationGainLinear,
                   block->irIsLong, [&](auto& a, auto& b, t3k::IrKernel& second) {

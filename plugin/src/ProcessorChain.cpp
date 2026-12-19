@@ -1226,6 +1226,8 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     // (useStereoIr in processLane). The first mono reason wins.
     const bool stereoOut = stereoOutputDetected.load();
     const bool dualMono = dualMonoEngaged();
+    const bool postSpread = resolveBusImage(stereo, chainMerge.active, dualMono,
+        paramRefs.spreadEnabled->load() > 0.5f && stereoOut && !isSpreadPre()) == BusImage::Spread;
     // `onChain`: the block runs on one channel of a stereo rig (a chain or
     // the head), not on the whole buffer (a mono rig, or the tail's bus).
     auto irImageOf = [&](const ChainBlock& block, bool namAfter, bool onChain) {
@@ -1280,7 +1282,8 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
           row.cabLoading = block->cabLoad != nullptr;
           row.cabFailed = block->cabLoadFailed;
           row.cabActive = block->cabMixer != nullptr;
-          row.cabPan = stereoOut && !dualMono && !onChain && i > lastNamIndex && block->irStereoEnabled;
+          row.cabPan = stereoOut && !dualMono && !onChain && !postSpread &&
+                       i > lastNamIndex && block->irStereoEnabled;
           stereoIr = stereoIr || (block->enabled && row.irImage == "stereo");
         }
         // NAM calibration metadata off the loaded engine, absent when the

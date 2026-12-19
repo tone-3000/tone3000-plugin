@@ -3,6 +3,21 @@
 #include <limits>
 #include <memory>
 
+// Exercise the real asynchronous loader in specific orders. Only the test
+// target grants access, and all block state stays behind the chain lock.
+struct CabMixerTestAccess {
+  static juce::CriticalSection& mutex(TONE3000Processor& proc) { return proc.chainMutex; }
+  static ChainBlock& block(TONE3000Processor& proc) { return *proc.findBlockById("cab"); }
+
+  static void restoreBWhileAPlays(TONE3000Processor& proc) {
+    std::unique_ptr<t3k::CabMixer> retired;
+    juce::ScopedLock lock(mutex(proc));
+    auto& cab = block(proc);
+    retired = std::move(cab.cabMixer);
+    proc.restoreCabB(cab);
+  }
+};
+
 namespace {
 
 using Params = t3k::CabSettings;
@@ -207,6 +222,127 @@ TEST(CabMixerTest, HistoryClipboardAndPresetCarryBothIRsAndEveryControl) {
   check(*proc, duplicate);
   proc.reset();
   temp.getFile().deleteRecursively();
+}
+
+TEST(CabMixerTest, PostSpreadCentresHardPansAndReportsTheEffectiveRoute) {
+  auto proc = rig();
+  ASSERT_TRUE(proc->loadCabB("cab", {}));
+  ASSERT_TRUE(ready(*proc));
+  ASSERT_TRUE(proc->setBlockParam("cab", "cabAPan", 1.0));
+  ASSERT_TRUE(proc->setBlockParam("cab", "cabBPan", 1.0));
+  EXPECT_TRUE(static_cast<bool>(mixer(*proc)["panEnabled"]));
+  proc->parameters.getParameter("spreadEnabled")->setValueNotifyingHost(1.0f);
+  EXPECT_FALSE(static_cast<bool>(mixer(*proc)["panEnabled"]));
+  const auto noise = makeNoise(180 * kBlock, 239, 0.1f);
+  const auto output = processStereo(*proc, noise);
+  EXPECT_GT(settledMaxChannelDiff(output.first, std::vector<float>(noise.size())), 1.0e-4f);
+  letAudioGoIdle();
+  proc->setSpreadPre(true);
+  EXPECT_TRUE(static_cast<bool>(mixer(*proc)["panEnabled"]));
+  EXPECT_FLOAT_EQ(static_cast<float>(mixer(*proc)["cabAPan"]), 1.0f);
+}
+
+TEST(CabMixerTest, MissingRestoredBPlaysUnmodifiedAEvenAtFullB) {
+  auto reference = rig();
+  auto proc = rig();
+  juce::TemporaryFile missing(".wav");
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks"), settings("CabMixer");
+  auto block = makeIrBlockTree("cab", 1, 100);
+  settings.setProperty("url", juce::URL(missing.getFile()).toString(false), nullptr);
+  settings.setProperty("cabBlend", 1.0f, nullptr);
+  settings.setProperty("cabALevel", 0.0f, nullptr);
+  block.appendChild(settings, nullptr);
+  lane.appendChild(block, nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc->restoreFromTree(snapshot);
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  EXPECT_FALSE(ready(*proc));
+  const auto state = mixer(*proc);
+  EXPECT_TRUE(static_cast<bool>(state["failed"]));
+  EXPECT_FALSE(static_cast<bool>(state["active"]));
+  EXPECT_FLOAT_EQ(static_cast<float>(state["cabBlend"]), 1.0f);
+  const auto noise = makeNoise(180 * kBlock, 239, 0.1f);
+  EXPECT_LT(settledMaxChannelDiff(processStereo(*reference, noise).first,
+                                  processStereo(*proc, noise).first), 2.0e-5f);
+}
+
+TEST(CabMixerTest, CopyAPinsItsWavBeforeAnImmediateToneSwap) {
+  auto proc = rig();
+  // Delay all worker cache reads until retoneBlock has cleared the old A.
+  // Even a replacement that reuses A's model id must leave B's bytes alone.
+  juce::TemporaryFile wav(".wav");
+  ASSERT_TRUE(testFile("cab-ir-test-2.wav").copyFileTo(wav.getFile()));
+  auto replacement = juce::JSON::parse(R"({"id":2,"title":"Replacement","format":"ir",
+                                          "models":[{"id":100,"name":"new cab"}]})");
+  replacement["models"][0].getDynamicObject()->setProperty(
+      "model_url", juce::URL(wav.getFile()).toString(false));
+  {
+    juce::ScopedLock hold(CabMixerTestAccess::mutex(*proc));
+    ASSERT_TRUE(proc->loadCabB("cab", {}));
+    ASSERT_TRUE(proc->swapTone("cab", juce::JSON::toString(replacement)));
+    EXPECT_TRUE(static_cast<bool>(mixer(*proc)["loading"]));
+  }
+  ASSERT_TRUE(ready(*proc));
+  for (int i = 0; i < 1000 && static_cast<bool>(proc->getChainState(-1)["chain"][0]["modelLoading"]); ++i)
+    juce::Thread::sleep(10);
+  const auto item = proc->getChainState(-1)["chain"][0];
+  ASSERT_TRUE(static_cast<bool>(item["loaded"]));
+  ASSERT_FALSE(static_cast<bool>(item["modelLoading"]));
+  EXPECT_EQ(item["tone"]["title"].toString(), "Replacement");
+  EXPECT_EQ(item["cabMixer"]["name"].toString(), "cab");
+
+  juce::MemoryBlock original, next;
+  ASSERT_TRUE(testFile("cab-ir-test.wav").loadFileAsData(original));
+  ASSERT_TRUE(testFile("cab-ir-test-2.wav").loadFileAsData(next));
+  juce::ScopedLock lock(CabMixerTestAccess::mutex(*proc));
+  const auto& cache = CabMixerTestAccess::block(*proc).modelCache;
+  const auto& a = cache.at(100);
+  const auto& b = cache.at(t3k::CabSource::cacheId);
+  EXPECT_TRUE(juce::MemoryBlock(a.data(), a.size()) == next);
+  EXPECT_TRUE(juce::MemoryBlock(b.data(), b.size()) == original);
+}
+
+TEST(CabMixerTest, LateRestoreMutesAudibleAWithoutReleasingAConcurrentSwap) {
+  auto proc = rig();
+  ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+  ASSERT_TRUE(ready(*proc));
+  ASSERT_TRUE(proc->setBlockParam("cab", "cabBlend", 1.0));
+  processStereo(*proc, makeSine(12 * kBlock, 250.0, 0.1f));
+
+  // Recreate the second half of a paste where A landed first and the
+  // structural mute has already been released. Feed short callbacks until
+  // the B worker requests the wet mute, then overlap A's own request.
+  CabMixerTestAccess::restoreBWhileAPlays(*proc);
+  const auto tick = makeSine(16, 250.0, 0.1f);
+  bool fading = false;
+  for (int i = 0; i < 5000; ++i) {
+    processStereo(*proc, tick, 16);
+    {
+      juce::ScopedLock lock(CabMixerTestAccess::mutex(*proc));
+      auto& block = CabMixerTestAccess::block(*proc);
+      if (!block.cabLoad) break;
+      if (block.cabMuteWet() && block.swapWetMuteGain.getCurrentValue() < 1.0f) {
+        EXPECT_GT(block.swapWetMuteGain.getCurrentValue(), 0.0f);
+        EXPECT_FALSE(block.swapFadePending.load());
+        block.swapMuteWet.store(true);
+        block.swapFadeDone.store(false);
+        block.swapFadePending.store(true);
+        fading = true;
+        break;
+      }
+    }
+    juce::Thread::sleep(1);
+  }
+  ASSERT_TRUE(fading);
+  processStereo(*proc, makeSine(2 * kBlock, 250.0, 0.1f));
+  ASSERT_TRUE(ready(*proc));
+  juce::ScopedLock lock(CabMixerTestAccess::mutex(*proc));
+  auto& block = CabMixerTestAccess::block(*proc);
+  EXPECT_TRUE(block.swapFadePending.load());
+  EXPECT_TRUE(block.swapFadeDone.load());
+  EXPECT_FLOAT_EQ(block.swapWetMuteGain.getCurrentValue(), 0.0f);
+  EXPECT_FLOAT_EQ(block.wetFadeGain.getCurrentValue(), 1.0f);
+  block.swapFadePending.store(false);
 }
 
 TEST(CabMixerTest, BadReplacementKeepsTheOldPairAndSwapAOnlyChangesA) {

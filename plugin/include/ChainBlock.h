@@ -296,9 +296,14 @@ struct ChainBlock {
   t3k::CabSettings cabSettings;
   t3k::CabSource cabSource;
   std::unique_ptr<t3k::CabMixer> cabMixer;
-  // A fresh token on each request also invalidates a late result after
-  // removing and undoing the same block (same id, new object).
-  std::shared_ptr<int> cabLoad;
+  // Each B request owns a separate wet mute under chainMutex. Replacing
+  // the token cancels only that request, even if an A swap is in flight
+  // or undo has recreated a block with the same id.
+  struct CabLoad {
+    bool muteWet = false;
+  };
+  std::shared_ptr<CabLoad> cabLoad;
+  bool cabMuteWet() const { return cabLoad && cabLoad->muteWet; }
   bool cabLoadFailed = false;
 
   bool canReuseCab(const t3k::CabSource& next) const {

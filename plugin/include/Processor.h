@@ -622,6 +622,9 @@ public:
   static juce::PropertiesFile::Options uiPreferencesOptions();
 
 private:
+#if defined(T3K_TEST_FILES_DIR)
+  friend struct CabMixerTestAccess;  // deterministic loader interleavings
+#endif
   // One lane of blocks. `lanes` (declared below) holds one per ChainSide.
   using Lane = std::vector<std::unique_ptr<ChainBlock>>;
 

@@ -1340,10 +1340,15 @@ void TONE3000Processor::restoreCabB(ChainBlock& block) {
 
 void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce::URL& file) {
   block.cabLoadFailed = false;
-  block.cabLoad = std::make_shared<int>(0);
+  block.cabLoad = std::make_shared<ChainBlock::CabLoad>();
   const bool copyA = !restoring && file.isEmpty();
   auto source = block.cabSource;
+  std::vector<uint8_t> pinned;
   if (copyA) {
+    // Pin A's audio and metadata together, under the caller's chainMutex.
+    // The next swap can empty or reuse the cache before this job even starts.
+    const auto it = block.modelCache.find(block.activeModelId);
+    if (it != block.modelCache.end()) pinned = it->second;
     source.name = block.toneVar["title"].toString();
     source.gear = block.toneVar["gear"].toString();
     if (const auto* models = block.toneVar["models"].getArray())
@@ -1353,16 +1358,16 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
   }
   loadingThreadPool.addJob(std::function<void()>(
       [this, id = block.id, token = block.cabLoad, source, copyA, restoring, file,
-       activeId = block.activeModelId]() mutable {
-        std::vector<uint8_t> bytes;
-        if (restoring || copyA) {
+       bytes = std::move(pinned)]() mutable {
+        {
           juce::ScopedLock lock(chainMutex);
           auto* current = findBlockById(id);
           if (!current || current->cabLoad != token) return;
-          const auto it = current->modelCache.find(copyA ? activeId : t3k::CabSource::cacheId);
-          if (it != current->modelCache.end()) bytes = it->second;
+          if (restoring) {
+            const auto it = current->modelCache.find(t3k::CabSource::cacheId);
+            if (it != current->modelCache.end()) bytes = it->second;
+          }
         }
-
         if (restoring) {
           if (bytes.empty() && juce::URL(source.url).isLocalFile())
             bytes = fetchModelFromUrl(source.url);
@@ -1397,20 +1402,28 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
         }
 
         auto mixer = prepareCabB(source, bytes);
-        {
-          juce::ScopedLock lock(chainMutex);
-          auto* current = findBlockById(id);
-          if (!current || current->cabLoad != token) return;
-        }
-        // History/preset restores already own a whole-chain mute. Live
-        // changes mute only this wet signal and never expose the dry input.
-        const bool fade = mixer && !restoring;
-        if (fade) requestSwapFadeAndWait(id, true);
         juce::ScopedLock lock(chainMutex);
         auto* current = findBlockById(id);
-        if (!current) return;
-        if (fade) current->swapFadePending.store(false);
-        if (current->cabLoad != token) return;
+        if (!current || current->cabLoad != token) return;
+
+        // A can already be audible even on restore (paste, duplicate or
+        // cancelling an audition). Wait for the wet ramp only while needed,
+        // under the same bounded deadline as requestSwapFadeAndWait. The
+        // token owns this request alone: a concurrent A swap or removal
+        // retains its own fade, and replacing B cancels this one.
+        const auto start = juce::Time::getMillisecondCounter();
+        while (mixer && current->loaded && current->wetFadeGain.getCurrentValue() > 0.0f &&
+               current->swapWetMuteGain.getCurrentValue() > 0.0f && isAudioActive() &&
+               !(chainEditFadePending.load() && chainEditFadeDone.load()) &&
+               juce::Time::getMillisecondCounter() - start < 250) {
+          token->muteWet = true;
+          {
+            juce::ScopedUnlock unlock(chainMutex);
+            juce::Thread::sleep(2);
+          }
+          current = findBlockById(id);
+          if (!current || current->cabLoad != token) return;
+        }
         current->cabLoad.reset();
         if (mixer) {
           if (!restoring) pushChainHistory();
@@ -1605,7 +1618,8 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // lets the audio thread ramp the wet mix back up when there is something
   // to hear. Remember the fade's shape first; it decides how the new
   // engine fades in below.
-  const bool muteWetSwap = block.swapFadePending.load() && block.swapMuteWet.load();
+  const bool muteWetSwap = (block.swapFadePending.load() && block.swapMuteWet.load()) ||
+                           block.cabMuteWet();
   block.modelLoading = false;
   block.swapFadePending.store(false);
   block.swapFadeDone.store(false);

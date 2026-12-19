@@ -54,8 +54,13 @@ one IR. The delay is a musical effect and adds no host compensation.
 A replacement loads in the background. If it fails, the previous pair
 keeps playing. The block stores B as a local copy with its own name.
 Presets and DAW projects include its bytes in the block's model cache.
-Settings-only undo snapshots keep the local stash reference. Older presets
-without a mixer use the original single-IR path.
+Settings-only undo snapshots keep the local stash reference.
+
+If a restore cannot load B from the embedded audio or local copy, the panel
+shows **Could not load IR**. A plays alone at its normal single-IR level,
+even if Blend was saved at 100% B. Use **LOAD WAV** to restore B with the
+saved settings, or **CLEAR** to remove them. Older presets without a mixer
+use the original single-IR path.
 
 The processor tests use `CabMixerTest.*`. Native UI tests run with
 `UiTestbed --selftest`. To inspect the three mock views, run
