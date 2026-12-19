@@ -137,10 +137,17 @@ struct PracticeTests : juce::UnitTest {
       } else {
         expect(toggle != nullptr);
         if (!toggle) return;
-        drive::click(root, *toggle);
+        // triggerClick posts to the message thread. A cold Cocoa event loop
+        // can take longer than the driver's initial 20 ms to dispatch it.
+        const auto setPractice = [&](bool enabled) {
+          drive::click(root, *toggle);
+          for (int i = 0; i < 50 && (bar() != nullptr) != enabled; ++i)
+            drive::wait(10);
+        };
+        setPractice(true);
         expect(bar() != nullptr);
         expectEquals(root.designHeight(), before + PracticeBar::kHeight);
-        drive::click(root, *toggle);
+        setPractice(false);
         expect(bar() == nullptr);
         expectEquals(root.designHeight(), before);
       }
