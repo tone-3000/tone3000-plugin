@@ -57,6 +57,8 @@ TEST(EqMatchTest, ListenAndCompareAreTransientThenApplyAndUndoAllGainsTogether) 
   ASSERT_NE(take->completed(), nullptr);
   EXPECT_GT(take->completed()->getMagnitude(0, take->frames), 1.0e-5f);
   const double a = probe(processor);
+  ASSERT_TRUE(processor.previewEqMatch(kId, take, changes, false));
+  EXPECT_NEAR(probe(processor), a, 0.25);  // the initial proposal keeps A audible
   ASSERT_TRUE(processor.previewEqMatch(kId, take, changes, true));
   const double b = probe(processor);
   EXPECT_LT(b, a - 4.0);

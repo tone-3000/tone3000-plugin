@@ -76,7 +76,7 @@ struct EqMatchTests : juce::UnitTest {
     absent.fill(-120);
     expect(!match::fit(*b, absent, bands, 48000, {}));
 
-    beginTest("a local WAV drives the actual editor from Listen through A/B and Cancel or Apply");
+    beginTest("Listen leaves A selected until the user previews B, then Cancel or Apply closes the editor");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     for (const bool apply : {false, true}) {
       const auto* scenario = fixtures.find(apply ? "main-detail-eq-match-original" : "main-detail-eq-match-ready");
@@ -92,6 +92,18 @@ struct EqMatchTests : juce::UnitTest {
       auto* button = drive::buttonNamed(root, apply ? "Apply EQ" : "Cancel");
       expect(button && button->isEnabled());
       expect(backend.hasMatch() && backend.comparingMatch() == !apply);
+      if (apply) {
+        // The original scenario finishes analysis without clicking either side.
+        auto* original = drive::buttonNamed(root, "A Original");
+        auto* matched = drive::buttonNamed(root, "B Matched");
+        expect(original && original->getToggleState() && matched && !matched->getToggleState());
+        drive::clickByHelp(root, "Fine:");
+        expect(!backend.comparingMatch(), "Adjusting the proposal must leave A audible.");
+        drive::clickByHelp(root, "B Matched:");
+        expect(backend.comparingMatch());
+        drive::clickByHelp(root, "A Original:");
+        expect(!backend.comparingMatch());
+      }
       expect(backend.chainRevision() == revision);
       expect(drive::unnamedFocusables(root).isEmpty());
       if (button) drive::click(root, *button);

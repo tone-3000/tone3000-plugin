@@ -3,7 +3,6 @@
 #include "core/EqMath.h"
 #include "core/Paint.h"
 #include "services/AudioClip.h"
-#include "widgets/Accessible.h"
 
 namespace t3k::ui {
 namespace {
@@ -207,7 +206,8 @@ void EqMatchView::tick() {
     }
     analysing_ = false;
     source_ = *result;
-    matched_ = true;
+    // Listening measures only. The user chooses when to audition the result.
+    matched_ = false;
     listen_.setEnabled(true);
     updatePreview();
   });
@@ -236,7 +236,8 @@ void EqMatchView::updatePreview() {
   compare_.setEnabled(true);
   compare_.setAlpha(1.0f);
   apply_.setEnabled(changed);
-  status(!changed ? "No change at these settings." : matched_ ? "Previewing the matched EQ." : "Hearing the original EQ.");
+  status(!changed ? "No change at these settings."
+                  : matched_ ? "Previewing the matched EQ." : "Select B Matched to preview the correction.");
 }
 
 void EqMatchView::resized() {

@@ -3,6 +3,7 @@
 #include "core/AsyncScope.h"
 #include "core/EqMatch.h"
 #include "services/Services.h"
+#include "widgets/AccessibleGroup.h"
 #include "widgets/Knob.h"
 #include "widgets/PillButton.h"
 #include "widgets/SegmentedText.h"
@@ -14,6 +15,7 @@ class EqMatchView : public juce::Component, public juce::FileDragAndDropTarget, 
 public:
   EqMatchView(Services&, std::string blockId);
   ~EqMatchView() override;
+  std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::groupHandler(*this); }
   std::function<void(bool applied)> onClose;
   void paint(juce::Graphics&) override;
   void resized() override;

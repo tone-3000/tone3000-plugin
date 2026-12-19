@@ -390,8 +390,9 @@ Gain. PRE measures the signal driving the model. The curves show relative
 spectral levels, with the matched curve estimated at that same point.
 Distortion downstream of PRE can change the final sound.
 
-- Switch between **A Original** and **B Matched** while playing. Adjust
-  **Amount** to blend in the proposed gain changes.
+- **A Original** stays active when analysis finishes. Choose **B Matched**
+  to hear the correction. Switch back to A to compare while playing.
+  Adjust **Amount** to blend in the proposed gain changes.
 - **Smoothing** averages neighbouring frequencies over a third, two thirds
   or one octave. **Max adjustment** limits the correction to 3, 6 or 9 dB.
   **Protect bass** keeps bands at or below 150 Hz fixed and checks that

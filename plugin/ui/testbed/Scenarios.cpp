@@ -122,7 +122,7 @@ void compareEqMatch(PluginRoot& root, bool original) {
     };
     if (waitFor("Listen")) {
       drive::clickByHelp(root, "Listen:");
-      if (waitFor("Apply EQ") && original) drive::clickByHelp(root, "A Original:");
+      if (waitFor("Apply EQ") && !original) drive::clickByHelp(root, "B Matched:");
     }
     drive::unhover(root);
   }
