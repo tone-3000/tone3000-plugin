@@ -11,6 +11,7 @@
 #include "BlockEq.h"
 #include "BlockSpectrum.h"
 #include "ChainOversampler.h"
+#include "DynamicAmp.h"
 #include "IrTail.h"
 #include "NamEngine.h"
 
@@ -168,7 +169,7 @@ struct ChainBlock {
   }
 
   // True when the block's stored tone can still name this model: it is the
-  // active model, or the toneVar models array lists it (local tones keep
+  // active model, a Dynamic Amp capture, or in the toneVar models array (local tones keep
   // their full list; catalog tones collapse to the active model on every
   // switch, see switchModel). This is the persistence boundary for
   // modelCache: saves embed bytes and restores re-seed them only for
@@ -177,7 +178,7 @@ struct ChainBlock {
   // persisting those bytes would bloat DAW projects by hundreds of MB
   // (issue #127).
   bool referencesModel(int modelId) const {
-    if (modelId == activeModelId)
+    if (modelId == activeModelId || dynamicSettings.references(modelId))
       return true;
     if (const auto* models = toneVar["models"].getArray())
       for (const auto& model : *models)
@@ -252,6 +253,17 @@ struct ChainBlock {
   // NAM-specific processing (runs at the chain rate; see ChainDomain.h)
   std::unique_ptr<NamEngine> namEngine;
   juce::LinearSmoothedValue<float> namNormalizationSmoother;
+  DynamicAmpSettings dynamicSettings;
+  std::unique_ptr<DynamicAmp> dynamicAmp;
+  juce::String dynamicError;
+  // Only the most recent request may publish a bank on this block. As with
+  // a tone swap, the old DSP can keep running after its settings are gone.
+  juce::uint64 dynamicRequest = 0;
+  void clearDynamicSettings() {
+    dynamicRequest = 0;
+    dynamicError.clear();
+    dynamicSettings = {};
+  }
 
   // IR-specific processing.
   // convolverMono: IR channel 0 loaded with Stereo::no; applies the same (left) kernel to

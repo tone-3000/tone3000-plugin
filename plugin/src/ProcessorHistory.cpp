@@ -53,6 +53,11 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
 }
 
 void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
+  if (block.dynamicSettings.layout) {
+    queueDynamicAmpLoad(block, block.dynamicSettings, false);
+    return;
+  }
+  block.dynamicRequest = 0;
   // Every bail below leaves the block unloadable, so flag it so the UI shows
   // the retry affordance instead of a loader that can never resolve, and log
   // at release level (these paths are the needle for "stuck loading after
@@ -142,6 +147,9 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       block = std::make_unique<ChainBlock>(blockId, type);
     }
 
+    const bool bankChanged =
+        !block->dynamicSettings.matches(blockState) ||
+        (block->dynamicAmp != nullptr) != (block->dynamicSettings.layout != nullptr);
     applyBlockSettings(*block, blockState);
 
     if (type == ChainBlockType::INSERT) {
@@ -170,13 +178,14 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     // Engines survive only when the loaded model is still the right one.
     // Everything else (fresh block, model switch, load still in flight)
     // goes through the background loader: cache-first, network fallback.
-    if (modelChanged || !block->loaded) {
+    if (modelChanged || bankChanged || !block->loaded ||
+        (block->modelLoading && block->dynamicSettings.layout)) {
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
       block->modelLoading = true;
       // Project files and presets embed model bytes; seed the in-memory
       // cache with the ones the block's tone still references (the active
-      // model, plus a local tone's full stored list) so those load and
+      // model, Dynamic Amp captures and a local tone's full list) so those load and
       // switch offline. Anything else is audition dead weight from states
       // written by builds that persisted the whole cache (issue #127):
       // unreachable through the stored tone, so seeding it would only
@@ -218,6 +227,8 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
                         " queued for load"));
       if (!staged)
         queueActiveModelLoad(*block);
+    } else if (block->dynamicAmp) {
+      block->dynamicAmp->setPosition(block->dynamicSettings);
     }
 
     target.push_back(std::move(block));

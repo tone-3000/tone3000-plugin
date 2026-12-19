@@ -284,6 +284,13 @@ public:
   // deferredRevisionBump) so drag-rate calls never force full chain resyncs.
   bool setBlockParam(const std::string& blockId, const juce::String& param, double value);
 
+  // Queue a bank of A2 captures including the current model. An empty
+  // selection returns to that single model. Axis values span the measured
+  // range, not necessarily the whole physical knob.
+  bool setDynamicAmp(const std::string& blockId, const juce::var& models,
+                     const juce::String& manualAxis);
+  bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double normalized);
+
   // Per-block NAM A2 size, in NAM's slimmable-size domain (0..1, clamped;
   // 0.0 = lite, 1.0 = full; see ChainBlock::namSlimSize). Chain state like
   // mix or the active model, so presets/undo/duplication carry each block's
@@ -690,6 +697,7 @@ private:
     int preparedIrBlockSize = 0;
 
     std::unique_ptr<NamEngine> namEngine;
+    std::unique_ptr<DynamicAmp> dynamicAmp;
 
     std::unique_ptr<juce::dsp::Convolution> convolverMono;
     std::unique_ptr<juce::dsp::Convolution> convolverStereo;
@@ -708,7 +716,8 @@ private:
       tier selection and prewarm run out here instead of under the apply
       lock). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
-                                                const juce::String& filename, double namSlimSize);
+                                                const juce::String& filename, double namSlimSize,
+                                                bool requireA2 = false);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The
@@ -797,6 +806,8 @@ private:
   // mid-chain and takes the calibrated hand-off, so parallel paths reach
   // the next NAM under the same level convention.
   void processLane(ChainSide side, juce::AudioBuffer<float>& buffer);
+  void processNamCapture(juce::AudioBuffer<float>& buffer, NamEngine& engine,
+                         juce::LinearSmoothedValue<float>& level, bool midChain, bool normalize);
 
   // Run the two chains, Right on an RtWorkerPool thread and Left on the
   // calling (audio) thread, when this callback forked (rtParallelLanes);
@@ -989,6 +1000,12 @@ private:
   // flagged loadFailed so the UI shows the retry affordance instead of an
   // eternal loader.
   void queueActiveModelLoad(ChainBlock& block);
+  using CaptureBytes = std::map<int, std::vector<uint8_t>>;
+  juce::uint64 dynamicGeneration = 0;
+  void queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSettings settings, bool userEdit);
+  void applyDynamicMidi(int axis, int value);
+  PreparedBlockModel prepareDynamicAmp(const DynamicAmpSettings& settings, const CaptureBytes& bytes,
+                                       double size, juce::String& error);
 
   ChainHistory chainHistory;
 
@@ -1204,6 +1221,8 @@ private:
     int modelId = 0;
     double slimSize = 0.0;
     std::vector<uint8_t> bytes;
+    DynamicAmpSettings dynamicSettings;
+    CaptureBytes dynamicBytes;
     PreparedBlockModel prepared;
   };
   struct StagedPreset {

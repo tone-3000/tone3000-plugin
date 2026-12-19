@@ -303,6 +303,7 @@ void TONE3000Processor::queueToneLoad(const std::string& blockId, int modelId,
 // the new type); `modelLoading` drives the UI's loading state meanwhile.
 // The caller queues the load.
 void TONE3000Processor::retoneBlock(ChainBlock& block, const ParsedTone& parsed) {
+  block.clearDynamicSettings();
   setToneOnBlock(block, parsed.toneId, parsed.toneJson, parsed.toneVar);
   block.activeModelId = parsed.firstModelId;
   block.modelLoading = true;
@@ -646,6 +647,8 @@ bool TONE3000Processor::cancelAudition() {
       ChainBlock& own = *ended.committed;
       setToneOnBlock(*block, own.toneId, own.toneJson, own.toneVar);
       block->activeModelId = own.activeModelId;
+      block->clearDynamicSettings();
+      block->dynamicSettings = own.dynamicSettings;
       block->modelCache = std::move(own.modelCache);
       block->loadFailed = false;
       block->modelLoading = true;
@@ -760,6 +763,7 @@ bool TONE3000Processor::switchModel(const std::string& blockId, int modelId,
   // The previous engine keeps processing (loaded stays true) while the new
   // model downloads/prepares; the swap itself is spliced in with a fade.
   block->activeModelId = modelId;
+  block->clearDynamicSettings();
   block->modelLoading = true;
   block->loadFailed = false;
   bumpChainRevision();
@@ -949,6 +953,10 @@ void TONE3000Processor::markBlockLoadFailed(const std::string& blockId) {
 
   juce::ScopedLock lock(chainMutex);
   if (ChainBlock* block = findBlockById(blockId)) {
+    if (block->dynamicSettings.layout) {
+      block->swapFadePending.store(false);
+      return;
+    }
     juce::Logger::writeToLog("[ModelLoader] Load failed for block " + juce::String(blockId) +
                              ", showing retry");
     block->loaded = false;
@@ -1026,7 +1034,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
     if (!applied)
       block->modelCache.erase(firstModelId);
 
-    if (block->activeModelId != firstModelId) {
+    if (block->activeModelId != firstModelId || block->dynamicSettings.layout) {
       // Superseded by a newer switch/swap while this one loaded; that job
       // owns the block's loading state now; just make sure the block isn't
       // left faded out.
@@ -1063,7 +1071,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
       return;
     }
 
-    if (block->activeModelId != modelId) {
+    if (block->activeModelId != modelId || block->dynamicSettings.layout) {
       juce::Logger::writeToLog("[Background] Load for model " + juce::String(modelId) +
                                " superseded before it started (block " + juce::String(blockId) + ")");
       return;
@@ -1129,7 +1137,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     else if (needsFetch)
       block->modelCache[modelId] = modelData;
 
-    if (block->activeModelId != modelId) {
+    if (block->activeModelId != modelId || block->dynamicSettings.layout) {
       // Superseded by a newer switch/swap while this one downloaded; that
       // job owns the block's loading state now. The bytes stay cached above.
       block->swapFadePending.store(false);
@@ -1179,6 +1187,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     double slimSize = 0.0;
     float inputGain = 0.5f, outputGain = 0.5f, mix = 1.0f;
     juce::var eq;
+    DynamicAmpSettings dynamicSettings;
+    bool dynamicLoading = false;
+    juce::String dynamicError;
     bool rtFailed = false;
     juce::String irImage;  // loaded IR blocks only
   };
@@ -1251,6 +1262,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
         row.toneSummary = block->toneSummary;
         row.toneId = block->toneId;
         row.activeModelId = block->activeModelId;
+        row.dynamicSettings = block->dynamicSettings;
+        row.dynamicLoading = block->dynamicRequest != 0;
+        row.dynamicError = block->dynamicError;
         row.loaded = block->loaded;
         row.loadFailed = block->loadFailed;
         row.modelLoading = block->modelLoading;
@@ -1343,6 +1357,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
       item->setProperty("tone", toneVar);
 
       item->setProperty("activeModelId", row.activeModelId);
+      item->setProperty("dynamicAmp", row.dynamicSettings.toVar(row.dynamicLoading, row.dynamicError));
       item->setProperty("loaded", row.loaded);
       item->setProperty("loadFailed", row.loadFailed);
       item->setProperty("modelLoading", row.modelLoading);
@@ -1811,6 +1826,8 @@ bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slim
   // block's size when that engine lands.
   if (block->namEngine != nullptr)
     block->namEngine->setSlimmableSize(slimSize);
+  if (block->dynamicAmp)
+    block->dynamicAmp->setSlimmableSize(slimSize);
 
   bumpChainRevision();
   return true;

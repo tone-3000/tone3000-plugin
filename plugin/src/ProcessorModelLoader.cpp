@@ -1015,7 +1015,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize, bool requireA2) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1038,6 +1038,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // temp dirs) on Windows and the load fails silently.
       const nlohmann::json config =
           nlohmann::json::parse(modelData.begin(), modelData.end());
+      if (requireA2 && !namConfigIsA2(config))
+        return out;
 
       // Oversampling: phase-safe architectures get one native-rate instance
       // per phase (see NamEngine.h); anything else runs a single instance
@@ -1498,6 +1500,8 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
                              juce::String(prepared.preparedBlockSize) + " -> " +
                              juce::String(requiredBlockSize) + "); re-preparing");
     prepared.namEngine->prepare(requiredBlockSize);
+    if (prepared.dynamicAmp)
+      prepared.dynamicAmp->prepare(requiredBlockSize, chainSampleRate());
   }
   // Convolvers track the capped base block (irConvolverBlockSizeFor). Unlike
   // NAM, a *shrink* matters too: a load that ran before prepareToPlay saw the
@@ -1523,6 +1527,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // `prepared`, and the caller destroys them after releasing chainMutex;
   // NAM graph / convolution teardown must never run while the audio thread
   // can be blocked on the lock.
+  std::swap(block.dynamicAmp, prepared.dynamicAmp);
   if (newType == ChainBlockType::NAM && prepared.namEngine != nullptr) {
     block.type = newType;  // may differ while a tone swap was in flight
     std::swap(block.namEngine, prepared.namEngine);            // new engine in, old out
@@ -1537,6 +1542,10 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
     // Re-assert the block's A2 size in case it changed while this engine
     // was downloading/preparing (a no-op retier when it didn't).
     block.namEngine->setSlimmableSize(block.namSlimSize);
+    if (block.dynamicAmp) {
+      block.dynamicAmp->setSlimmableSize(block.namSlimSize);
+      block.dynamicAmp->setPosition(block.dynamicSettings, true);
+    }
 
     block.namNormalizationSmoother.reset(chainSampleRate(), 0.05f);
     block.namNormalizationSmoother.setCurrentAndTargetValue(1.0f);
