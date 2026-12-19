@@ -89,7 +89,7 @@ void RigResolver::cancel() {
 
 void RigResolver::start(const rigs::Recipe& recipe, Backend::RigReady ready) {
   cancel();
-  request_ = std::make_shared<int>(0);
+  request_ = std::make_shared<rigs::Request>();
   recipe_ = recipe;
   ready_ = std::move(ready);
   next();

@@ -38,7 +38,7 @@ private:
   rigs::Recipe recipe_;
   std::vector<Tone> tones_;
   Backend::RigReady ready_;
-  std::shared_ptr<void> request_;
+  std::shared_ptr<rigs::Request> request_;
   AsyncScope scope_;
 };
 

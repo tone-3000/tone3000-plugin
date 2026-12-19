@@ -180,14 +180,14 @@ juce::File ProcessorBackend::sharedRigDirectory() {
 }
 
 void ProcessorBackend::prepareSharedRig(const juce::String& text, const std::vector<juce::String>& catalog,
-                                        std::weak_ptr<void> request, RigReady ready) {
+                                        std::weak_ptr<rigs::Request> request, RigReady ready) {
   juce::WeakReference<ProcessorBackend> self(this);
   processor_.prepareSharedRig(text, catalog, request,
       [self, ready = std::move(ready)](juce::String error, TONE3000Processor::RigAction apply) {
         if (self == nullptr) return;
         if (!apply) return ready(error, {});
         ready({}, [self, apply] {
-          if (self != nullptr) apply(self->processor_);
+          return self != nullptr && apply(self->processor_);
         });
       });
 }

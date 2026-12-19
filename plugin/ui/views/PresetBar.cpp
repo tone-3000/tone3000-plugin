@@ -824,7 +824,7 @@ PresetBar::PresetBar(Services& services)
       browsePanel_(std::make_unique<BrowsePanel>(*this)),
       share_(std::make_unique<ShareRigPanel>(services)),
       community_(std::make_unique<CommunityRigsPanel>(services)) {
-  community_->beforeLoad = [this] { if (beforeLoad) beforeLoad(); };
+  community_->onLoaded = [this] { if (beforeLoad) beforeLoad(); };
   a11y::makeGroup(*this, "Presets");
   prev_->onClick = [this] { step(-1); };
   next_->onClick = [this] { step(1); };

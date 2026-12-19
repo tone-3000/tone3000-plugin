@@ -92,8 +92,9 @@ public:
   juce::ValueTree sharedRigSnapshot() override;
   juce::File sharedRigDirectory() override;
   void prepareSharedRig(const juce::String&, const std::vector<juce::String>& catalog,
-                        std::weak_ptr<void> request, RigReady ready) override;
+                        std::weak_ptr<rigs::Request> request, RigReady ready) override;
   int sharedRigLoads = 0;
+  bool sharedRigReady = true;
   juce::var getPresetList() override;
   juce::var savePreset(const juce::String& name) override;
   bool loadPreset(const juce::String& presetId) override;

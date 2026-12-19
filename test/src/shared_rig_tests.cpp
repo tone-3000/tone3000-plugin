@@ -68,7 +68,7 @@ TEST(SharedRigTest, OfflineControlsArePreparedWithoutChangingTheLiveRig) {
   Recipe rig;
   ASSERT_TRUE(encode({"Bass boost", {}, {}}, processor.sharedRigSnapshot(), settings(processor), rig).wasOk());
   bass->setValueNotifyingHost(0.25f);
-  auto request = std::make_shared<int>(0);
+  auto request = std::make_shared<Request>();
   TONE3000Processor::RigAction apply;
   processor.prepareSharedRig(rig.text, {}, request, [&](const juce::String& error, auto action) {
     EXPECT_TRUE(error.isEmpty());
@@ -78,8 +78,132 @@ TEST(SharedRigTest, OfflineControlsArePreparedWithoutChangingTheLiveRig) {
     juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
   ASSERT_TRUE(bool(apply));
   EXPECT_NEAR(bass->getValue(), 0.25f, 0.001f);
-  apply(processor);
+  EXPECT_TRUE(apply(processor));
   EXPECT_NEAR(bass->getValue(), 0.75f, 0.001f);
+}
+
+// Exercise the real asynchronous staging and splice with a fixture instead
+// of an authenticated network connection. A stall imitates a blocked read.
+struct RigProcessor : ChainTestProcessor {
+  bool stall = false;
+  juce::WaitableEvent started, interrupted, finished;
+  std::atomic<int> downloads{0};
+
+  std::vector<uint8_t> fetchModelFromUrl(const juce::String&, size_t,
+                                         const std::weak_ptr<Request>* request) override {
+    ++downloads;
+    if (stall && request) {
+      {
+        auto owner = request->lock();
+        if (!owner) return {};
+        owner->interrupt = [this] { interrupted.signal(); };
+      }
+      started.signal();
+      if (interrupted.wait(5000)) finished.signal();
+      return {};
+    }
+    juce::MemoryBlock bytes;
+    if (!testFile("a2-amp-test.nam").loadFileAsData(bytes)) return {};
+    const auto* begin = static_cast<const uint8_t*>(bytes.getData());
+    return {begin, begin + bytes.getSize()};
+  }
+};
+
+const juce::String catalogAmp =
+    R"({"id":1,"format":"nam","models":[{"id":100,"model_url":"https://www.tone3000.com/api/v1/models/100/download/amp.nam"}]})";
+
+Recipe ampRecipe(RigProcessor& processor, bool stereo, bool pre) {
+  juce::ValueTree snapshot("ChainSnapshot"), left("ChainBlocks");
+  snapshot.setProperty("stereoEnabled", stereo, nullptr);
+  snapshot.setProperty("spreadPre", pre, nullptr);
+  auto amp = makeNamBlockTree("source", 1, 100);
+  amp.appendChild(BlockEq().toValueTree(), nullptr);
+  left.appendChild(amp, nullptr);
+  snapshot.appendChild(left, nullptr);
+  Recipe recipe;
+  EXPECT_TRUE(encode({"Shared amp", {}, {}}, snapshot, settings(processor), recipe).wasOk());
+  return recipe;
+}
+
+TONE3000Processor::RigAction prepareAmp(RigProcessor& processor, bool stereo, bool pre) {
+  auto request = std::make_shared<Request>();
+  TONE3000Processor::RigAction apply;
+  bool done = false;
+  processor.prepareSharedRig(ampRecipe(processor, stereo, pre).text, {catalogAmp}, request,
+      [&](const juce::String& error, auto action) {
+        EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+        apply = std::move(action);
+        done = true;
+      });
+  for (int i = 0; i < 2000 && !done; ++i)
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+  return apply;
+}
+
+TEST(SharedRigTest, SpreadPreAndStereoUseDestinationVoicesWithoutReloadingUnderMute) {
+  RigProcessor processor;
+  processor.setPlayConfigDetails(2, 2, 48000, 512);
+  processor.prepareToPlay(48000, 512);
+  ASSERT_FALSE(processor.isSpreadPre());
+  for (const bool stereo : {false, true, false}) {
+    auto apply = prepareAmp(processor, stereo, true);
+    ASSERT_TRUE(bool(apply));
+    ASSERT_TRUE(apply(processor));
+    const auto lane = laneOf(processor.getChainState(-1), "chain");
+    ASSERT_FALSE(lane.empty());
+    EXPECT_EQ(processor.namEngineVoiceCount(lane.front()), stereo ? 1 : 2);
+    ASSERT_TRUE(waitForChainLoaded(processor));
+    EXPECT_FALSE(processor.getLastChainEditMute().waitedOnLoads);
+  }
+  EXPECT_EQ(processor.downloads.load(), 3);
+}
+
+TEST(SharedRigTest, VoiceOrOversamplingDriftKeepsCurrentChainAndControls) {
+  RigProcessor processor;
+  processor.setPlayConfigDetails(2, 2, 48000, 512);
+  processor.prepareToPlay(48000, 512);
+  seedStereoChains(processor, {"playing"}, {});
+  ASSERT_TRUE(waitForChainLoaded(processor));
+  const auto original = laneOf(processor.getChainState(-1), "chain");
+  auto* bass = processor.parameters.getParameter("toneBass");
+  auto apply = prepareAmp(processor, false, false);
+  ASSERT_TRUE(bool(apply));
+  processor.setInputMode(TONE3000Processor::InputMode::DualMono);
+  bass->setValueNotifyingHost(0.75f);
+  EXPECT_FALSE(apply(processor));
+  EXPECT_EQ(laneOf(processor.getChainState(-1), "chain"), original);
+  EXPECT_NEAR(bass->getValue(), 0.75f, 0.001f);
+  EXPECT_FALSE(processor.isChainEditFadeHeld());
+
+  auto second = prepareAmp(processor, false, false);
+  ASSERT_TRUE(bool(second));
+  auto* os = processor.parameters.getParameter("osEnabled");
+  os->setValueNotifyingHost(os->getValue() < 0.5f ? 1.0f : 0.0f);
+  // Even a pending host change before handleAsyncUpdate makes the build stale.
+  EXPECT_FALSE(second(processor));
+  EXPECT_EQ(laneOf(processor.getChainState(-1), "chain"), original);
+}
+
+TEST(SharedRigTest, CancelInterruptsStalledReadsAndLeavesNormalLoadsAvailable) {
+  RigProcessor processor;
+  processor.setPlayConfigDetails(2, 2, 48000, 512);
+  processor.prepareToPlay(48000, 512);
+  processor.stall = true;
+  const auto recipe = ampRecipe(processor, false, false);
+  for (int i = 0; i < 3; ++i) {
+    auto request = std::make_shared<Request>();
+    processor.prepareSharedRig(recipe.text, {catalogAmp}, request,
+        [](auto, auto) { ADD_FAILURE() << "Cancelled rig published a completion"; });
+    ASSERT_TRUE(processor.started.wait(2000));
+    if (i == 2) {
+      seedStereoChains(processor, {"live"}, {"right"});
+      EXPECT_TRUE(waitForChainLoaded(processor, 2500));
+    }
+    request.reset();
+    EXPECT_TRUE(processor.finished.wait(1000));
+  }
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+  EXPECT_EQ(processor.downloads.load(), 3);
 }
 
 TEST(SharedRigTest, RefusesNonCatalogInputsAndWrongModelBeforeAnyDownload) {
@@ -96,7 +220,7 @@ TEST(SharedRigTest, RefusesNonCatalogInputsAndWrongModelBeforeAnyDownload) {
     Recipe rejected;
     EXPECT_TRUE(encode({"Cab", {}, {}}, snapshot, values, rejected).failed());
   }
-  const auto request = std::make_shared<int>(0);
+  const auto request = std::make_shared<Request>();
   int failures = 0;
   auto reject = [&](const juce::String& error, TONE3000Processor::RigAction action) {
     EXPECT_TRUE(error.isNotEmpty());

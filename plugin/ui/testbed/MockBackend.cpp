@@ -412,8 +412,12 @@ juce::ValueTree MockBackend::sharedRigSnapshot() {
 }
 
 void MockBackend::prepareSharedRig(const juce::String&, const std::vector<juce::String>&,
-                                   std::weak_ptr<void> request, RigReady ready) {
-  if (!request.expired()) ready({}, [this] { ++sharedRigLoads; });
+                                   std::weak_ptr<rigs::Request> request, RigReady ready) {
+  if (!request.expired()) ready({}, [this] {
+    if (!sharedRigReady) return false;
+    ++sharedRigLoads;
+    return true;
+  });
 }
 
 juce::var MockBackend::getPresetList() { return obj({{"presets", presets_}}); }

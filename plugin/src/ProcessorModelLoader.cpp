@@ -890,7 +890,8 @@ juce::String TONE3000Processor::authorizationHeaderFor(const juce::String& model
   return onOrigin ? "Authorization: Bearer " + token : juce::String();
 }
 
-std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl, size_t byteLimit) {
+std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(
+    const juce::String& modelUrl, size_t byteLimit, const std::weak_ptr<t3k::rigs::Request>* request) {
   juce::URL url(modelUrl);
 
   // Local-file models (drag-and-drop loads) resolve to their stash copy:
@@ -915,7 +916,6 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   // The TONE3000 API requires a Bearer token on `model_url` requests. The URL
   // comes from a preset or project, so the token goes only to our own API
   // origin; anything else (legacy public storage URLs) is fetched anonymously.
-  // Chain the option builders since `InputStreamOptions` has no copy-assign.
   juce::String token, apiOrigin;
   {
     juce::ScopedLock lock(accessTokenMutex);
@@ -932,16 +932,22 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
                              "auth token: " + url.getOrigin());
   }
 
-  int statusCode = 0;
-  auto options =
-      juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-          .withConnectionTimeoutMs(30000)
-          .withExtraHeaders(extraHeaders)
-          .withStatusCode(&statusCode);
-
-  std::unique_ptr<juce::InputStream> stream(url.createInputStream(options));
-
-  if (!stream) {
+  // Configure the same GET as URL::createInputStream, with a handle to
+  // interrupt a community download before the blocking connect starts.
+  auto stream = std::make_shared<juce::WebInputStream>(url, false);
+  stream->withConnectionTimeout(30000).withNumRedirectsToFollow(5);
+  if (extraHeaders.isNotEmpty()) stream->withExtraHeaders(extraHeaders);
+  if (request != nullptr) {
+    auto owner = request->lock();
+    if (!owner) return {};
+    owner->interrupt = [weak = std::weak_ptr<juce::WebInputStream>(stream)] {
+      if (auto active = weak.lock()) active->cancel();
+    };
+  }
+  const bool connected = stream->connect(nullptr);
+  if (request != nullptr && request->expired()) return {};
+  const int statusCode = stream->getStatusCode();
+  if (!connected || stream->isError()) {
     juce::Logger::writeToLog("[ModelLoader] Failed to open stream for model URL (network down or "
                              "unreachable, last HTTP status " + juce::String(statusCode) +
                              "): " + modelUrl);
@@ -964,6 +970,7 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   const juce::uint32 readDeadline = juce::Time::getMillisecondCounter() + 120000;
 
   while (!stream->isExhausted()) {
+    if (request != nullptr && request->expired()) return {};
     if (juce::Time::getMillisecondCounter() > readDeadline) {
       juce::Logger::writeToLog("[ModelLoader] Model download timed out: " + modelUrl);
       return {};
@@ -1017,7 +1024,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize,
+    int destinationVoices) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1048,7 +1056,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // read once here and baked into the engine; the apply path re-queues
       // the build if either requirement moved while it was in flight.
       const int oversampleFactor = chainOversampleFactor.load();
-      const int voices = wantedNamVoices();
+      const int voices = destinationVoices > 0 ? destinationVoices : wantedNamVoices();
       const bool phaseSafe = oversampleFactor > 1 && namConfigIsPhaseSafe(config);
       const int phaseCount = phaseSafe ? oversampleFactor : 1;
       const int instanceCount = phaseCount * voices;

@@ -49,7 +49,7 @@ juce::ValueTree TONE3000Processor::sharedRigSnapshot() const {
 }
 
 void TONE3000Processor::prepareSharedRig(const juce::String& text, const std::vector<juce::String>& catalog,
-                                         std::weak_ptr<void> request, RigReady ready) {
+                                         std::weak_ptr<t3k::rigs::Request> request, RigReady ready) {
   t3k::rigs::Recipe rig;
   if (t3k::rigs::parse(text, rig).failed() || catalog.size() != rig.blocks.size())
     return ready("The catalog does not match the recipe.", {});
@@ -77,10 +77,18 @@ void TONE3000Processor::prepareSharedRig(const juce::String& text, const std::ve
     block.setProperty("toneJson", catalog[i], nullptr);
   }
 
-  loadingThreadPool.addJob([this, request, ready = std::move(ready), rig = std::move(rig), urls]() mutable {
-    // Keep the normal preset-switch worker free while the network is busy.
-    // The view drops its request on close, cancel or a different selection.
+  // Never compete with active model loads, fade-release jobs or preset
+  // staging. Keep at most one running and one pending job for this editor.
+  if (!sharedRigPool)
+    sharedRigPool = std::make_unique<juce::ThreadPool>(juce::ThreadPoolOptions{}
+        .withThreadName("Community Rigs").withNumberOfThreads(1)
+        .withDesiredThreadPriority(juce::Thread::Priority::low));
+  sharedRigPool->removeAllJobs(false, 0);
+  const int voices = wantedNamVoices(rig.preset.getChildWithName("ChainSnapshot"));
+  sharedRigPool->addJob([this, request, ready = std::move(ready), rig = std::move(rig), urls, voices]() mutable {
+    if (request.expired()) return;
     auto staged = std::make_shared<StagedPreset>();
+    staged->sharedRig = true;
     staged->preset = rig.preset;
     juce::String error;
     size_t remaining = 128 * 1024 * 1024;
@@ -92,7 +100,7 @@ void TONE3000Processor::prepareSharedRig(const juce::String& text, const std::ve
       engine.toneId = block["toneId"];
       engine.modelId = block["activeModelId"];
       engine.slimSize = block["slimSize"];
-      const auto bytes = remaining ? fetchModelFromUrl(urls[i], remaining) : std::vector<uint8_t>();
+      const auto bytes = remaining ? fetchModelFromUrl(urls[i], remaining, &request) : std::vector<uint8_t>();
       if (request.expired()) return;
       const auto name = "Model " + juce::String(engine.modelId);
       if (bytes.empty()) {
@@ -101,7 +109,7 @@ void TONE3000Processor::prepareSharedRig(const juce::String& text, const std::ve
       }
       remaining -= bytes.size();
       engine.prepared = prepareBlockModelOffThread(engine.type, bytes,
-          name + (engine.type == ChainBlockType::NAM ? ".nam" : ".wav"), engine.slimSize);
+          name + (engine.type == ChainBlockType::NAM ? ".nam" : ".wav"), engine.slimSize, voices);
       if (!engine.prepared.success) {
         error = name + " is not supported by this plugin.";
         break;
@@ -119,8 +127,7 @@ void TONE3000Processor::prepareSharedRig(const juce::String& text, const std::ve
     RigAction apply;
     if (error.isEmpty()) {
       apply = [staged](TONE3000Processor& processor) {
-        processor.supersedeStagedPreset();
-        processor.applyPreset({}, staged->preset, staged.get());
+        return processor.applyPreset({}, staged->preset, staged.get());
       };
     }
     juce::MessageManager::callAsync([request, ready = std::move(ready), error, apply = std::move(apply)] {
@@ -389,8 +396,36 @@ int TONE3000Processor::supersedeStagedPreset() {
   return presetStageGeneration.fetch_add(1) + 1;
 }
 
-void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
-                                    StagedPreset* staged) {
+bool TONE3000Processor::sharedRigReady(const StagedPreset& staged) const {
+  const int voices = wantedNamVoices(staged.preset.getChildWithName("ChainSnapshot"));
+  const int factor = chainOversampleFactor.load();
+  for (const auto& entry : staged.engines) {
+    const auto& engine = entry.second;
+    const auto& model = engine.prepared;
+    if (!model.success) return false;
+    if (engine.type == ChainBlockType::NAM) {
+      // An automation change may still be waiting for handleAsyncUpdate.
+      if (model.namEngine == nullptr || model.namEngine->getVoiceCount() != voices ||
+          model.namEngine->getOversampleFactor() != factor || factor != resolvedOversampleFactor() ||
+          model.preparedBlockSize < chainDomainBlockSize())
+        return false;
+    } else if (model.convolverMono == nullptr || model.preparedIrBlockSize != irConvolverBlockSize()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                                   StagedPreset* staged) {
+  // Avoid even the switch ramp if preparation went stale while the user
+  // was reading the preview. Check again under the splice lock below.
+  const bool shared = staged != nullptr && staged->sharedRig;
+  if (shared) {
+    juce::ScopedLock lock(chainMutex);
+    if (!sharedRigReady(*staged)) return false;
+  }
+
   // The whole chain is replaced and the faceplate parameters jump with it,
   // so the output is muted across the splice.
   ChainEditFade editFade(*this, kSwitchFadeSeconds);
@@ -398,6 +433,10 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
+    if (shared) {
+      if (!sharedRigReady(*staged)) return false;
+      supersedeStagedPreset();
+    }
     pushChainHistory();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
@@ -427,6 +466,7 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   // hold the mute until they land (bounded), so the chain never comes back
   // up on unloaded pass-through blocks.
   editFade.releaseWhenChainLoadsSettle();
+  return true;
 }
 
 void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {

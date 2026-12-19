@@ -31,10 +31,14 @@ account and session data, URLs and machine settings.
    the exact tone and model IDs from the catalog and prepares the engines
    while your rig keeps playing. Review the resolved tone names and creator
    credits. A missing, private or incompatible model stops the load.
+   Cancel interrupts the current model request. The downloader runs on
+   its own worker, so a stalled request leaves normal preset loads available.
    Recipes with only faceplate controls can be prepared offline.
 4. Save any changes you want to keep before choosing **Load Rig**. It
    replaces the live chain and faceplate controls. The normal preset undo
-   restores chain settings only. No saved preset is overwritten. Use
+   restores chain settings only. If the host or input settings change and
+   the prepared engines no longer fit, the current rig stays in place.
+   Prepare the recipe again to retry. No saved preset is overwritten. Use
    **Save Preset** under a new name to retain a playable offline copy with
    model data. A recipe by itself needs the catalog for each new load.
 
@@ -54,8 +58,10 @@ fields. A changed control list or parameter mapping needs a versioned
 migration.
 
 Use the `SharedRigTest.*` DSP filter and the `Community Rigs` UI self-test
-filter. The DSP tests compare stereo output using local test IRs and
-exercise offline controls. The UI tests use a mock session and backend.
+filter. The DSP tests compare stereo output with local test IRs. A fixture
+download supplies real NAM data to verify Spread Pre, stereo transitions
+and refusal after a settings change. A simulated blocking read exercises
+cancellation. The UI tests use a mock session and backend.
 Capture `chrome-preset-browse`, `chrome-share-rig` and
 `chrome-community-rigs` in UiTestbed to inspect the menu, export fields and
 resolved preview. For a live check, export a public NAM and IR chain from

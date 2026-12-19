@@ -399,9 +399,12 @@ void CommunityRigsPanel::act() {
   if (!rig) return;
   if (apply_) {
     auto apply = std::move(apply_);
+    if (!apply()) {
+      select(selection_);
+      return status("Audio settings changed. Prepare the rig again. Your current rig is unchanged.");
+    }
     stop();
-    if (beforeLoad) beforeLoad();
-    apply();
+    if (onLoaded) onLoaded();
     services_.chain.refresh();
     services_.toast.show("Rig loaded. Save a preset to play offline.");
     return;

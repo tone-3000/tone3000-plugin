@@ -3455,7 +3455,15 @@ struct CommunityRigsTests : juce::UnitTest {
     auto* load = drive::buttonNamed(root, "Load Rig");
     expect(load != nullptr);
     expectEquals(backend.sharedRigLoads, 1);
+    backend.sharedRigReady = false;
     if (load) drive::click(root, *load);
+    expectEquals(backend.sharedRigLoads, 1);
+    auto* retry = drive::buttonNamed(root, "Download Models");
+    expect(retry != nullptr, "a stale build returns to preview");
+    backend.sharedRigReady = true;
+    if (retry) drive::click(root, *retry);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Load Rig") != nullptr; }));
+    if (auto* confirm = drive::buttonNamed(root, "Load Rig")) drive::click(root, *confirm);
     expectEquals(backend.sharedRigLoads, 2);
     expect(drive::buttonNamed(root, "Load Rig") == nullptr);
   }

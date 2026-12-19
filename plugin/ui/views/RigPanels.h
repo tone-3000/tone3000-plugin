@@ -36,7 +36,7 @@ public:
   void show(juce::Component& anchor);
   void stop();
   void paint(juce::Graphics& g) override;
-  std::function<void()> beforeLoad;
+  std::function<void()> onLoaded;
 
 private:
   void refresh();

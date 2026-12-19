@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_data_structures/juce_data_structures.h>
+#include <functional>
 #include <vector>
 
 // The transferable recipe contains no serialized JUCE trees, model bytes,
@@ -9,6 +10,16 @@ namespace t3k::rigs {
 
 inline constexpr int maxBytes = 32 * 1024;
 inline constexpr int maxBlocks = 16;
+
+// The view owns the request. The single download worker locks its weak
+// handle only to register the current stream, never during blocking I/O.
+// Thus the final release on cancel interrupts the read even during connect.
+struct Request {
+  ~Request() {
+    if (interrupt) interrupt();
+  }
+  std::function<void()> interrupt;
+};
 
 struct Credits {
   juce::String name, creator, style;
