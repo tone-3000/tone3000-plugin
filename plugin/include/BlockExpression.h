@@ -43,13 +43,17 @@ public:
 
   // Called under the chain lock. No host notifications, allocation or
   // additional lock in the render path. Empty slots drain writes too.
-  bool exchangeWith(float* target, bool reset) {
+  bool exchangeWith(float* target, bool reset, bool* defaultPending = nullptr) {
     const auto value = pending.load() >= 0.0f ? pending.exchange(-1.0f) : -1.0f;
-    const bool apply = !reset && target != nullptr && value >= 0.0f && !juce::exactlyEqual(*target, value);
-    if (apply) *target = value;
+    const bool wrote = !reset && target != nullptr && value >= 0.0f;
+    const bool changed = wrote && !juce::exactlyEqual(*target, value);
+    // Explicitly choosing the initial Mix is still a choice. The IR loader
+    // must not replace it when the first successful download completes.
+    if (wrote && defaultPending != nullptr) *defaultPending = false;
+    if (changed) *target = value;
     const float current = target != nullptr ? *target : getDefaultValue();
     if (!juce::exactlyEqual(mirror.load(), current)) mirror.store(current);
-    return apply;
+    return changed;
   }
 
   void discard() { pending.store(-1.0f); }

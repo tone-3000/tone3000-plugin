@@ -1764,6 +1764,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
     block->outputGainNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
   } else if (param == "mix") {
     block->mixNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
+    block->applyDefaultMixOnLoad = false;
   }
 
   // Continuous drags settle into one bump after the gesture ends; discrete
@@ -1859,7 +1860,8 @@ void TONE3000Processor::exchangeBlockExpression(bool reset) {
     auto visit = [&](ChainBlock* block) {
       const auto& slot = midiMapper.blockSlot(right, index++);
       changed |= slot[input]->exchangeWith(block ? &block->inputGainNormalized : nullptr, reset);
-      changed |= slot[mix]->exchangeWith(block ? &block->mixNormalized : nullptr, reset);
+      changed |= slot[mix]->exchangeWith(block ? &block->mixNormalized : nullptr, reset,
+                                         block ? &block->applyDefaultMixOnLoad : nullptr);
       changed |= slot[output]->exchangeWith(block ? &block->outputGainNormalized : nullptr, reset);
     };
     if (!right || stereoEnabled.load()) {
