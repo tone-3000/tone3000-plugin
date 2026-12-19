@@ -194,7 +194,7 @@ void EqMatchView::load(const juce::URL& file) {
   discard();
   loading_ = true;
   name_ = file.getLocalFile().getFileName();
-  status("Reading the reference on this device...");
+  status("Reading the reference on this device.");
   measure(worker_, scope_, [file] { return match::reference(file); }, [this](Result<match::Spectrum> result) {
     loading_ = false;
     if (!result) {
@@ -222,7 +222,7 @@ void EqMatchView::listen() {
   }
   listen_.setEnabled(false);
   started_ = juce::Time::getMillisecondCounterHiRes();
-  status(item->params.eq.pre ? "Listening before the model..." : "Listening after the model...");
+  status(item->params.eq.pre ? "Listening before the model." : "Listening after the model.");
 }
 
 void EqMatchView::tick() {
@@ -241,7 +241,7 @@ void EqMatchView::tick() {
     return;
   }
   analysing_ = true;
-  status("Comparing the recordings...");
+  status("Comparing the recordings.");
   measure(worker_, scope_, [take = take_] { return match::analyse(*take->completed(), take->sampleRate); },
           [this](Result<match::Spectrum> result) {
     if (!result) {
