@@ -1,6 +1,10 @@
 #include "PracticePlayer.h"
 
 #include "PracticeRenderer.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
 #include <mutex>
 
 namespace t3k {
@@ -17,6 +21,29 @@ float safeSample(float sample) {
 }
 
 bool validRate(double rate) { return rate >= kDeviceMin && rate <= practice::kMaxRate; }
+
+std::filesystem::path nativePath(const juce::File& file) {
+#if JUCE_WINDOWS
+  return file.getFullPathName().toWideCharPointer();
+#else
+  return file.getFullPathName().toRawUTF8();
+#endif
+}
+
+// The staging file is also the recovery copy if publishing fails. Reserve
+// its name exclusively before giving the empty file to the WAV writer.
+bool reserveTake(const juce::File& file) {
+  const auto path = nativePath(file);
+#if JUCE_WINDOWS
+  std::FILE* stream = nullptr;
+  if (_wfopen_s(&stream, path.c_str(), L"wbx") != 0) return false;
+#else
+  auto* stream = std::fopen(path.c_str(), "wbx");
+#endif
+  if (!stream) return false;
+  std::fclose(stream);
+  return true;
+}
 }  // namespace
 
 struct PracticePlayer::Worker : juce::Thread {
@@ -53,7 +80,7 @@ struct PracticePlayer::Worker : juce::Thread {
   juce::AudioBuffer<float> source;
   double sourceRate = 0;
   practice::Renderer renderer;
-  std::unique_ptr<juce::TemporaryFile> temporary;
+  juce::File staged;
   std::unique_ptr<juce::AudioFormatWriter> writer;
   bool writeFailed = false;
 
@@ -130,15 +157,17 @@ struct PracticePlayer::Worker : juce::Thread {
   void openTake() {
     // All file operations, including finalisation and error reporting, are
     // off the callback. Publish a new file only after closing the WAV header.
-    if (!destination.exists()) {
-      temporary = std::make_unique<juce::TemporaryFile>(destination);
-      std::unique_ptr<juce::OutputStream> out = temporary->getFile().createOutputStream();
+    const auto candidate = destination.getSiblingFile("T3K-" + juce::Uuid().toString().substring(0, 12) + ".wav");
+    if (candidate != destination && !destination.exists() && reserveTake(candidate)) {
+      staged = candidate;
+      std::unique_ptr<juce::OutputStream> out = staged.createOutputStream();
       auto options = juce::AudioFormatWriterOptions().withSampleRate(takeRate)
                          .withNumChannels(2).withBitsPerSample(24);
       if (out) writer = juce::WavAudioFormat().createWriterFor(out, options);
     }
     if (!writer) {
-      temporary.reset();
+      if (staged != juce::File()) staged.deleteFile();
+      staged = juce::File();
       std::lock_guard lock(control);
       view.message = "Choose a new, writable WAV file.";
       take.store(Take::idle);
@@ -166,11 +195,28 @@ struct PracticePlayer::Worker : juce::Thread {
     if (!closing) return;
     const bool complete = writer && !writeFailed && frames.load() > 0 && writer->flush();
     writer.reset();
-    const bool saved = complete && !destination.exists() && temporary->overwriteTargetFileWithTemporary();
-    temporary.reset();
+    // Link creation is one atomic no-replace operation. An existing file or
+    // a filesystem without hard links leaves the complete WAV under its
+    // original name in the selected directory. Never unlink the destination.
+    juce::File recovery;
+    juce::String message;
+    if (complete) {
+      std::error_code error;
+      std::filesystem::create_hard_link(nativePath(staged), nativePath(destination), error);
+      if (error) {
+        recovery = staged;
+        message = (shortened.load() ? "Partial " : "Saved as ") + staged.getFileName();
+      } else {
+        message = shortened.load() ? "Partial take saved (recording limit)." : "Performance saved.";
+      }
+    } else {
+      message = frames.load() == 0 ? "No audio recorded." : "Could not save the recording.";
+    }
+    if (recovery == juce::File() && staged != juce::File()) staged.deleteFile();
+    staged = juce::File();
     std::lock_guard lock(control);
-    view.message = saved ? (shortened.load() ? "Partial take saved (recording limit)." : "Performance saved.")
-                         : frames.load() == 0 ? "No audio recorded." : "Could not save the recording.";
+    view.recoveredTake = recovery;
+    view.message = message;
     take.store(Take::idle);
   }
 
@@ -315,7 +361,7 @@ void PracticePlayer::play(bool playNow) {
 void PracticePlayer::record(const juce::File& destination) {
   auto& w = *worker;
   std::lock_guard lock(w.control);
-  if (!w.enabled || w.view.loading || w.take.load() != Take::idle) return;
+  if (!w.enabled || w.view.loading || w.take.load() != Take::idle || destination == juce::File()) return;
   if (!w.rate) {
     w.view.message = "Check your audio device.";
     return;
@@ -325,6 +371,7 @@ void PracticePlayer::record(const juce::File& destination) {
   w.frames.store(0);
   w.shortened.store(false);
   w.view.message.clear();
+  w.view.recoveredTake = juce::File();
   w.take.store(Take::opening);
   w.notify();
 }

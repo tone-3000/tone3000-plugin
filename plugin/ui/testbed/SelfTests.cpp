@@ -17,6 +17,8 @@
 
 #include "Drive.h"
 #include "Host.h"
+#include "MockBackend.h"
+#include "PracticePlayer.h"
 #include "core/Design.h"
 #include "core/Fonts.h"
 #include "core/Help.h"
@@ -49,6 +51,7 @@
 #include "views/Faceplate.h"
 #include "views/HintBar.h"
 #include "views/PluginHeader.h"
+#include "views/PracticeBar.h"
 #include "views/PresetBar.h"
 #include "views/block/BlockCard.h"
 #include "views/block/BlockDetail.h"

@@ -150,6 +150,47 @@ TEST(PracticePlayer, RejectsBadAudioThenLoadsAiffAndSeeksPastQueuedAudio) {
   EXPECT_EQ(player.state().duration, 0);
 }
 
+TEST(PracticePlayer, LateFilenameConflictPreservesTheOtherFileAndTheRecoverableTake) {
+  juce::TemporaryFile destination(".wav");
+  const auto input = tone(48000, 440, true);
+  juce::File recovery;
+  {
+    PracticePlayer player;
+    player.prepare(48000);
+    player.setEnabled(true);
+    player.record(destination.getFile());
+    ASSERT_TRUE(until([&] { return player.state().take == Take::recording; }));
+    player.capture(input, true);
+    // A competing save wins the name while this take is still open.
+    ASSERT_TRUE(destination.getFile().replaceWithText("other program"));
+    player.stopRecording();
+    ASSERT_TRUE(until([&] { return player.state().take == Take::idle; }));
+    const auto result = player.state();
+    recovery = result.recoveredTake;
+    ASSERT_TRUE(recovery != juce::File() && recovery != destination.getFile());
+    ASSERT_TRUE(recovery.getParentDirectory() == destination.getFile().getParentDirectory());
+    ASSERT_TRUE(recovery.getFileName().startsWith("T3K-") && recovery.hasFileExtension("wav"));
+    EXPECT_TRUE(result.message.contains(recovery.getFileName()));
+    EXPECT_TRUE(destination.getFile().loadFileAsString() == "other program");
+  }
+  // The fallback is a closed, playable file even after processor shutdown.
+  juce::TemporaryFile cleanup(recovery, recovery);
+  EXPECT_TRUE(destination.getFile().loadFileAsString() == "other program");
+  juce::AudioFormatManager formats;
+  formats.registerBasicFormats();
+  std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(recovery));
+  ASSERT_TRUE(reader != nullptr);
+  ASSERT_EQ(reader->lengthInSamples, input.getNumSamples());
+  EXPECT_EQ(reader->sampleRate, 48000);
+  EXPECT_EQ(reader->bitsPerSample, 24u);
+  juce::AudioBuffer<float> decoded(2, 256);
+  const int start = input.getNumSamples() - decoded.getNumSamples();
+  ASSERT_TRUE(reader->read(&decoded, 0, decoded.getNumSamples(), start, true, true));
+  for (int c = 0; c < 2; ++c)
+    for (int i = 0; i < decoded.getNumSamples(); ++i)
+      ASSERT_NEAR(decoded.getSample(c, i), input.getSample(c, start + i), 1e-6f);
+}
+
 TEST(PracticePlayer, DoesNotOverwriteAndDeviceStopFinalisesTheRecordedSamples) {
   juce::TemporaryFile existing(".wav"), output(".wav");
   ASSERT_TRUE(existing.getFile().replaceWithText("original"));
@@ -159,6 +200,7 @@ TEST(PracticePlayer, DoesNotOverwriteAndDeviceStopFinalisesTheRecordedSamples) {
   player.record(existing.getFile());
   ASSERT_TRUE(until([&] { return player.state().take == Take::idle; }));
   EXPECT_TRUE(existing.getFile().loadFileAsString() == "original");
+  EXPECT_TRUE(player.state().recoveredTake == juce::File());
   EXPECT_TRUE(player.state().message.isNotEmpty());
   player.record(output.getFile());
   ASSERT_TRUE(until([&] { return player.state().take == Take::recording; }));
@@ -166,6 +208,7 @@ TEST(PracticePlayer, DoesNotOverwriteAndDeviceStopFinalisesTheRecordedSamples) {
   player.capture(input, false);
   player.prepare(0);
   ASSERT_TRUE(until([&] { return player.state().take == Take::idle; }));
+  EXPECT_TRUE(player.state().recoveredTake == juce::File());
   juce::AudioFormatManager formats;
   formats.registerBasicFormats();
   std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(output.getFile()));

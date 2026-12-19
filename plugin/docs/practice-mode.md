@@ -16,7 +16,7 @@ Practice Mode is available in the Windows, macOS and Linux standalone apps. In S
 
 Choose **Record WAV** and a new filename. Recording begins when the button shows **Stop** and a running clock. Start or pause the track separately. The live rig can also be recorded alone. Press **Stop** to finish the 24-bit stereo WAV at the device rate. A mono output is duplicated across channels. The take contains the monitored mix, including mutes. Peaks above full scale clip in the file.
 
-Existing files are refused. Recording uses a temporary file next to the destination and closes the header before publishing the take. Wait for the saved message before opening it. Changing devices, closing the editor or turning the feature off ends the take. A full record queue or the 300-million-frame cap stops recording early and saves the available audio. A disk write error can prevent saving.
+Existing files are refused. Recording writes to a new `T3K-xxxxxxxxxxxx.wav` file next to the destination and closes the header before publishing the take. Wait for the saved message before opening it. If another program creates your chosen filename during recording or the volume does not support hard links, the finished WAV stays in the same folder under the name shown in the strip. You can rename it after recording. Changing devices, closing the editor or turning the feature off ends the take. A full record queue or the 300-million-frame cap stops recording early and saves the available audio. A disk write error can prevent saving.
 
 ## Limits and checks
 

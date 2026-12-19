@@ -1,5 +1,8 @@
 #pragma once
 
+#include <functional>
+#include <memory>
+
 #include "PracticePlayer.h"
 #include "services/UiClock.h"
 #include "widgets/Clickable.h"
@@ -11,6 +14,7 @@ public:
   static constexpr int kHeight = 80;
   PracticeBar(PracticePlayer&, UiClock&);
   ~PracticeBar() override;
+  std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
   void paint(juce::Graphics&) override;
 
 private:

@@ -6,7 +6,10 @@
 #include <vector>
 
 #include "Drive.h"
+#include "MockBackend.h"
+#include "PracticePlayer.h"
 #include "services/AudioClip.h"
+#include "services/UiPrefs.h"
 #include "views/PluginRoot.h"
 #include "views/browser/FilterChip.h"
 #include "views/modals/AudioSearchModal.h"

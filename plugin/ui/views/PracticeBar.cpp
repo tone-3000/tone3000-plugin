@@ -171,6 +171,10 @@ PracticeBar::~PracticeBar() {
   player.setEnabled(false);
 }
 
+std::unique_ptr<juce::AccessibilityHandler> PracticeBar::createAccessibilityHandler() {
+  return a11y::groupHandler(*this);
+}
+
 void PracticeBar::change(const std::function<void(PracticePlayer::Settings&)>& edit) {
   auto s = player.state().settings;
   edit(s);

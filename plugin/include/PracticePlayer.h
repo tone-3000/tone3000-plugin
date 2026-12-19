@@ -23,6 +23,7 @@ public:
   struct State {
     Settings settings;
     juce::String name, message;
+    juce::File recoveredTake;  // completed WAV kept under a different name
     double duration = 0, position = 0, recorded = 0;
     std::array<float, 180> peaks{};
     bool loading = false, playing = false, ready = false;
