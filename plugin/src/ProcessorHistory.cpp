@@ -135,11 +135,18 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     // swapped tone (same id, different tone) rebuilds like a fresh block.
     std::unique_ptr<ChainBlock> block;
     auto it = existing.find(blockId);
-    if (it != existing.end() && it->second->holdsTone(type, toneId)) {
+    const bool sameTone = it != existing.end() && it->second->holdsTone(type, toneId);
+    if (sameTone && (type != ChainBlockType::IR || it->second->canReuseCab(t3k::CabSource::read(blockState)))) {
       block = std::move(it->second);
       existing.erase(it);
     } else {
+      // Changing B retires both engines outside chainMutex. Keep A's cache
+      // for an offline undo, never the outgoing B under its reserved id.
       block = std::make_unique<ChainBlock>(blockId, type);
+      if (sameTone) {
+        block->modelCache = std::move(it->second->modelCache);
+        block->modelCache.erase(t3k::CabSource::cacheId);
+      }
     }
 
     applyBlockSettings(*block, blockState);
@@ -220,6 +227,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
         queueActiveModelLoad(*block);
     }
 
+    restoreCabB(*block);
     target.push_back(std::move(block));
   }
 

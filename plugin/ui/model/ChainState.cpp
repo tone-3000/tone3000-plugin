@@ -169,6 +169,15 @@ ChainItem parseItem(const juce::var& v) {
   item.modelLoading = boolean(v, "modelLoading", false);
   item.irLong = boolean(v, "irLong", false);
   item.irImage = irImageFromString(str(v, "irImage"));
+  const auto& mixer = v["cabMixer"];
+  if (mixer.isObject()) {
+    item.cabSettings = CabSettings::read(mixer);
+    item.cabName = str(mixer, "name");
+    item.cabActive = boolean(mixer, "active", false);
+    item.cabPanEnabled = boolean(mixer, "panEnabled", true);
+    item.cabLoading = boolean(mixer, "loading", false);
+    item.cabFailed = boolean(mixer, "failed", false);
+  }
   item.inputLevelDbu = optNum(v, "inputLevelDbu");
   item.outputLevelDbu = optNum(v, "outputLevelDbu");
   item.params = parseParams(v["params"]);

@@ -10,6 +10,7 @@
 #include <vector>
 #include "BlockEq.h"
 #include "BlockSpectrum.h"
+#include "CabMixer.h"
 #include "ChainOversampler.h"
 #include "IrTail.h"
 #include "NamEngine.h"
@@ -177,6 +178,8 @@ struct ChainBlock {
   // persisting those bytes would bloat DAW projects by hundreds of MB
   // (issue #127).
   bool referencesModel(int modelId) const {
+    if (modelId == t3k::CabSource::cacheId)
+      return cabSource.present();
     if (modelId == activeModelId)
       return true;
     if (const auto* models = toneVar["models"].getArray())
@@ -290,6 +293,28 @@ struct ChainBlock {
   juce::LinearSmoothedValue<float> irNormalizationSmoother;
   float irNormalizationGainLinear{1.0f};
 
+  t3k::CabSettings cabSettings;
+  t3k::CabSource cabSource;
+  std::unique_ptr<t3k::CabMixer> cabMixer;
+  // Each B request owns a separate wet mute under chainMutex. Replacing
+  // the token cancels only that request, even if an A swap is in flight
+  // or undo has recreated a block with the same id.
+  struct CabLoad {
+    explicit CabLoad(bool isRestore) : restoring(isRestore) {}
+    const bool restoring;
+    bool muteWet = false;
+  };
+  std::shared_ptr<CabLoad> cabLoad;
+  bool cabMuteWet() const { return cabLoad && cabLoad->muteWet; }
+  bool cabLoadFailed = false;
+
+  bool canReuseCab(const t3k::CabSource& next) const {
+    // The same WAV can have a different pad when a catalog gear tag
+    // overrides length. A failed restore must retry from embedded data.
+    return cabSource.url == next.url && cabSource.gear == next.gear &&
+           (!next.present() || cabMixer != nullptr);
+  }
+
   // Per-block loudness normalization toggle, NAM only (off = the capture's
   // true level, which is real information; IR normalization is always on
   // because an IR file's absolute level means nothing). On by default; part
@@ -336,6 +361,11 @@ struct ChainBlock {
   BlockSpectrum spectrum;
 
   void resetIr() {
+    if (cabMixer) cabMixer->reset();
+    resetPrimaryIr();
+  }
+
+  void resetPrimaryIr() {
     for (auto* convolver : {convolverMono.get(), convolverStereo.get()})
       if (convolver != nullptr)
         convolver->reset();

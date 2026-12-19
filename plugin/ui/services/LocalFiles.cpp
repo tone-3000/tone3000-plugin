@@ -19,6 +19,8 @@ void LocalFiles::drop(const std::string& targetBlockId, const juce::StringArray&
 void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Component& from) {
   if (chooser_ != nullptr) return;
   const bool folder = kind == Kind::folder;
+  const bool cabB = kind == Kind::cabB;
+  const juce::String pattern = cabB ? "*.wav" : "*.nam;*.wav";
 
 #if JUCE_IOS
   // iOS has no usable folder route: the document picker's folder URLs are
@@ -31,14 +33,14 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
   // screen.
   juce::Component* parent = juce::SystemStats::isRunningInAppExtensionSandbox() ? from.getTopLevelComponent() : nullptr;
   chooser_ = std::make_unique<juce::FileChooser>(folder ? "Load Files" : "Load File", juce::File{},
-                                                 juce::String("*.nam;*.wav"), true, false, parent);
+                                                 pattern, true, false, parent);
   const int flags = juce::FileBrowserComponent::openMode |
                     juce::FileBrowserComponent::canSelectFiles |
                     (folder ? juce::FileBrowserComponent::canSelectMultipleItems : 0);
 #else
   juce::ignoreUnused(from);
   chooser_ = std::make_unique<juce::FileChooser>(folder ? "Load Folder" : "Load File", juce::File{},
-                                                 folder ? juce::String("*") : juce::String("*.nam;*.wav"));
+                                                 folder ? juce::String("*") : pattern);
   const int flags = juce::FileBrowserComponent::openMode |
                     (folder ? juce::FileBrowserComponent::canSelectDirectories
                             : juce::FileBrowserComponent::canSelectFiles);
@@ -46,7 +48,7 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
 
   juce::WeakReference<LocalFiles> self(this);
   juce::Component::SafePointer<juce::Component> returnFocus(juce::Component::getCurrentlyFocusedComponent());
-  chooser_->launchAsync(flags, [self, returnFocus, target = targetBlockId](const juce::FileChooser& chooser) {
+  chooser_->launchAsync(flags, [self, returnFocus, cabB, target = targetBlockId](const juce::FileChooser& chooser) {
     if (self == nullptr) return;
     // Release the chooser once its callback unwinds (it is the caller).
     juce::MessageManager::callAsync([self, returnFocus] {
@@ -55,6 +57,12 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
       if (returnFocus != nullptr && returnFocus->isShowing() && returnFocus->getWantsKeyboardFocus())
         returnFocus->grabKeyboardFocus();
     });
+    if (cabB) {
+      const auto results = chooser.getURLResults();
+      if (!results.isEmpty() && !self->chain_.loadCabB(target, results.getReference(0)))
+        self->report("Choose a WAV impulse response for B.");
+      return;
+    }
 #if JUCE_IOS
     // URL results, not paths: the picked files live outside the sandbox and
     // are only readable through the security scope JUCE bookmarked.

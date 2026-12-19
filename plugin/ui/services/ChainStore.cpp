@@ -165,6 +165,14 @@ bool ChainStore::setBlockIrStereo(const std::string& blockId, bool stereo) {
   return run([&] { return backend_.setBlockIrStereo(blockId, stereo); });
 }
 
+bool ChainStore::loadCabB(const std::string& blockId, const juce::URL& file) {
+  return run([&] { return backend_.loadCabB(blockId, file); });
+}
+
+bool ChainStore::clearCabB(const std::string& blockId) {
+  return run([&] { return backend_.clearCabB(blockId); });
+}
+
 void ChainStore::setNamSlimSizeDefault(double slimSize) {
   backend_.setNamSlimSizeDefault(slimSize);
   refresh();
