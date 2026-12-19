@@ -18,6 +18,17 @@ void MidiMapStore::refresh() {
   listeners.call([](Listener& l) { l.midiMapChanged(); });
 }
 
+void MidiMapStore::setAdvanced(bool enabled) {
+  backend_.setMidiAdvanced(enabled);
+  refresh();
+}
+
+bool MidiMapStore::setExpression(const juce::String& targetId, int cc, int start, int end) {
+  if (!backend_.setMidiExpression(targetId, cc, start, end)) return false;
+  refresh();
+  return true;
+}
+
 void MidiMapStore::setChannel(int channel) {
   backend_.setMidiChannelFilter(channel);
   refresh();

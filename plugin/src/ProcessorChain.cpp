@@ -1846,6 +1846,38 @@ bool TONE3000Processor::setBlockIrStereo(const std::string& blockId, bool stereo
   return true;
 }
 
+void TONE3000Processor::exchangeBlockExpression(bool reset) {
+  if (!reset && !midiMapper.advancedEnabled()) return;
+
+  // Count positions like block power (head, parallel lane, tail), skipping
+  // inserts. A shared block has one owner on the left path. Leave the
+  // matching right positions empty so two automation lanes cannot fight.
+  using namespace t3k::expression;
+  bool changed = false;
+  for (const bool right : {false, true}) {
+    int index = 0;
+    auto visit = [&](ChainBlock* block) {
+      const auto& slot = midiMapper.blockSlot(right, index++);
+      changed |= slot[input]->exchangeWith(block ? &block->inputGainNormalized : nullptr, reset);
+      changed |= slot[mix]->exchangeWith(block ? &block->mixNormalized : nullptr, reset);
+      changed |= slot[output]->exchangeWith(block ? &block->outputGainNormalized : nullptr, reset);
+    };
+    if (!right || stereoEnabled.load()) {
+      for (const auto side : {ChainSide::Head, right ? ChainSide::Right : ChainSide::Left, ChainSide::Tail}) {
+        for (const auto& block : lane(side)) {
+          if (index >= kPositions) break;
+          if (block->type != ChainBlockType::INSERT)
+            visit(right && side != ChainSide::Right ? nullptr : block.get());
+        }
+      }
+    }
+    while (index < kPositions) visit(nullptr);
+  }
+  // Existing drag gestures keep their optimistic value. External control has
+  // no optimistic UI, so let the next normal poll see the new values.
+  if (changed) bumpChainRevision();
+}
+
 bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {
   // The Right chain only processes in stereo mode; a mapped right-block
   // stomp outside it must not edit chain state the user can't see.

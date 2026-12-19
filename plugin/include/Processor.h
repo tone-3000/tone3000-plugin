@@ -1086,6 +1086,10 @@ private:
   ChainSide pendingAddSide{ChainSide::Left};
   juce::CriticalSection chainMutex;
 
+  // Caller holds chainMutex. Reconcile one-shot expression writes before
+  // rendering/saving. A restored chain wins over any earlier pending writes.
+  void exchangeBlockExpression(bool reset = false);
+
   // Routing state (see the public setChainBranch / setChainMerge), guarded
   // by chainMutex. A shared lane is live while `active`; `home` is the
   // chain its blocks were taken from and return to when the routing is

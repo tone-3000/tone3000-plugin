@@ -4,6 +4,7 @@ namespace t3k::ui {
 
 ParamKnob::ParamKnob(Backend& backend, const juce::String& paramId, Options options)
     : Knob(std::move(options)), binding_(backend, paramId) {
+  midiTarget = paramId;
   Knob::setValue(binding_.normalised());
   binding_.onChange = [this] { Knob::setValue(binding_.normalised()); };
   onDragStateChange = [this](bool dragging) {

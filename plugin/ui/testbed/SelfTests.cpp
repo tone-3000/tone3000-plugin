@@ -4951,6 +4951,101 @@ struct MidiMapCommitTests : juce::UnitTest {
   }
 };
 
+struct MidiExpressionTests : juce::UnitTest {
+  MidiExpressionTests() : juce::UnitTest("Advanced MIDI Expression", "ui") {}
+
+  void runTest() override {
+    beginTest("Old maps have full travel and expression disabled");
+    const auto legacy = MidiMapState::parse(juce::JSON::parse(
+        R"({"mappings":[{"targetId":"outputLevel","number":11}]})"));
+    const auto* old = legacy.mappingFor("outputLevel");
+    expect(!legacy.advanced && old && old->start == 0 && old->end == 100);
+
+    beginTest("Block targets count tones, skip inserts and address a shared head once");
+    ChainState chain;
+    ChainItem shared, right;
+    shared.isInsert = right.isInsert = false;
+    shared.blockId = "shared";
+    right.blockId = "right";
+    chain.chainHead.push_back(shared);
+    chain.branch.emplace();
+    chain.stereoEnabled = true;
+    chain.chainRight.emplace();
+    chain.chainRight->push_back(ChainItem{});
+    chain.chainRight->push_back(right);
+    expect(midi::trimTarget(chain, shared.blockId, expression::mix) == "block1Mix");
+    expect(midi::trimTarget(chain, right.blockId, expression::input) == "rightBlock2Input");
+    const auto* first = midi::targetById("rightBlock1Mix");
+    const auto* second = midi::targetById("rightBlock2Output");
+    expect(first && !midi::expressionSlotLive(chain, *first));
+    expect(second && midi::expressionSlotLive(chain, *second));
+
+    beginTest("Right-click is opt-in and a mapped knob retains its value");
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("midi-expression-block");
+    expect(scenario != nullptr);
+    if (!scenario) return;
+    MockBackend backend(scenario->data);
+    ScaledHost host(backend, *scenario, fixtures.root);
+    drive::wait(300);
+    auto& root = host.pluginRoot();
+    auto& map = root.services().midiMap;
+    auto& panel = root.expressionPanel();
+    auto* knob = dynamic_cast<Knob*>(drive::find(root, [](juce::Component& c) {
+      auto* k = dynamic_cast<Knob*>(&c);
+      return k && k->midiTarget == "block2Mix";
+    }));
+    expect(knob != nullptr);
+    if (!knob) return;
+    const auto before = knob->value();
+    drive::click(root, *knob, true);
+    expect(!panel.isOpen());
+    map.setAdvanced(true);
+    expect(map.setExpression("block1Input", 11, 40, 65));
+    drive::click(root, *knob, true);
+    expect(panel.isOpen() && juce::exactlyEqual(knob->value(), before));
+    if (!panel.isOpen()) return;
+    expect(drive::unnamedFocusables(panel).isEmpty());
+
+    auto press = [&](const char* label) {
+      auto* button = drive::buttonNamed(panel, label);
+      expect(button != nullptr, label);
+      if (button && button->onClick) button->onClick();
+    };
+    beginTest("Closing the popup cancels only its own learn");
+    press("MIDI Learn");
+    expect(map.state() && map.state()->learnTargetId == "block2Mix");
+    panel.dismiss();
+    expect(map.state() && map.state()->learnTargetId.isEmpty());
+    drive::click(root, *knob, true);
+    press("MIDI Learn");
+    map.startLearn("inputLevel");
+    panel.dismiss();
+    expect(map.state() && map.state()->learnTargetId == "inputLevel");
+    map.cancelLearn();
+
+    beginTest("Typed CC validation, reversal and independent assignments");
+    drive::click(root, *knob, true);
+    drive::fill(root, "CC #", "128");
+    press("Apply");
+    expect(panel.isOpen() && !map.state()->mappingFor("block2Mix"));
+    drive::fill(root, "CC #", "11");
+    drive::fill(root, "0", "15");
+    drive::fill(root, "100", "85");
+    press("Reverse");
+    press("Apply");
+    expect(!panel.isOpen());
+    const auto* mix = map.state()->mappingFor("block2Mix");
+    expect(mix && mix->number == 11 && mix->start == 85 && mix->end == 15);
+    const auto* input = map.state()->mappingFor("block1Input");
+    expect(input && input->number == 11 && input->start == 40 && input->end == 65);
+    expect(!panel.available("pitchWindow"));
+    drive::click(root, *knob, true);
+    press("Remove");
+    expect(!map.state()->mappingFor("block2Mix") && map.state()->mappingFor("block1Input"));
+  }
+};
+
 // The tuner's speaker toggle: each click flips the backend mute and swaps the
 // button's name (its accessible title), and the choice is saved, so the
 // tuner reopens the way it was left.
@@ -5710,6 +5805,7 @@ BlockSizeToggleTests blockSizeToggleTests;
 BlockNormalizeControlTests blockNormalizeControlTests;
 IrImageTests irImageTests;
 MidiMapCommitTests midiMapCommitTests;
+MidiExpressionTests midiExpressionTests;
 TunerMuteTests tunerMuteTests;
 TunerMidiToggleTests tunerMidiToggleTests;
 PresetPcLabelTests presetPcLabelTests;

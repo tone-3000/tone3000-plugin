@@ -381,6 +381,44 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Advanced MIDI Expression
+
+Open **Plugin Settings > MIDI Mapping** and turn on **Advanced MIDI Expression**.
+The switch starts off. It travels with the MIDI map in the project or standalone
+session and stays put when you change presets.
+
+1. Right-click a supported knob, hold its face on a touchscreen, or focus it
+   and press Shift+F10. Choose **MIDI Learn** and move your controller within
+   ten seconds. The first CC or note on the selected MIDI channel is saved.
+   You can also type a CC number from 0 to 127 and choose **Apply**.
+2. Set **Start** and **End** to the knob positions you want at CC values 0
+   and 127. Use whole percentages of the knob's travel. **Reverse** swaps
+   the two values. Choose **Apply** to save. You can edit the same endpoints
+   with **Range** in MIDI Mapping.
+3. Repeat with the same CC on another knob. For example, assign CC 11 to
+   Block 1 In from 40% to 65% and Block 2 Mix from 85% to 15%. As your pedal
+   adds drive, it blends in more dry signal from the second block.
+
+Each target has one source. Learning a different CC keeps that knob's range.
+Notes toggle between the two extremes. **Remove** clears only that target.
+Turning the switch off pauses custom ranges and block expression while ordinary
+full-range mappings, power switches and preset controls keep working.
+Shift+right-click or **Open controls** takes you to the usual Gate, Pitch,
+Spread or Align panel. Setup controls such as Pitch Window stay outside Learn.
+
+**DAW automation.** The host lists fixed In, Mix and Out parameters for the
+first 12 tone positions on each signal path. Turn on the same switch to use
+them. Block 1 is the first tone on the mono or left path. R Block 1 refers to
+the right path in stereo. Empty insert tiles do not count. Shared blocks
+before a split or after a merge use only the left address, though they count
+toward both paths' numbering. Writes to empty or inactive positions have no
+effect. When you reorder tones or change presets, automation follows the
+position. Check your gain ranges after moving blocks.
+
+Automation and MIDI use the last value per audio buffer and the existing
+block smoothing. Live automation leaves the chain undo history alone.
+Editing a block knob by hand still creates one undoable gesture.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what

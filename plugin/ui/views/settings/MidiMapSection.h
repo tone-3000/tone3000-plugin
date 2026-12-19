@@ -51,6 +51,9 @@ private:
   void defer(std::function<void()> action);
 
   Services& services_;
+  ToggleRow advanced_{"Advanced MIDI Expression",
+                      "Right-click or hold a knob to learn a CC, edit its range or reverse it. "
+                      "Enable block automation here. Switching off pauses block and custom-range mappings."};
   std::unique_ptr<ListCard> list_;
   SelectField picker_{"Control to map"};
   Paragraph caption_;
