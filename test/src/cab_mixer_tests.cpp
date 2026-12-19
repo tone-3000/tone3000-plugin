@@ -61,12 +61,15 @@ TEST(CabMixerTest, ParallelBlendMatchesTwoIndependentIRsAndMonoKeepsHardPannedCa
   ASSERT_TRUE(ready(*pair));
   ASSERT_TRUE(pair->setBlockParam("cab", "cabBlend", 0.25));
   const auto noise = makeNoise(180 * kBlock, 239, 0.1f);
-  const auto left = processStereo(*a, noise).first;
-  const auto right = processStereo(*b, noise).first;
-  auto reference = left;
-  for (size_t i = 0; i < reference.size(); ++i)
-    reference[i] = 0.75f * left[i] + 0.25f * right[i];
+  auto left = processStereo(*a, noise).first;
+  auto right = processStereo(*b, noise).first;
   ASSERT_GT(settledMaxChannelDiff(left, right), 1.0e-4f);
+  std::vector<float> reference(noise.size());
+  for (size_t i = 0; i < reference.size(); ++i) {
+    left[i] *= 0.75f;
+    right[i] *= 0.25f;
+    reference[i] = left[i] + right[i];
+  }
   const auto mixed = processStereo(*pair, noise);
   EXPECT_LT(settledMaxChannelDiff(mixed.first, reference), 2.0e-5f);
   EXPECT_EQ(mixed.first, mixed.second);
@@ -76,11 +79,19 @@ TEST(CabMixerTest, ParallelBlendMatchesTwoIndependentIRsAndMonoKeepsHardPannedCa
   EXPECT_TRUE(static_cast<bool>(pair->getChainState(-1)["stereoIrActive"]));
   const auto split = processStereo(*pair, noise);
   EXPECT_GT(settledMaxChannelDiff(split.first, split.second), 1.0e-4f);
+  EXPECT_LT(settledMaxChannelDiff(split.first, left), 2.0e-5f);
+  EXPECT_LT(settledMaxChannelDiff(split.second, right), 2.0e-5f);
   letAudioGoIdle();
   ASSERT_TRUE(pair->setBlockIrStereo("cab", false));
+  // The switch resets both IRs. The downstream per-channel DC blockers
+  // still hold the split signal. Drain them as in IrStereoTest, including
+  // on arm64 where one second of driven audio alone can leave a residual.
+  processStereo(*pair, std::vector<float>(100 * kBlock, 0.0f));
   const auto mono = processStereo(*pair, noise);
-  EXPECT_EQ(mono.first, mono.second);
+  EXPECT_EQ(settledMaxChannelDiff(mono.first, mono.second), 0.0f);
   EXPECT_LT(settledMaxChannelDiff(mono.first, reference), 2.0e-5f);
+  EXPECT_GT(settledMaxChannelDiff(mono.first, split.first), 1.0e-4f);
+  EXPECT_GT(settledMaxChannelDiff(mono.second, split.second), 1.0e-4f);
 }
 
 TEST(CabMixerTest, StereoBOnMonoARespectsTheOutputRouteAndHostBlockSize) {
