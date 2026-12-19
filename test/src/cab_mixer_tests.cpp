@@ -339,12 +339,33 @@ TEST(CabMixerTest, InPlaceAuditionKeepsOnlyCommittedCabBOnCancelAndConfirm) {
   auto invertedB = second;
   for (auto& sample : invertedB) sample = -sample;
 
+  juce::TemporaryFile presets;
+  ASSERT_TRUE(presets.getFile().createDirectory().wasOk());
+  const auto checkSaves = [&](TONE3000Processor& proc, int expectedTone) {
+    const auto check = [&](const juce::ValueTree& root) {
+      const auto block = root.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks").getChild(0);
+      EXPECT_EQ(static_cast<int>(block["toneId"]), expectedTone);
+      const auto embedded = block.getChildWithName("ModelCache")
+                                .getChildWithProperty("modelId", t3k::CabSource::cacheId).getProperty("data");
+      ASSERT_NE(embedded.getBinaryData(), nullptr);
+      EXPECT_TRUE(*embedded.getBinaryData() == originalB);
+    };
+    juce::MemoryBlock state;
+    proc.getStateInformation(state);
+    ASSERT_GT(state.getSize(), 4u);
+    check(juce::ValueTree::readFromData(static_cast<const char*>(state.getData()) + 4, state.getSize() - 4));
+    const auto saved = proc.savePreset("Audition");
+    ASSERT_TRUE(saved.isObject());
+    check(PresetManager(presets.getFile()).load(saved["id"].toString()));
+  };
+
   enum class Pending { add, replace, restore };
   for (auto pending : {Pending::add, Pending::replace, Pending::restore}) {
     for (bool confirm : {false, true}) {
       SCOPED_TRACE(::testing::Message() << "pending=" << static_cast<int>(pending) << " confirm=" << confirm);
       const bool paired = pending != Pending::add;
       auto proc = rig();
+      if (pending == Pending::restore) proc->setPresetStoreForTesting(presets.getFile());
       if (paired) {
         ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
         ASSERT_TRUE(ready(*proc));
@@ -355,6 +376,9 @@ TEST(CabMixerTest, InPlaceAuditionKeepsOnlyCommittedCabBOnCancelAndConfirm) {
         // Keep the worker behind the audition's snapshot of the original B.
         juce::ScopedLock hold(CabMixerTestAccess::mutex(*proc));
         if (pending == Pending::restore) {
+          // Undo Clear starts B with only the stash URL and its settings.
+          auto& cache = CabMixerTestAccess::block(*proc).modelCache;
+          ASSERT_EQ(cache.erase(t3k::CabSource::cacheId), 1u);
           CabMixerTestAccess::restoreBWhileAPlays(*proc);
         } else {
           ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test.wav"))));
@@ -363,8 +387,10 @@ TEST(CabMixerTest, InPlaceAuditionKeepsOnlyCommittedCabBOnCancelAndConfirm) {
       }
       ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
       EXPECT_EQ(static_cast<bool>(mixer(*proc)["active"]), paired);
+      if (pending == Pending::restore) checkSaves(*proc, 1);
       ASSERT_TRUE(confirm ? proc->commitAudition() : proc->cancelAudition());
       ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
+      if (pending == Pending::restore) checkSaves(*proc, confirm ? 2 : 1);
       const auto item = proc->getChainState(-1)["chain"][0];
       ASSERT_TRUE(static_cast<bool>(item["loaded"]));
       EXPECT_EQ(static_cast<int>(item["tone"]["id"]), confirm ? 2 : 1);
@@ -383,6 +409,7 @@ TEST(CabMixerTest, InPlaceAuditionKeepsOnlyCommittedCabBOnCancelAndConfirm) {
       EXPECT_LT(settledMaxChannelDiff(processStereo(*proc, noise).first, expected), 2.0e-5f);
     }
   }
+  presets.getFile().deleteRecursively();
 }
 
 TEST(CabMixerTest, LateRestoreMutesAudibleAWithoutReleasingAConcurrentSwap) {

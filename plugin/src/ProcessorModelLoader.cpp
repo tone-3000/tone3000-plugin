@@ -1427,6 +1427,14 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
         current->cabLoad.reset();
         if (mixer) {
           if (!token->restoring) pushChainHistory();
+          // A settings-only undo can start a restore with just the stash
+          // URL. If an audition detached the block before the WAV arrived,
+          // saves and Cancel both need those bytes in the committed copy.
+          if (token->restoring && audition && audition->blockId == id &&
+              audition->committed && audition->committed->cabSource.url == source.url) {
+            auto& saved = audition->committed->modelCache[t3k::CabSource::cacheId];
+            if (saved.empty()) saved = bytes;
+          }
           current->cabSource = source;
           current->modelCache[t3k::CabSource::cacheId].swap(bytes);
           installCabB(*current, mixer);
