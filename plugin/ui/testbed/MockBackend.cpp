@@ -136,7 +136,9 @@ MockBackend::MockBackend(const juce::var& scenario)
     chain_.getDynamicObject()->setProperty("revision", 1);
 }
 
-MockBackend::~MockBackend() = default;
+MockBackend::~MockBackend() {
+  if (rigDirectory_ != juce::File()) rigDirectory_.deleteRecursively();
+}
 
 juce::RangedAudioParameter* MockBackend::parameter(const juce::String& id) {
   return params_->find(id);
@@ -369,6 +371,49 @@ juce::var MockBackend::getBlockSpectrum(const std::string& blockId) {
     bins.add(juce::jlimit(-100.0, -8.0, hump + wiggle));
   }
   return bins;
+}
+
+juce::File MockBackend::sharedRigDirectory() {
+  if (rigDirectory_ == juce::File())
+    rigDirectory_ = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getChildFile("testbed-rigs-" + juce::Uuid().toString());
+  return rigDirectory_;
+}
+
+juce::ValueTree MockBackend::sharedRigSnapshot() {
+  juce::ValueTree snapshot("ChainSnapshot"), left("ChainBlocks");
+  snapshot.setProperty("stereoEnabled", chain_["stereoEnabled"], nullptr);
+  if (const auto* blocks = chain_["chain"].getArray()) {
+    for (const auto& source : *blocks) {
+      if (source["kind"].toString() != "tone") continue;
+      juce::ValueTree block("ChainBlock"), eq("Eq");
+      block.setProperty("type", source["tone"]["format"], nullptr);
+      block.setProperty("toneId", source["tone"]["id"], nullptr);
+      block.setProperty("toneJson", juce::JSON::toString(source["tone"]), nullptr);
+      block.setProperty("activeModelId", source["activeModelId"], nullptr);
+      for (auto key : {"enabled", "normalize", "inputGain", "outputGain", "mix"})
+        block.setProperty(key, source["params"][key], nullptr);
+      const auto& settings = source["params"]["eq"];
+      eq.setProperty("enabled", settings["enabled"], nullptr);
+      eq.setProperty("pre", settings["pre"], nullptr);
+      if (const auto* bands = settings["bands"].getArray()) {
+        for (const auto& values : *bands) {
+          juce::ValueTree band("Band");
+          for (auto key : {"type", "freqHz", "gainDb", "q"}) band.setProperty(key, values[key], nullptr);
+          eq.appendChild(band, nullptr);
+        }
+      }
+      block.appendChild(eq, nullptr);
+      left.appendChild(block, nullptr);
+    }
+  }
+  snapshot.appendChild(left, nullptr);
+  return snapshot;
+}
+
+void MockBackend::prepareSharedRig(const juce::String&, const std::vector<juce::String>&,
+                                   std::weak_ptr<void> request, RigReady ready) {
+  if (!request.expired()) ready({}, [this] { ++sharedRigLoads; });
 }
 
 juce::var MockBackend::getPresetList() { return obj({{"presets", presets_}}); }

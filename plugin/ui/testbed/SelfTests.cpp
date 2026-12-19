@@ -38,6 +38,7 @@
 #include "services/LoopbackServer.h"
 #include "services/OAuth.h"
 #include "services/Pointer.h"
+#include "services/RigLibrary.h"
 #include "services/Tone3000Client.h"
 #include "services/Tone3000Session.h"
 #include "services/Toast.h"
@@ -3362,6 +3363,104 @@ struct BrowseInfoTests : juce::UnitTest {
   }
 };
 BrowseInfoTests browseInfoTests;
+
+struct CommunityRigsTests : juce::UnitTest {
+  CommunityRigsTests() : juce::UnitTest("Community Rigs", "ui") {}
+  void runTest() override {
+    beginTest("capture strips metadata and all original file locations");
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("chrome-community-rigs");
+    expect(scenario != nullptr);
+    if (!scenario) return;
+    MockBackend backend(scenario->data);
+    rigs::Recipe recipe;
+    const auto captured = library::capture(backend, {"After Hours", "echo", "Slow rock"}, recipe);
+    expect(captured.wasOk(), captured.getErrorMessage());
+    if (captured.failed()) return;
+    expectEquals(int(recipe.blocks.size()), 3);
+    expect(!recipe.text.contains("https:") && !recipe.text.contains("kosmicaudio"));
+    expect(recipe.matches("ECHO rock 1104", "Mono"));
+    expect(!recipe.matches("echo", "Stereo"));
+    expect(!recipe.matches("jazz", "All"));
+    expect(!rigs::validHandle("someone/else") && !rigs::validHandle(".."));
+
+    beginTest("local copies deduplicate and removal never deletes the original");
+    const auto dir = backend.sharedRigDirectory();
+    juce::TemporaryFile original(".t3krig");
+    expect(original.getFile().replaceWithData(recipe.text.toRawUTF8(), recipe.text.getNumBytesAsUTF8()));
+    rigs::Recipe copy;
+    expect(library::read(juce::URL(original.getFile()), copy).wasOk());
+    expect(library::keep(dir, recipe).wasOk());
+    expect(library::keep(dir, recipe).wasOk());
+    auto shelf = library::scan(dir);
+    expectEquals(int(shelf.size()), 1);
+    if (!shelf.empty()) expectEquals(shelf.front().text, recipe.text);
+    expect(library::forget(dir, recipe).wasOk());
+    expect(library::scan(dir).empty());
+    expect(original.getFile().existsAsFile());
+
+    beginTest("reject incompatible, malformed, oversized and path-bearing files");
+    for (const auto& invalid : {recipe.text.replace("T3K-RIG|1", "T3K-RIG|2"),
+                                recipe.text.dropLastCharacters(4),
+                                recipe.text.replace("After Hours", "../preset"),
+                                recipe.text.replace("inputLevel", "extra"),
+                                recipe.text.replace("1|nam|104|1104|", "1|nam|104|99999999999|"),
+                                recipe.text.replace("1|nam|104|1104|", "1|nam|104|1104|nan|"),
+                                recipe.text + "\nmodel_url|file:///tmp/model",
+                                juce::String::repeatedString("z", rigs::maxBytes + 1)})
+      expect(rigs::parse(invalid, copy).failed());
+    expect(library::read(juce::URL("https://example.invalid/mock.t3krig"), copy).failed());
+
+    beginTest("catalog models are resolved by exact ID and applied only on confirmation");
+    MockSession session(scenario->data, fixtures.root);
+    RigResolver resolver(session, backend);
+    Backend::RigAction apply;
+    juce::String failure;
+    auto done = [&](juce::String error, Backend::RigAction action) {
+      failure = error;
+      apply = std::move(action);
+    };
+    resolver.start(recipe, done);
+    expect(LiveScenario::until([&] { return bool(apply) || failure.isNotEmpty(); }));
+    expect(bool(apply), failure);
+    expectEquals(backend.sharedRigLoads, 0);
+    if (apply) apply();
+    expectEquals(backend.sharedRigLoads, 1);
+
+    beginTest("missing dependencies and cancellation preserve the playing rig");
+    apply = {};
+    auto missing = recipe.text.replace("1|nam|104|1104|", "1|nam|104|9999|");
+    expect(rigs::parse(missing, copy).wasOk());
+    resolver.start(copy, done);
+    expect(LiveScenario::until([&] { return failure.isNotEmpty(); }));
+    expect(!apply && failure.contains("9999"));
+    failure.clear();
+    resolver.start(recipe, done);
+    resolver.cancel();
+    drive::wait(80);
+    expect(!apply && failure.isEmpty());
+    expectEquals(backend.sharedRigLoads, 1);
+    SignedOutSession signedOut;
+    RigResolver offline(signedOut, backend);
+    offline.start(recipe, done);
+    expect(!apply && failure.contains("Sign in"));
+
+    beginTest("the preset menu opens the local library and Load Rig alone commits");
+    ScaledHost host(backend, *scenario, fixtures.root);
+    auto& root = host.pluginRoot();
+    const auto* driveScenario = driveFor(scenario->id);
+    expect(driveScenario != nullptr);
+    if (!driveScenario) return;
+    (*driveScenario)(root, backend);
+    auto* load = drive::buttonNamed(root, "Load Rig");
+    expect(load != nullptr);
+    expectEquals(backend.sharedRigLoads, 1);
+    if (load) drive::click(root, *load);
+    expectEquals(backend.sharedRigLoads, 2);
+    expect(drive::buttonNamed(root, "Load Rig") == nullptr);
+  }
+};
+CommunityRigsTests communityRigsTests;
 
 struct PresetAccessibilityTests : juce::UnitTest {
   PresetAccessibilityTests() : juce::UnitTest("Preset accessibility", "ui") {}

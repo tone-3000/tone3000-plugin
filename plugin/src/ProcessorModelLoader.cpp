@@ -890,7 +890,7 @@ juce::String TONE3000Processor::authorizationHeaderFor(const juce::String& model
   return onOrigin ? "Authorization: Bearer " + token : juce::String();
 }
 
-std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl) {
+std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl, size_t byteLimit) {
   juce::URL url(modelUrl);
 
   // Local-file models (drag-and-drop loads) resolve to their stash copy:
@@ -970,6 +970,8 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     }
     int bytesRead = stream->read(buffer, blockSize);
     if (bytesRead > 0) {
+      if (byteLimit != 0 && memoryBlock.getSize() + static_cast<size_t>(bytesRead) > byteLimit)
+        return {};
       memoryBlock.append(buffer, bytesRead);
     } else {
       break;

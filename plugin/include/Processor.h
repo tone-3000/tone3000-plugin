@@ -535,6 +535,14 @@ public:
   // active preset { id, name } rides getChainState; it only ever changes
   // together with a revision bump. Preset files live in the shared user
   // presets folder (see PresetManager).
+  // Community recipes. Only the catalog resolver supplies tone metadata.
+  // Preparing a recipe never changes the live rig. The returned action is
+  // consumed on the message thread after a separate user confirmation.
+  juce::ValueTree sharedRigSnapshot() const;
+  using RigAction = std::function<void(TONE3000Processor&)>;
+  using RigReady = std::function<void(juce::String, RigAction)>;
+  void prepareSharedRig(const juce::String& text, const std::vector<juce::String>& catalog,
+                        std::weak_ptr<void> request, RigReady ready);
   juce::var getPresetList() const;    // { presets: [{ id, name, factory }] }
   juce::var savePreset(const juce::String& name);  // { id, name } or void var on failure
   bool loadPreset(const juce::String& presetId);   // undoable (chain part)
@@ -629,7 +637,7 @@ private:
   juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
   
   // Tone loading helpers
-  std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl);
+  std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl, size_t byteLimit = 0);
   // Cache-hit loads bypass fetchModelFromUrl, so this keeps the stash
   // honest for local models: recreates a missing stash copy from the cached
   // bytes and re-stamps an existing one's mtime (the GC's liveness signal).

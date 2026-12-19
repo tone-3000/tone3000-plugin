@@ -89,6 +89,11 @@ public:
   bool setBlockSpectrumEnabled(const std::string&, bool) override { return true; }
   juce::var getBlockSpectrum(const std::string&) override;
 
+  juce::ValueTree sharedRigSnapshot() override;
+  juce::File sharedRigDirectory() override;
+  void prepareSharedRig(const juce::String&, const std::vector<juce::String>& catalog,
+                        std::weak_ptr<void> request, RigReady ready) override;
+  int sharedRigLoads = 0;
   juce::var getPresetList() override;
   juce::var savePreset(const juce::String& name) override;
   bool loadPreset(const juce::String& presetId) override;
@@ -166,6 +171,7 @@ private:
   struct Params;
   std::unique_ptr<Params> params_;
 
+  juce::File rigDirectory_;
   juce::var chain_;
   juce::var device_;
   juce::var midiMap_;

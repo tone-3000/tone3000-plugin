@@ -75,6 +75,11 @@ public:
   bool deletePreset(const juce::String& presetId) override;
   bool movePreset(const juce::String& presetId, int delta) override;
 
+  juce::ValueTree sharedRigSnapshot() override { return processor_.sharedRigSnapshot(); }
+  juce::File sharedRigDirectory() override;
+  void prepareSharedRig(const juce::String& text, const std::vector<juce::String>& catalog,
+                        std::weak_ptr<void> request, RigReady ready) override;
+
   void exportPresetBackup(const juce::File& file, PresetTransferDone done) override;
   void importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) override;
 

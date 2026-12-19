@@ -1,4 +1,5 @@
 #include "PresetBar.h"
+#include "RigPanels.h"
 
 #include <algorithm>
 #include <cmath>
@@ -206,6 +207,7 @@ class PresetBar::BrowsePanel : public Popover {
 public:
   static constexpr int kWidth = 360;
   static constexpr int kPad = 12;
+  static constexpr int kActionsHeight = 48;
   static constexpr int kSearchHeight = 33;  // 13px text + 8px padding + 1px border
 
   explicit BrowsePanel(PresetBar& owner) : owner_(owner) {
@@ -243,6 +245,18 @@ public:
     };
     addChildComponent(reorderToggle_);
 
+    shareButton_.onClick = [this] {
+      close();
+      owner_.share_->show(owner_);
+    };
+    shareButton_.setHelpText("Share Rig: export the current settings without any model files.");
+    communityButton_.onClick = [this] {
+      close();
+      owner_.community_->show(owner_);
+    };
+    communityButton_.setHelpText("Community Rigs: open a recipe or browse your saved copies.");
+    addAndMakeVisible(shareButton_);
+    addAndMakeVisible(communityButton_);
     viewport_.setViewedComponent(&content_, false);
     addAndMakeVisible(viewport_);
   }
@@ -289,6 +303,9 @@ public:
     if (pcToggle_.isVisible())
       pcToggle_.setBounds(row.removeFromRight(29).withSizeKeepingCentre(29, 29)), row.removeFromRight(6);
     search_.setBounds(row);
+    auto actions = area.removeFromBottom(kActionsHeight).withTrimmedBottom(kPad);
+    shareButton_.setBounds(actions.removeFromLeft(136));
+    communityButton_.setBounds(actions.withTrimmedLeft(10));
     viewport_.setBounds(area);
     content_.setSize(viewport_.getWidth(), content_.getHeight());
   }
@@ -339,6 +356,8 @@ private:
   PresetBar& owner_;
   juce::String highlightId_;
   TextField search_;
+  FormButton shareButton_{"Share Rig", FormButton::outlined()};
+  FormButton communityButton_{"Community Rigs", FormButton::outlined()};
   DelayedCall searchAnnouncement_;
   GlyphButton pcToggle_{Icon::MidiPort, 15, 7, help::Key::presetPcToggle};
   GlyphButton reorderToggle_{Icon::ArrowUpDown, 15, 7, help::Key::presetReorder};
@@ -609,7 +628,7 @@ void PresetBar::BrowsePanel::rebuild() {
   layoutRows();
 
   const int listHeight = std::min(kListMaxHeight, content_.getHeight());
-  setSize(kWidth, kBorder * 2 + kPad + kSearchHeight + listHeight);
+  setSize(kWidth, kBorder * 2 + kPad + kSearchHeight + listHeight + kActionsHeight);
   resized();
   reposition();
   if (dropFocus) giveAwayKeyboardFocus();
@@ -802,7 +821,10 @@ PresetBar::PresetBar(Services& services)
       next_(std::make_unique<Chevron>(Icon::ChevronRight, help::Key::presetNext)),
       name_(std::make_unique<NameButton>()),
       savePanel_(std::make_unique<SavePanel>(*this)),
-      browsePanel_(std::make_unique<BrowsePanel>(*this)) {
+      browsePanel_(std::make_unique<BrowsePanel>(*this)),
+      share_(std::make_unique<ShareRigPanel>(services)),
+      community_(std::make_unique<CommunityRigsPanel>(services)) {
+  community_->beforeLoad = [this] { if (beforeLoad) beforeLoad(); };
   a11y::makeGroup(*this, "Presets");
   prev_->onClick = [this] { step(-1); };
   next_->onClick = [this] { step(1); };
@@ -894,7 +916,7 @@ void PresetBar::openSavePanel() {
     savePanel_->close();
     return;
   }
-  browsePanel_->close();
+  closePanels();
   // Prefill with the active user preset's name: saving it again is the
   // one-click "update" path (same name overwrites in place).
   juce::String prefill;
@@ -909,11 +931,13 @@ void PresetBar::openBrowsePanel() {
     browsePanel_->close();
     return;
   }
-  savePanel_->close();
+  closePanels();
   browsePanel_->show();
 }
 
 void PresetBar::closePanels() {
+  share_->close();
+  community_->stop();
   savePanel_->close();
   browsePanel_->close();
 }
