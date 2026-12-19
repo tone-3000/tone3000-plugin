@@ -309,6 +309,7 @@ struct ChainBlock {
   double namSlimSize{0.0};
 
   // Per-block controls (normalized 0..1)
+  bool gainLinked{false};  // In moves Out by the opposite dB change. Out remains a manual trim.
   float inputGainNormalized{0.5f};  // 0.5 = unity gain; drives the block harder/softer
   juce::LinearSmoothedValue<float> inputGainSmoother;
   float outputGainNormalized{0.5f};  // 0.5 = unity gain

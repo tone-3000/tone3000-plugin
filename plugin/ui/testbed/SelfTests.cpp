@@ -4609,6 +4609,80 @@ struct BlockSizeToggleTests : juce::UnitTest {
   }
 };
 
+struct BlockGainLinkTests : juce::UnitTest {
+  BlockGainLinkTests() : juce::UnitTest("Block gain link", "ui") {}
+
+  void runTest() override {
+    beginTest("the link starts off beside In and exposes its name and checked state");
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scene = fixtures.find("main-gain-link");
+    const auto* edit = driveFor("main-gain-link");
+    expect(scene != nullptr && edit != nullptr);
+    if (!scene || !edit) return;
+    MockBackend backend(scene->data);
+    ScaledHost host(backend, *scene, fixtures.root);
+    auto& root = host.pluginRoot();
+    drive::wait(400);
+    auto* link = dynamic_cast<ChromeIconButton*>(drive::byHelpPrefix(root, "Gain Link:"));
+    auto* in = dynamic_cast<Knob*>(drive::byHelpPrefix(root, "In: block input gain"));
+    auto* out = dynamic_cast<Knob*>(drive::byHelpPrefix(root, "Out: block output gain"));
+    expect(link && in && out);
+    if (!link || !in || !out) return;
+    expect(link->getWantsKeyboardFocus() && link->getX() >= in->getRight());
+    auto handler = link->createAccessibilityHandler();
+    expectEquals(handler->getTitle(), juce::String("Gain Link"));
+    expect(handler->getCurrentState().isCheckable() && !handler->getCurrentState().isChecked());
+    const auto check = [&](float input, float output) {
+      expectWithinAbsoluteError(in->value(), input, 1.0e-5f);
+      expectWithinAbsoluteError(out->value(), output, 1.0e-5f);
+    };
+    check(0.5f, 0.5f);
+
+    beginTest("the capture drive clicks the link and types +6 dB, including after a chain refresh");
+    (*edit)(root, backend);
+    drive::wait(scene->settleMs());
+    root.services().chain.refresh(true);
+    expect(handler->getCurrentState().isChecked());
+    check(0.625f, 0.375f);
+
+    beginTest("Out stays independent and the next In nudge preserves the manual offset");
+    out->keyPressed(juce::KeyPress(juce::KeyPress::rightKey));
+    check(0.625f, 0.385f);
+    in->keyPressed(juce::KeyPress(juce::KeyPress::leftKey));
+    check(0.615f, 0.395f);
+
+    beginTest("Alt-click, drag and wheel apply the opposite change immediately");
+    const auto at = KnobWheelTests::faceCentre(*in);
+    const auto now = juce::Time::getCurrentTime();
+    const auto mouse = [&](int flags) {
+      return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, flags,
+                              0, 0, 0, 0, 0, in, in, now, at, now, 1, false);
+    };
+    const auto down = mouse(juce::ModifierKeys::leftButtonModifier);
+    in->mouseDown(mouse(juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier));
+    in->mouseUp(mouse(0));
+    check(0.5f, 0.51f);
+    in->mouseDown(down);
+    in->mouseDrag(down.withNewPosition(at.translated(0, -10)));
+    in->mouseUp(mouse(0));
+    check(0.56f, 0.45f);
+    KnobWheelTests::wheelTo(*in, at, KnobWheelTests::kNotch);
+    check(0.57f, 0.44f);
+    drive::wait(350);
+
+    beginTest("the EQ panel hides the link and the accessible toggle releases it");
+    drive::clickByHelp(root, "EQ:");
+    expect(!link->isVisible());
+    drive::clickByHelp(root, "EQ:");
+    expect(link->isVisible() && link->isOn());
+    expect(handler->getActions().invoke(juce::AccessibilityActionType::toggle));
+    drive::wait(150);
+    expect(!handler->getCurrentState().isChecked());
+    in->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
+    check(0.0f, 0.44f);
+  }
+};
+
 // The block card's "=" button shows when the card opens with Per-Block
 // Normalization on, and follows the setting while open (issue #269).
 struct BlockNormalizeControlTests : juce::UnitTest {
@@ -5707,6 +5781,7 @@ GlowCornerTests glowCornerTests;
 PresetReorderTests presetReorderTests;
 ChainCrossLaneDragTests chainCrossLaneDragTests;
 BlockSizeToggleTests blockSizeToggleTests;
+BlockGainLinkTests blockGainLinkTests;
 BlockNormalizeControlTests blockNormalizeControlTests;
 IrImageTests irImageTests;
 MidiMapCommitTests midiMapCommitTests;

@@ -1,4 +1,5 @@
 #include "MockBackend.h"
+#include "GainLink.h"
 
 #include <cmath>
 
@@ -206,6 +207,33 @@ void MockBackend::setInputMode(const juce::String& mode) {
 void MockBackend::setNamSlimSizeDefault(double slimSize) {
   chain_.getDynamicObject()->setProperty("namSlimSizeDefault", slimSize);
   bumpChain();
+}
+
+bool MockBackend::setBlockParam(const std::string& blockId, const juce::String& param,
+                                double value, const juce::String&) {
+  if (param != "inputGain" && param != "outputGain" && param != "gainLinked") return true;
+  for (const auto* lane : kLaneKeys) {
+    if (auto* blocks = chain_[lane].getArray()) {
+      for (auto& block : *blocks) {
+        auto* params = block["params"].getDynamicObject();
+        if (block["blockId"].toString().toStdString() != blockId || params == nullptr) continue;
+        if (param == "gainLinked") {
+          params->setProperty(param, value > 0.5);
+        } else {
+          const auto next = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
+          if (param == "inputGain" && static_cast<bool>(params->getProperty("gainLinked"))) {
+            const auto input = static_cast<float>(block["params"].getProperty("inputGain", 0.5f));
+            const auto output = static_cast<float>(block["params"].getProperty("outputGain", 0.5f));
+            params->setProperty("outputGain", linkedOutputGain(input, output, next));
+          }
+          params->setProperty(param, next);
+        }
+        bumpChain();
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 // Written through like the processor does it, so the store's synchronous

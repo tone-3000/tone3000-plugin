@@ -79,7 +79,8 @@ public:
   void persistParamAsMachineDefault(const juce::String& id) override { machineDefaults_.push_back(id); }
   const std::vector<juce::String>& machineDefaults() const { return machineDefaults_; }
 
-  bool setBlockParam(const std::string&, const juce::String&, double) override { return true; }
+  bool setBlockParam(const std::string& blockId, const juce::String& param, double value,
+                     const juce::String& gestureId) override;
   bool setBlockSlimSize(const std::string& blockId, double slimSize) override;
   bool setBlockIrStereo(const std::string& blockId, bool stereo) override;
   bool setBlockEqBand(const std::string&, int, const juce::var&) override { return true; }

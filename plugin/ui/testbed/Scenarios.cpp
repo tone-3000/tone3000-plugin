@@ -23,6 +23,14 @@ Fixtures Fixtures::load(const juce::File& scenariosJson) {
       Scenario s;
       s.id = entry["id"].toString();
       s.data = entry;
+      // Reuse a full fixture for another drive without sharing mutable chain data.
+      if (entry.hasProperty("base")) {
+        const auto* base = f.find(entry["base"].toString());
+        if (base == nullptr) continue;
+        s.data = base->data.clone();
+        for (const auto& [name, value] : entry.getDynamicObject()->getProperties())
+          s.data.getDynamicObject()->setProperty(name, value);
+      }
       s.hasDrive = static_cast<bool>(entry.getProperty("hasDrive", false));
       f.scenarios.push_back(std::move(s));
     }
@@ -158,6 +166,17 @@ const std::map<juce::String, Drive>& drives() {
       {"main-stereo-routing-menu",
        [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},
+      {"main-gain-link",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Gain Link:");
+         const juce::KeyPress enter(juce::KeyPress::returnKey);
+         if (auto* in = byHelpPrefix(root, "In: block input gain")) in->keyPressed(enter);
+         if (auto* editor = inputTitled(root, "In value")) {
+           editor->setText("6");
+           editor->keyPressed(enter);
+         }
+         if (auto* link = byHelpPrefix(root, "Gain Link:")) hover(root, *link);
+       }},
       {"main-detail-stretched", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-local", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-local-matched", [](PluginRoot&, MockBackend&) { wait(300); }},

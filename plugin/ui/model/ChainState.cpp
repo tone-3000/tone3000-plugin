@@ -120,6 +120,7 @@ BlockParams parseParams(const juce::var& v) {
   BlockParams p;
   p.enabled = boolean(v, "enabled", true);
   p.normalize = boolean(v, "normalize", true);
+  p.gainLinked = boolean(v, "gainLinked", false);
   p.slimSize = num(v, "slimSize", 0);
   p.inputGain = num(v, "inputGain", 0.5);
   p.outputGain = num(v, "outputGain", 0.5);
