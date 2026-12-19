@@ -48,6 +48,10 @@ struct Grid {
 
   bool valid() const noexcept { return count >= 2 && count <= maxCaptures && !*error; }
 
+  bool gainSweep() const noexcept {
+    return valid() && active[0] && std::count(active.begin(), active.end(), true) == 1;
+  }
+
   Settings position(int i) const noexcept {
     return i >= 0 && i < count && i < maxCaptures ? positions[i] : Settings{};
   }

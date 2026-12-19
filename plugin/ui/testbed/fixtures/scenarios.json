@@ -1769,6 +1769,38 @@
    "hasDrive": true
   },
   {
+   "id": "main-detail-dynamic-drive",
+   "section": "main",
+   "title": "Dynamic Amp, Match drive between two measured Gain settings",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [
+        {"id": 8101, "name": "Lead Gain 0", "model_url": "file:///stash/8101.nam"},
+        {"id": 8102, "name": "Lead Gain 10", "model_url": "file:///stash/8102.nam"}
+       ]
+      },
+      "activeModelId": 8102,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
    "id": "main-detail-dynamic-manual",
    "section": "main",
    "title": "Dynamic Amp, Manually edit the measured settings",

@@ -144,6 +144,18 @@ juce::var DynamicAmpSettings::toVar(bool loading, const juce::String& error) con
 DynamicAmp::DynamicAmp(Engines extras, const DynamicAmpSettings& settings)
     : engines(std::move(extras)), count(settings.layout->grid.count) {
   polarity.fill(1.0f);
+  for (auto& d : drives)
+    d.setCurrentAndTargetValue(1.0f);
+  const auto& grid = settings.layout->grid;
+  measureDrive = grid.gainSweep() && settings.layout->models[0]["dynamicDrive"].isBool() &&
+                 static_cast<bool>(settings.layout->models[0]["dynamicDrive"]);
+  if (measureDrive) {
+    for (int i = 0; i < count; ++i)
+      order[i] = i;
+    std::sort(order.begin(), order.begin() + count, [&](int a, int b) {
+      return grid.values[a][0] < grid.values[b][0];
+    });
+  }
   setPosition(settings, true);
 }
 
@@ -199,6 +211,57 @@ float relativePolarity(const Response& reference, const Response& response) {
     return 0;
   return zero < 0.0 ? -1.0f : 1.0f;
 }
+
+// Repeat one waveform, doubling the input level every six periods.
+// If the two networks differ by input drive, shifting by whole periods
+// aligns their nonlinear responses, including the preceding input history.
+// Measure on the loader, never from the player's signal.
+constexpr int period = 256, steps = 32, maxShift = 12;
+using Sweep = std::array<float, period * steps>;
+
+void measure(NamEngine& engine, float sign, Sweep& result) {
+  constexpr int lead = 25 * period;  // longer than the 6347-frame A2 history
+  const int factor = engine.getOversampleFactor();
+  juce::AudioBuffer<float> signal(1, (lead + period * steps) * factor);
+  juce::Random random(19233);
+  std::array<float, period> wave;
+  float x = 0;
+  for (auto& sample : wave)
+    sample = (x += 0.6f * (random.nextFloat() - 0.5f - x));
+  for (int n = -lead; n < period * steps; ++n) {
+    const float gain = std::exp2((n - period * steps) / (6.0f * period));
+    std::fill_n(signal.getWritePointer(0, (n + lead) * factor), factor, wave[(n + lead) % period] * gain);
+  }
+  engine.process(signal);
+  for (int n = 0; n < period * steps; ++n)
+    result[n] = sign * signal.getSample(0, (n + lead) * factor);
+}
+
+// Remove DC by first differencing and ignore overall output trim. Require
+// a strong waveform match and a clear improvement over no shift. A purely
+// linear gain change cannot identify where the saturation knee moved.
+int driveShift(const Sweep& lower, const Sweep& higher) {
+  double baseline = 0, best = 0;
+  int shift = 0;
+  for (int k = 0; k <= maxShift; ++k) {
+    double aa = 0, bb = 0, ab = 0;
+    for (int i = maxShift * period + 1; i < period * steps; ++i) {
+      const int j = i - k * period;
+      const double a = lower[i] - lower[i - 1], b = higher[j] - higher[j - 1];
+      aa += a * a;
+      bb += b * b;
+      ab += a * b;
+    }
+    const double r = ab / std::sqrt(std::max(aa * bb, 1.0e-20));
+    if (!std::isfinite(r)) return 0;
+    if (k == 0) baseline = r;
+    if (r > best) {
+      best = r;
+      shift = k;
+    }
+  }
+  return best > 0.995 && best - baseline > 0.001 && 1 - best < 0.25 * (1 - baseline) ? shift : 0;
+}
 }  // namespace
 
 juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
@@ -228,6 +291,9 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
     }
     return {};
   };
+  matched = false;
+  offsets = {};
+  std::array<int, capturegrid::maxCaptures> shifts{};
   for (int tier = 0; tier < 2; ++tier) {
     anchor.setSlimmableSize(tier);
     setSlimmableSize(tier);
@@ -237,12 +303,40 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
       return error;
     if (auto error = check(0.8f, false); error.isNotEmpty())
       return error;
+    if (measureDrive) {
+      std::vector<Sweep> sweeps(2);
+      for (int i = 0; i < count; ++i) {
+        const int hi = order[i];
+        auto& engine = engines[hi] ? *engines[hi] : anchor;
+        measure(engine, polarity[hi], sweeps[i % 2]);
+        if (i == 0) continue;
+        const int lo = order[i - 1];
+        auto& previous = engines[lo] ? *engines[lo] : anchor;
+        if (engine.hasInputLevel() != previous.hasInputLevel() ||
+            (engine.hasInputLevel() && std::abs(engine.getInputLevel() - previous.getInputLevel()) > 0.01))
+          continue;
+        const int shift = driveShift(sweeps[(i - 1) % 2], sweeps[i % 2]);
+        if (tier == 0) shifts[i] = shift;
+        else if (shift && shifts[i] && std::abs(shift - shifts[i]) <= 1) {
+          offsets[lo][hi] = (shift + shifts[i]) / 12.0f;
+          offsets[hi][lo] = -offsets[lo][hi];
+          matched = true;
+        }
+      }
+    }
   }
   // Reset every engine after probing, before any probe history can be heard.
   anchor.setSlimmableSize(size);
   setSlimmableSize(size);
   anchor.prepare(blockSize);
   prepare(blockSize, kChainBaseSampleRate * anchor.getOversampleFactor());
+  if (measureDrive) {
+    // A restored bank can start between captures, before a dial ever moves.
+    capturegrid::Weights targets{};
+    for (int i = 0; i < count; ++i)
+      targets[i] = weights[i].getTargetValue();
+    applyWeights(targets, true);
+  }
   return {};
 }
 
@@ -252,6 +346,7 @@ void DynamicAmp::prepare(int blockSize, double rate) {
   for (int i = 0; i < count; ++i) {
     if (engines[i])
       engines[i]->prepare(blockSize);
+    drives[i].reset(rate, 0.03);
     weights[i].reset(rate, 0.03);
     levels[i].reset(rate, 0.05);
     levels[i].setCurrentAndTargetValue(1.0f);
@@ -265,12 +360,25 @@ void DynamicAmp::setSlimmableSize(double size) {
 }
 
 void DynamicAmp::setPosition(const DynamicAmpSettings& settings, bool snap) {
-  const auto targets = settings.layout->grid.weights(settings.position);
+  applyWeights(settings.layout->grid.weights(settings.position), snap);
+}
+
+void DynamicAmp::applyWeights(const capturegrid::Weights& targets, bool snap) {
   for (int i = 0; i < count; ++i) {
     // All ramps start together, even when an existing target is unchanged
     // mid-drag. This keeps the sum of weights at unity throughout the move.
     weights[i].setCurrentAndTargetValue(snap ? targets[i] : weights[i].getCurrentValue());
     weights[i].setTargetValue(targets[i]);
+    if (measureDrive) {
+      float octaves = 0;
+      for (int j = 0; j < count; ++j)
+        octaves += offsets[i][j] * targets[j];
+      // Limit the correction to +/-6 dB. Return inactive models smoothly
+      // to unity so their history is natural at every captured setting.
+      const float scale = std::exp2(std::clamp(octaves, -1.0f, 1.0f) * std::min(1.0f, 8 * targets[i]));
+      drives[i].setCurrentAndTargetValue(snap ? scale : drives[i].getCurrentValue());
+      drives[i].setTargetValue(scale);
+    }
   }
 }
 

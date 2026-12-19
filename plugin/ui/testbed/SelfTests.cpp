@@ -3317,6 +3317,7 @@ struct DynamicAmpTests : juce::UnitTest {
     for (const auto& model : loaded.models) expect(model.name.startsWith("Lead"));
     expectEquals(static_cast<int>(loaded.axes.size()), 7);
     expect(!loaded.rectangular);
+    expect(!drive::byHelpPrefix(root, "Match drive:"));
     if (!loaded.enabled || loaded.axes.size() != 7) return;
 
     beginTest("All measured controls have named sliders, keyboard input and MIDI targets");
@@ -3429,10 +3430,18 @@ struct DynamicAmpTests : juce::UnitTest {
       high->setText("4", true);
       drive::wait(30);
       expect(enable->isEnabled());
+      auto* blend = drive::byHelpPrefix(catalog, "Blend:");
+      auto* match = drive::byHelpPrefix(catalog, "Match drive:");
+      expect(blend && match);
+      if (blend && match) {
+        drive::click(catalog, *blend);
+        drive::click(catalog, *match);
+      }
       drive::click(catalog, *enable);
       drive::wait(50);
       const auto& bank = catalog.services().chain.state().findBlock("blk-2")->dynamicAmp;
       expect(bank.enabled && bank.rectangular && bank.axes.size() == 1);
+      expect(!bank.models.empty() && static_cast<bool>(bank.models[0].raw["dynamicDrive"]));
       if (bank.axes.size() == 1) {
         expectEquals(bank.axes[0].id, juce::String("gain"));
         expectWithinAbsoluteError(bank.axes[0].low, 0.3, 0.0001);

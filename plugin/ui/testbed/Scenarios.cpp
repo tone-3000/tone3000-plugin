@@ -159,6 +159,11 @@ const std::map<juce::String, Drive>& drives() {
       {"main-stereo-routing-menu",
        [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},
+      {"main-detail-dynamic-drive",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         unhover(root);
+       }},
       {"main-detail-dynamic-auto",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Dynamic Amp:");

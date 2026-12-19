@@ -47,6 +47,13 @@ public:
                {"MANUAL", "Manual: enter the settings used for each capture.", nullptr, 0}},
               SegmentedText::selection()) {
     addAndMakeVisible(mode_);
+    addChildComponent(drive_);
+    const bool match = !state.enabled || (!state.models.empty() && static_cast<bool>(state.models[0].raw["dynamicDrive"]));
+    drive_.select(match ? 1 : 0);
+    drive_.onCellClick = [this](int i) {
+      drive_.select(i);
+      if (changed) changed();
+    };
     mode_.onCellClick = [this](int i) {
       manual = i == 1;
       refresh();
@@ -110,11 +117,16 @@ public:
   bool manual = false;
   capturegrid::Grid grid;
 
+  bool matching() const { return drive_.isOn(1); }
+
   juce::var payload() const {
     juce::Array<juce::var> result;
     for (const auto& row : rows_) {
       if (row.index < 0) continue;
       auto model = models_[static_cast<size_t>(row.index)].raw.clone();
+      model.getDynamicObject()->removeProperty("dynamicDrive");
+      if (result.isEmpty() && grid.gainSweep() && matching())
+        model.getDynamicObject()->setProperty("dynamicDrive", true);
       if (manual) {
         auto* values = new juce::DynamicObject();
         const auto& settings = grid.values[result.size()];
@@ -129,6 +141,7 @@ public:
 
   void resized() override {
     mode_.setTopLeftPosition(kInset, 16);
+    drive_.setTopLeftPosition(mode_.getRight() + 16, 16);
     for (int i = 0; i < kCaptures; ++i) {
       auto& row = rows_[i];
       row.pick.setBounds(kInset, kFirstRow + i * kRowHeight, cell(0).getX() - kInset - 10, kRowHeight - 4);
@@ -140,7 +153,11 @@ public:
   void paint(juce::Graphics& g) override {
     g.setColour(theme::kWhite);
     g.setFont(Fonts::sans(13));
-    g.drawText(manual ? "Enter settings from 0 to 10. Leave unknown controls blank."
+    if (drive_.isVisible())
+      g.drawText(manual ? "Enter Gain from 0 to 10." : "Check the Gain settings.",
+                 drive_.getRight() + 12, 11, 195, 30, juce::Justification::centredLeft);
+    else
+      g.drawText(manual ? "Enter settings from 0 to 10. Leave unknown controls blank."
                       : "Check the dial settings detected in the capture names.",
                mode_.getRight() + 16, 11, 405, 30, juce::Justification::centredLeft);
     g.setColour(theme::kMuted);
@@ -245,12 +262,16 @@ private:
     else
       grid = manual ? capturegrid::build(captures) : capturegrid::infer(names);
     repaint();
+    drive_.setVisible(grid.gainSweep());
     if (isShowing() && !grid.valid() && previousError != grid.error) help::announce(grid.error);
     if (changed) changed();
   }
 
   const std::vector<Model>& models_;
   SegmentedText mode_;
+  SegmentedText drive_{{{"BLEND", "Blend: mix the original capture outputs.", nullptr, 0},
+                        {"MATCH DRIVE", "Match drive: measure how each model saturates. Blend if uncertain.", nullptr, 0}},
+                       SegmentedText::selection()};
   std::array<Row, kCaptures> rows_;
 };
 
@@ -492,7 +513,12 @@ void DynamicAmpView::paint(juce::Graphics& g) {
     const auto count = editing_ ? setup_->grid.count : static_cast<int>(state_.models.size());
     status = juce::String(count) + " captures. ";
     if (!rectangular) status += "Some settings are linked. ";
-    if (editing_) status += "Match the amp, channel and recording setup. More captures use more CPU.";
+    if (editing_ && setup_->grid.gainSweep() && setup_->matching())
+      status += "Match Drive estimates gain between takes. Use the same amp, channel and setup.";
+    else if (editing_) status += "Match the amp, channel and recording setup. More captures use more CPU.";
+    else if (state_.driveMatched) status += "Drive matched where the captures agree. Other intervals use Blend.";
+    else if (!state_.models.empty() && static_cast<bool>(state_.models[0].raw["dynamicDrive"]))
+      status += "No reliable drive match. Using Blend.";
     else status += "Each knob spans its recorded range.";
   }
   g.setFont(Fonts::sans(13));

@@ -38,6 +38,7 @@ public:
   void setSlimmableSize(double size);
   void setPosition(const DynamicAmpSettings& settings, bool snap = false);
   int warmupFrames() const;
+  bool matchesDrive() const { return matched; }
 
   // 'render' is the exact single-NAM calibration, engine and level path.
   // Scratch and output are preallocated. JUCE's non-owning AudioBuffer views
@@ -58,6 +59,16 @@ public:
         auto* engine = engines[i].get();
         for (int ch = 0; ch < channels; ++ch)
           slice.copyFrom(ch, 0, buffer, ch, start, length);
+        auto& drive = drives[i];
+        if (drive.isSmoothing()) {
+          for (int n = 0; n < length; ++n) {
+            const float scale = drive.getNextValue();
+            for (int ch = 0; ch < channels; ++ch)
+              slice.getWritePointer(ch)[n] *= scale;
+          }
+        } else if (drive.getCurrentValue() != 1.0f) {
+          slice.applyGain(drive.getCurrentValue());
+        }
         render(slice, engine ? *engine : anchor, engine ? levels[i] : anchorLevel);
         for (int n = 0; n < length; ++n) {
           const float gain = weights[i].getNextValue() * polarity[i];
@@ -79,6 +90,14 @@ public:
   }
 
 private:
+  void applyWeights(const capturegrid::Weights& targets, bool snap);
+  // Only measured neighbours in a gain sweep have a nonzero offset.
+  std::array<capturegrid::Weights, capturegrid::maxCaptures> offsets{};
+  std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>,
+             capturegrid::maxCaptures> drives;
+  bool matched = false;
+  std::array<int, capturegrid::maxCaptures> order{};
+  bool measureDrive = false;
   Engines engines;
   int count;
   std::array<float, capturegrid::maxCaptures> polarity{};

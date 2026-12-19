@@ -227,6 +227,113 @@ TEST_F(DynamicAmpTest, RealA2EndpointsAndMidpointCorrectPolarityAndKeepAnchorWar
   EXPECT_NEAR(settledLevel() / reference, 1.0, 0.01);
 }
 
+TEST_F(DynamicAmpTest, OutputTrimAloneCannotTriggerDriveMatching) {
+  ASSERT_NO_FATAL_FAILURE(load());
+  ASSERT_FALSE(static_cast<bool>(bank(proc)["driveMatched"]));
+  const double reference = settledLevel();
+  models[0].getDynamicObject()->setProperty("dynamicDrive", true);
+  letAudioGoIdle();
+  ASSERT_TRUE(proc.setDynamicAmp("amp", models, ""));
+  ASSERT_TRUE(loaded(proc));
+  const auto state = bank(proc);
+  ASSERT_TRUE(static_cast<bool>(state["enabled"]));
+  EXPECT_TRUE(static_cast<bool>(state["models"][0]["dynamicDrive"]));
+  EXPECT_FALSE(static_cast<bool>(state["driveMatched"]));
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.5));
+  EXPECT_NEAR(settledLevel() / reference, 0.75, 0.01);
+}
+
+// An input trim in front of a real nonlinear A2 is a controlled family:
+// only the endpoints are given to the matcher. The hidden middle is the
+// unmodified fixture. Scale both the rechannel and every condition tap.
+TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints) {
+  const auto original = nlohmann::json::parse(testFile("a2-amp-test.nam").loadFileAsString().toStdString());
+  auto build = [&](float gain) {
+    auto config = original;
+    for (auto& tier : config["config"]["submodels"]) {
+      auto& model = tier["model"];
+      const auto& layer = model["config"]["layers"][0];
+      const int width = layer["channels"].get<int>();
+      auto& w = model["weights"];
+      int at = 0;
+      auto scale = [&] {
+        for (int i = 0; i < width; ++i, ++at)
+          w[at] = gain * w[at].get<double>();
+      };
+      scale();
+      for (const auto& kernel : layer["kernel_sizes"]) {
+        at += width * width * kernel.get<int>() + width;
+        scale();
+        at += width * width + width;
+      }
+    }
+    std::vector<std::unique_ptr<nam::DSP>> instances;
+    instances.push_back(nam::get_dsp(config));
+    auto result = std::make_unique<NamEngine>(std::move(instances), 1);
+    result->prepare(127);
+    return result;
+  };
+  models = juce::JSON::parse(R"([
+    {"id":101,"name":"Atlas Gain 10","model_url":"file:///b.nam","dynamicDrive":true},
+    {"id":100,"name":"Atlas Gain 0","model_url":"file:///a.nam"}
+  ])");
+  juce::String error;
+  auto settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr);
+  juce::ValueTree tree("Block");
+  tree.setProperty("type", "nam", nullptr).setProperty("activeModelId", 100, nullptr);
+  settings.position[0] = 0.5f;
+  settings.write(tree);
+  settings = DynamicAmpSettings::read(tree, error);
+  ASSERT_NE(settings.layout, nullptr);
+  auto anchor = build(0.5f);
+  DynamicAmp::Engines extras;
+  extras[0] = build(2.0f);
+  DynamicAmp amp(std::move(extras), settings);
+  ASSERT_TRUE(amp.validateAndPrepare(*anchor, 127).isEmpty());
+  ASSERT_TRUE(amp.matchesDrive());
+  juce::LinearSmoothedValue<float> level;
+  const auto render = [](auto& audio, NamEngine& model, auto&) { model.process(audio); };
+  for (int tier : {0, 1}) {
+    for (float position : {0.5f, 0.0f, 0.25f, 0.75f, 1.0f}) {
+      auto reference = build(std::exp2(2 * position - 1));
+      auto low = build(0.5f), high = build(2.0f);
+      for (auto* engine : {reference.get(), low.get(), high.get(), anchor.get()})
+        engine->setSlimmableSize(tier);
+      amp.setSlimmableSize(tier);
+      anchor->prepare(127);
+      amp.prepare(127, kFs);
+      settings.position[0] = position;
+      if (tier != 0 || position != 0.5f)  // First render uses the saved position directly.
+        amp.setPosition(settings, true);
+      juce::AudioBuffer<float> actual(1, 12000);
+      const auto noise = makeNoise(12000, 725, 0.25f);
+      actual.copyFrom(0, 0, noise.data(), actual.getNumSamples());
+      auto expected = actual, a = actual, b = actual;
+      low->process(a);
+      high->process(b);
+      reference->process(expected);
+      ASSERT_TRUE(amp.process(actual, *anchor, level, render));
+      double blend = 0, match = 0, energy = 0;
+      for (int i = 0; i < actual.getNumSamples(); ++i) {
+        const double target = expected.getSample(0, i);
+        const double mixed = (1 - position) * a.getSample(0, i) + position * b.getSample(0, i);
+        blend += std::pow(mixed - target, 2);
+        match += std::pow(actual.getSample(0, i) - target, 2);
+        energy += target * target;
+      }
+      ASSERT_GT(energy, 0);
+      std::printf("A2 tier %d at %.2f relative RMS error: blend %.7g, match %.7g\n",
+                  tier, position, std::sqrt(blend / energy), std::sqrt(match / energy));
+      if (position == 0 || position == 1) EXPECT_EQ(match, 0);
+      else {
+        EXPECT_LT(match, blend * 0.5);
+        if (position == 0.5f) EXPECT_LT(match / energy, 1.0e-8);
+      }
+    }
+  }
+}
+
 TEST_F(DynamicAmpTest, SilentCaptureFailsWithoutDroppingThePlayingEngine) {
   ASSERT_NO_FATAL_FAILURE(load(0.0));
   EXPECT_FALSE(static_cast<bool>(bank(proc)["enabled"]));

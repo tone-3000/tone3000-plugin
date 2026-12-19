@@ -179,6 +179,7 @@ ChainItem parseItem(const juce::var& v) {
     state.unavailable = boolean(amp, "unavailable");
     state.loading = boolean(amp, "loading") || (state.unavailable && item.modelLoading);
     state.rectangular = boolean(amp, "rectangular");
+    state.driveMatched = boolean(amp, "driveMatched");
     state.error = str(amp, "error");
     state.manualAxis = str(amp, "manualAxis");
     state.models = list<Model>(amp, "models", Model::parse);

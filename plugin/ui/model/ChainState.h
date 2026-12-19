@@ -142,7 +142,7 @@ struct DynamicAmpState {
     juce::String id, label;
     double low, high, value;  // Measured endpoints and position within them, all in [0, 1].
   };
-  bool enabled = false, loading = false, rectangular = false;
+  bool enabled = false, loading = false, rectangular = false, driveMatched = false;
   // The saved set is intact, but only its original capture could be loaded.
   bool unavailable = false;
   juce::String error, manualAxis;

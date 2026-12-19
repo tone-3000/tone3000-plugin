@@ -13,7 +13,11 @@ Only controls that vary appear. Gain, Bass, Mid, Treble, Presence, Depth and Mas
 
 ## What you hear
 
-At a measured setting you hear the corresponding model, with the block's normal calibration and loudness options. Between settings you hear a weighted mix of model outputs. The software does not train a new network or infer the physical circuit. Leave normalization off to hear the captured level differences, including changes in master volume.
+At a measured setting you hear the corresponding model, with the block's normal calibration and loudness options. Between settings you can choose how the block uses the models. Leave normalization off to hear the captured level differences, including changes in master volume.
+
+**Match Drive** is available when only Gain varies. For example, choose Gain 0 and Gain 10 from the same channel, select Match Drive, then Enable. At Gain 5, the quieter model can receive a hotter input and the driven model a softer one. Both networks respond to the new input before their outputs mix. The loader estimates this relationship from the files. It never uses your live guitar as a test signal.
+
+**Blend** keeps the original model inputs and mixes their outputs. Existing banks use Blend until you edit them and select Match Drive. The block also uses Blend for any pair it cannot match reliably, or for sets that vary more than one control. The status line reports whether it found a match. The result is an estimate. Two captures cannot establish the real knob taper or the behavior of an unmeasured tone stack.
 
 For a complete grid, the nearest measured settings on each axis define a linear blend. A four-capture rectangle with low and high Gain and Bass, for example, gives a bilinear blend. Sparse sets use inverse squared distance across the measured points. If every higher Gain capture also has higher Bass, the two controls cannot fully separate those effects. A take with high Gain and low Bass would supply missing information.
 
@@ -28,6 +32,8 @@ The bank, its settings and the model files travel with presets, preset backups a
 ## Implementation notes
 
 The loader builds and probes the bank off the audio thread. It compares each pair at two drive levels in both size tiers. A consistent global polarity reversal can be corrected. Weak or time-shifted matches are rejected. This reduces cancellation risk, though two probes cannot predict the phase response to every performance.
+
+For a Gain sweep the loader probes each model with a repeated, rising waveform in both tiers. It compares first differences at input offsets up to 12 steps of about 1 dB. Neighbors must agree on input calibration and shift (within one step). The match must exceed 0.995 correlation, improve it by more than 0.001 and cut the correlation error by over 75%. Each input correction is capped at a factor of two in either direction and tapers back to unity as the capture leaves the mix. It ramps over 30 ms. The processor resets the engines after probing. No new models or training files are needed.
 
 Each engine uses the existing per-model calibration, level smoothing, phase interleaving and voice scheduling. Weights ramp together for 30 ms. The shared input gain and optional pre-EQ run before the bank. Post-EQ, dry/wet mix and output gain run once after summing. The bank adds no lookahead. A failed restore plays the original model when available and retains the bank settings and available files for retry.
 
