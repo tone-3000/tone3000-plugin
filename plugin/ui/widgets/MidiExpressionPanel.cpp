@@ -100,7 +100,7 @@ void MidiExpressionPanel::midiMapChanged() {
   }
   learn_.setLabel("Cancel");
   learn_.setTitle("Cancel MIDI Learn");
-  status("Listening for a CC or note...", true);
+  status("Listening for a CC or note.", true);
 }
 
 void MidiExpressionPanel::sync() {
