@@ -320,6 +320,8 @@ bool TONE3000Processor::undoChain() {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canUndo())
       return false;
+    // Keep pending host edits in the opposite history stack even while stopped.
+    exchangeBlockExpression();
     retired = restoreChainSnapshot(chainHistory.undo(captureChainSnapshot()));
   }
   DBG("Chain undo applied");
@@ -349,6 +351,8 @@ bool TONE3000Processor::redoChain() {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canRedo())
       return false;
+    // Keep pending host edits in the opposite history stack even while stopped.
+    exchangeBlockExpression();
     retired = restoreChainSnapshot(chainHistory.redo(captureChainSnapshot()));
   }
   DBG("Chain redo applied");

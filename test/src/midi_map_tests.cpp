@@ -358,6 +358,12 @@ TEST(MidiExpressionTest, SharedHeadHasOneAddressAndRestoresDoNotReplayOldWrites)
   mix->setValueNotifyingHost(0.1f);
   ASSERT_TRUE(proc.undoChain());
   EXPECT_NEAR(mix->getValue(), 0.8f, 1e-6f);
+  // A stopped host can have a pending edit on either side of the history step.
+  mix->setValueNotifyingHost(0.65f);
+  ASSERT_TRUE(proc.redoChain());
+  EXPECT_NEAR(mix->getValue(), 0.1f, 1e-6f);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_NEAR(mix->getValue(), 0.65f, 1e-6f);
   map.setAdvanced(false);
   proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
   EXPECT_TRUE(map.advancedEnabled());
