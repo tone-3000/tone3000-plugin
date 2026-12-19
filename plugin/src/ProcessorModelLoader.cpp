@@ -1340,7 +1340,7 @@ void TONE3000Processor::restoreCabB(ChainBlock& block) {
 
 void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce::URL& file) {
   block.cabLoadFailed = false;
-  block.cabLoad = std::make_shared<ChainBlock::CabLoad>();
+  block.cabLoad = std::make_shared<ChainBlock::CabLoad>(restoring);
   const bool copyA = !restoring && file.isEmpty();
   auto source = block.cabSource;
   std::vector<uint8_t> pinned;
@@ -1357,18 +1357,18 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
           source.name = model["name"].toString();
   }
   loadingThreadPool.addJob(std::function<void()>(
-      [this, id = block.id, token = block.cabLoad, source, copyA, restoring, file,
+      [this, id = block.id, token = block.cabLoad, source, copyA, file,
        bytes = std::move(pinned)]() mutable {
         {
           juce::ScopedLock lock(chainMutex);
           auto* current = findBlockById(id);
           if (!current || current->cabLoad != token) return;
-          if (restoring) {
+          if (token->restoring) {
             const auto it = current->modelCache.find(t3k::CabSource::cacheId);
             if (it != current->modelCache.end()) bytes = it->second;
           }
         }
-        if (restoring) {
+        if (token->restoring) {
           if (bytes.empty() && juce::URL(source.url).isLocalFile())
             bytes = fetchModelFromUrl(source.url);
         } else {
@@ -1426,7 +1426,7 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
         }
         current->cabLoad.reset();
         if (mixer) {
-          if (!restoring) pushChainHistory();
+          if (!token->restoring) pushChainHistory();
           current->cabSource = source;
           current->modelCache[t3k::CabSource::cacheId].swap(bytes);
           installCabB(*current, mixer);

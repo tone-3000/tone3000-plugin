@@ -562,6 +562,12 @@ const ChainBlock* TONE3000Processor::committedBlock(const ChainBlock& live) cons
 }
 
 std::unique_ptr<ChainBlock> TONE3000Processor::detachCommittedTone(ChainBlock& block) {
+  // The audition shares the live mixer with the committed tone. A pending
+  // replacement must not change its audio after we snapshot B's name and
+  // bytes. A restore of that same committed B can still finish.
+  if (block.cabLoad && !block.cabLoad->restoring)
+    block.cabLoad.reset();
+
   auto committed = std::make_unique<ChainBlock>(block.id, block.type);
   applyBlockSettings(*committed, serializeBlockSettings(block));  // params and EQ
   setToneOnBlock(*committed, block.toneId, block.toneJson, block.toneVar);

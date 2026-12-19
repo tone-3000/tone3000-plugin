@@ -300,6 +300,8 @@ struct ChainBlock {
   // the token cancels only that request, even if an A swap is in flight
   // or undo has recreated a block with the same id.
   struct CabLoad {
+    explicit CabLoad(bool isRestore) : restoring(isRestore) {}
+    const bool restoring;
     bool muteWet = false;
   };
   std::shared_ptr<CabLoad> cabLoad;
