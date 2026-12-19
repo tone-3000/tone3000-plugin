@@ -115,6 +115,13 @@ struct PracticeTests : juce::UnitTest {
   PracticeTests() : juce::UnitTest("Practice Mode", "ui") {}
   void runTest() override {
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    // The player publishes state before the next UI tick enables the
+    // buttons. Button clicks are also posted through the native event loop.
+    const auto settle = [](auto ready) {
+      for (int i = 0; i < 50 && !ready(); ++i)
+        drive::wait(10);
+      return ready();
+    };
     beginTest("Only standalone has a switch, off by default. Enabling grows the window once.");
     for (const juce::String id : {"main-mono", "practice-before"}) {
       const auto* scenario = fixtures.find(id);
@@ -137,12 +144,9 @@ struct PracticeTests : juce::UnitTest {
       } else {
         expect(toggle != nullptr);
         if (!toggle) return;
-        // triggerClick posts to the message thread. A cold Cocoa event loop
-        // can take longer than the driver's initial 20 ms to dispatch it.
         const auto setPractice = [&](bool enabled) {
           drive::click(root, *toggle);
-          for (int i = 0; i < 50 && (bar() != nullptr) != enabled; ++i)
-            drive::wait(10);
+          expect(settle([&] { return (bar() != nullptr) == enabled; }));
         };
         setPractice(true);
         expect(bar() != nullptr);
@@ -167,11 +171,16 @@ struct PracticeTests : juce::UnitTest {
     if (!player) return;
     const auto staged = player->state();
     expect(staged.ready && staged.playing && staged.settings.trainer);
-    for (const auto* name : {"Key up", "Quieter"}) {
+    const auto click = [&](const char* name, auto applied) {
       auto* button = drive::buttonNamed(root, name);
       expect(button != nullptr);
-      if (button) drive::click(root, *button);
-    }
+      if (!button) return;
+      expect(settle([&] { return button->isEnabled(); }), juce::String(name) + " becomes available");
+      drive::click(root, *button);
+      expect(settle([&] { return applied(player->state().settings); }), juce::String(name) + " takes effect");
+    };
+    click("Key up", [](const auto& settings) { return settings.semitones == -1; });
+    click("Quieter", [](const auto& settings) { return settings.volume == 45; });
     const auto s = player->state().settings;
     expectEquals(s.speed, 75);
     expectEquals(s.semitones, -1);
