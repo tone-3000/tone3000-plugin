@@ -1891,6 +1891,7 @@ bool TONE3000Processor::setBlockEqBand(const std::string& blockId, int bandIndex
   // A whole dot/slider drag coalesces into one undo step.
   pushChainHistory("eq:" + juce::String(blockId) + ":" + juce::String(bandIndex));
 
+  block->eqMatch.reset();
   if (!block->eq.setBandFromVar(bandIndex, bandVar))
     return false;
 
@@ -1908,6 +1909,7 @@ bool TONE3000Processor::setBlockEqEnabled(const std::string& blockId, bool enabl
     return true;
 
   pushChainHistory();
+  block->eqMatch.reset();
   block->eq.setEnabled(enabled);
   bumpChainRevision();
   return true;
@@ -1922,6 +1924,7 @@ bool TONE3000Processor::setBlockEqPre(const std::string& blockId, bool pre) {
     return true;
 
   pushChainHistory();
+  block->eqMatch.reset();
   block->eq.setPre(pre);
   bumpChainRevision();
   return true;
@@ -1934,8 +1937,41 @@ bool TONE3000Processor::resetBlockEq(const std::string& blockId) {
     return false;
 
   pushChainHistory();
+  block->eqMatch.reset();
   block->eq.resetToDefault();
   bumpChainRevision();
+  return true;
+}
+
+bool TONE3000Processor::beginEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take) {
+  juce::ScopedLock lock(chainMutex);
+  auto* block = findBlockById(blockId);
+  if (!block || block->type == ChainBlockType::INSERT || !block->loaded || !block->enabled ||
+      !block->eq.isEnabled() || block->mixNormalized <= 0 || !take || take->frames == 0 ||
+      take->size() != 0 || take->revision != getCurrentChainRevision() ||
+      !juce::exactlyEqual(take->sampleRate, chainSampleRate())) return false;
+  block->eqMatch.begin(take);
+  return true;
+}
+
+bool TONE3000Processor::previewEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take,
+                                      const EqMatchCapture::Changes& db, bool listen) {
+  juce::ScopedLock lock(chainMutex);
+  auto* block = findBlockById(blockId);
+  return block && block->eqMatch.owns(take) && take->revision == getCurrentChainRevision() &&
+         block->eqMatch.preview(block->eq, db, listen);
+}
+
+bool TONE3000Processor::finishEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take, bool apply) {
+  juce::ScopedLock lock(chainMutex);
+  auto* block = findBlockById(blockId);
+  if (!block || !block->eqMatch.owns(take)) return false;
+  if (apply) {
+    if (!block->eqMatch.hasChanges() || take->revision != getCurrentChainRevision()) return false;
+    pushChainHistory();
+  }
+  block->eqMatch.finish(block->eq, apply);
+  if (apply) bumpChainRevision();
   return true;
 }
 

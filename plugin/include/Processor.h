@@ -378,6 +378,13 @@ public:
   bool setBlockEqPre(const std::string& blockId, bool pre);
   bool resetBlockEq(const std::string& blockId);
 
+  // Match EQ is transient until Apply. The take identifies its owner even
+  // if another editor or a restore has since reused this block id.
+  bool beginEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take);
+  bool previewEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take,
+                      const EqMatchCapture::Changes& db, bool listen);
+  bool finishEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take, bool apply);
+
   // Per-block spectrum for the EQ editor backdrop. The UI enables a block's
   // analyzer while its EQ view is open and polls getBlockSpectrum (~30 Hz);
   // when disabled the audio thread does no analyzer work for that block.

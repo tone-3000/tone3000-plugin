@@ -65,6 +65,10 @@ public:
   bool setBlockEqEnabled(const std::string& blockId, bool enabled) override;
   bool setBlockEqPre(const std::string& blockId, bool pre) override;
   bool resetBlockEq(const std::string& blockId) override;
+  bool beginEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take) override;
+  bool previewEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take,
+                      const EqMatchCapture::Changes& db, bool listen) override;
+  bool finishEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take, bool apply) override;
   bool setBlockSpectrumEnabled(const std::string& blockId, bool enabled) override;
   juce::var getBlockSpectrum(const std::string& blockId) override;
 

@@ -68,6 +68,7 @@ public:
   /** Message thread (under chainMutex). Clamps values, recomputes the band's
       coefficients and activity. Returns false for an out-of-range index. */
   bool setBand(int index, const Band& band);
+  const auto& getBands() const { return bands; }
 
   /** Message thread (under chainMutex). Parses { type, freqHz, gainDb, q }. */
   bool setBandFromVar(int index, const juce::var& bandVar);

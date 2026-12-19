@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "BlockEq.h"
+#include "BlockEqMatch.h"
 #include "BlockSpectrum.h"
 #include "ChainOversampler.h"
 #include "IrTail.h"
@@ -330,6 +331,7 @@ struct ChainBlock {
   // when its pre flag is on. Flat by default, in which case processing is
   // skipped entirely (single branch per audio block).
   BlockEq eq;
+  BlockEqMatch eqMatch;  // transient, never part of a preset/history snapshot
 
   // Spectrum analyzer for the EQ editor backdrop. Only fed by the audio thread
   // while the UI has this block's EQ view open (atomic enabled flag).
