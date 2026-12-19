@@ -26,6 +26,10 @@ install, load tones, and use it.
   merging, undo/redo, and presets. Presets are plain files named after the
   preset (Plugin Settings → Presets opens the folder), so they can be backed
   up or copied between machines.
+- **Blend two IRs.** Open an IR block and select **DUAL CAB**. Load a WAV
+  into B, or copy A to B and choose another capture for A. The
+  [mixer](plugin/docs/dual-cab.md) gives each IR its own level, pan, delay,
+  polarity and low/high cuts.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
   [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn

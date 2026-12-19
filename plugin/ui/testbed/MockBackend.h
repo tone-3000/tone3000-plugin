@@ -79,9 +79,11 @@ public:
   void persistParamAsMachineDefault(const juce::String& id) override { machineDefaults_.push_back(id); }
   const std::vector<juce::String>& machineDefaults() const { return machineDefaults_; }
 
-  bool setBlockParam(const std::string&, const juce::String&, double) override { return true; }
+  bool setBlockParam(const std::string& blockId, const juce::String& key, double value) override;
   bool setBlockSlimSize(const std::string& blockId, double slimSize) override;
   bool setBlockIrStereo(const std::string& blockId, bool stereo) override;
+  bool loadCabB(const std::string& blockId, const juce::URL& file) override;
+  bool clearCabB(const std::string& blockId) override;
   bool setBlockEqBand(const std::string&, int, const juce::var&) override { return true; }
   bool setBlockEqEnabled(const std::string&, bool) override { return true; }
   bool setBlockEqPre(const std::string&, bool) override { return true; }
@@ -157,6 +159,7 @@ public:
 private:
   static juce::var okResult();
   void bumpChain();
+  juce::DynamicObject* cabBlock(const std::string& blockId);
   void notifyMidiMapChanged();
   // Set or clear the "branch" / "merge" routing.
   bool setRouting(const juce::String& routing, const juce::String& side, const std::string& after);

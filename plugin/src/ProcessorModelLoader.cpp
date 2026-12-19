@@ -1269,6 +1269,162 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
+bool TONE3000Processor::loadCabB(const std::string& blockId, const juce::URL& file) {
+  if (!file.isEmpty() && (!file.isLocalFile() || !localFileNameFromUrl(file).endsWithIgnoreCase(".wav")))
+    return false;
+  juce::ScopedLock lock(chainMutex);
+  auto* block = findBlockById(blockId);
+  if (!block || block->type != ChainBlockType::IR || !block->loaded || block->modelLoading)
+    return false;
+
+  queueCabB(*block, false, file);
+  bumpChainRevision();
+  return true;
+}
+
+bool TONE3000Processor::clearCabB(const std::string& blockId) {
+  std::unique_ptr<t3k::CabMixer> retired;
+  ChainEditFade fade(*this, kSwitchFadeSeconds);
+  juce::ScopedLock lock(chainMutex);
+  auto* block = findBlockById(blockId);
+  if (!block || block->type != ChainBlockType::IR) return false;
+  if (block->cabSource.present()) pushChainHistory();
+  block->cabLoad.reset();
+  block->cabLoadFailed = false;
+  block->cabSource = {};
+  block->cabSettings = {};
+  block->modelCache.erase(t3k::CabSource::cacheId);
+  retired = std::move(block->cabMixer);
+  refreshIrTailLength();
+  bumpChainRevision();
+  return true;
+}
+
+std::unique_ptr<t3k::CabMixer> TONE3000Processor::prepareCabB(const t3k::CabSource& source,
+                                                            const std::vector<uint8_t>& bytes) {
+  if (bytes.empty()) return {};
+  auto prepared = prepareBlockModelOffThread(ChainBlockType::IR, bytes, source.name + ".wav", 0.0);
+  if (!prepared.success) return {};
+  refreshLocalStashCopy(source.url, bytes);
+  auto mixer = std::make_unique<t3k::CabMixer>();
+  mixer->longB = irIsLongFor(source.gear, prepared.irIsLongByLength);
+  mixer->preparedIrBlockSize = prepared.preparedIrBlockSize;
+  mixer->second = std::move(prepared);
+  mixer->prepare(chainBaseBlockSize());
+  return mixer;
+}
+
+void TONE3000Processor::installCabB(ChainBlock& block, std::unique_ptr<t3k::CabMixer>& mixer) {
+  // A host re-prepare may have raced the worker, just as for A.
+  if (mixer->preparedIrBlockSize != irConvolverBlockSize())
+    mixer->second.prepare({kChainBaseSampleRate, static_cast<juce::uint32>(irConvolverBlockSize()), 2});
+  if (mixer->capacity() != chainBaseBlockSize())
+    mixer->prepare(chainBaseBlockSize());
+  block.cabMixer.swap(mixer);
+  block.cabLoadFailed = false;
+  refreshIrTailLength();
+}
+
+void TONE3000Processor::restoreCabB(ChainBlock& block) {
+  if (!block.cabSource.present() || block.cabMixer || block.cabLoad) return;
+  if (stagedEngines) {
+    auto it = stagedEngines->find(block.id);
+    if (it != stagedEngines->end() && it->second.cabMixer &&
+        it->second.cabSource.url == block.cabSource.url) {
+      installCabB(block, it->second.cabMixer);
+      return;
+    }
+  }
+  queueCabB(block, true, {});
+}
+
+void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce::URL& file) {
+  block.cabLoadFailed = false;
+  block.cabLoad = std::make_shared<int>(0);
+  const bool copyA = !restoring && file.isEmpty();
+  auto source = block.cabSource;
+  if (copyA) {
+    source.name = block.toneVar["title"].toString();
+    source.gear = block.toneVar["gear"].toString();
+    if (const auto* models = block.toneVar["models"].getArray())
+      for (const auto& model : *models)
+        if (static_cast<int>(model["id"]) == block.activeModelId)
+          source.name = model["name"].toString();
+  }
+  loadingThreadPool.addJob(std::function<void()>(
+      [this, id = block.id, token = block.cabLoad, source, copyA, restoring, file,
+       activeId = block.activeModelId]() mutable {
+        std::vector<uint8_t> bytes;
+        if (restoring || copyA) {
+          juce::ScopedLock lock(chainMutex);
+          auto* current = findBlockById(id);
+          if (!current || current->cabLoad != token) return;
+          const auto it = current->modelCache.find(copyA ? activeId : t3k::CabSource::cacheId);
+          if (it != current->modelCache.end()) bytes = it->second;
+        }
+
+        if (restoring) {
+          if (bytes.empty() && juce::URL(source.url).isLocalFile())
+            bytes = fetchModelFromUrl(source.url);
+        } else {
+          // Both entry points get a local, content-addressed copy. Undo can
+          // then recover B even after A has switched to another catalog tone.
+          juce::MemoryOutputStream data;
+          if (copyA) {
+            if (!bytes.empty()) data.write(bytes.data(), bytes.size());
+          } else if (auto in = file.createInputStream(
+                         juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress))) {
+            data.writeFromInputStream(*in, kMaxLocalFileBytes + 1);
+          }
+          juce::String error;
+          const auto filename = copyA ? source.name + ".wav" : localFileNameFromUrl(file);
+          if (data.getDataSize() > 0 && data.getDataSize() <= static_cast<size_t>(kMaxLocalFileBytes)) {
+            const auto model = stashLocalBytes(filename, data, error);
+            if (model.isObject()) {
+              source.url = model["model_url"].toString();
+              if (!copyA) {
+                source.name = model["name"].toString();
+                source.gear = model["gear"].toString();
+                const auto* raw = static_cast<const uint8_t*>(data.getData());
+                bytes.assign(raw, raw + data.getDataSize());
+              }
+            } else {
+              bytes.clear();
+            }
+          } else {
+            bytes.clear();
+          }
+        }
+
+        auto mixer = prepareCabB(source, bytes);
+        {
+          juce::ScopedLock lock(chainMutex);
+          auto* current = findBlockById(id);
+          if (!current || current->cabLoad != token) return;
+        }
+        // History/preset restores already own a whole-chain mute. Live
+        // changes mute only this wet signal and never expose the dry input.
+        const bool fade = mixer && !restoring;
+        if (fade) requestSwapFadeAndWait(id, true);
+        juce::ScopedLock lock(chainMutex);
+        auto* current = findBlockById(id);
+        if (!current) return;
+        if (fade) current->swapFadePending.store(false);
+        if (current->cabLoad != token) return;
+        current->cabLoad.reset();
+        if (mixer) {
+          if (!restoring) pushChainHistory();
+          current->cabSource = source;
+          current->modelCache[t3k::CabSource::cacheId].swap(bytes);
+          installCabB(*current, mixer);
+        } else {
+          current->cabLoadFailed = true;
+        }
+        bumpChainRevision();
+        // The outgoing mixer and cache die after the lock above.
+      }));
+}
+
 void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
   // No callbacks running → nothing audible; the change can apply directly
   // (and a click gesture on the message thread shouldn't stall on the
@@ -1363,7 +1519,7 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
     juce::ScopedLock lock(chainMutex);
     for (const auto& l : lanes)
       for (const auto& b : l)
-        if (b->modelLoading)
+        if (b->modelLoading || b->cabLoad)
           loadsQueued = true;
   }
 
@@ -1393,7 +1549,7 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
           int loadingCount = 0;
           for (const auto& l : processor.lanes)
             for (const auto& b : l)
-              if (b->modelLoading)
+              if (b->modelLoading || b->cabLoad)
                 ++loadingCount;
 
           // Progress restarts the stall clock: each landed load buys the
@@ -1533,6 +1689,12 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
     block.irNumChannels = 1;
     block.irLengthBaseSamples = 0;
     block.irIsLong = false;
+    prepared.retiredMixer = std::move(block.cabMixer);
+    block.cabLoad.reset();
+    block.cabLoadFailed = false;
+    block.cabSource = {};
+    block.cabSettings = {};
+    block.modelCache.erase(t3k::CabSource::cacheId);
 
     // Re-assert the block's A2 size in case it changed while this engine
     // was downloading/preparing (a no-op retier when it didn't).
@@ -1550,6 +1712,10 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
     std::swap(block.convolverStereo, prepared.convolverStereo);
     std::swap(block.irTailMono, prepared.irTailMono);
     std::swap(block.irTailStereo, prepared.irTailStereo);
+    if (block.cabMixer) {
+      block.cabMixer->resetA();
+      block.cabLoadFailed = false;
+    }
     block.irNumChannels = prepared.irNumChannels;
     block.irLengthBaseSamples = prepared.irLengthBaseSamples;
 

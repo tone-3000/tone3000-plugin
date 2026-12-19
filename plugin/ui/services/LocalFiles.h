@@ -16,7 +16,7 @@ namespace t3k::ui {
 
 class LocalFiles {
 public:
-  enum class Kind { file, folder };
+  enum class Kind { file, folder, cabB };
 
   LocalFiles(ChainStore& chain, Toast& toast);
   ~LocalFiles();

@@ -1,0 +1,236 @@
+#include "chain_test_helpers.h"
+
+#include <limits>
+#include <memory>
+
+namespace {
+
+using Params = t3k::CabSettings;
+constexpr int kBlock = 512;
+
+std::unique_ptr<ChainTestProcessor> rig(const char* file = "cab-ir-test.wav") {
+  auto proc = std::make_unique<ChainTestProcessor>();
+  proc->setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc->prepareToPlay(kFs, kBlock);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(makeIrBlockTree("cab", 1, 100, file), nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc->restoreFromTree(snapshot);
+  EXPECT_TRUE(waitForChainLoaded(*proc));
+  proc->prepareToPlay(kFs, kBlock);
+  return proc;
+}
+
+juce::var mixer(TONE3000Processor& proc, const std::string& id = "cab") {
+  const auto state = proc.getChainState(-1);
+  for (const auto& item : *state["chain"].getArray())
+    if (item["blockId"].toString().toStdString() == id) return item["cabMixer"];
+  return {};
+}
+
+bool ready(TONE3000Processor& proc, const std::string& id = "cab") {
+  for (int i = 0; i < 1000; ++i) {
+    const auto state = mixer(proc, id);
+    if (state.isObject() && !static_cast<bool>(state["loading"]))
+      return static_cast<bool>(state["active"]) && !static_cast<bool>(state["failed"]);
+    juce::Thread::sleep(10);
+  }
+  return false;
+}
+
+TEST(CabMixerTest, ParallelBlendMatchesTwoIndependentIRsAndMonoKeepsHardPannedCabs) {
+  auto a = rig();
+  auto b = rig("cab-ir-test-2.wav");
+  auto pair = rig();
+  ASSERT_TRUE(pair->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+  ASSERT_TRUE(ready(*pair));
+  ASSERT_TRUE(pair->setBlockParam("cab", "cabBlend", 0.25));
+  const auto noise = makeNoise(180 * kBlock, 239, 0.1f);
+  const auto left = processStereo(*a, noise).first;
+  const auto right = processStereo(*b, noise).first;
+  auto reference = left;
+  for (size_t i = 0; i < reference.size(); ++i)
+    reference[i] = 0.75f * left[i] + 0.25f * right[i];
+  ASSERT_GT(settledMaxChannelDiff(left, right), 1.0e-4f);
+  const auto mixed = processStereo(*pair, noise);
+  EXPECT_LT(settledMaxChannelDiff(mixed.first, reference), 2.0e-5f);
+  EXPECT_EQ(mixed.first, mixed.second);
+
+  ASSERT_TRUE(pair->setBlockParam("cab", "cabAPan", 0.0));
+  ASSERT_TRUE(pair->setBlockParam("cab", "cabBPan", 1.0));
+  EXPECT_TRUE(static_cast<bool>(pair->getChainState(-1)["stereoIrActive"]));
+  const auto split = processStereo(*pair, noise);
+  EXPECT_GT(settledMaxChannelDiff(split.first, split.second), 1.0e-4f);
+  letAudioGoIdle();
+  ASSERT_TRUE(pair->setBlockIrStereo("cab", false));
+  const auto mono = processStereo(*pair, noise);
+  EXPECT_EQ(mono.first, mono.second);
+  EXPECT_LT(settledMaxChannelDiff(mono.first, reference), 2.0e-5f);
+}
+
+TEST(CabMixerTest, StereoBOnMonoARespectsTheOutputRouteAndHostBlockSize) {
+  auto pair = rig();
+  ASSERT_TRUE(pair->loadCabB("cab", juce::URL(testFile("reverb-ir-stereo-test.wav"))));
+  ASSERT_TRUE(ready(*pair));
+  ASSERT_TRUE(pair->setBlockParam("cab", "cabBlend", 1.0));
+  const auto noise = makeNoise(128 * 1024, 195, 0.1f);
+  pair->prepareToPlay(kFs, 1024);
+  EXPECT_TRUE(static_cast<bool>(pair->getChainState(-1)["stereoIrActive"]));
+  const auto stereo = processStereo(*pair, noise, 1024);
+  EXPECT_GT(settledMaxChannelDiff(stereo.first, stereo.second), 1.0e-3f);
+  letAudioGoIdle();
+  ASSERT_TRUE(pair->setBlockIrStereo("cab", false));
+  pair->prepareToPlay(kFs, 128);
+  const auto mono = processStereo(*pair, noise, 128);
+  EXPECT_EQ(mono.first, mono.second);
+  EXPECT_FALSE(static_cast<bool>(pair->getChainState(-1)["stereoIrActive"]));
+}
+
+TEST(CabMixerTest, CopyAAndInvertCancelThenClearReturnsToTheSingleIR) {
+  auto proc = rig();
+  ASSERT_TRUE(proc->loadCabB("cab", {}));
+  ASSERT_TRUE(ready(*proc));
+  ASSERT_TRUE(proc->setBlockParam("cab", "cabBInvert", 1.0));
+  const auto noise = makeNoise(180 * kBlock, 91, 0.1f);
+  const auto cancelled = processStereo(*proc, noise);
+  EXPECT_LT(settledMaxChannelDiff(cancelled.first, std::vector<float>(noise.size())), 1.0e-6f);
+  letAudioGoIdle();
+  ASSERT_TRUE(proc->clearCabB("cab"));
+  EXPECT_FALSE(static_cast<bool>(mixer(*proc)["active"]));
+  auto reference = rig();
+  const auto actual = processStereo(*proc, noise);
+  EXPECT_LT(settledMaxChannelDiff(actual.first, processStereo(*reference, noise).first), 2.0e-5f);
+  EXPECT_FALSE(proc->setBlockParam("cab", "cabBlend", 1.0));
+}
+
+TEST(CabMixerTest, DelayGainPolarityAndCutsAreIndependentAcrossBlocks) {
+  // Identity kernels isolate the mixer from the WAVs and the final DC blocker.
+  t3k::CabMixer pair;
+  pair.longB = true;
+  pair.prepare(32);
+  Params settings;
+  settings.strips[0][Params::pan] = 0.0f;
+  settings.strips[1][Params::pan] = 1.0f;
+  settings.strips[1][Params::delay] = 0.1f;  // 1 ms, 48 samples at the island rate
+  settings.strips[1][Params::invert] = 1.0f;
+  settings.strips[1][Params::level] = 0.625f;  // +6 dB
+  auto process = [&](juce::AudioBuffer<float>& input) {
+    juce::dsp::AudioBlock<float> block(input);
+    pair.process(block, settings, true, 1.0f, true, [](auto&, auto&, auto&) {});
+  };
+  juce::AudioBuffer<float> audio(2, 32);
+  audio.clear();
+  audio.setSample(0, 0, 1.0f);
+  audio.setSample(1, 0, 1.0f);
+  process(audio);
+  EXPECT_FLOAT_EQ(audio.getSample(0, 0), 0.5f);
+  EXPECT_FLOAT_EQ(audio.getMagnitude(1, 0, 32), 0.0f);
+  audio.clear();
+  process(audio);
+  EXPECT_NEAR(audio.getSample(1, 16), -0.5f * juce::Decibels::decibelsToGain(6.0f), 1.0e-6f);
+  EXPECT_FLOAT_EQ(audio.getMagnitude(0, 0, 32), 0.0f);
+
+  pair.reset();
+  settings = {};
+  settings.strips[0][Params::pan] = 0.0f;
+  settings.strips[1][Params::pan] = 1.0f;
+  settings.strips[0][Params::lowCut] = 0.9f;
+  settings.strips[1][Params::highCut] = 0.1f;
+  for (int n = 0; n < 32; ++n) {
+    for (int i = 0; i < 32; ++i) {
+      audio.setSample(0, i, 1.0f);
+      audio.setSample(1, i, i % 2 == 0 ? 1.0f : -1.0f);
+    }
+    process(audio);
+  }
+  EXPECT_LT(audio.getMagnitude(0, 0, 32), 1.0e-5f);
+  EXPECT_LT(audio.getMagnitude(1, 0, 32), 1.0e-5f);
+}
+
+TEST(CabMixerTest, HistoryClipboardAndPresetCarryBothIRsAndEveryControl) {
+  juce::TemporaryFile temp;
+  ASSERT_TRUE(temp.getFile().createDirectory().wasOk());
+  auto proc = rig();
+  proc->setPresetStoreForTesting(temp.getFile());
+  ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+  ASSERT_TRUE(ready(*proc));
+  int n = 0;
+  Params expected;
+  expected.visit([&](const char* key, float& value) {
+    value = static_cast<float>(++n) / 16.0f;
+    EXPECT_TRUE(proc->setBlockParam("cab", key, value));
+  });
+  const auto check = [&](TONE3000Processor& processor, const std::string& id) {
+    ASSERT_TRUE(ready(processor, id));
+    const auto state = mixer(processor, id);
+    EXPECT_EQ(state["name"].toString(), "cab-ir-test-2");
+    expected.visit([&](const char* key, float value) {
+      EXPECT_FLOAT_EQ(static_cast<float>(state[key]), value) << key;
+    });
+  };
+  const auto saved = proc->savePreset("Dual cab");
+  ASSERT_TRUE(saved.isObject());
+  juce::MemoryBlock data;
+  proc->getStateInformation(data);
+  ASSERT_GT(data.getSize(), 4u);
+  const auto tree = juce::ValueTree::readFromData(static_cast<const char*>(data.getData()) + 4,
+                                                  data.getSize() - 4);
+  const auto cache = tree.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks")
+                        .getChild(0).getChildWithName("ModelCache");
+  ASSERT_EQ(cache.getNumChildren(), 2);
+  const auto embedded = cache.getChildWithProperty("modelId", t3k::CabSource::cacheId).getProperty("data");
+  ASSERT_NE(embedded.getBinaryData(), nullptr);
+  juce::MemoryBlock wav;
+  ASSERT_TRUE(testFile("cab-ir-test-2.wav").loadFileAsData(wav));
+  EXPECT_TRUE(*embedded.getBinaryData() == wav);
+
+  auto restored = rig();
+  restored->setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+  ASSERT_TRUE(waitForChainLoaded(*restored));
+  check(*restored, "cab");
+  ASSERT_TRUE(proc->clearCabB("cab"));
+  ASSERT_TRUE(proc->undoChain());
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  check(*proc, "cab");
+  ASSERT_TRUE(proc->redoChain());
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  EXPECT_FALSE(static_cast<bool>(mixer(*proc)["active"]));
+  ASSERT_TRUE(proc->loadPreset(saved["id"].toString()));
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  check(*proc, "cab");
+  ASSERT_TRUE(proc->copyChainBlock("cab"));
+  const auto pasted = proc->pasteChainBlock("left", 1);
+  ASSERT_FALSE(pasted.empty());
+  check(*proc, pasted);
+  const auto duplicate = proc->duplicateChainBlock("cab", "left", 2);
+  ASSERT_FALSE(duplicate.empty());
+  check(*proc, duplicate);
+  proc.reset();
+  temp.getFile().deleteRecursively();
+}
+
+TEST(CabMixerTest, BadReplacementKeepsTheOldPairAndSwapAOnlyChangesA) {
+  auto proc = rig();
+  ASSERT_TRUE(proc->loadCabB("cab", {}));
+  ASSERT_TRUE(ready(*proc));
+  ASSERT_FALSE(proc->loadCabB("cab", juce::URL(testFile("a2-amp-test.nam"))));
+  juce::TemporaryFile broken(".wav");
+  ASSERT_TRUE(broken.getFile().replaceWithText("bad wave"));
+  ASSERT_TRUE(proc->loadCabB("cab", juce::URL(broken.getFile())));
+  EXPECT_FALSE(ready(*proc));
+  EXPECT_TRUE(static_cast<bool>(mixer(*proc)["active"]));
+  EXPECT_TRUE(static_cast<bool>(mixer(*proc)["failed"]));
+  EXPECT_FALSE(proc->setBlockParam("cab", "cabBlend", std::numeric_limits<double>::quiet_NaN()));
+  ASSERT_TRUE(proc->setBlockParam("cab", "cabBDelay", 0.2));
+  ASSERT_TRUE(proc->loadLocalTonePath(testFile("cab-ir-test-2.wav"), "cab").isObject());
+  for (int i = 0; i < 1000 && static_cast<bool>(proc->getChainState(-1)["chain"][0]["modelLoading"]); ++i)
+    juce::Thread::sleep(10);
+  const auto block = proc->getChainState(-1)["chain"][0];
+  EXPECT_TRUE(static_cast<bool>(block["loaded"]));
+  EXPECT_FALSE(static_cast<bool>(block["modelLoading"]));
+  EXPECT_TRUE(static_cast<bool>(block["tone"]["local"]));
+  EXPECT_EQ(block["cabMixer"]["name"].toString(), "cab");
+  EXPECT_FLOAT_EQ(static_cast<float>(block["cabMixer"]["cabBDelay"]), 0.2f);
+}
+
+}  // namespace

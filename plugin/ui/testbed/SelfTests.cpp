@@ -4706,6 +4706,65 @@ struct BlockNormalizeControlTests : juce::UnitTest {
   }
 };
 
+struct CabMixerTests : juce::UnitTest {
+  CabMixerTests() : juce::UnitTest("Dual Cab controls", "ui") {}
+
+  void runTest() override {
+    beginTest("An IR opens Dual Cab without an advanced preference");
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("cab-mixer-empty");
+    expect(scenario != nullptr);
+    if (!scenario) return;
+    MockBackend backend(scenario->data);
+    juce::DocumentWindow window("Dual Cab", juce::Colours::black, 0);
+    ScaledHost host(backend, *scenario, fixtures.root);
+    window.setContentNonOwned(&host, true);
+    window.setVisible(true);
+    drive::wait(400);
+    auto& root = host.pluginRoot();
+    auto& chain = root.services().chain;
+    const auto click = [&](const char* name) {
+      auto* button = drive::buttonNamed(root, name);
+      expect(button != nullptr, name);
+      if (button) drive::click(root, *button);
+    };
+    click("DUAL CAB");
+    auto* blend = dynamic_cast<Knob*>(drive::find(root, [](juce::Component& c) {
+      return c.getName() == "cabBlend" && c.isShowing();
+    }));
+    expect(blend != nullptr);
+    if (!blend) return;
+    expect(!blend->isEnabled());
+    expect(drive::buttonNamed(root, "LOAD WAV") != nullptr);
+
+    beginTest("Pinning A enables both strips and the blend. The new settings survive resync.");
+    click("COPY A");
+    expect(blend->isEnabled());
+    expectWithinAbsoluteError(blend->value(), 0.5f, 1.0e-5f);
+    expect(blend->keyPressed(juce::KeyPress(juce::KeyPress::endKey)));
+    click("cabBInvert");
+    chain.refresh(true);
+    const auto* item = chain.state().findBlock("blk-3");
+    expect(item && item->cabActive && item->cabName == "M201 Cap Edge");
+    if (item) {
+      expectWithinAbsoluteError(item->cabSettings.blend, 1.0f, 1.0e-5f);
+      expect(item->cabSettings.strips[1][CabSettings::invert] > 0.5f);
+      expect(item->cabSettings.strips[0][CabSettings::invert] < 0.5f);
+    }
+
+    beginTest("The EQ and cab panels are exclusive. Clearing B restores single-IR controls.");
+    click("EQ");
+    expect(!blend->isShowing());
+    click("DUAL CAB");
+    expect(blend->isShowing());
+    click("CLEAR");
+    expect(!blend->isEnabled());
+    click("DUAL CAB");
+    expect(!blend->isShowing());
+    window.setVisible(false);
+  }
+};
+
 // An IR block's card shows whether the IR runs stereo or mono, and why. The
 // glyph is a button only where the choice is the user's, and the output
 // meter splits while an IR runs stereo (issue #122).
@@ -5708,6 +5767,7 @@ PresetReorderTests presetReorderTests;
 ChainCrossLaneDragTests chainCrossLaneDragTests;
 BlockSizeToggleTests blockSizeToggleTests;
 BlockNormalizeControlTests blockNormalizeControlTests;
+CabMixerTests cabMixerTests;
 IrImageTests irImageTests;
 MidiMapCommitTests midiMapCommitTests;
 TunerMuteTests tunerMuteTests;

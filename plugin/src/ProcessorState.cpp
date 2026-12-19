@@ -196,6 +196,16 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   blockState.setProperty("outputGain", block.outputGainNormalized, nullptr);
   blockState.setProperty("mix", block.mixNormalized, nullptr);
 
+  if (block.type == ChainBlockType::IR && block.cabSource.present()) {
+    juce::ValueTree mixer("CabMixer");
+    mixer.setProperty("name", block.cabSource.name, nullptr);
+    mixer.setProperty("url", block.cabSource.url, nullptr);
+    mixer.setProperty("gear", block.cabSource.gear, nullptr);
+    auto settings = block.cabSettings;
+    settings.visit([&](const char* key, float value) { mixer.setProperty(key, value, nullptr); });
+    blockState.appendChild(mixer, nullptr);
+  }
+
   if (block.type != ChainBlockType::INSERT) {
     blockState.setProperty("toneId", block.toneId, nullptr);
     blockState.setProperty("toneJson", block.toneJson, nullptr);
@@ -210,6 +220,12 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
   block.enabled = static_cast<bool>(blockState.getProperty("enabled", true));
   block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
   block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
+  if (block.type == ChainBlockType::IR) {
+    block.cabSource = t3k::CabSource::read(blockState);
+    block.cabSettings = t3k::CabSettings::read(blockState.getChildWithName("CabMixer"));
+    block.cabLoad.reset();
+    block.cabLoadFailed = false;
+  }
   block.inputGainNormalized = static_cast<float>(blockState.getProperty("inputGain", 0.5f));
   block.outputGainNormalized = static_cast<float>(blockState.getProperty("outputGain", 0.5f));
   block.mixNormalized = static_cast<float>(blockState.getProperty("mix", 1.0f));

@@ -44,6 +44,7 @@ enum class Key {
   blockIn, blockOut, blockOutIr, blockMix, blockNormalize, blockNormalizeOverridden, blockSize,
   irStereo, irMonoUser, irMonoFile, irMonoNamAfter, irMonoStereoChains, irMonoDualMono, irMonoOutput,
   irMonoSpread,
+  cabMixer, cabLoad, cabCopy, cabClear, cabBlend, cabLevel, cabPan, cabDelay, cabLow, cabHigh, cabInvert,
   blockSizeChip, blockCalibrated, blockUncalibrated, eqToggle, toneInfo, toneInfoLogin, viewOnT3k,
   favoriteTone, unfavoriteTone, eqSlidersView, eqCurveView, eqReset, eqPre, eqPower, shareTone,
   modelSelectSignedOut, backToChain,

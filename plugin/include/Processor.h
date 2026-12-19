@@ -298,6 +298,10 @@ public:
   // Per-block stereo/mono choice for a stereo IR (ChainBlock::irStereoEnabled).
   // Chain state, undoable. Rides the chain-edit fade like setBlockSlimSize.
   bool setBlockIrStereo(const std::string& blockId, bool stereo);
+  // A local WAV or a snapshot of the current A (empty URL). The previous
+  // pair keeps playing until the replacement has been fully prepared.
+  bool loadCabB(const std::string& blockId, const juce::URL& file);
+  bool clearCabB(const std::string& blockId);
 
   // Default NAM A2 size for newly added blocks (machine-wide user setting,
   // like multi-core), in the same slimmable-size domain. Existing blocks
@@ -671,7 +675,7 @@ private:
     return kChainBaseSampleRate * chainOversampleFactor.load(std::memory_order_relaxed);
   }
 
-  struct PreparedBlockModel {
+  struct PreparedBlockModel : t3k::IrKernel {
     bool success = false;
 
     // The chain-domain block size the engines were prepared for. Prepares can
@@ -691,16 +695,9 @@ private:
 
     std::unique_ptr<NamEngine> namEngine;
 
-    std::unique_ptr<juce::dsp::Convolution> convolverMono;
-    std::unique_ptr<juce::dsp::Convolution> convolverStereo;
-    std::unique_ptr<IrTail> irTailMono, irTailStereo;
-    int irNumChannels = 1;
-    int irLengthBaseSamples = 0;  // base-rate kernel length (tail reporting)
-    // Kernel length vs the short/long cutoff. The block's classification
-    // (ChainBlock::irIsLong) is settled at apply time, where the tone's gear
-    // can override this; see irIsLongFor in ProcessorModelLoader.cpp.
-    bool irIsLongByLength = false;
-    float irNormalizationGainLinear = 1.0f;
+    // On an IR -> NAM swap the outgoing parallel engine travels with A
+    // and is destroyed after the caller releases chainMutex.
+    std::unique_ptr<t3k::CabMixer> retiredMixer;
   };
 
   /** CPU/file heavy; call without holding `chainMutex`. NAM engines come out
@@ -989,6 +986,11 @@ private:
   // flagged loadFailed so the UI shows the retry affordance instead of an
   // eternal loader.
   void queueActiveModelLoad(ChainBlock& block);
+  void restoreCabB(ChainBlock& block);
+  void queueCabB(ChainBlock& block, bool restoring, const juce::URL& file);
+  std::unique_ptr<t3k::CabMixer> prepareCabB(const t3k::CabSource& source,
+                                             const std::vector<uint8_t>& bytes);
+  void installCabB(ChainBlock& block, std::unique_ptr<t3k::CabMixer>& mixer);
 
   ChainHistory chainHistory;
 
@@ -1205,6 +1207,9 @@ private:
     double slimSize = 0.0;
     std::vector<uint8_t> bytes;
     PreparedBlockModel prepared;
+    t3k::CabSource cabSource;
+    std::vector<uint8_t> cabBytes;
+    std::unique_ptr<t3k::CabMixer> cabMixer;
   };
   struct StagedPreset {
     int generation = 0;

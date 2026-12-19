@@ -225,6 +225,51 @@ bool MockBackend::setBlockSlimSize(const std::string& blockId, double slimSize) 
   return false;
 }
 
+juce::DynamicObject* MockBackend::cabBlock(const std::string& blockId) {
+  for (const auto* lane : kLaneKeys)
+    if (auto* blocks = chain_[lane].getArray())
+      for (auto& block : *blocks)
+        if (block["blockId"].toString().toStdString() == blockId && block["tone"]["format"].toString() == "ir")
+          return block.getDynamicObject();
+  return nullptr;
+}
+
+bool MockBackend::loadCabB(const std::string& blockId, const juce::URL& file) {
+  auto* block = cabBlock(blockId);
+  if (!block) return false;
+  juce::String name;
+  if (file.isEmpty()) {
+    const auto& tone = block->getProperty("tone");
+    name = tone["title"].toString();
+    if (const auto* models = tone["models"].getArray())
+      for (const auto& model : *models)
+        if (model["id"] == block->getProperty("activeModelId")) name = model["name"].toString();
+  } else {
+    name = file.getLocalFile().getFileNameWithoutExtension();
+  }
+  block->setProperty("cabMixer", obj({{"active", true}, {"name", name}}));
+  bumpChain();
+  return true;
+}
+
+bool MockBackend::clearCabB(const std::string& blockId) {
+  auto* block = cabBlock(blockId);
+  if (!block) return false;
+  block->removeProperty("cabMixer");
+  bumpChain();
+  return true;
+}
+
+bool MockBackend::setBlockParam(const std::string& blockId, const juce::String& key, double value) {
+  if (!key.startsWith("cab")) return true;
+  auto* block = cabBlock(blockId);
+  auto* mixer = block ? block->getProperty("cabMixer").getDynamicObject() : nullptr;
+  if (!mixer) return false;
+  mixer->setProperty(key, value);
+  bumpChain();
+  return true;
+}
+
 // The processor's rule for a block that has the choice: the image follows
 // the setting, and the chain puts out stereo while any block runs stereo.
 bool MockBackend::setBlockIrStereo(const std::string& blockId, bool stereo) {

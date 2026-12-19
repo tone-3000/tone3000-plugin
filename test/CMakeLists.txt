@@ -39,6 +39,7 @@ target_sources(DspTests PRIVATE
     src/ir_block_size_tests.cpp
     src/ir_classification_tests.cpp
     src/ir_stereo_tests.cpp
+    src/cab_mixer_tests.cpp
     src/ir_temp_file_tests.cpp
     src/local_load_tests.cpp
     src/model_url_auth_tests.cpp

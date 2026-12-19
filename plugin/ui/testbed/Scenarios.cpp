@@ -27,6 +27,29 @@ Fixtures Fixtures::load(const juce::File& scenariosJson) {
       f.scenarios.push_back(std::move(s));
     }
   }
+  // Share the detail fixture (including its catalog data and artwork).
+  // Only the open block and the two IRs differ between these captures.
+  if (const auto* detail = f.find("main-detail")) {
+    const auto data = detail->data;
+    for (const juce::String id : {"cab-detail", "cab-mixer-empty", "cab-mixer"}) {
+      Scenario scenario{id, data.clone(), id != "cab-detail"};
+      scenario.data.getDynamicObject()->setProperty("id", id);
+      scenario.data["sessionStorage"].getDynamicObject()->setProperty("t3k.detailBlockId", "blk-3");
+      for (auto& item : *scenario.data["chain"]["chain"].getArray()) {
+        if (item["blockId"].toString() != "blk-3") continue;
+        const bool pair = id == "cab-mixer";
+        item.getDynamicObject()->setProperty("irImage", pair ? "stereo" : "mono-file");
+        scenario.data["chain"].getDynamicObject()->setProperty("stereoIrActive", pair);
+        if (pair)
+          item.getDynamicObject()->setProperty("cabMixer", juce::JSON::parse(R"({
+            "name":"Vintage 30 - Ribbon 121","active":true,"cabBlend":0.42,
+            "cabAPan":0.18,"cabBPan":0.82,"cabBLevel":0.43,"cabBDelay":0.065,
+            "cabALow":0.34,"cabAHigh":0.75,"cabBLow":0.41,"cabBHigh":0.64,"cabBInvert":1
+          })"));
+      }
+      f.scenarios.push_back(std::move(scenario));
+    }
+  }
   return f;
 }
 
@@ -88,7 +111,14 @@ void searchByClip(PluginRoot& root) {
 // initial state to reach the screen being captured.
 const std::map<juce::String, Drive>& drives() {
   using namespace drive;
+  const auto openCab = [](PluginRoot& root, MockBackend&) {
+    clickByHelp(root, "Dual Cab");
+    wait(150);
+    unhover(root);
+  };
   static const std::map<juce::String, Drive> table = {
+      {"cab-mixer-empty", openCab},
+      {"cab-mixer", openCab},
       {"chrome-account-signed-out",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Account:");

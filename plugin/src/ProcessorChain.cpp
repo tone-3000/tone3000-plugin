@@ -307,7 +307,10 @@ void TONE3000Processor::retoneBlock(ChainBlock& block, const ParsedTone& parsed)
   block.activeModelId = parsed.firstModelId;
   block.modelLoading = true;
   block.loadFailed = false;
+  // A changes independently of B, including a catalog tone swap.
+  auto cabB = block.modelCache.extract(t3k::CabSource::cacheId);
   block.modelCache.clear();
+  if (!cabB.empty()) block.modelCache.insert(std::move(cabB));
 }
 
 // A tone block for `parsed`, not yet in a lane and not yet loading its
@@ -411,7 +414,9 @@ std::string TONE3000Processor::landToneBlock(std::unique_ptr<ChainBlock> block,
   alignLaneLengths();
 
   bumpChainRevision();
-  queueActiveModelLoad(*findBlockById(newId));
+  auto& added = *findBlockById(newId);
+  queueActiveModelLoad(added);
+  restoreCabB(added);
   return newId;
 }
 
@@ -565,6 +570,8 @@ std::unique_ptr<ChainBlock> TONE3000Processor::detachCommittedTone(ChainBlock& b
   // tone reloads from if the audition is cancelled.
   committed->modelCache = std::move(block.modelCache);
   block.modelCache.clear();
+  if (auto it = committed->modelCache.find(t3k::CabSource::cacheId); it != committed->modelCache.end())
+    block.modelCache.emplace(it->first, it->second);
   return committed;
 }
 
@@ -647,6 +654,9 @@ bool TONE3000Processor::cancelAudition() {
       setToneOnBlock(*block, own.toneId, own.toneJson, own.toneVar);
       block->activeModelId = own.activeModelId;
       block->modelCache = std::move(own.modelCache);
+      block->cabSource = own.cabSource;
+      block->cabSettings = own.cabSettings;
+      restoreCabB(*block);
       block->loadFailed = false;
       block->modelLoading = true;
       queueActiveModelLoad(*block);  // cache-first: the bytes came back with it
@@ -1181,6 +1191,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     juce::var eq;
     bool rtFailed = false;
     juce::String irImage;  // loaded IR blocks only
+    t3k::CabSettings cabSettings;
+    juce::String cabName;
+    bool cabLoading = false, cabFailed = false, cabActive = false, cabPan = false;
   };
 
   juce::uint32 revision = 0;
@@ -1216,7 +1229,12 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     // `onChain`: the block runs on one channel of a stereo rig (a chain or
     // the head), not on the whole buffer (a mono rig, or the tail's bus).
     auto irImageOf = [&](const ChainBlock& block, bool namAfter, bool onChain) {
-      if (block.irNumChannels < 2 || block.convolverStereo == nullptr)
+      const auto& strips = block.cabSettings.strips;
+      const bool stereoPair = block.cabMixer &&
+                              (block.cabMixer->second.convolverStereo || !block.irStereoEnabled ||
+                               strips[0][t3k::CabSettings::pan] != 0.5f ||
+                               strips[1][t3k::CabSettings::pan] != 0.5f);
+      if (!stereoPair && !block.convolverStereo)
         return "mono-file";
       if (!stereoOut)
         return "mono-output";
@@ -1257,6 +1275,12 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
         row.irLong = block->type == ChainBlockType::IR && block->irIsLong;
         if (block->type == ChainBlockType::IR && block->loaded && block->convolverMono != nullptr) {
           row.irImage = irImageOf(*block, i < lastNamIndex, onChain);
+          row.cabSettings = block->cabSettings;
+          row.cabName = block->cabSource.name;
+          row.cabLoading = block->cabLoad != nullptr;
+          row.cabFailed = block->cabLoadFailed;
+          row.cabActive = block->cabMixer != nullptr;
+          row.cabPan = stereoOut && !dualMono && !onChain && i > lastNamIndex && block->irStereoEnabled;
           stereoIr = stereoIr || (block->enabled && row.irImage == "stereo");
         }
         // NAM calibration metadata off the loaded engine, absent when the
@@ -1351,8 +1375,18 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
       item->setProperty("irLong", row.irLong);
       // How an IR block runs its file: "stereo", or "mono-<why>". The block
       // card shows it and offers the stereo/mono choice where there is one.
-      if (row.irImage.isNotEmpty())
+      if (row.irImage.isNotEmpty()) {
         item->setProperty("irImage", row.irImage);
+        juce::DynamicObject::Ptr mixer = new juce::DynamicObject();
+        auto settings = row.cabSettings;
+        settings.visit([&](const char* key, float value) { mixer->setProperty(key, value); });
+        mixer->setProperty("name", row.cabName);
+        mixer->setProperty("loading", row.cabLoading);
+        mixer->setProperty("failed", row.cabFailed);
+        mixer->setProperty("active", row.cabActive);
+        mixer->setProperty("panEnabled", row.cabPan);
+        item->setProperty("cabMixer", mixer.get());
+      }
 
       if (row.hasInputDbu)
         item->setProperty("inputLevelDbu", row.inputDbu);
@@ -1741,6 +1775,21 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
   ChainBlock* block = findBlockById(blockId);
   if (block == nullptr || block->type == ChainBlockType::INSERT)
     return false;
+
+  if (param.startsWith("cab")) {
+    auto updated = block->cabSettings;
+    if (block->type != ChainBlockType::IR || !block->cabMixer || !updated.set(param, value))
+      return false;
+    const bool toggle = param.endsWith("Invert");
+    pushChainHistory(toggle ? juce::String() : "param:" + juce::String(blockId) + ":" + param);
+    block->cabSettings = updated;
+    if (param.endsWith("Delay")) refreshIrTailLength();
+    if (toggle)
+      bumpChainRevision();
+    else
+      deferredRevisionBump();
+    return true;
+  }
 
   // Validate before recording history, so failed calls never leave an entry.
   const bool isContinuous = param == "inputGain" || param == "outputGain" || param == "mix";
