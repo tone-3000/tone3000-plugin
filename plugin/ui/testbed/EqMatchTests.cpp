@@ -1,0 +1,108 @@
+#include "Drive.h"
+#include "Host.h"
+#include "MockBackend.h"
+#include "Scenarios.h"
+#include "core/EqMatch.h"
+#include "core/EqMath.h"
+
+#include <limits>
+
+namespace t3k::ui::testbed {
+namespace {
+
+struct EqMatchTests : juce::UnitTest {
+  EqMatchTests() : juce::UnitTest("Match EQ", "ui") {}
+
+  void runTest() override {
+    beginTest("silence, non-finite samples and non-local URLs fail closed");
+    juce::AudioBuffer<float> silent(1, 48000);
+    silent.clear();
+    expect(!match::analyse(silent, 48000));
+    silent.setSample(0, 0, std::numeric_limits<float>::infinity());
+    expect(!match::analyse(silent, 48000));
+    expect(!match::reference(juce::URL("https://test.invalid/reference.wav")));
+
+    beginTest("matching identical material ignores level and preserves opposite polarity stereo");
+    const auto source = MockBackend::matchPhrase(false);
+    const auto target = MockBackend::matchPhrase(true);
+    const int frames = static_cast<int>(source.size());
+    juce::AudioBuffer<float> input(2, frames);
+    input.copyFrom(0, 0, source.data(), frames);
+    input.copyFrom(1, 0, source.data(), frames);
+    input.applyGain(1, 0, frames, -1.0f);
+    const auto a = match::analyse(input, 48000);
+    input.applyGain(0.125f);
+    const auto quieter = match::analyse(input, 48000);
+    input.copyFrom(0, 0, target.data(), frames);
+    input.copyFrom(1, 0, target.data(), frames);
+    const auto b = match::analyse(input, 48000);
+    expect(a && b && quieter);
+    if (!a || !b || !quieter) return;
+    const std::vector<EqBand> bands{
+        {EqBandType::lowshelf, 85, 2, 0.71}, {EqBandType::bell, 220, -2.5, 1.2},
+        {EqBandType::bell, 800, 3, 0.9}, {EqBandType::bell, 2200, 1.5, 1.4},
+        {EqBandType::bell, 4500, -1, 2}, {EqBandType::highcut, 9500, 0, 0.71}};
+    const auto same = match::fit(*a, *quieter, bands, 48000, {});
+    expect(static_cast<bool>(same));
+    if (same) for (const auto delta : *same) expect(std::abs(delta) < 0.01);
+
+    beginTest("the fit corrects both peaks and honours cuts, bass protection and the combined limit");
+    match::Options options;
+    options.limitDb = 3;
+    options.amount = 1;
+    const auto result = match::fit(*b, *a, bands, 48000, options);
+    expect(static_cast<bool>(result));
+    if (result) {
+      expect((*result)[0] == 0 && (*result)[5] == 0);
+      expect((*result)[2] < -0.5 && (*result)[3] > 0.5);
+      auto changed = bands;
+      for (size_t i = 0; i < bands.size(); ++i) {
+        expect(std::abs((*result)[i]) <= 3);
+        changed[i].gainDb += (*result)[i];
+      }
+      std::vector<double> hz;
+      for (int i = 0; i <= 256; ++i) hz.push_back(eq::normToFreq(i / 256.0));
+      const auto before = eq::responseDb(bands, 48000, hz);
+      const auto after = eq::responseDb(changed, 48000, hz);
+      for (size_t i = 0; i < hz.size(); ++i)
+        expect(std::abs(before[i] - after[i]) <= (hz[i] <= 120 ? 0.501 : 3.001));
+    }
+
+    beginTest("zero amount is neutral and unsupported frequencies do not create boosts");
+    options.amount = 0;
+    const auto zero = match::fit(*b, *a, bands, 48000, options);
+    expect(zero && *zero == EqMatchCapture::Changes{});
+    match::Spectrum absent;
+    absent.fill(-120);
+    expect(!match::fit(*b, absent, bands, 48000, {}));
+
+    beginTest("a local WAV drives the actual editor from Listen through A/B and Cancel or Apply");
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    for (const bool apply : {false, true}) {
+      const auto* scenario = fixtures.find(apply ? "main-detail-eq-match-original" : "main-detail-eq-match-ready");
+      if (!scenario) { expect(false, "Missing scenario"); return; }
+      const auto* driveScenario = driveFor(scenario->id);
+      if (!driveScenario) { expect(false, "Missing drive"); return; }
+      MockBackend backend(scenario->data);
+      ScaledHost host(backend, *scenario, fixtures.root);
+      auto& root = host.pluginRoot();
+      drive::wait(400);
+      const auto revision = backend.chainRevision();
+      (*driveScenario)(root, backend);
+      auto* button = drive::buttonNamed(root, apply ? "Apply EQ" : "Cancel");
+      expect(button && button->isEnabled());
+      expect(backend.hasMatch() && backend.comparingMatch() == !apply);
+      expect(backend.chainRevision() == revision);
+      expect(drive::unnamedFocusables(root).isEmpty());
+      if (button) drive::click(root, *button);
+      drive::wait(100);
+      expect(!backend.hasMatch());
+      expect(backend.chainRevision() == revision + (apply ? 1u : 0u));
+      expect(drive::buttonNamed(root, "Apply EQ") == nullptr);
+    }
+  }
+};
+
+EqMatchTests eqMatchTests;
+}  // namespace
+}  // namespace t3k::ui::testbed

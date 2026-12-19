@@ -30,6 +30,7 @@ target_sources(UiTestbed PRIVATE
     Compare.cpp
     Drive.h
     Drive.cpp
+    EqMatchTests.cpp
     Host.h
     Host.cpp
     MockBackend.h
@@ -61,6 +62,7 @@ target_link_libraries(UiTestbed PRIVATE
     juce::juce_gui_extra
     juce::juce_audio_processors
     juce::juce_audio_utils
+    juce::juce_dsp
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags
 )

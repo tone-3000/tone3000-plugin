@@ -9,6 +9,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "../../include/EqMatchCapture.h"
 
 #include <string>
 #include <vector>
@@ -92,6 +93,10 @@ public:
   virtual bool setBlockEqEnabled(const std::string& blockId, bool enabled) = 0;
   virtual bool setBlockEqPre(const std::string& blockId, bool pre) = 0;
   virtual bool resetBlockEq(const std::string& blockId) = 0;
+  virtual bool beginEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take) = 0;
+  virtual bool previewEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take,
+                              const EqMatchCapture::Changes& db, bool listen) = 0;
+  virtual bool finishEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take, bool apply) = 0;
   virtual bool setBlockSpectrumEnabled(const std::string& blockId, bool enabled) = 0;
   virtual juce::var getBlockSpectrum(const std::string& blockId) = 0;
 

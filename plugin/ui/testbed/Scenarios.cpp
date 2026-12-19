@@ -6,8 +6,10 @@
 #include <vector>
 
 #include "Drive.h"
+#include "MockBackend.h"
 #include "services/AudioClip.h"
 #include "views/PluginRoot.h"
+#include "views/block/EqMatchView.h"
 #include "views/browser/FilterChip.h"
 #include "views/modals/AudioSearchModal.h"
 #include "widgets/DbMeter.h"
@@ -25,6 +27,15 @@ Fixtures Fixtures::load(const juce::File& scenariosJson) {
       s.data = entry;
       s.hasDrive = static_cast<bool>(entry.getProperty("hasDrive", false));
       f.scenarios.push_back(std::move(s));
+      // These drives start with the very same block, EQ and viewport.
+      if (entry["id"].toString() == "main-detail-eq-curve") {
+        for (const auto* id : {"main-detail-eq-match", "main-detail-eq-match-original", "main-detail-eq-match-ready"}) {
+          auto data = entry.clone();
+          data.getDynamicObject()->setProperty("id", id);
+          data.getDynamicObject()->setProperty("title", "Match EQ");
+          f.scenarios.push_back({id, data, true});
+        }
+      }
     }
   }
   return f;
@@ -82,6 +93,40 @@ void searchByClip(PluginRoot& root) {
   if (auto* search = drive::buttonNamed(root, "Search")) drive::click(root, *search);
   drive::wait(700);
   drive::unhover(root);
+}
+
+void openEqMatch(PluginRoot& root) {
+  drive::clickByHelp(root, "EQ:");
+  drive::wait(200);
+  drive::clickByHelp(root, "Match EQ:");
+  drive::unhover(root);
+}
+
+void compareEqMatch(PluginRoot& root, bool original) {
+  openEqMatch(root);
+  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getNonexistentChildFile("Rhythm reference", ".wav");
+  const auto wav = AudioClip::encodeWav24(MockBackend::matchPhrase(true));
+  if (!file.replaceWithData(wav.getData(), wav.getSize())) return;
+  if (auto* view = dynamic_cast<EqMatchView*>(drive::find(root, [](juce::Component& c) {
+        return dynamic_cast<EqMatchView*>(&c) != nullptr;
+      }))) {
+    view->filesDropped({file.getFullPathName()}, 0, 0);
+    const auto waitFor = [&root](const char* name) {
+      for (int i = 0; i < 250; ++i) {
+        auto* button = drive::buttonNamed(root, name);
+        if (button && button->isEnabled()) return true;
+        drive::wait(20);
+      }
+      return false;
+    };
+    if (waitFor("Listen")) {
+      drive::clickByHelp(root, "Listen:");
+      if (waitFor("Apply EQ") && original) drive::clickByHelp(root, "A Original:");
+    }
+    drive::unhover(root);
+  }
+  file.deleteFile();
 }
 
 // Drive steps keyed by scenario id: what a user does from the scenario's
@@ -185,6 +230,9 @@ const std::map<juce::String, Drive>& drives() {
          clickByHelp(root, "Curve:");
          wait(400);
        }},
+      {"main-detail-eq-match", [](PluginRoot& root, MockBackend&) { openEqMatch(root); }},
+      {"main-detail-eq-match-ready", [](PluginRoot& root, MockBackend&) { compareEqMatch(root, false); }},
+      {"main-detail-eq-match-original", [](PluginRoot& root, MockBackend&) { compareEqMatch(root, true); }},
       {"main-detail-model-select",
        [](PluginRoot& root, MockBackend&) {
          wait(200);  // the catalog list lands

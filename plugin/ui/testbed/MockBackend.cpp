@@ -358,6 +358,67 @@ void MockBackend::setMultiCore(bool enabled) {
   bumpChain();
 }
 
+// Fixed synthetic source. Both sides go through the real spectrum analysis
+// and gain fit. Only the live processor and audio input are simulated.
+std::vector<float> MockBackend::matchPhrase(bool reference) {
+  constexpr int rate = 48000;
+  const int count = rate * EqMatchCapture::seconds;
+  juce::Random random(7129);
+  std::vector<float> data(static_cast<size_t>(count));
+  for (auto& sample : data) sample = 0.18f * (random.nextFloat() - 0.5f);
+  auto shape = [&](juce::IIRCoefficients coefficients) {
+    juce::IIRFilter filter;
+    filter.setCoefficients(coefficients);
+    filter.processSamples(data.data(), count);
+  };
+  shape(juce::IIRCoefficients::makeHighPass(rate, 95));
+  shape(juce::IIRCoefficients::makeLowPass(rate, 4100));
+  shape(juce::IIRCoefficients::makePeakFilter(rate, 800, 1, reference ? 0.5f : 2.3f));
+  shape(juce::IIRCoefficients::makePeakFilter(rate, 2200, 1, reference ? 2.0f : 0.5f));
+  return data;
+}
+
+bool MockBackend::beginEqMatch(const std::string&, const EqMatchCapture::Ptr& take) {
+  if (!take || take->revision != chainRevision()) return false;
+  auto samples = matchPhrase(false);
+  auto* channel = samples.data();
+  take->push(juce::AudioBuffer<float>(&channel, 1, static_cast<int>(samples.size())));
+  matchTake_ = take;
+  return true;
+}
+
+bool MockBackend::previewEqMatch(const std::string&, const EqMatchCapture::Ptr& take,
+                                 const EqMatchCapture::Changes& db, bool listen) {
+  if (!take || take != matchTake_ || take->revision != chainRevision()) return false;
+  changes_ = db;
+  comparing_ = listen;
+  return true;
+}
+
+bool MockBackend::finishEqMatch(const std::string& id, const EqMatchCapture::Ptr& take, bool apply) {
+  if (!take || take != matchTake_) return false;
+  comparing_ = false;
+  matchTake_.reset();
+  if (!apply) return true;
+  for (const auto* key : kLaneKeys) {
+    if (const auto* lane = chain_[key].getArray()) {
+      for (const auto& item : *lane) {
+        if (item["blockId"].toString().toStdString() != id) continue;
+        const auto* bands = item["params"]["eq"]["bands"].getArray();
+        if (!bands || bands->size() != static_cast<int>(changes_.size())) return false;
+        for (int i = 0; i < bands->size(); ++i) {
+          auto* band = bands->getReference(i).getDynamicObject();
+          const auto gain = static_cast<double>(band->getProperty("gainDb"));
+          band->setProperty("gainDb", gain + changes_[static_cast<size_t>(i)]);
+        }
+        bumpChain();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 juce::var MockBackend::getBlockSpectrum(const std::string& blockId) {
   if (signal_ != nullptr) return signal_->spectrum(blockId);
   // A static guitar-ish spectrum: low-mid hump falling off.
