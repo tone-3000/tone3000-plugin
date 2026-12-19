@@ -136,10 +136,14 @@ TEST(IrLoadTest, ShortStereoKeepsBothKernelsAfterHostBlockSizeChange) {
   const auto in = makeNoise(32768, 42, 0.2f);
   const auto [left, right] = processStereo(proc, in, 64);
   EXPECT_EQ(bestCorrelationLag(left, right, 16384, 8192, 64), 32);
+  EXPECT_GT(settledMaxChannelDiff(left, right, 16384), 1e-3f);
 
   ASSERT_TRUE(proc.setBlockIrStereo("blk-ir", false));
   const auto [monoL, monoR] = processStereo(proc, in, 64);
-  EXPECT_EQ(settledMaxChannelDiff(monoL, monoR, 16384), 0.0f);
+  // Independent channel processing can differ by roundoff on Apple Silicon.
+  // Require exact temporal alignment and less than -120 dBFS residual.
+  EXPECT_EQ(bestCorrelationLag(monoL, monoR, 16384, 8192, 64), 0);
+  EXPECT_LT(settledMaxChannelDiff(monoL, monoR, 16384), 1e-6f);
   EXPECT_GT(*std::max_element(monoL.begin() + 16384, monoL.end()), 1e-4f);
 }
 
