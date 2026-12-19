@@ -54,7 +54,7 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
 
 void TONE3000Processor::queueActiveModelLoad(ChainBlock& block, bool anchorOnly) {
   if (block.dynamicSettings.layout && !anchorOnly) {
-    queueDynamicAmpLoad(block, block.dynamicSettings, false);
+    queueDynamicAmpLoad(block, block.dynamicSettings, BankLoad::Restore);
     return;
   }
   block.setModelRequest(0);

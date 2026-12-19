@@ -38,7 +38,7 @@ bool TONE3000Processor::setDynamicAmp(const std::string& blockId, const juce::va
         bumpChainRevision();
         return false;
       }
-      queueDynamicAmpLoad(*block, std::move(settings), true);
+      queueDynamicAmpLoad(*block, std::move(settings), BankLoad::Edit);
       bumpChainRevision();
       return true;
     }
@@ -131,12 +131,12 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareDynamicAmp(
 }
 
 void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSettings settings,
-                                            bool userEdit) {
+                                            BankLoad mode) {
   block.dynamicError.clear();
   block.setModelRequest(++modelGeneration, true);
   loadingThreadPool.addJob(std::function<void()>(
       [this, blockId = block.id, request = block.modelRequest, size = block.namSlimSize,
-       settings = std::move(settings), userEdit]() mutable {
+       settings = std::move(settings), mode]() mutable {
         // A superseded load (tone/model switch, undo, removal or a later
         // request) never publishes its cache, engine, error or history.
         const auto current = [&]() -> ChainBlock* {
@@ -182,15 +182,17 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
           if (!prepared.success) {
             live->setModelRequest(0);
             live->dynamicError = error;
-            if (!userEdit && !live->loaded) {
-              // Park the saved bank intact while its single model plays.
-              // The next save or retry must still name every capture.
+            if (mode != BankLoad::Edit) {
+              // A restore can keep an audition or outgoing tone audible
+              // until handover. Only an explicit retry knows that the
+              // loaded engine is already this bank's anchor.
               for (auto& [id, data] : bytes)
                 if (!data.empty())
                   live->modelCache.try_emplace(id, std::move(data));
-              queueActiveModelLoad(*live, true);
-            } else if (!userEdit) {
-              live->modelLoading = false;
+              if (mode == BankLoad::RetryOnAnchor && live->loaded)
+                live->modelLoading = false;
+              else
+                queueActiveModelLoad(*live, true);
             }
             bumpChainRevision();
             return;
@@ -202,7 +204,7 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
         auto* live = current();
         if (!live)
           return;
-        if (userEdit) {
+        if (mode == BankLoad::Edit) {
           pushChainHistory();
           // Keep moves made on the playing bank while its replacement
           // loaded, including MIDI. New axes start on the anchor.

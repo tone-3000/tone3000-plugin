@@ -920,7 +920,10 @@ bool TONE3000Processor::retryModelLoad(const std::string& blockId) {
   block->loadFailed = false;
   block->modelLoading = true;
   bumpChainRevision();  // back to the loading state in the UI
-  queueActiveModelLoad(*block);
+  if (missingBank && block->loaded)
+    queueDynamicAmpLoad(*block, block->dynamicSettings, BankLoad::RetryOnAnchor);
+  else
+    queueActiveModelLoad(*block);
   return true;
 }
 

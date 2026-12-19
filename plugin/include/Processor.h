@@ -999,7 +999,8 @@ private:
   void queueModelLoad(ChainBlock& block, const juce::String& url, const juce::String& name);
   void loadModelInBackground(const std::string& blockId, juce::uint64 request, int modelId,
                              const juce::String& modelUrl, const juce::String& modelName);
-  void queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSettings settings, bool userEdit);
+  enum class BankLoad { Edit, Restore, RetryOnAnchor };
+  void queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSettings settings, BankLoad mode);
   void applyDynamicMidi(int axis, int value);
   PreparedBlockModel prepareDynamicAmp(const DynamicAmpSettings& settings, const CaptureBytes& bytes,
                                        double size, juce::String& error);

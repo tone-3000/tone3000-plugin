@@ -92,6 +92,14 @@ protected:
   ChainTestProcessor proc;
   juce::var models;
 
+  double settledLevel() {
+    const auto out = processStereo(proc, makeNoise(65536, 149, 0.03f)).first;
+    double sum = 0;
+    for (size_t i = 32768; i < out.size(); ++i)
+      sum += out[i] * out[i];
+    return std::sqrt(sum);
+  }
+
   void load(double scale = -0.5) {
     auto block = fixture(scale);
     models = juce::JSON::parse(block["toneJson"].toString())["models"];
@@ -207,24 +215,16 @@ TEST_F(DynamicAmpTest, RealA2EndpointsAndMidpointCorrectPolarityAndKeepAnchorWar
   EXPECT_FALSE(proc.setDynamicAmpAxis("amp", "bass", 0.5));
   EXPECT_FALSE(proc.setDynamicAmpAxis("amp", "gain", std::numeric_limits<double>::quiet_NaN()));
 
-  const auto signal = makeNoise(65536, 149, 0.03f);
-  auto level = [&]() {
-    const auto out = processStereo(proc, signal).first;
-    double sum = 0;
-    for (size_t i = 32768; i < out.size(); ++i)
-      sum += out[i] * out[i];
-    return std::sqrt(sum);
-  };
-  const double reference = level();
+  const double reference = settledLevel();
   ASSERT_GT(reference, 1.0e-5);
   ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 1.0));
-  EXPECT_NEAR(level() / reference, 0.5, 0.01);
+  EXPECT_NEAR(settledLevel() / reference, 0.5, 0.01);
   ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.5));
-  EXPECT_NEAR(level() / reference, 0.75, 0.01);
+  EXPECT_NEAR(settledLevel() / reference, 0.75, 0.01);
   letAudioGoIdle();
   ASSERT_TRUE(proc.setDynamicAmp("amp", juce::Array<juce::var>{}, ""));
   EXPECT_FALSE(static_cast<bool>(bank(proc)["enabled"]));
-  EXPECT_NEAR(level() / reference, 1.0, 0.01);
+  EXPECT_NEAR(settledLevel() / reference, 1.0, 0.01);
 }
 
 TEST_F(DynamicAmpTest, SilentCaptureFailsWithoutDroppingThePlayingEngine) {
@@ -333,6 +333,45 @@ TEST_F(DynamicAmpTest, StagedLocalBankHealsEveryFileBeforeRemoveAndUndo) {
   EXPECT_TRUE(static_cast<bool>(bank(proc)["enabled"]));
   EXPECT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
   EXPECT_NEAR(static_cast<float>(bank(proc)["axes"][0]["value"]), 0.625f, 1.0e-6f);
+}
+
+TEST_F(DynamicAmpTest, CancelAuditionReturnsToTheAnchorWhenAnotherCaptureIsMissing) {
+  ImportedBank imported(false);
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  proc.restoreFromTree(imported.snapshot);
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_TRUE(static_cast<bool>(bank(proc)["unavailable"]));
+
+  // Audition a valid capture with the same metadata and a quarter of
+  // the anchor's output so a stale engine fails the level comparison.
+  ASSERT_TRUE(imported.temp.createDirectory().wasOk());
+  const auto auditionFile = imported.temp.getChildFile("preview.nam");
+  const auto bytes = fixture(0.25).getChildWithName("ModelCache").getChild(1).getProperty("data");
+  const auto* raw = bytes.getBinaryData();
+  ASSERT_NE(raw, nullptr);
+  ASSERT_TRUE(auditionFile.replaceWithData(raw->getData(), raw->getSize()));
+  const auto tone = juce::JSON::parse(R"({"id":8,"title":"Preview","format":"nam",
+                                            "models":[{"id":200,"name":"Preview"}]})");
+  tone["models"][0].getDynamicObject()->setProperty("model_url", juce::URL(auditionFile).toString(false));
+
+  const double original = settledLevel();
+  ASSERT_GT(original, 1.0e-5);
+  letAudioGoIdle();
+  ASSERT_TRUE(proc.beginAudition(juce::JSON::toString(tone), "amp"));
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_NEAR(settledLevel() / original, 0.25, 0.01);
+  letAudioGoIdle();
+  ASSERT_TRUE(proc.cancelAudition());
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_TRUE(static_cast<bool>(bank(proc)["unavailable"]));
+  EXPECT_NEAR(static_cast<float>(bank(proc)["axes"][0]["value"]), 0.625f, 1.0e-6f);
+  EXPECT_NEAR(settledLevel() / original, 1.0, 0.01);
+
+  ASSERT_TRUE(proc.retryModelLoad("amp"));
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_TRUE(static_cast<bool>(bank(proc)["unavailable"]));
+  EXPECT_NEAR(settledLevel() / original, 1.0, 0.01);
 }
 
 TEST_F(DynamicAmpTest, FailedRestoreKeepsTheBankAndPositionThroughSaveAndRetry) {
