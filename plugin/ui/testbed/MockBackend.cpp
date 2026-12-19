@@ -1,4 +1,5 @@
 #include "MockBackend.h"
+#include "../../include/CaptureGrid.h"
 
 #include <cmath>
 
@@ -152,7 +153,71 @@ void MockBackend::bumpChain() {
 namespace {
 // The lanes of a chain payload.
 constexpr const char* kLaneKeys[] = {"chainHead", "chain", "chainRight", "chainTail"};
+
+juce::var blockWithId(const juce::var& chain, const std::string& id) {
+  for (const auto* lane : kLaneKeys)
+    if (const auto* blocks = chain[lane].getArray())
+      for (const auto& block : *blocks)
+        if (block["blockId"].toString().toStdString() == id) return block;
+  return {};
+}
 }  // namespace
+
+// No engine in the testbed. Project the requested capture set onto the
+// processor's wire format so the drives exercise the complete UI round trip.
+bool MockBackend::setDynamicAmp(const std::string& blockId, const juce::var& models, const juce::String& manualAxis) {
+  auto block = blockWithId(chain_, blockId);
+  if (!block.isObject() || !models.isArray()) return false;
+  juce::var state;
+  if (models.size() > 0) {
+    std::vector<std::string> names;
+    std::vector<capturegrid::Capture> captures;
+    int current = -1;
+    for (int i = 0; i < models.size(); ++i) {
+      if (models[i]["id"] == block["activeModelId"]) current = i;
+      names.push_back(models[i]["name"].toString().toStdString());
+      auto values = capturegrid::unknown();
+      for (int a = 0; a < capturegrid::numAxes; ++a)
+        values[a] = static_cast<float>(models[i]["dynamicValues"].getProperty(capturegrid::ids[a], -1));
+      captures.push_back({names.back(), values});
+    }
+    const auto grid = manualAxis == "custom" ? capturegrid::build(captures) : capturegrid::infer(names);
+    if (current < 0 || !grid.valid()) return false;
+    juce::Array<juce::var> axes;
+    for (int a = 0; a < capturegrid::numAxes; ++a)
+      if (grid.active[a])
+        axes.add(obj({{"id", capturegrid::ids[a]}, {"label", capturegrid::labels[a]},
+                      {"min", grid.low[a]}, {"max", grid.high[a]}, {"value", grid.position(current)[a]}}));
+    state = obj({{"enabled", true}, {"models", models}, {"manualAxis", manualAxis},
+                 {"axes", axes}, {"rectangular", grid.rectangular}});
+  }
+  block.getDynamicObject()->setProperty("dynamicAmp", state);
+  bumpChain();
+  return true;
+}
+
+bool MockBackend::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value) {
+  auto block = blockWithId(chain_, blockId);
+  if (auto* axes = block["dynamicAmp"]["axes"].getArray()) {
+    for (const auto& control : *axes) {
+      if (control["id"].toString() != axis) continue;
+      control.getDynamicObject()->setProperty("value", value);
+      bumpChain();
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MockBackend::retryModelLoad(const std::string& blockId) {
+  auto block = blockWithId(chain_, blockId);
+  if (auto* amp = block["dynamicAmp"].getDynamicObject(); amp && static_cast<bool>(amp->getProperty("unavailable"))) {
+    amp->setProperty("unavailable", false);
+    amp->setProperty("error", "");
+    bumpChain();
+  }
+  return true;
+}
 
 void MockBackend::notifyMidiMapChanged() {
   listeners.call([](Listener& l) { l.midiMapChanged(); });

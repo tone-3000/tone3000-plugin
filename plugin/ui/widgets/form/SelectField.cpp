@@ -170,7 +170,8 @@ void SelectField::open() {
   // here on close. A click leaves focus alone, so nothing stays focused.
   const bool keyboard = hasKeyboardFocus(false);
   dropdown_->rebuild();
-  dropdown_->open(*this, Popover::Align::left, kListGap);
+  dropdown_->open(*this, Popover::Align::left, kListGap, 0,
+                  opensAbove_ ? Popover::Placement::above : Popover::Placement::below);
   if (keyboard) dropdown_->focusOption();
   repaint();
 }

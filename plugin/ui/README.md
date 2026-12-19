@@ -56,6 +56,12 @@ Actual screen-reader speech and host focus handoff also need manual testing.
 See [`testbed/accessibility.md`](testbed/accessibility.md) for the NVDA,
 REAPER and standalone dialog procedure and its opt-in launcher.
 
+The `Dynamic Amp` self-test filter covers the capture editor, dial ranges,
+keyboard changes and MIDI target names. Run `--capture out main-detail-dynamic`
+to inspect the proposed set, manual edits, enabled knobs and recovery after a
+failed restore. These drives use synthetic capture names and the mock backend.
+DSP checks are separate.
+
 ### Measuring load
 
 `--bench` runs the UI under a realistic load, one phase at a time. Each phase
@@ -157,7 +163,7 @@ plugin/ui/
                       PluginHeader, Faceplate, MainScreen, TunerView,
                       SignInScreen, ...
     gallery/          ChainView, GalleryLane, ToneTile, AddTile, StereoPanRail
-    block/            BlockDetail, BlockCard, BlockInfoPanel, BlockEqView
+    block/            BlockDetail, BlockCard, BlockInfoPanel, BlockEqView, DynamicAmpView
     browser/          ToneBrowser (the Select tone takeover: search + FilterBar over
                       the card grid, Paginator pinned under it), FilterBar /
                       FilterChip / FilterMenu, ToneCard, Paginator, BrowserPrompt,

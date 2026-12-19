@@ -172,6 +172,22 @@ ChainItem parseItem(const juce::var& v) {
   item.inputLevelDbu = optNum(v, "inputLevelDbu");
   item.outputLevelDbu = optNum(v, "outputLevelDbu");
   item.params = parseParams(v["params"]);
+  const auto& amp = v["dynamicAmp"];
+  if (amp.isObject()) {
+    auto& state = item.dynamicAmp;
+    state.enabled = boolean(amp, "enabled");
+    state.unavailable = boolean(amp, "unavailable");
+    state.loading = boolean(amp, "loading") || (state.unavailable && item.modelLoading);
+    state.rectangular = boolean(amp, "rectangular");
+    state.driveMatched = boolean(amp, "driveMatched");
+    state.error = str(amp, "error");
+    state.manualAxis = str(amp, "manualAxis");
+    state.models = list<Model>(amp, "models", Model::parse);
+    state.axes = list<DynamicAmpState::Axis>(amp, "axes", [](const juce::var& axis) {
+      return DynamicAmpState::Axis{str(axis, "id"), str(axis, "label"),
+                                   num(axis, "min"), num(axis, "max"), num(axis, "value")};
+    });
+  }
   return item;
 }
 

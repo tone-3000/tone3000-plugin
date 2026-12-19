@@ -632,6 +632,8 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
     if (block->type == ChainBlockType::NAM) {
       if (block->namEngine != nullptr) {
         block->namEngine->prepare(domainBlockSize);
+        if (block->dynamicAmp)
+          block->dynamicAmp->prepare(domainBlockSize, chainRate);
         DBG("NAM engine prepared for block: " << block->id);
       } else {
         DBG("Warning: NAM block " << block->id << " has no engine to prepare");
@@ -787,8 +789,11 @@ int TONE3000Processor::preVoiceWarmupSamples() const {
   for (const auto& l : lanes)
     for (const auto& block : l)
       if (block->type == ChainBlockType::NAM && block->loaded && block->namEngine != nullptr &&
-          block->namEngine->getVoiceCount() > 1)
+          block->namEngine->getVoiceCount() > 1) {
         chainFrames = juce::jmax(chainFrames, block->namEngine->getWarmupFrames());
+        if (block->dynamicAmp)
+          chainFrames = juce::jmax(chainFrames, block->dynamicAmp->warmupFrames());
+      }
   if (chainFrames == 0)
     return 0;
   const double hostSamples = chainFrames * hostSampleRate / chainSampleRate();
@@ -1218,6 +1223,96 @@ void TONE3000Processor::updateCachedParameters() {
   cachePitch.mix = paramRefs.pitchMix->load();
 }
 
+void TONE3000Processor::processNamCapture(juce::AudioBuffer<float>& buffer, NamEngine& engine,
+                                         juce::LinearSmoothedValue<float>& level, bool midChain,
+                                         bool normalize) {
+  const int numSamples = buffer.getNumSamples();
+  const int numChannels = buffer.getNumChannels();
+  // Calculate additional calibration gain for this specific NAM block
+  float calibrationGain = 1.0f;
+  if (cacheCalibrateInput && engine.hasInputLevel()) {
+    const double modelInputLevel = engine.getInputLevel();
+    const double calibrationAdjustmentDb = cacheInputCalibrationLevel - modelInputLevel;
+    calibrationGain = juce::Decibels::decibelsToGain(static_cast<float>(calibrationAdjustmentDb));
+  }
+
+  // Apply calibration gain to the buffer
+  if (calibrationGain != 1.0f) {
+    buffer.applyGain(0, 0, numSamples, calibrationGain);
+    if (numChannels > 1) {
+      buffer.applyGain(1, 0, numSamples, calibrationGain);
+    }
+  }
+
+  // Process with the NAM engine: channel 0 through the model, fanned
+  // out to channel 1, or with two voices (rtNamVoices, a two-voice
+  // engine) each channel through its own voice. With multi-core on, the
+  // engine forks its voice × phase instances across the worker pool
+  // (rtPhasePool, resolved per callback); nested inside a lane fork
+  // this is the pool's supported one-deep nesting (two voices never
+  // nest: they only run in mono chain mode, which has no lane fork).
+  // Null = instances run serially on this thread.
+  engine.process(buffer, rtPhasePool, rtNamVoices);
+
+  // Post-model gain: calibrated hand-off OR loudness normalization,
+  // never both; they have contradictory goals (reproduce the capture
+  // rig's true level vs. make every capture equally loud).
+  //
+  // Calibrated hand-off applies only mid-chain (another NAM downstream)
+  // when calibration is on and the model carries output_level_dbu.
+  // Gain = model output dBu - user's calibration dBu converts the
+  // model's output back into the user's analog reference frame; the
+  // downstream NAM's input calibration then converts from that frame
+  // into its own model's, so the user's setting cancels and the
+  // hand-off carries exactly the level of physically plugging device A
+  // into device B. Normalizing mid-chain instead would wreck the drive
+  // level into the next model that calibration exists to preserve.
+  //
+  // The last NAM block deliberately stays on normalization: calibrated
+  // output at the chain's end would swing overall volume with each
+  // capture's metadata (a cranked-amp model can sit 20+ dB hot). Net
+  // effect: calibration governs drive/character, normalization governs
+  // listening level. No clamp on the hand-off gain (it's a physical
+  // level difference, not a guess), only a metadata sanity check that
+  // falls back to normalization when the value is junk.
+  // The smoother was prepared off the RT path (prepareChain / model
+  // apply); here we only ever move its target.
+  const float targetLufs = cacheTargetLoudness;  // use live target
+  float blockGain = 1.0f;
+  bool calibratedHandOff = false;
+  if (cacheCalibrateInput && midChain && engine.hasOutputLevel()) {
+    const float modelOutputLevel = static_cast<float>(engine.getOutputLevel());
+    if (std::isfinite(modelOutputLevel) && modelOutputLevel >= -60.0f &&
+        modelOutputLevel <= 60.0f) {
+      blockGain =
+          juce::Decibels::decibelsToGain(modelOutputLevel - cacheInputCalibrationLevel);
+      calibratedHandOff = true;
+    }
+  }
+  if (!calibratedHandOff && normalize) {
+    float modelLoudnessDb = targetLufs;  // Default fallback
+    if (engine.hasLoudness()) {
+      modelLoudnessDb = static_cast<float>(engine.getLoudness());
+    }
+    // Junk metadata: leave the level alone. Nothing else limits the gain.
+    if (!std::isfinite(modelLoudnessDb) || modelLoudnessDb < -100.0f || modelLoudnessDb > 0.0f) {
+      modelLoudnessDb = targetLufs;
+    }
+    blockGain = juce::Decibels::decibelsToGain(targetLufs - modelLoudnessDb);
+  }
+  level.setTargetValue(blockGain);
+
+  // Apply per-block normalization / hand-off gain to the buffer
+  auto* left = buffer.getWritePointer(0);
+  auto* right = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
+
+  for (int i = 0; i < numSamples; ++i) {
+    const float g = level.getNextValue();
+    left[i] *= g;
+    if (right) right[i] *= g;
+  }
+}
+
 // ##########################
 // RT PROCESS A SINGLE CHAIN
 // ##########################
@@ -1319,6 +1414,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
 
     if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
+      bool rendered = true;
       try {
         jassert(numSamples <= dryScratch.getNumSamples());
 
@@ -1327,94 +1423,25 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
           continue;
         }
 
-        // Calculate additional calibration gain for this specific NAM block
-        float calibrationGain = 1.0f;
-        if (cacheCalibrateInput && block->namEngine->hasInputLevel()) {
-          const double modelInputLevel = block->namEngine->getInputLevel();
-          const double calibrationAdjustmentDb = cacheInputCalibrationLevel - modelInputLevel;
-          calibrationGain = juce::Decibels::decibelsToGain(static_cast<float>(calibrationAdjustmentDb));
-        }
-
-        // Apply calibration gain to the buffer
-        if (calibrationGain != 1.0f) {
-          buffer.applyGain(0, 0, numSamples, calibrationGain);
-          if (numChannels > 1) {
-            buffer.applyGain(1, 0, numSamples, calibrationGain);
-          }
-        }
-
-        // Process with the NAM engine: channel 0 through the model, fanned
-        // out to channel 1, or with two voices (rtNamVoices, a two-voice
-        // engine) each channel through its own voice. With multi-core on, the
-        // engine forks its voice × phase instances across the worker pool
-        // (rtPhasePool, resolved per callback); nested inside a lane fork
-        // this is the pool's supported one-deep nesting (two voices never
-        // nest: they only run in mono chain mode, which has no lane fork).
-        // Null = instances run serially on this thread.
-        block->namEngine->process(buffer, rtPhasePool, rtNamVoices);
-
-        // Post-model gain: calibrated hand-off OR loudness normalization,
-        // never both; they have contradictory goals (reproduce the capture
-        // rig's true level vs. make every capture equally loud).
-        //
-        // Calibrated hand-off applies only mid-chain (another NAM downstream)
-        // when calibration is on and the model carries output_level_dbu.
-        // Gain = model output dBu - user's calibration dBu converts the
-        // model's output back into the user's analog reference frame; the
-        // downstream NAM's input calibration then converts from that frame
-        // into its own model's, so the user's setting cancels and the
-        // hand-off carries exactly the level of physically plugging device A
-        // into device B. Normalizing mid-chain instead would wreck the drive
-        // level into the next model that calibration exists to preserve.
-        //
-        // The last NAM block deliberately stays on normalization: calibrated
-        // output at the chain's end would swing overall volume with each
-        // capture's metadata (a cranked-amp model can sit 20+ dB hot). Net
-        // effect: calibration governs drive/character, normalization governs
-        // listening level. No clamp on the hand-off gain (it's a physical
-        // level difference, not a guess), only a metadata sanity check that
-        // falls back to normalization when the value is junk.
-        // The smoother was prepared off the RT path (prepareChain / model
-        // apply); here we only ever move its target.
-        const float targetLufs = cacheTargetLoudness;  // use live target
-        float blockGain = 1.0f;
-        bool calibratedHandOff = false;
-        if (cacheCalibrateInput && idx < lastNamIndex && block->namEngine->hasOutputLevel()) {
-          const float modelOutputLevel = static_cast<float>(block->namEngine->getOutputLevel());
-          if (std::isfinite(modelOutputLevel) && modelOutputLevel >= -60.0f &&
-              modelOutputLevel <= 60.0f) {
-            blockGain =
-                juce::Decibels::decibelsToGain(modelOutputLevel - cacheInputCalibrationLevel);
-            calibratedHandOff = true;
-          }
-        }
-        if (!calibratedHandOff && block->normalizeEnabled) {
-          float modelLoudnessDb = targetLufs;  // Default fallback
-          if (block->namEngine->hasLoudness()) {
-            modelLoudnessDb = static_cast<float>(block->namEngine->getLoudness());
-          }
-          // Junk metadata: leave the level alone. Nothing else limits the gain.
-          if (!std::isfinite(modelLoudnessDb) || modelLoudnessDb < -100.0f || modelLoudnessDb > 0.0f) {
-            modelLoudnessDb = targetLufs;
-          }
-          blockGain = juce::Decibels::decibelsToGain(targetLufs - modelLoudnessDb);
-        }
-        block->namNormalizationSmoother.setTargetValue(blockGain);
-
-        // Apply per-block normalization / hand-off gain to the buffer
-        auto* left = buffer.getWritePointer(0);
-        auto* right = numChannels > 1 ? buffer.getWritePointer(1) : nullptr;
-
-        for (int i = 0; i < numSamples; ++i) {
-          const float g = block->namNormalizationSmoother.getNextValue();
-          left[i] *= g;
-          if (right) right[i] *= g;
-        }
+        const auto render = [&](juce::AudioBuffer<float>& audio, NamEngine& engine,
+                                juce::LinearSmoothedValue<float>& level) {
+          processNamCapture(audio, engine, level, idx < lastNamIndex, block->normalizeEnabled);
+        };
+        if (block->dynamicAmp)
+          rendered = block->dynamicAmp->process(buffer, *block->namEngine,
+                                                block->namNormalizationSmoother, render);
+        else
+          render(buffer, *block->namEngine, block->namNormalizationSmoother);
       } catch (const std::exception&) {
+        rendered = false;
+      }
+      if (!rendered) {
         // RT-safe failure path: disable the block (stops it re-throwing every
         // block) and flag it; the message thread writes the log line when it
         // next serializes the chain; string building/logging can't run here.
         block->loaded = false;
+        if (block->dynamicAmp)
+          block->loadFailed = true;
         block->rtProcessingFailed.store(true);
         bumpChainRevision();  // wake the UI poll so the flag is drained
         buffer.copyFrom(0, 0, dryScratch, 0, 0, numSamples);
@@ -2076,6 +2103,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.
     rtStereoChains = stereoEnabled.load();
+    for (int a = 0; a < capturegrid::numAxes; ++a)
+      if (const int value = midiMapper.takeDynamicControl(a); value != 0)
+        applyDynamicMidi(a, value);
     rtChainChannels = juce::jmin(numChannels, 2);
     rtStereoRig = stereoRig;
     // rtDualMono was resolved up front, with the input fold.
