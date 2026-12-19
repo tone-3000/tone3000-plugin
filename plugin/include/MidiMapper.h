@@ -6,6 +6,8 @@
 #include <functional>
 #include <vector>
 
+#include "BlockExpression.h"
+
 /**
  * MIDI CC / note → target mapping engine with Learn (and direct CC
  * assignment for typed-in numbers), plus program-change preset switching.
@@ -16,7 +18,8 @@
  * in hosts (the DAW hands us the buffer). The map serializes with plugin
  * state (getStateInformation), so it travels with DAW sessions.
  *
- * Targets come in five kinds:
+ * Supported targets include the following controls.
+ *   - Positional In, Mix and Out parameters (see BlockExpression.h).
  *   - APVTS parameters ("gateThreshold").
  *   - Positional block powers ("block1Power" = the first tone block in the
  *     Left lane, "rightBlock1Power" = the first in the Right lane; stereo
@@ -35,7 +38,7 @@
  * control may drive any number of targets. A global channel filter (omni by
  * default) gates everything, program changes included. Behavior is derived
  * from the pairing instead of configured:
- *   - CC on a continuous parameter → absolute (value/127 → normalized).
+ *   - CC on a continuous parameter → absolute travel between two endpoints.
  *   - CC on any toggle/trigger target (boolean parameter, block power,
  *     stereo mode, preset step) → fires once per press. Press detection
  *     (see applyEvent): value ≥ 64 fires; a value < 64 also fires unless it
@@ -66,11 +69,21 @@ public:
   explicit MidiMapper(juce::AudioProcessorValueTreeState& parameters);
   ~MidiMapper() override;
 
+  // Install after the existing APVTS parameters. Host addresses must stay
+  // stable even when Advanced MIDI Expression is switched off.
+  void installBlockParameters(juce::AudioProcessor& owner);
+  juce::RangedAudioParameter* blockParameter(const juce::String& id) const;
+  const t3k::expression::Slot& blockSlot(bool right, int index) const {
+    return slots[static_cast<size_t>(right)][static_cast<size_t>(index)];
+  }
+  bool advancedEnabled() const { return advanced.load(); }
+  void setAdvanced(bool enabled);
+
   // Audio thread.
   void processMidi(const juce::MidiBuffer& midi);
 
   // Message thread (the UI's calls).
-  /** { channel, learnTargetId, mappings: [{ targetId, source, number }] } */
+  /** { channel, advanced, learnTargetId, mappings: [{ targetId, source, number, start, end }] } */
   juce::var getState() const;
   /** Global channel filter: 0 = omni, 1-16 = that channel only. */
   void setChannelFilter(int channel);
@@ -85,6 +98,8 @@ public:
       learn armed for it. Rejects unknown targets and numbers outside
       0-127. */
   bool setCcMapping(const juce::String& targetId, int ccNumber);
+  // Endpoints are percentages of normalized travel at CC 0 and CC 127.
+  bool setExpression(const juce::String& targetId, int ccNumber, int start, int end);
 
   // Plugin state.
   juce::ValueTree toValueTree() const;
@@ -139,6 +154,8 @@ private:
     // Audio-thread scratch for CC press detection (see applyEvent): the last
     // controller value seen for this mapping, -1 before the first event.
     int lastCcValue = -1;
+    int start = 0, end = 100;
+    bool positional = false;
   };
 
   static Source sourceFromString(const juce::String& s) {
@@ -159,10 +176,12 @@ private:
   bool isValidTarget(const juce::String& targetId) const {
     return blockPowerTargetFor(targetId).index >= 0 || targetId == kStereoTarget ||
            targetId == kPresetPrevTarget || targetId == kPresetNextTarget ||
-           targetId == kTunerTarget || parameters.getParameter(targetId) != nullptr;
+           targetId == kTunerTarget || parameters.getParameter(targetId) != nullptr ||
+           blockParameter(targetId) != nullptr;
   }
 
   Mapping makeMapping(const juce::String& targetId, Source source, int number) const;
+  void replaceMapping(Mapping mapping, bool preserveRange);
   void applyEvent(Mapping& mapping, const juce::MidiMessage& msg);
 
   /** All deferred work lands here on the message thread: commit a pending
@@ -178,6 +197,9 @@ private:
   mutable juce::SpinLock mapLock;
   std::vector<Mapping> mappings;
 
+  // Immutable after installation. The processor owns the parameters.
+  std::array<std::array<t3k::expression::Slot, t3k::expression::kPositions>, 2> slots{};
+  std::atomic<bool> advanced{false};
   std::atomic<int> channelFilter{0};  // 0 = omni
 
   // Learn handshake. The audio thread disarms on first capture and records

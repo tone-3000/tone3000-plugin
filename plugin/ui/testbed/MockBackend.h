@@ -126,6 +126,8 @@ public:
   void cancelMidiLearn() override;
   bool removeMidiMapping(const juce::String& targetId) override;
   bool setMidiCcMapping(const juce::String& targetId, int cc) override;
+  void setMidiAdvanced(bool enabled) override;
+  bool setMidiExpression(const juce::String& targetId, int cc, int start, int end) override;
 
   juce::var getMeterLevels() override;
   // As the processor: closing the tuner clears the mute.
@@ -155,6 +157,7 @@ public:
   bool forwardKeyToHost(HostKey) override { return false; }
 
 private:
+  bool assignCc(const juce::String& targetId, int cc, int start, int end);
   static juce::var okResult();
   void bumpChain();
   void notifyMidiMapChanged();

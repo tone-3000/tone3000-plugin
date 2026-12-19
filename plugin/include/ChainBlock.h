@@ -205,8 +205,9 @@ struct ChainBlock {
 
   // One-shot: armed by loadTone (Select-flow) so the block's first
   // successful load sets the default mix from the actual model (long IR =
-  // half wet, only known once the file arrives). Cleared on first apply;
-  // never set by swaps/switches/restores, which keep the user's mix.
+  // half wet, only known once the file arrives). Cleared by an explicit
+  // Mix write or the first successful apply. Swaps, switches and restores
+  // keep the user's mix.
   // Runtime-only, never persisted.
   bool applyDefaultMixOnLoad{false};
 

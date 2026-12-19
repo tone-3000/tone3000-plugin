@@ -76,6 +76,7 @@ TONE3000Processor::TONE3000Processor()
       (getSettingsFile().getParentDirectory().hasWriteAccess() ? "writable" : "NOT WRITABLE"));
 
   resolveParamRefs();
+  midiMapper.installBlockParameters(*this);
 
   // Seed the Settings-page parameters (calibration, oversampling) from the
   // machine-wide defaults before the oversampling listeners attach: the
@@ -2072,6 +2073,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       numChannels >= 2 && stereoOutputDetected.load(std::memory_order_relaxed);
 
   const auto runChainStage = [&] {
+    exchangeBlockExpression();
     // Stereo chains follow the mode alone: on a mono rig both lanes still
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.

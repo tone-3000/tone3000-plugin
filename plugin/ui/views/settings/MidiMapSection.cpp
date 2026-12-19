@@ -9,6 +9,7 @@
 #include "core/Theme.h"
 #include "widgets/AccessibleGroup.h"
 #include "widgets/IconButton.h"
+#include "widgets/MidiExpressionPanel.h"
 #include "widgets/TextField.h"
 
 namespace t3k::ui {
@@ -58,6 +59,12 @@ public:
   const juce::String& targetId() const { return targetId_; }
   const juce::String& targetTitle() const { return title_; }
   const juce::String& context() const { return context_; }
+  void setLearningContext(juce::String context) {
+    context_ = std::move(context);
+    const auto where = spokenContext(context_);
+    setDescription(where.isNotEmpty() ? where + ", listening for MIDI" : juce::String("Listening for MIDI"));
+    repaint();
+  }
   void setFirst(bool first) { first_ = first; }
 
   // Two lines: title and subtitle.
@@ -103,13 +110,25 @@ private:
 // icon buttons (muted at rest, white on hover).
 class MidiMapSection::MappingRow : public Row {
 public:
-  MappingRow(const MidiMapping& mapping, juce::String context, std::function<void()> onRelearn,
+  MappingRow(const MidiMapping& mapping, juce::String context, bool advanced, std::function<void()> onRelearn,
              std::function<void()> onRemove)
       : Row(mapping.targetId, std::move(context)),
         source_(midi::sourceLabel(mapping)),
         behaviour_(midi::behaviorLabel(mapping)),
         relearn_(Icon::RotateCcw, kIconButton, 14),
         remove_(Icon::X, kIconButton, 15) {
+    const auto* target = midi::targetById(mapping.targetId);
+    if (target && advanced && target->kind == midi::TargetKind::continuous) {
+      edit_.setTitle("Edit MIDI expression for " + targetTitle());
+      edit_.onClick = [this] {
+        if (auto* host = findParentComponentOfClass<MidiExpressionHost>())
+          host->expressionPanel().showFor(edit_, targetId());
+      };
+      addAndMakeVisible(edit_);
+    }
+    const bool slot = target != nullptr && target->expressionIndex >= 0;
+    if (!advanced && (slot || mapping.start != 0 || mapping.end != 100)) behaviour_ = "Paused";
+    relearn_.setEnabled(advanced || !slot);
     for (auto* b : {&relearn_, &remove_}) {
       b->setActive(false);
       addAndMakeVisible(*b);
@@ -148,10 +167,13 @@ public:
     const int y = box.getY() + (box.getHeight() - kIconButton) / 2;
     remove_.setBounds(box.getRight() - kIconButton, y, kIconButton, kIconButton);
     relearn_.setBounds(remove_.getX() - kIconGap - kIconButton, y, kIconButton, kIconButton);
+    edit_.setBounds(relearn_.getX() - kIconGap - 56, y, 56, kIconButton);
   }
 
 private:
-  static int iconsWidth() { return 2 * kIconButton + kIconGap; }
+  int iconsWidth() const {
+    return 2 * kIconButton + kIconGap + (edit_.isVisible() ? 56 + kIconGap : 0);
+  }
   int sourceCellWidth() const {
     return juce::roundToInt(juce::jmax(Fonts::width(Fonts::mono(kSourcePx), source_),
                                        Fonts::width(Fonts::sans(kSubtitlePx), behaviour_)));
@@ -161,6 +183,7 @@ private:
 
   juce::String source_, behaviour_;
   IconButton relearn_, remove_;
+  FormButton edit_{"Range", FormButton::text(12, true, theme::kWhite, 0, 0, juce::Justification::centred)};
 };
 
 // LearningRow
@@ -188,8 +211,7 @@ public:
     cc_.onEnter = std::move(onCommit);
     cancel_.onClick = std::move(onCancel);
     cancel_.setTitle("Cancel learning " + targetTitle());
-    const auto where = spokenContext(Row::context());
-    setDescription(where.isNotEmpty() ? where + ", listening for MIDI" : juce::String("Listening for MIDI"));
+    setLearningContext(Row::context());
     cancel_.fitToContent();
     addAndMakeVisible(cc_);
     addAndMakeVisible(cancel_);
@@ -321,14 +343,16 @@ MidiMapSection::MidiMapSection(Services& services)
   channelSelect_.onChange = [this](const juce::String& v) { services_.midiMap.setChannel(v.getIntValue()); };
   channel_.content().add(channelSelect_);
 
-  add(*list_);
+  advanced_.onChange = [this](bool on) { services_.midiMap.setAdvanced(on); };
+  add(advanced_);
+  add(*list_, form::kControlGap);
   add(picker_, form::kControlGap);
   add(caption_, form::kControlGap);
   add(channel_, form::kSectionGap);
 
   services_.midiMap.addListener(this);
   services_.chain.addListener(this);
-  rebuild();
+  chainChanged(services_.chain.state());
 }
 
 MidiMapSection::~MidiMapSection() {
@@ -336,18 +360,35 @@ MidiMapSection::~MidiMapSection() {
   services_.midiMap.removeListener(this);
 }
 
+void MidiMapSection::chainChanged(const ChainState& chain) {
+  // Position labels and available targets depend only on the visible lanes
+  // and their ordered tone titles. A moving pedal must leave focused rows,
+  // the Learn field and any open picker intact.
+  decltype(slotTitles_) titles;
+  for (size_t i = 0; i < kNumLanes; ++i)
+    for (const auto& item : chain.lane(kChainSides[i]))
+      if (item.isTone()) titles[i].push_back(item.tone.title);
+  const bool stereo = chain.chainRight.has_value();
+  if (seenState_ && stereo == stereo_ && titles == slotTitles_) return;
+  stereo_ = stereo;
+  slotTitles_ = std::move(titles);
+  rebuild();
+}
+
 juce::String MidiMapSection::targetContext(const juce::String& targetId) const {
-  const auto block = midi::blockPowerTarget(targetId);
-  if (!block) {
-    const auto* target = midi::targetById(targetId);
-    return target != nullptr ? target->group : juce::String();
-  }
+  auto block = midi::blockPowerTarget(targetId);
+  const auto* target = midi::targetById(targetId);
+  if (target && target->expressionIndex >= 0)
+    block = midi::BlockPowerTarget{target->expressionIndex, target->right};
+  if (!block) return target != nullptr ? target->group : juce::String();
   const auto& chain = services_.chain.state();
   const bool stereo = chain.chainRight.has_value();
   // Lanes are only worth naming while two exist.
   const juce::String lane = block->right ? "Chain R" : stereo ? "Chain L" : "Chain";
   const juce::String sep = juce::String::fromUTF8(" \xc2\xb7 ");
   if (block->right && !stereo) return lane + sep + "Stereo off";
+  if (target && target->expressionIndex >= 0 && !midi::expressionSlotLive(chain, *target))
+    return lane + sep + "No independent block";
   // Positions count along the side's signal path, like the processor's.
   const auto path = chain.pathBlocks(block->right ? ChainSide::right : ChainSide::left);
   if (block->index < static_cast<int>(path.size())) return lane + sep + path[static_cast<size_t>(block->index)]->tone.title;
@@ -357,6 +398,7 @@ juce::String MidiMapSection::targetContext(const juce::String& targetId) const {
 void MidiMapSection::rebuild() {
   const auto& state = services_.midiMap.state();
   if (!state) return;
+  advanced_.setValue(state->advanced, seenState_);
   const auto& learn = state->learnTargetId;
 
   // The listening row survives a rebuild for the same target (its typed
@@ -365,7 +407,10 @@ void MidiMapSection::rebuild() {
   if (learning != nullptr && dynamic_cast<LearningRow*>(learning.get()) == nullptr) learning.reset();
   if (learning == nullptr) ccDraft_.clear();
   auto makeLearning = [&](const juce::String& targetId) -> std::unique_ptr<Row> {
-    if (learning != nullptr) return std::move(learning);
+    if (learning != nullptr) {
+      learning->setLearningContext(targetContext(targetId));
+      return std::move(learning);
+    }
     return std::make_unique<LearningRow>(
         targetId, targetContext(targetId),
         [this](const juce::String& draft) {
@@ -385,7 +430,7 @@ void MidiMapSection::rebuild() {
     } else {
       const auto id = mapping.targetId;
       rows.push_back(std::make_unique<MappingRow>(
-          mapping, targetContext(id), [this, id] { defer([this, id] { services_.midiMap.startLearn(id); }); },
+          mapping, targetContext(id), state->advanced, [this, id] { defer([this, id] { services_.midiMap.startLearn(id); }); },
           [this, id] { defer([this, id] { services_.midiMap.removeMapping(id); }); }));
     }
   }
@@ -406,6 +451,7 @@ void MidiMapSection::rebuild() {
   std::vector<SelectField::Option> options;
   for (const auto& target : midi::mappableTargets()) {
     if (state->mappingFor(target.id) != nullptr) continue;
+    if (target.expressionIndex >= 0 && (!state->advanced || !midi::expressionSlotLive(chain, target))) continue;
     if (const auto block = midi::blockPowerTarget(target.id); block && block->index >= laneCount(block->right))
       continue;
     options.push_back({target.id, target.name, targetContext(target.id)});
@@ -416,7 +462,7 @@ void MidiMapSection::rebuild() {
   setShown(picker_, anyOptions);
 
   channelSelect_.setValue(juce::String(state->channel));
-  armTimeout();
+  if (learn != seenLearn_) armTimeout();
   announceChanges(*state);
 }
 

@@ -9,11 +9,12 @@ using namespace var_reader;
 MidiMapState MidiMapState::parse(const juce::var& v) {
   MidiMapState s;
   s.channel = integer(v, "channel");
+  s.advanced = boolean(v, "advanced");
   s.learnTargetId = str(v, "learnTargetId");
   s.mappings = list<MidiMapping>(v, "mappings", [](const juce::var& m) {
     return MidiMapping{str(m, "targetId"),
                        str(m, "source", "cc") == "note" ? MidiSource::note : MidiSource::cc,
-                       integer(m, "number")};
+                       integer(m, "number"), integer(m, "start"), integer(m, "end", 100)};
   });
   return s;
 }

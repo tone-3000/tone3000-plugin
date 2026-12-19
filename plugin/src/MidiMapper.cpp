@@ -2,6 +2,37 @@
 
 MidiMapper::MidiMapper(juce::AudioProcessorValueTreeState& params) : parameters(params) {}
 
+void MidiMapper::installBlockParameters(juce::AudioProcessor& owner) {
+  using namespace t3k::expression;
+  for (const bool right : {false, true})
+    for (int i = 0; i < kPositions; ++i)
+      for (const auto control : {input, mix, output}) {
+        auto* parameter = new Parameter(right, i, control, advanced);
+        slots[static_cast<size_t>(right)][static_cast<size_t>(i)][control] = parameter;
+        owner.addParameter(parameter);
+      }
+}
+
+juce::RangedAudioParameter* MidiMapper::blockParameter(const juce::String& id) const {
+  for (const auto& side : slots)
+    for (const auto& slot : side)
+      for (auto* p : slot)
+        if (p != nullptr && p->paramID == id) return p;
+  return nullptr;
+}
+
+void MidiMapper::setAdvanced(bool enabled) {
+  advanced.store(enabled);
+  if (!enabled) {
+    for (const auto& side : slots)
+      for (const auto& slot : side)
+        for (auto* p : slot)
+          if (p != nullptr) p->discard();
+    if (blockParameter(learnTargetId) != nullptr) cancelLearn();
+  }
+  notifyChanged();
+}
+
 MidiMapper::~MidiMapper() {
   cancelPendingUpdate();
 }
@@ -76,6 +107,10 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
 }
 
 void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
+  // A disabled expression mapping must never send an unrestricted sweep
+  // to a gain control the user deliberately limited.
+  if (!advanced.load() && (mapping.positional || mapping.start != 0 || mapping.end != 100))
+    return;
   if (mapping.toggle) {
     // Note-ons always fire. For CCs, detect a *press*: any value ≥ 64, or a
     // value < 64 that doesn't follow a ≥ 64 one from this control. A
@@ -124,7 +159,12 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
     return;
   }
 
-  mapping.param->setValueNotifyingHost(static_cast<float>(msg.getControllerValue()) / 127.0f);
+  const float travel = static_cast<float>(msg.getControllerValue()) / 127.0f;
+  const float value = mapping.start == 0 && mapping.end == 100
+                          ? travel
+                          : (static_cast<float>(mapping.start) +
+                             travel * static_cast<float>(mapping.end - mapping.start)) / 100.0f;
+  mapping.param->setValueNotifyingHost(value);
 }
 
 //==============================================================================
@@ -135,6 +175,7 @@ juce::var MidiMapper::getState() const {
   juce::var state(obj);
 
   obj->setProperty("channel", channelFilter.load());
+  obj->setProperty("advanced", advanced.load());
   obj->setProperty("learnTargetId", learnArmed.load() ? learnTargetId : juce::String());
 
   juce::Array<juce::var> list;
@@ -145,6 +186,8 @@ juce::var MidiMapper::getState() const {
       m->setProperty("targetId", mapping.targetId);
       m->setProperty("source", sourceToString(mapping.source));
       m->setProperty("number", mapping.number);
+      m->setProperty("start", mapping.start);
+      m->setProperty("end", mapping.end);
       list.add(juce::var(m));
     }
   }
@@ -158,7 +201,7 @@ void MidiMapper::setChannelFilter(int channel) {
 }
 
 void MidiMapper::startLearn(const juce::String& targetId) {
-  if (!isValidTarget(targetId))
+  if (!isValidTarget(targetId) || (!advanced.load() && blockParameter(targetId) != nullptr))
     return;
   learnArmed.store(false);  // quiesce the audio thread while re-targeting
   capturedNumber.store(-1);
@@ -190,10 +233,35 @@ bool MidiMapper::removeMapping(const juce::String& targetId) {
 bool MidiMapper::setCcMapping(const juce::String& targetId, int ccNumber) {
   if (!isValidTarget(targetId) || ccNumber < 0 || ccNumber > 127)
     return false;
+  if (!advanced.load() && blockParameter(targetId) != nullptr) return false;
+  replaceMapping(makeMapping(targetId, Source::cc, ccNumber), true);
+  return true;
+}
+
+bool MidiMapper::setExpression(const juce::String& targetId, int ccNumber, int start, int end) {
+  if (!advanced.load() || !isValidTarget(targetId) || ccNumber < 0 || ccNumber > 127 ||
+      start < 0 || start > 100 || end < 0 || end > 100)
+    return false;
   auto mapping = makeMapping(targetId, Source::cc, ccNumber);
+  if (mapping.toggle || !mapping.param->isAutomatable()) return false;
+  mapping.start = start;
+  mapping.end = end;
+  replaceMapping(std::move(mapping), false);
+  return true;
+}
+
+void MidiMapper::replaceMapping(Mapping mapping, bool preserveRange) {
+  const auto targetId = mapping.targetId;
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
-    std::erase_if(mappings, [&](const Mapping& m) { return m.targetId == targetId; });
+    std::erase_if(mappings, [&](const Mapping& m) {
+      if (m.targetId != targetId) return false;
+      if (preserveRange && !mapping.toggle) {
+        mapping.start = m.start;
+        mapping.end = m.end;
+      }
+      return true;
+    });
     mappings.push_back(std::move(mapping));
   }
   // Typing supersedes a listen on the same target, including a capture
@@ -205,7 +273,6 @@ bool MidiMapper::setCcMapping(const juce::String& targetId, int ccNumber) {
     learnTargetId.clear();
   }
   notifyChanged();
-  return true;
 }
 
 MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source source,
@@ -220,10 +287,13 @@ MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source
                     : block.index >= 0          ? Kind::blockPower
                                                 : Kind::parameter;
   auto* param = kind == Kind::parameter ? parameters.getParameter(targetId) : nullptr;
+  const bool positional = kind == Kind::parameter && param == nullptr;
+  if (positional) param = blockParameter(targetId);
   jassert(kind != Kind::parameter || param != nullptr);  // callers validate the id first
   const bool toggle = kind != Kind::parameter || source == Source::note ||
                       (param != nullptr && param->isBoolean());
-  return {targetId, kind, param, block.index, block.right, presetDelta, source, number, toggle};
+  return {targetId, kind, param, block.index, block.right, presetDelta, source, number, toggle,
+          -1, 0, 100, positional};
 }
 
 void MidiMapper::notifyChanged() {
@@ -237,10 +307,7 @@ void MidiMapper::handleAsyncUpdate() {
   if (number >= 0 && learnTargetId.isNotEmpty()) {
     const auto source = static_cast<Source>(capturedSource.load());
     if (isValidTarget(learnTargetId)) {
-      auto mapping = makeMapping(learnTargetId, source, number);
-      const juce::SpinLock::ScopedLockType lock(mapLock);
-      std::erase_if(mappings, [&](const Mapping& m) { return m.targetId == learnTargetId; });
-      mappings.push_back(std::move(mapping));
+      replaceMapping(makeMapping(learnTargetId, source, number), true);
     }
     learnTargetId.clear();
     mapDirty.store(true);
@@ -282,6 +349,7 @@ void MidiMapper::handleAsyncUpdate() {
 juce::ValueTree MidiMapper::toValueTree() const {
   juce::ValueTree tree("MidiMappings");
   tree.setProperty("channel", channelFilter.load(), nullptr);
+  if (advanced.load()) tree.setProperty("advanced", true, nullptr);
 
   const juce::SpinLock::ScopedLockType lock(mapLock);
   for (const auto& mapping : mappings) {
@@ -289,6 +357,8 @@ juce::ValueTree MidiMapper::toValueTree() const {
     child.setProperty("targetId", mapping.targetId, nullptr);
     child.setProperty("source", sourceToString(mapping.source), nullptr);
     child.setProperty("number", mapping.number, nullptr);
+    if (mapping.start != 0) child.setProperty("start", mapping.start, nullptr);
+    if (mapping.end != 100) child.setProperty("end", mapping.end, nullptr);
     tree.appendChild(child, nullptr);
   }
   return tree;
@@ -306,15 +376,25 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
       const auto targetId = child.getProperty("targetId").toString();
       if (!isValidTarget(targetId))
         continue;  // unknown/renamed target in an old project: drop it
-      restored.push_back(makeMapping(targetId,
-                                     sourceFromString(child.getProperty("source").toString()),
-                                     static_cast<int>(child.getProperty("number", 0))));
+      const int number = static_cast<int>(child.getProperty("number", 0));
+      if (number < 0 || number > 127) continue;
+      auto mapping = makeMapping(targetId, sourceFromString(child.getProperty("source").toString()), number);
+      if (!mapping.toggle) {
+        mapping.start = juce::jlimit(0, 100, static_cast<int>(child.getProperty("start", 0)));
+        mapping.end = juce::jlimit(0, 100, static_cast<int>(child.getProperty("end", 100)));
+      }
+      restored.push_back(std::move(mapping));
     }
   }
 
+  // A learn request belongs to the project that armed it. A restore may
+  // run off the message thread, so leave the inactive target string alone.
+  learnArmed.store(false);
+  capturedNumber.store(-1);
   channelFilter.store(channel);
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
+    advanced.store(tree.hasType("MidiMappings") && static_cast<bool>(tree.getProperty("advanced", false)));
     mappings = std::move(restored);
   }
   notifyChanged();

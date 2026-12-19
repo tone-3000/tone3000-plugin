@@ -305,6 +305,7 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
 
   {
     juce::ScopedLock lock(chainMutex);
+    exchangeBlockExpression();
     state.setProperty("activePresetId", activePresetId, nullptr);
     state.setProperty("activePresetName", activePresetName, nullptr);
     // The same ChainSnapshot tree that undo and presets use, with the

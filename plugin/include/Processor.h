@@ -1086,6 +1086,10 @@ private:
   ChainSide pendingAddSide{ChainSide::Left};
   juce::CriticalSection chainMutex;
 
+  // Caller holds chainMutex. Reconcile one-shot expression writes before
+  // rendering/saving. A restored chain wins over any earlier pending writes.
+  void exchangeBlockExpression(bool reset = false);
+
   // Routing state (see the public setChainBranch / setChainMerge), guarded
   // by chainMutex. A shared lane is live while `active`; `home` is the
   // chain its blocks were taken from and return to when the routing is
@@ -1277,6 +1281,11 @@ private:
   // getChainState() promotes settled gesture edits into a bump (see below).
   mutable std::atomic<juce::uint32> chainRevision{1};
   void bumpChainRevision() const { chainRevision.fetch_add(1); }
+
+  // External automation has no local drag feedback. Publish at most ten
+  // full snapshots per second while moving, including a final settled value.
+  mutable std::atomic<bool> expressionDirty{false};
+  mutable std::atomic<juce::uint32> lastExpressionBumpMs{0};
 
   // Deferred revision bump for continuous gestures (knob/EQ drags). Bumping
   // per drag tick would make every 500 ms poll re-serialize and re-ship the

@@ -28,6 +28,9 @@ public:
   void addListener(Listener* l) { listeners.add(l); }
   void removeListener(Listener* l) { listeners.remove(l); }
 
+  bool advanced() const { return state_ && state_->advanced; }
+  void setAdvanced(bool enabled);
+  bool setExpression(const juce::String& targetId, int cc, int start, int end);
   void setChannel(int channel);
   void startLearn(const juce::String& targetId);
   void cancelLearn();

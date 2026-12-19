@@ -9,6 +9,7 @@
 // chain slot after the tone currently in it (from the chain state).
 #pragma once
 
+#include <array>
 #include <map>
 #include <memory>
 #include <vector>
@@ -40,7 +41,7 @@ private:
   class LearningRow;
 
   void midiMapChanged() override { rebuild(); }
-  void chainChanged(const ChainState&) override { rebuild(); }
+  void chainChanged(const ChainState& chain) override;
   void rebuild();
   // Row / picker subtitle: group, plus lane and live tone title for block powers.
   juce::String targetContext(const juce::String& targetId) const;
@@ -51,6 +52,9 @@ private:
   void defer(std::function<void()> action);
 
   Services& services_;
+  ToggleRow advanced_{"Advanced MIDI Expression",
+                      "Right-click or hold a knob to learn a CC, edit its range or reverse it. "
+                      "Enable block automation here. Switching off pauses block and custom-range mappings."};
   std::unique_ptr<ListCard> list_;
   SelectField picker_{"Control to map"};
   Paragraph caption_;
@@ -64,6 +68,8 @@ private:
   // What the last rebuild saw, so screen readers hear what changed: a learn
   // starting, a control learned, a mapping removed.
   void announceChanges(const MidiMapState& state);
+  std::array<std::vector<juce::String>, kNumLanes> slotTitles_;
+  bool stereo_ = false;
   bool seenState_ = false;
   juce::String seenLearn_;
   std::map<juce::String, juce::String> seenSources_;  // target id -> source label

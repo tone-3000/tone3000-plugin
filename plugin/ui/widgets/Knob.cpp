@@ -5,6 +5,7 @@
 
 #include "DragScroller.h"
 #include "KnobFace.h"
+#include "MidiExpressionPanel.h"
 #include "Popover.h"
 #include "SecondaryPress.h"
 #include "core/Fonts.h"
@@ -182,10 +183,22 @@ float Knob::effectiveValue(float raw, bool fine) const {
   return snapToStep(snap ? 0.5f : c);
 }
 
+bool Knob::showMidiExpression() {
+  auto* host = findParentComponentOfClass<MidiExpressionHost>();
+  if (host == nullptr) return false;
+  std::function<void()> group;
+  if (onLongPress)
+    group = [safe = juce::Component::SafePointer<Knob>(this)] {
+      if (safe != nullptr && safe->onLongPress) safe->onLongPress();
+    };
+  return host->expressionPanel().showFor(*this, midiTarget, std::move(group));
+}
+
 // Mouse
 void Knob::mouseDown(const juce::MouseEvent& e) {
   const bool touch = e.source.isTouch();
-  if (isSecondaryPress(e)) {  // right-click / Ctrl-click belongs to the group
+  if (isSecondaryPress(e)) {
+    if (!e.mods.isShiftDown() && showMidiExpression()) return;
     forwardSecondaryPress(*this, e);
     return;
   }
@@ -210,11 +223,12 @@ void Knob::mouseDown(const juce::MouseEvent& e) {
     lastTapMs_ = isDoubleTap ? 0 : now;  // a third tap starts a fresh pair
     lastTapPos_ = e.position;
     if (isDoubleTap && resetToDefault()) return;
-    if (onLongPress)
+    auto* host = findParentComponentOfClass<MidiExpressionHost>();
+    if (onLongPress || (host && host->expressionPanel().available(midiTarget)))
       holdTimer_.start(kHoldMs, [this] {
         pressTravelled_ = true;  // a hold that fired is not a tap
         endDrag();
-        onLongPress();
+        if (!showMidiExpression() && onLongPress) onLongPress();
       });
   }
 
@@ -266,7 +280,7 @@ void Knob::mouseUp(const juce::MouseEvent& e) {
 
 void Knob::mouseDoubleClick(const juce::MouseEvent& e) {
   // A touch double tap resets (see mouseDown); it must not also open the editor.
-  if (e.source.isTouch() || !faceBounds().contains(e.getPosition())) return;
+  if (e.source.isTouch() || isSecondaryPress(e) || !faceBounds().contains(e.getPosition())) return;
   endDrag();
   openEditor();
 }

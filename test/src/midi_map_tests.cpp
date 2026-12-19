@@ -20,7 +20,7 @@
 // The mapper defers non-parameter work to the message thread via
 // AsyncUpdater, so these tests pump the dispatch loop (the test target
 // builds with JUCE_MODAL_LOOPS_PERMITTED=1 for runDispatchLoopUntil).
-#include "Processor.h"
+#include "chain_test_helpers.h"
 
 #include <gtest/gtest.h>
 #include <juce_events/juce_events.h>
@@ -244,6 +244,133 @@ TEST(MidiMapperTest, TunerTargetTogglesOncePerStomp) {
   ASSERT_NE(mappings, nullptr);
   ASSERT_EQ(mappings->size(), 1);
   EXPECT_EQ((*mappings)[0]["targetId"].toString(), "tuner");
+}
+
+TEST(MidiExpressionTest, OneCcDrivesIndependentRangesAndRelearnKeepsTheRange) {
+  TONE3000Processor proc;
+  auto& map = proc.midiMapper;
+  EXPECT_FALSE(map.advancedEnabled());
+  EXPECT_FALSE(map.setCcMapping("block1Mix", 11));
+  EXPECT_FALSE(map.setExpression("inputLevel", 11, 40, 65));
+  map.setAdvanced(true);
+  EXPECT_FALSE(map.setExpression("gateEnabled", 11, 0, 100));
+  EXPECT_FALSE(map.setExpression("pitchWindow", 11, 0, 100));
+  EXPECT_FALSE(map.setExpression("block1Power", 11, 0, 100));
+  EXPECT_FALSE(map.setExpression("block13Mix", 11, 0, 100));
+  EXPECT_FALSE(map.setExpression("inputLevel", 128, 0, 100));
+  EXPECT_FALSE(map.setExpression("inputLevel", 11, -1, 100));
+  EXPECT_FALSE(map.setExpression("inputLevel", 11, 0, 101));
+  ASSERT_TRUE(map.setExpression("inputLevel", 11, 40, 65));
+  ASSERT_TRUE(map.setExpression("outputLevel", 11, 85, 15));
+  auto* input = proc.parameters.getParameter("inputLevel");
+  auto* output = proc.parameters.getParameter("outputLevel");
+  ASSERT_NE(input, nullptr);
+  ASSERT_NE(output, nullptr);
+  map.setChannelFilter(2);
+  for (int value : {0, 64, 127}) {
+    map.processMidi(ccEvent(11, value, 2));
+    EXPECT_NEAR(input->getValue(), 0.4f + 0.25f * value / 127.0f, 6e-5f);
+    EXPECT_NEAR(output->getValue(), 0.85f - 0.7f * value / 127.0f, 6e-5f);
+  }
+  map.processMidi(ccEvent(11, 0, 1));
+  EXPECT_NEAR(input->getValue(), 0.65f, 1e-5f);
+  learn(proc, "outputLevel", ccEvent(12, 0, 2));
+  map.processMidi(ccEvent(12, 0, 2));
+  EXPECT_NEAR(output->getValue(), 0.85f, 1e-5f);
+  map.setAdvanced(false);
+  map.processMidi(ccEvent(12, 127, 2));
+  EXPECT_NEAR(output->getValue(), 0.85f, 1e-5f);
+  map.startLearn("inputLevel");
+  map.restoreFromValueTree({});
+  EXPECT_TRUE(map.getState()["learnTargetId"].toString().isEmpty());
+  EXPECT_FALSE(map.advancedEnabled());
+  EXPECT_TRUE(map.getState()["mappings"].getArray()->isEmpty());
+}
+
+TEST(MidiExpressionTest, RealAudioFollowsBlockMixAndOutputWithoutMessagePump) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  seedStereoChains(proc, {"cab"}, {});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  auto& map = proc.midiMapper;
+  auto* mix = map.blockParameter("block1Mix");
+  ASSERT_NE(mix, nullptr);
+  EXPECT_TRUE(mix->isAutomatable());
+  EXPECT_TRUE(static_cast<juce::AudioProcessor&>(proc).getParameters().contains(mix));
+  mix->setValueNotifyingHost(0.0f);  // disabled, cannot change the chain
+  const auto noise = makeNoise(120 * 512, 1234, 0.2f);
+  const auto wet = processStereo(proc, noise);
+  EXPECT_GT(settledMaxChannelDiff(wet.first, wet.second), 0.01f);
+  map.setAdvanced(true);
+  ASSERT_TRUE(map.setExpression("block1Mix", 11, 100, 0));
+  ASSERT_TRUE(map.setExpression("block1Output", 11, 50, 25));
+  ASSERT_TRUE(map.setExpression("block1Input", 11, 50, 60));
+  juce::AudioBuffer<float> block(2, 512);
+  block.clear();
+  auto midi = ccEvent(11, 127);
+  proc.processBlock(block, midi);
+  const auto state = proc.getChainState(-1);
+  ASSERT_TRUE(state["chain"].isArray());
+  const auto params = (*state["chain"].getArray())[0]["params"];
+  EXPECT_NEAR(static_cast<float>(params["mix"]), 0.0f, 1e-6f);
+  EXPECT_NEAR(static_cast<float>(params["inputGain"]), 0.6f, 1e-6f);
+  EXPECT_NEAR(static_cast<float>(params["outputGain"]), 0.25f, 1e-6f);
+  EXPECT_FALSE(static_cast<bool>(state["canUndo"]));  // no undo entry per controller tick
+  const auto dry = processStereo(proc, noise);
+  const float gain = juce::Decibels::decibelsToGain(-12.0f);
+  float error = 0.0f, peak = 0.0f;
+  for (size_t i = 48000; i < dry.first.size(); ++i) {
+    peak = std::max(peak, std::abs(dry.second[i]));
+    error = std::max(error, std::abs(dry.first[i] - gain * dry.second[i]));
+  }
+  EXPECT_GT(peak, 0.01f);
+  EXPECT_LT(error, 1e-4f);
+  // A DAW write must take effect even if it equals an earlier host value.
+  mix->setValueNotifyingHost(1.0f);
+  const auto wetAgain = processStereo(proc, noise);
+  EXPECT_GT(settledMaxChannelDiff(wetAgain.first, dry.first), 0.001f);
+}
+
+TEST(MidiExpressionTest, SharedHeadHasOneAddressAndRestoresDoNotReplayOldWrites) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  seedStereoChains(proc, {"head", "left"}, {"right"});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.setChainBranch("left", "head"));
+  auto& map = proc.midiMapper;
+  map.setAdvanced(true);
+  ASSERT_TRUE(map.setExpression("block1Mix", 11, 20, 80));
+  ASSERT_TRUE(map.setExpression("rightBlock1Mix", 11, 100, 0));
+  ASSERT_TRUE(map.setExpression("rightBlock2Mix", 11, 75, 25));
+  map.processMidi(ccEvent(11, 127));
+  juce::MemoryBlock session;
+  // Host saving without another render drains pending writes.
+  proc.getStateInformation(session);
+  auto state = proc.getChainState(-1);
+  ASSERT_TRUE(state["chainHead"].isArray());
+  EXPECT_NEAR(static_cast<float>((*state["chainHead"].getArray())[0]["params"]["mix"]), 0.8f, 1e-6f);
+  EXPECT_NEAR(static_cast<float>((*state["chainRight"].getArray())[0]["params"]["mix"]), 0.25f, 1e-6f);
+  auto* mix = map.blockParameter("block1Mix");
+  ASSERT_NE(mix, nullptr);
+  ASSERT_TRUE(proc.setBlockParam("head", "mix", 0.4));
+  mix->setValueNotifyingHost(0.1f);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_NEAR(mix->getValue(), 0.8f, 1e-6f);
+  // A stopped host can have a pending edit on either side of the history step.
+  mix->setValueNotifyingHost(0.65f);
+  ASSERT_TRUE(proc.redoChain());
+  EXPECT_NEAR(mix->getValue(), 0.1f, 1e-6f);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_NEAR(mix->getValue(), 0.65f, 1e-6f);
+  map.setAdvanced(false);
+  proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+  EXPECT_TRUE(map.advancedEnabled());
+  EXPECT_NEAR(mix->getValue(), 0.8f, 1e-6f);
+  map.processMidi(ccEvent(11, 0));
+  EXPECT_NEAR(mix->getValue(), 0.2f, 1e-6f);
+  EXPECT_NEAR(map.blockParameter("rightBlock2Mix")->getValue(), 0.75f, 1e-6f);
 }
 
 TEST(MidiMapperTest, ProgramChangeDeliversProgramNumber) {

@@ -1152,6 +1152,16 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 // check converges everyone on the final values with a single full resync.
 // Called by the editor's push timer and by getChainState.
 juce::uint32 TONE3000Processor::getCurrentChainRevision() const {
+  if (expressionDirty.load()) {
+    // Keep clock reads off the render path. A write during the quiet period
+    // remains pending so the last pedal position always reaches the UI.
+    const auto now = juce::Time::getMillisecondCounter();
+    const auto last = lastExpressionBumpMs.load();
+    if ((last == 0 || now - last >= 100) && expressionDirty.exchange(false)) {
+      lastExpressionBumpMs.store(now);
+      bumpChainRevision();
+    }
+  }
   if (const auto pendingAt = pendingParamBumpAt.load(); pendingAt != 0 &&
       juce::Time::currentTimeMillis() - pendingAt >= kGestureSettleMs) {
     pendingParamBumpAt.store(0);
@@ -1764,6 +1774,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
     block->outputGainNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
   } else if (param == "mix") {
     block->mixNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
+    block->applyDefaultMixOnLoad = false;
   }
 
   // Continuous drags settle into one bump after the gesture ends; discrete
@@ -1844,6 +1855,38 @@ bool TONE3000Processor::setBlockIrStereo(const std::string& blockId, bool stereo
 
   bumpChainRevision();
   return true;
+}
+
+void TONE3000Processor::exchangeBlockExpression(bool reset) {
+  if (!reset && !midiMapper.advancedEnabled()) return;
+
+  // Count positions like block power (head, parallel lane, tail), skipping
+  // inserts. A shared block has one owner on the left path. Leave the
+  // matching right positions empty so two automation lanes cannot fight.
+  using namespace t3k::expression;
+  bool changed = false;
+  for (const bool right : {false, true}) {
+    int index = 0;
+    auto visit = [&](ChainBlock* block) {
+      const auto& slot = midiMapper.blockSlot(right, index++);
+      changed |= slot[input]->exchangeWith(block ? &block->inputGainNormalized : nullptr, reset);
+      changed |= slot[mix]->exchangeWith(block ? &block->mixNormalized : nullptr, reset,
+                                         block ? &block->applyDefaultMixOnLoad : nullptr);
+      changed |= slot[output]->exchangeWith(block ? &block->outputGainNormalized : nullptr, reset);
+    };
+    if (!right || stereoEnabled.load()) {
+      for (const auto side : {ChainSide::Head, right ? ChainSide::Right : ChainSide::Left, ChainSide::Tail}) {
+        for (const auto& block : lane(side)) {
+          if (index >= kPositions) break;
+          if (block->type != ChainBlockType::INSERT)
+            visit(right && side != ChainSide::Right ? nullptr : block.get());
+        }
+      }
+    }
+    while (index < kPositions) visit(nullptr);
+  }
+  if (changed) expressionDirty.store(true);
+  if (reset) expressionDirty.store(false);  // the restore publishes its own revision
 }
 
 bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {

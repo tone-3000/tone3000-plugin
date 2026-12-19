@@ -49,6 +49,9 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
   // state, which is exactly what undo should restore.
   if (chainHistory.shouldCoalesce(coalesceKey))
     return;
+  // A pending write belongs to the rig before this edit. In particular,
+  // drain empty slots before an insert or reorder fills them.
+  exchangeBlockExpression();
   chainHistory.push(captureChainSnapshot(), coalesceKey);
 }
 
@@ -290,6 +293,7 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // Restores can add/remove/retire IR blocks wholesale (undo/redo, presets,
   // project load), so resync the host-facing tail length.
   refreshIrTailLength();
+  exchangeBlockExpression(true);
 
   bumpChainRevision();
   return retired;
@@ -316,6 +320,8 @@ bool TONE3000Processor::undoChain() {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canUndo())
       return false;
+    // Keep pending host edits in the opposite history stack even while stopped.
+    exchangeBlockExpression();
     retired = restoreChainSnapshot(chainHistory.undo(captureChainSnapshot()));
   }
   DBG("Chain undo applied");
@@ -345,6 +351,8 @@ bool TONE3000Processor::redoChain() {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canRedo())
       return false;
+    // Keep pending host edits in the opposite history stack even while stopped.
+    exchangeBlockExpression();
     retired = restoreChainSnapshot(chainHistory.redo(captureChainSnapshot()));
   }
   DBG("Chain redo applied");
