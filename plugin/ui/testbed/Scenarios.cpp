@@ -57,8 +57,9 @@ namespace {
 
 // A two-bar riff's worth of decaying tone as a WAV file, for the Search by
 // Audio dialog.
-juce::File recordedClip() {
-  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("t3k-testbed-plexi-riff.wav");
+juce::File recordedClip(juce::File file = {}) {
+  if (file == juce::File())
+    file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("t3k-testbed-plexi-riff.wav");
   constexpr int kRate = 44100;
   std::vector<float> samples(static_cast<size_t>(kRate) * 12);
   for (size_t i = 0; i < samples.size(); ++i) {
@@ -596,7 +597,10 @@ const std::map<juce::String, Drive>& drives() {
        [](PluginRoot& root, MockBackend& backend) {
          auto* player = backend.practicePlayer();
          if (!player) return;
-         player->load(recordedClip());
+         const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                               .getNonexistentChildFile("Plexi riff", ".wav");
+         juce::TemporaryFile cleanup(file, file);
+         player->load(recordedClip(file));
          for (int i = 0; i < 200 && player->state().loading; ++i) wait(10);
          auto s = player->state().settings;
          s.a = 3;

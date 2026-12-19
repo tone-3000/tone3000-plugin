@@ -76,7 +76,7 @@ struct PracticePlayer::Worker : juce::Thread {
     view.position = std::clamp(seconds, 0.0, view.duration);
     if (s.loop && (view.position < s.a || view.position >= s.b)) view.position = s.a;
     ++generation;
-    playing.store(resume && enabled && rate > 0 && view.duration > 0 ? generation.load() : 0);
+    playing.store(resume && enabled && rate > 0 && view.position < view.duration ? generation.load() : 0);
     notify();
   }
 

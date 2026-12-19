@@ -139,6 +139,11 @@ TEST(PracticePlayer, RejectsBadAudioThenLoadsAiffAndSeeksPastQueuedAudio) {
   player.mix(block, true);
   EXPECT_GT(block.getMagnitude(0, 480), 0.05);
   EXPECT_NEAR(player.state().position, 0.74, 0.001);
+  player.seek(player.state().duration);
+  EXPECT_FALSE(player.state().playing);
+  player.play(true);
+  EXPECT_TRUE(player.state().playing);
+  EXPECT_EQ(player.state().position, 0);
   player.prepare(96000);
   EXPECT_FALSE(player.state().playing);
   player.setEnabled(false);
@@ -189,6 +194,7 @@ TEST(PracticeProcessor, DesktopStandaloneOnlyAndTakeMatchesPostRigMix) {
   juce::TemporaryFile track(".wav"), output(".wav");
   juce::WavAudioFormat wav;
   ASSERT_TRUE(writeTrack(track.getFile(), wav));
+  processor->parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
   processor->setPlayConfigDetails(2, 2, 48000, 512);
   processor->prepareToPlay(48000, 512);
   EXPECT_EQ(processor->getLatencySamples(), 0);
@@ -198,22 +204,32 @@ TEST(PracticeProcessor, DesktopStandaloneOnlyAndTakeMatchesPostRigMix) {
   player->record(output.getFile());
   ASSERT_TRUE(until([&] { return player->state().take == Take::recording; }));
   player->play(true);
-  juce::AudioBuffer<float> block(2, 512), decoded(2, 512);
+  juce::AudioBuffer<float> block(2, 256), decoded(2, 768);
   block.clear();
   juce::MidiBuffer midi;
   processor->processBlock(block, midi);
-  EXPECT_GT(block.getMagnitude(0, 512), 0.05f);
-  EXPECT_LT(block.getMagnitude(0, 512), 0.14f);
+  EXPECT_GT(block.getMagnitude(0, 256), 0.05f);
+  EXPECT_LT(block.getMagnitude(0, 256), 0.14f);
+
+  // The next input is in phase with the backing and reaches the mix
+  // through the rig. Both blocks fit in the already primed 20 ms packet.
+  const auto live = tone(48000, 500);
+  juce::AudioBuffer<float> mixed(2, 512);
+  for (int c = 0; c < 2; ++c) mixed.copyFrom(c, 0, live, c, 256, 512);
+  processor->processBlock(mixed, midi);
+  EXPECT_GT(mixed.getMagnitude(0, 512), 0.32f);
   player->stopRecording();
   ASSERT_TRUE(until([&] { return player->state().take == Take::idle; }));
   juce::AudioFormatManager formats;
   formats.registerBasicFormats();
   std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(output.getFile()));
   ASSERT_TRUE(reader != nullptr);
-  ASSERT_EQ(reader->lengthInSamples, 512);
-  ASSERT_TRUE(reader->read(&decoded, 0, 512, 0, true, true));
-  for (int c = 0; c < 2; ++c)
-    for (int i = 0; i < 512; ++i) ASSERT_NEAR(decoded.getSample(c, i), block.getSample(c, i), 1e-6f);
+  ASSERT_EQ(reader->lengthInSamples, 768);
+  ASSERT_TRUE(reader->read(&decoded, 0, 768, 0, true, true));
+  for (int c = 0; c < 2; ++c) {
+    for (int i = 0; i < 256; ++i) ASSERT_NEAR(decoded.getSample(c, i), block.getSample(c, i), 1e-6f);
+    for (int i = 0; i < 512; ++i) ASSERT_NEAR(decoded.getSample(c, i + 256), mixed.getSample(c, i), 1e-6f);
+  }
   processor->releaseResources();
 }
 
