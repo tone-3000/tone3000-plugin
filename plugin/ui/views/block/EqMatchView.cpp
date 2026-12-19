@@ -3,6 +3,7 @@
 #include "core/EqMath.h"
 #include "core/Paint.h"
 #include "services/AudioClip.h"
+#include "views/settings/SettingsScreen.h"
 
 namespace t3k::ui {
 namespace {
@@ -81,8 +82,49 @@ EqMatchView::EqMatchView(Services& services, std::string blockId)
 }
 
 EqMatchView::~EqMatchView() {
+  stopWatching();
   services_.clock.removeListener(this);
   discard();
+}
+
+// Swap, sign-in and the tuner hide the main screen without destroying the
+// card or editing the chain. JUCE sends visibility changes to that ancestor
+// alone. Observe them synchronously, including when a hidden editor stops
+// the UI clock and when the testbed has no native peer.
+void EqMatchView::parentHierarchyChanged() {
+  stopWatching();
+  for (auto* parent = getParentComponent(); parent; parent = parent->getParentComponent()) {
+    ancestors_.emplace_back(parent);
+    parent->addComponentListener(this);
+  }
+  if (ancestors_.empty()) cancelHidden();
+}
+
+void EqMatchView::stopWatching() {
+  for (auto& parent : ancestors_)
+    if (parent != nullptr) parent->removeComponentListener(this);
+  ancestors_.clear();
+}
+
+void EqMatchView::visibilityChanged() { componentVisibilityChanged(*this); }
+
+void EqMatchView::componentVisibilityChanged(juce::Component& component) {
+  if (!component.isVisible() || (component.getPeer() && !component.isShowing())) cancelHidden();
+}
+
+void EqMatchView::componentChildrenChanged(juce::Component& component) {
+  // Settings covers the column without changing its visibility flag.
+  if (!take_ && !loading_) return;
+  for (auto* child : component.getChildren())
+    if (dynamic_cast<SettingsScreen*>(child)) return cancelHidden();
+}
+
+void EqMatchView::cancelHidden() {
+  if (!take_ && !loading_) return;
+  if (loading_) name_.clear();
+  discard();  // Also invalidate worker replies already on the message queue.
+  status_ = reference_ ? "Listen again to compare the recordings." : "Choose a reference recording.";
+  repaint();
 }
 
 void EqMatchView::discard() {
@@ -91,7 +133,7 @@ void EqMatchView::discard() {
   take_.reset();
   source_.reset();
   curve_.clear();
-  analysing_ = matched_ = false;
+  loading_ = analysing_ = matched_ = false;
   compare_.select(0);
   compare_.setEnabled(false);
   compare_.setAlpha(theme::kDisabledOpacity);
@@ -150,9 +192,11 @@ void EqMatchView::filesDropped(const juce::StringArray& files, int, int) {
 void EqMatchView::load(const juce::URL& file) {
   reference_.reset();
   discard();
+  loading_ = true;
   name_ = file.getLocalFile().getFileName();
   status("Reading the reference on this device...");
   measure(worker_, scope_, [file] { return match::reference(file); }, [this](Result<match::Spectrum> result) {
+    loading_ = false;
     if (!result) {
       name_.clear();
       return status(result.error);

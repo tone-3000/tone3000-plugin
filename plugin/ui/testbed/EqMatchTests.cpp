@@ -4,6 +4,8 @@
 #include "Scenarios.h"
 #include "core/EqMatch.h"
 #include "core/EqMath.h"
+#include "services/AudioClip.h"
+#include "views/block/EqMatchView.h"
 
 #include <limits>
 
@@ -112,6 +114,46 @@ struct EqMatchTests : juce::UnitTest {
       expect(backend.chainRevision() == revision + (apply ? 1u : 0u));
       expect(drive::buttonNamed(root, "Apply EQ") == nullptr);
     }
+
+    beginTest("Swap dismisses B without a chain edit and a hidden card cannot accept a late recording");
+    const auto* scenario = fixtures.find("main-detail-eq-match-ready");
+    if (!scenario || !driveFor(scenario->id)) { expect(false, "Missing match drive"); return; }
+    MockBackend backend(scenario->data);
+    ScaledHost host(backend, *scenario, fixtures.root);
+    auto& root = host.pluginRoot();
+    drive::wait(400);
+    const auto revision = backend.chainRevision();
+    (*driveFor(scenario->id))(root, backend);
+    expect(backend.comparingMatch());
+    drive::clickByHelp(root, "Swap:");
+    expect(root.browserShown());
+    expect(!backend.hasMatch() && !backend.comparingMatch());
+    expect(backend.chainRevision() == revision);
+    root.setBrowserShown(false);
+    auto* listen = drive::buttonNamed(root, "Listen");
+    auto* apply = drive::buttonNamed(root, "Apply EQ");
+    if (!listen || !apply) { expect(false, "The original card should remain mounted"); return; }
+    expect(listen->isEnabled() && !apply->isEnabled());
+    listen->onClick();
+    expect(backend.hasMatch());
+    root.openSettings();
+    expect(!backend.hasMatch(), "Settings covers the card before another clock tick.");
+    root.closeSettings();
+    drive::wait(100);
+
+    auto* view = listen->findParentComponentOfClass<EqMatchView>();
+    if (!view) { expect(false, "No Match EQ panel"); return; }
+    juce::TemporaryFile file(".wav");
+    const auto wav = AudioClip::encodeWav24(target);
+    expect(file.getFile().replaceWithData(wav.getData(), wav.getSize()));
+    view->filesDropped({file.getFile().getFullPathName()}, 0, 0);
+    // Hide before pumping messages, even if the worker has already posted
+    // its answer. The next message loop must not restore the retired take.
+    root.setTunerShown(true);
+    root.setTunerShown(false);
+    drive::wait(500);
+    expect(!listen->isEnabled() && !apply->isEnabled());
+    expect(!backend.hasMatch() && backend.chainRevision() == revision);
   }
 };
 

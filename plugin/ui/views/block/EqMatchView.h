@@ -11,7 +11,10 @@
 
 namespace t3k::ui {
 
-class EqMatchView : public juce::Component, public juce::FileDragAndDropTarget, private UiClock::Listener {
+class EqMatchView : public juce::Component,
+                    public juce::FileDragAndDropTarget,
+                    private juce::ComponentListener,
+                    private UiClock::Listener {
 public:
   EqMatchView(Services&, std::string blockId);
   ~EqMatchView() override;
@@ -23,6 +26,12 @@ public:
   void filesDropped(const juce::StringArray& files, int, int) override;
 
 private:
+  void parentHierarchyChanged() override;
+  void visibilityChanged() override;
+  void componentVisibilityChanged(juce::Component&) override;
+  void componentChildrenChanged(juce::Component&) override;
+  void stopWatching();
+  void cancelHidden();
   void browse();
   void load(const juce::URL& file);
   void listen();
@@ -35,6 +44,7 @@ private:
 
   Services& services_;
   std::string blockId_;
+  std::vector<juce::Component::SafePointer<juce::Component>> ancestors_;
   std::unique_ptr<juce::FileChooser> chooser_;
   juce::ThreadPool worker_{1};
   AsyncScope scope_;
@@ -45,7 +55,7 @@ private:
   match::Options options_;
   juce::String name_, status_;
   double started_ = 0;
-  bool analysing_ = false, matched_ = false;
+  bool loading_ = false, analysing_ = false, matched_ = false;
 
   PillButton load_{"Load reference", PillButton::Style::outline};
   PillButton listen_{"Listen", PillButton::Style::outline};

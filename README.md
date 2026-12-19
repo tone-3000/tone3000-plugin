@@ -399,7 +399,8 @@ Distortion downstream of PRE can change the final sound.
   the correction stays within 0.5 dB below 120 Hz.
 - **Apply EQ** saves B as one undoable edit, even while listening to A.
   Existing frequencies, Q, filter types and cuts stay in place. **Cancel**
-  or leave the panel to discard the preview. Use **Undo** to reverse an
+  or leave the panel to discard the preview. Opening Swap, the tuner or
+  Settings also stops a pending comparison. Use **Undo** to reverse an
   applied match.
 
 Match EQ ignores overall recording level. A quiet take or too little
