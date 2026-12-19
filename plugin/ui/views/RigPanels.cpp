@@ -228,7 +228,7 @@ void CommunityRigsPanel::refresh() {
   pendingCopy_ = false;
   rebuild();
   open_.setEnabled(false);
-  status("Reading your library...");
+  status("Reading your library.");
   auto loaded = scope_.wrap([this](library::Shelf shelf) {
     open_.setEnabled(true);
     shelf_ = std::move(shelf);
@@ -412,7 +412,7 @@ void CommunityRigsPanel::act() {
   confirmingRemove_ = false;
   downloading_ = true;
   updatePreview();
-  status(rig->blocks.empty() ? "Preparing rig..." : "Checking and downloading models from TONE3000...");
+  status(rig->blocks.empty() ? "Preparing rig." : "Checking and downloading models from TONE3000.");
   resolver_.start(*rig, [this](String error, Backend::RigAction apply) {
     downloading_ = false;
     apply_ = std::move(apply);
