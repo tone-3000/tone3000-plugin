@@ -26,6 +26,10 @@ install, load tones, and use it.
   merging, undo/redo, and presets. Presets are plain files named after the
   preset (Plugin Settings → Presets opens the folder), so they can be backed
   up or copied between machines.
+- **Share a rig.** Open the preset menu and choose **Share Rig** to export
+  the current settings and catalog model IDs. **Community Rigs** previews
+  shared files and keeps an offline collection. See
+  [Sharing rigs](plugin/docs/community-rigs.md) for the download and load steps.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
   [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn

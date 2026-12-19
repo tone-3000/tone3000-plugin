@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "SharedRig.h"
 #include "ChainSnapshotMigration.h"
 
 #include "LegacyParamIds.h"
@@ -39,25 +40,100 @@ void lowerStageThreadPriority() {
 // undo step, so a preset load is itself undoable.
 
 const std::vector<juce::String>& TONE3000Processor::presetParameterIds() {
-  // chainSolo* stays out on purpose: solo is monitoring state, not tone,
-  // and a preset saved mid-audition must not load with a chain muted.
-  static const std::vector<juce::String> ids = {
-      "inputLevel",     "outputLevel",      "outputBalance",
-      "toneBass",       "toneMid",          "toneTreble",
-      "gateThreshold",  "gateEnabled",      "gateRelease",
-      "gateHold",       "gateRange",        "toneEqEnabled",
-      "pitchEnabled",   "pitchSemitones",   "pitchStep",
-      "pitchTonality",  "pitchWindow",      "pitchMix",
-      "spreadEnabled",  "spreadOffset",     "spreadWobble",
-      "spreadWobbleEnabled", "spreadCrossover", "spreadCrossoverEnabled",
-      "spreadDiffuseEnabled",
-      "alignEnabled",   "alignOffset",      "alignWobble",
-      "alignWobbleEnabled", "alignCrossover", "alignCrossoverEnabled",
-      "alignDiffuseEnabled",
-      "chainPanLeft",   "chainPanRight",    "chainPanLinked",
-      "chainInvertLeft", "chainInvertRight",
-  };
-  return ids;
+  return t3k::rigs::parameterIds();
+}
+
+juce::ValueTree TONE3000Processor::sharedRigSnapshot() const {
+  juce::ScopedLock lock(chainMutex);
+  return captureChainSnapshot(false);
+}
+
+void TONE3000Processor::prepareSharedRig(const juce::String& text, const std::vector<juce::String>& catalog,
+                                         std::weak_ptr<t3k::rigs::Request> request, RigReady ready) {
+  t3k::rigs::Recipe rig;
+  if (t3k::rigs::parse(text, rig).failed() || catalog.size() != rig.blocks.size())
+    return ready("The catalog does not match the recipe.", {});
+
+  for (auto param : rig.preset.getChildWithName("Params")) {
+    auto* p = parameters.getParameter(param["id"].toString());
+    if (p == nullptr) return ready("Update the plugin to load this rig.", {});
+    param.setProperty("value", p->convertFrom0to1(float(param["normalized"])), nullptr);
+  }
+
+  // Rebuild every node from the bounded recipe. The catalog result carries
+  // exactly one model per block. Never accept a URL from a shared file.
+  std::vector<juce::String> urls;
+  for (size_t i = 0; i < catalog.size(); ++i) {
+    auto& block = rig.blocks[i];
+    const auto tone = juce::JSON::parse(catalog[i]);
+    const auto* models = tone["models"].getArray();
+    const int modelId = block["activeModelId"];
+    if (int(tone["id"]) != int(block["toneId"]) || bool(tone["local"]) ||
+        !tone["format"].toString().equalsIgnoreCase(block["type"].toString()) ||
+        models == nullptr || models->size() != 1 || int(models->getFirst()["id"]) != modelId ||
+        !t3k::rigs::officialDownload(models->getFirst()["model_url"].toString(), modelId))
+      return ready("Missing or unsupported catalog model " + juce::String(modelId) + ".", {});
+    urls.push_back(models->getFirst()["model_url"].toString());
+    block.setProperty("toneJson", catalog[i], nullptr);
+  }
+
+  // Never compete with active model loads, fade-release jobs or preset
+  // staging. Keep at most one running and one pending job for this editor.
+  if (!sharedRigPool)
+    sharedRigPool = std::make_unique<juce::ThreadPool>(juce::ThreadPoolOptions{}
+        .withThreadName("Community Rigs").withNumberOfThreads(1)
+        .withDesiredThreadPriority(juce::Thread::Priority::low));
+  sharedRigPool->removeAllJobs(false, 0);
+  const int voices = wantedNamVoices(rig.preset.getChildWithName("ChainSnapshot"));
+  sharedRigPool->addJob([this, request, ready = std::move(ready), rig = std::move(rig), urls, voices]() mutable {
+    if (request.expired()) return;
+    auto staged = std::make_shared<StagedPreset>();
+    staged->sharedRig = true;
+    staged->preset = rig.preset;
+    juce::String error;
+    size_t remaining = 128 * 1024 * 1024;
+    for (size_t i = 0; i < rig.blocks.size(); ++i) {
+      if (request.expired()) return;
+      auto& block = rig.blocks[i];
+      auto& engine = staged->engines[block["id"].toString().toStdString()];
+      engine.type = chainBlockTypeFromString(block["type"].toString());
+      engine.toneId = block["toneId"];
+      engine.modelId = block["activeModelId"];
+      engine.slimSize = block["slimSize"];
+      const auto bytes = remaining ? fetchModelFromUrl(urls[i], remaining, &request) : std::vector<uint8_t>();
+      if (request.expired()) return;
+      const auto name = "Model " + juce::String(engine.modelId);
+      if (bytes.empty()) {
+        error = name + " could not be downloaded or exceeds the rig size limit.";
+        break;
+      }
+      remaining -= bytes.size();
+      engine.prepared = prepareBlockModelOffThread(engine.type, bytes,
+          name + (engine.type == ChainBlockType::NAM ? ".nam" : ".wav"), engine.slimSize, voices);
+      if (!engine.prepared.success) {
+        error = name + " is not supported by this plugin.";
+        break;
+      }
+
+      // Seed the normal preset cache for subsequent Save Preset and DAW
+      // state, and for a rebuild if the host changes the audio settings.
+      juce::ValueTree cache("ModelCache"), model("CachedModel");
+      model.setProperty("modelId", engine.modelId, nullptr);
+      model.setProperty("data", juce::MemoryBlock(bytes.data(), bytes.size()), nullptr);
+      cache.appendChild(model, nullptr);
+      block.appendChild(cache, nullptr);
+    }
+
+    RigAction apply;
+    if (error.isEmpty()) {
+      apply = [staged](TONE3000Processor& processor) {
+        return processor.applyPreset({}, staged->preset, staged.get());
+      };
+    }
+    juce::MessageManager::callAsync([request, ready = std::move(ready), error, apply = std::move(apply)] {
+      if (!request.expired()) ready(error, apply);
+    });
+  });
 }
 
 void TONE3000Processor::setActivePreset(const juce::String& id, const juce::String& name) {
@@ -320,8 +396,36 @@ int TONE3000Processor::supersedeStagedPreset() {
   return presetStageGeneration.fetch_add(1) + 1;
 }
 
-void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
-                                    StagedPreset* staged) {
+bool TONE3000Processor::sharedRigReady(const StagedPreset& staged) const {
+  const int voices = wantedNamVoices(staged.preset.getChildWithName("ChainSnapshot"));
+  const int factor = chainOversampleFactor.load();
+  for (const auto& entry : staged.engines) {
+    const auto& engine = entry.second;
+    const auto& model = engine.prepared;
+    if (!model.success) return false;
+    if (engine.type == ChainBlockType::NAM) {
+      // An automation change may still be waiting for handleAsyncUpdate.
+      if (model.namEngine == nullptr || model.namEngine->getVoiceCount() != voices ||
+          model.namEngine->getOversampleFactor() != factor || factor != resolvedOversampleFactor() ||
+          model.preparedBlockSize < chainDomainBlockSize())
+        return false;
+    } else if (model.convolverMono == nullptr || model.preparedIrBlockSize != irConvolverBlockSize()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                                   StagedPreset* staged) {
+  // Avoid even the switch ramp if preparation went stale while the user
+  // was reading the preview. Check again under the splice lock below.
+  const bool shared = staged != nullptr && staged->sharedRig;
+  if (shared) {
+    juce::ScopedLock lock(chainMutex);
+    if (!sharedRigReady(*staged)) return false;
+  }
+
   // The whole chain is replaced and the faceplate parameters jump with it,
   // so the output is muted across the splice.
   ChainEditFade editFade(*this, kSwitchFadeSeconds);
@@ -329,6 +433,10 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
+    if (shared) {
+      if (!sharedRigReady(*staged)) return false;
+      supersedeStagedPreset();
+    }
     pushChainHistory();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
@@ -358,6 +466,7 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   // hold the mute until they land (bounded), so the chain never comes back
   // up on unloaded pass-through blocks.
   editFade.releaseWhenChainLoadsSettle();
+  return true;
 }
 
 void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {

@@ -175,6 +175,23 @@ bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
   return processor_.movePreset(presetId, delta);
 }
 
+juce::File ProcessorBackend::sharedRigDirectory() {
+  return processor_.getUserPresetsDir().getSiblingFile("Community Rigs");
+}
+
+void ProcessorBackend::prepareSharedRig(const juce::String& text, const std::vector<juce::String>& catalog,
+                                        std::weak_ptr<rigs::Request> request, RigReady ready) {
+  juce::WeakReference<ProcessorBackend> self(this);
+  processor_.prepareSharedRig(text, catalog, request,
+      [self, ready = std::move(ready)](juce::String error, TONE3000Processor::RigAction apply) {
+        if (self == nullptr) return;
+        if (!apply) return ready(error, {});
+        ready({}, [self, apply] {
+          return self != nullptr && apply(self->processor_);
+        });
+      });
+}
+
 void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransferDone done) {
   // The worker owns a file-store copy, never an editor or processor pointer.
   juce::Thread::launch([store = processor_.presetStoreForTransfer(), file, done = std::move(done)] {

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "SharedRig.h"
 
 #include <string>
 #include <vector>
@@ -102,6 +103,14 @@ public:
   virtual bool renamePreset(const juce::String& presetId, const juce::String& newName) = 0;
   virtual bool deletePreset(const juce::String& presetId) = 0;
   virtual bool movePreset(const juce::String& presetId, int delta) = 0;
+
+  // Community recipes are separate from the user's saved presets.
+  using RigAction = std::function<bool()>;
+  using RigReady = std::function<void(juce::String, RigAction)>;
+  virtual juce::ValueTree sharedRigSnapshot() = 0;
+  virtual juce::File sharedRigDirectory() = 0;
+  virtual void prepareSharedRig(const juce::String& text, const std::vector<juce::String>& catalog,
+                                std::weak_ptr<rigs::Request> request, RigReady ready) = 0;
 
   // Completion runs on the message thread. File work runs in the background.
   using PresetTransferDone = std::function<void(juce::Result)>;
