@@ -139,6 +139,53 @@ inline void processConvolverInChunks(juce::dsp::Convolution& convolver,
   }
 }
 
+// In and Out run in separate loops around the model. Equal-duration linear
+// dB ramps keep opposing edits reciprocal at every sample. Independent trims
+// keep the existing linear-amplitude response.
+class BlockGainSmoother {
+public:
+  void reset(double rate, double seconds) noexcept {
+    amplitude_.reset(rate, seconds);
+    decibels_.reset(rate, seconds);
+  }
+
+  void setCurrentAndTargetValue(float gain) noexcept {
+    amplitude_.setCurrentAndTargetValue(gain);
+    decibels_.setCurrentAndTargetValue(gain);
+  }
+
+  void setTargetValue(float gain, bool linked) noexcept {
+    if (linked != linkedRamp_) {
+      // Toggling the link alone must not reshape an in-flight ramp. Switch
+      // on the next edit, starting at the previous ramp's current gain.
+      const auto target = linkedRamp_ ? decibels_.getTargetValue() : amplitude_.getTargetValue();
+      if (juce::approximatelyEqual(gain, target)) return;
+      if (linked) {
+        // A newly loaded block can start at zero under the wet fade.
+        // Multiplicative smoothing needs a positive starting gain.
+        const auto start = amplitude_.getCurrentValue();
+        decibels_.setCurrentAndTargetValue(start > 0.0f ? start : 1.0f);
+      } else {
+        amplitude_.setCurrentAndTargetValue(decibels_.getCurrentValue());
+      }
+      linkedRamp_ = linked;
+    }
+    if (linkedRamp_)
+      decibels_.setTargetValue(gain);
+    else
+      amplitude_.setTargetValue(gain);
+  }
+
+  float getNextValue() noexcept {
+    return linkedRamp_ ? decibels_.getNextValue() : amplitude_.getNextValue();
+  }
+
+private:
+  juce::LinearSmoothedValue<float> amplitude_;
+  juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> decibels_;
+  bool linkedRamp_ = false;
+};
+
 // Chain block data structure
 struct ChainBlock {
   std::string id;  // Chain block UUID
@@ -311,9 +358,9 @@ struct ChainBlock {
   // Per-block controls (normalized 0..1)
   bool gainLinked{false};  // In moves Out by the opposite dB change. Out remains a manual trim.
   float inputGainNormalized{0.5f};  // 0.5 = unity gain; drives the block harder/softer
-  juce::LinearSmoothedValue<float> inputGainSmoother;
+  BlockGainSmoother inputGainSmoother;
   float outputGainNormalized{0.5f};  // 0.5 = unity gain
-  juce::LinearSmoothedValue<float> outputGainSmoother;
+  BlockGainSmoother outputGainSmoother;
   float mixNormalized{1.0f};  // 0 = dry, 1 = wet
   juce::LinearSmoothedValue<float> mixSmoother;
 
