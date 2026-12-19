@@ -316,8 +316,8 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
     return result;
   };
   models = juce::JSON::parse(R"([
-    {"id":101,"name":"Atlas Gain 10","model_url":"file:///b.nam","dynamicDrive":true},
-    {"id":100,"name":"Atlas Gain 0","model_url":"file:///a.nam"}
+    {"id":101,"name":"Atlas Gain 10","model_url":"https://test.invalid/b.nam","dynamicDrive":true},
+    {"id":100,"name":"Atlas Gain 0","model_url":"https://test.invalid/a.nam"}
   ])");
   juce::String error;
   auto settings = DynamicAmpSettings::make(models, "", 100, error);
@@ -337,7 +337,7 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
   juce::LinearSmoothedValue<float> level;
   const auto render = [](auto& audio, NamEngine& model, auto&) { model.process(audio); };
   for (int tier : {0, 1}) {
-    for (float position : {0.5f, 0.0f, 0.25f, 0.75f, 1.0f}) {
+    for (float position : {0.5f, 0.0f, 0.0625f, 0.25f, 0.75f, 0.9375f, 1.0f}) {
       auto reference = build(std::exp2(2 * position - 1));
       auto low = build(0.5f), high = build(2.0f);
       for (auto* engine : {reference.get(), low.get(), high.get(), anchor.get()})
@@ -365,15 +365,25 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
         energy += target * target;
       }
       ASSERT_GT(energy, 0);
-      std::printf("A2 tier %d at %.2f relative RMS error: blend %.7g, match %.7g\n",
+      std::printf("A2 tier %d at %.4f relative RMS error: blend %.7g, match %.7g\n",
                   tier, position, std::sqrt(blend / energy), std::sqrt(match / energy));
       if (position == 0 || position == 1) EXPECT_EQ(match, 0);
+      else if (position < 0.125f || position > 0.875f)
+        EXPECT_LT(match, blend);  // One model is fading back to unity drive.
       else {
         EXPECT_LT(match, blend * 0.5);
         EXPECT_LT(match / energy, 1.0e-6);
       }
     }
   }
+
+  // A true 13-step gap must not be reported as a successful 12-step fit.
+  auto beyond = build(0.5f);
+  DynamicAmp::Engines distant;
+  distant[0] = build(std::exp2(7.0f / 6));
+  DynamicAmp clipped(std::move(distant), settings);
+  ASSERT_TRUE(clipped.validateAndPrepare(*beyond, 127).isEmpty());
+  EXPECT_FALSE(clipped.matchesDrive());
 
   // The actual preset loader must retain the option and publish the match.
   auto block = fixture(1.0);

@@ -243,9 +243,11 @@ void measure(NamEngine& engine, float sign, Sweep& result) {
 int driveShift(const Sweep& lower, const Sweep& higher) {
   double baseline = 0, best = 0;
   int shift = 0;
-  for (int k = 0; k <= maxShift; ++k) {
+  // Check one more step so an improving curve beyond the supported
+  // range cannot masquerade as a peak at its upper boundary.
+  for (int k = 0; k <= maxShift + 1; ++k) {
     double aa = 0, bb = 0, ab = 0;
-    for (int i = maxShift * period + 1; i < period * steps; ++i) {
+    for (int i = (maxShift + 1) * period + 1; i < period * steps; ++i) {
       const int j = i - k * period;
       const double a = lower[i] - lower[i - 1], b = higher[j] - higher[j - 1];
       aa += a * a;
@@ -260,7 +262,8 @@ int driveShift(const Sweep& lower, const Sweep& higher) {
       shift = k;
     }
   }
-  return best > 0.995 && best - baseline > 0.001 && 1 - best < 0.25 * (1 - baseline) ? shift : 0;
+  const bool reliable = best > 0.995 && best - baseline > 0.001 && 1 - best < 0.25 * (1 - baseline);
+  return reliable && shift <= maxShift ? shift : 0;
 }
 }  // namespace
 
