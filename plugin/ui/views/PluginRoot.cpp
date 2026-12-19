@@ -85,13 +85,14 @@ PluginRoot::PluginRoot(Services& services)
 
   addMouseListener(&focusPolicy_, true);
   services_.hints.addListener(this);
+  services_.prefs.addListener(this);
   services_.banners.addListener(this);
   services_.connection.addListener(this);
   services_.updates.addListener(this);
   services_.session.addListener(this);
   services_.backend.addListener(this);
   hintsVisible_ = services_.hints.enabled();
-  updateChromeHeight();
+  prefChanged(UiPrefs::kPractice);
   bannerChanged();
   connectionProblemChanged();
   updateNoticeChanged();
@@ -117,6 +118,7 @@ PluginRoot::~PluginRoot() {
   services_.updates.removeListener(this);
   services_.connection.removeListener(this);
   services_.banners.removeListener(this);
+  services_.prefs.removeListener(this);
   services_.hints.removeListener(this);
 }
 
@@ -310,6 +312,21 @@ void PluginRoot::updateNoticeChanged() {
   });
 }
 
+void PluginRoot::prefChanged(const juce::String& key) {
+  if (key != UiPrefs::kPractice) return;
+  if (auto* player = services_.backend.practicePlayer()) {
+    if (services_.prefs.getBool(key, false)) {
+      if (!practice_) {
+        practice_ = std::make_unique<PracticeBar>(*player, services_.clock);
+        addAndMakeVisible(*practice_, getIndexOfChildComponent(&hintBar_));
+      }
+    } else {
+      practice_.reset();
+    }
+  }
+  updateChromeHeight();
+}
+
 void PluginRoot::hintChanged() {
   if (hintsVisible_ == services_.hints.enabled()) return;
   hintsVisible_ = services_.hints.enabled();
@@ -321,7 +338,8 @@ void PluginRoot::updateChromeHeight() {
   const int bannerExtra = bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0;
   hintBar_.setVisible(hintsVisible_);
   applyDesignSize();
-  services_.shell.setExtraContentHeight(bannerExtra + hintExtra, hintExtra);
+  const int persistent = hintExtra + practiceHeight();
+  services_.shell.setExtraContentHeight(bannerExtra + persistent, persistent);
 }
 
 void PluginRoot::setStretch(int px) {
@@ -334,7 +352,7 @@ void PluginRoot::setStretch(int px) {
 void PluginRoot::applyDesignSize() {
   const int hintExtra = hintsVisible_ ? design::kHintHeight : 0;
   const int bannerExtra = bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0;
-  setSize(design::kWidth, design::kHeight + stretch_ + bannerExtra + hintExtra);
+  setSize(design::kWidth, design::kHeight + stretch_ + bannerExtra + hintExtra + practiceHeight());
 }
 
 // Banner choreography
@@ -734,8 +752,9 @@ void PluginRoot::resized() {
   banner_.setBounds(0, 0, design::kWidth, AppBanner::kHeight);
   const int hintH = hintsVisible_ ? design::kHintHeight : 0;
   const int coreH = design::kHeight + stretch_;
-  auto column = juce::Rectangle<int>(0, slotH, design::kWidth, coreH + hintH);
+  auto column = juce::Rectangle<int>(0, slotH, design::kWidth, coreH + hintH + practiceHeight());
   if (hintsVisible_) hintBar_.setBounds(column.removeFromBottom(hintH));
+  if (practice_) practice_->setBounds(column.removeFromBottom(practiceHeight()));
   header_.setBounds(column.removeFromTop(PluginHeader::kHeight));
   if (browser_) browser_->setBounds(column);  // the rest, faceplate included
   if (signIn_) signIn_->setBounds(column);
