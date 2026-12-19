@@ -212,8 +212,9 @@ bool ChainStore::clearMerge() {
                "Merge removed. The shared effects went back to their chain.", "Could not remove merge.");
 }
 
-void ChainStore::setBlockParam(const std::string& blockId, const juce::String& param, double value) {
-  backend_.setBlockParam(blockId, param, value);
+void ChainStore::setBlockParam(const std::string& blockId, const juce::String& param, double value,
+                               const juce::String& gestureId) {
+  backend_.setBlockParam(blockId, param, value, gestureId);
 }
 
 void ChainStore::setBlockEqBand(const std::string& blockId, int bandIndex, const EqBand& band) {

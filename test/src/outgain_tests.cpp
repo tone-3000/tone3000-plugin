@@ -247,3 +247,144 @@ TEST(OutGainTest, BypassFadeWithReducedGainNeverSteps) {
   EXPECT_LT(maxStepDb, 12.0) << "power-off with reduced Out Gain steps at the skip boundary "
                                 "instead of gliding to unity dry";
 }
+
+namespace {
+class GainLinkTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+    proc.prepareToPlay(kFs, kBlock);
+    seedMonoChain(proc, "blk-a");  // old state, no gainLinked property
+    ASSERT_TRUE(waitForChainLoaded(proc));
+  }
+
+  void expectGains(bool linked, float input, float output) {
+    const auto params = proc.getChainState(-1)["chain"][0]["params"];
+    EXPECT_EQ(static_cast<bool>(params["gainLinked"]), linked);
+    EXPECT_FLOAT_EQ(static_cast<float>(params["inputGain"]), input);
+    EXPECT_FLOAT_EQ(static_cast<float>(params["outputGain"]), output);
+  }
+
+  ChainTestProcessor proc;
+};
+
+TEST_F(GainLinkTest, OneUndoPerGestureAndSeparateToggle) {
+  expectGains(false, 0.5f, 0.5f);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 1));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.5625, "drag"));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.625, "drag"));
+  expectGains(true, 0.625f, 0.375f);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.75, "second"));
+  ASSERT_TRUE(proc.undoChain());
+  expectGains(true, 0.625f, 0.375f);
+  ASSERT_TRUE(proc.undoChain());
+  expectGains(true, 0.5f, 0.5f);
+  ASSERT_TRUE(proc.undoChain());
+  expectGains(false, 0.5f, 0.5f);
+  ASSERT_TRUE(proc.redoChain());
+  ASSERT_TRUE(proc.redoChain());
+  expectGains(true, 0.625f, 0.375f);
+}
+
+TEST_F(GainLinkTest, ManualTrimClampingAndUnlink) {
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.75));
+  expectGains(false, 0.75f, 0.5f);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 1));
+  expectGains(true, 0.75f, 0.5f);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 2));
+  expectGains(true, 1.0f, 0.25f);  // only the actual +12 dB is offset
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "outputGain", 0.875));
+  expectGains(true, 1.0f, 0.875f);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.75));
+  expectGains(true, 0.75f, 1.0f);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "outputGain", 0.0625));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.875));
+  expectGains(true, 0.875f, 0.0f);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 0));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.5));
+  expectGains(false, 0.5f, 0.0f);
+}
+
+TEST_F(GainLinkTest, PresetRestoresTheLinkAndBothTrims) {
+  const auto temp = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getChildFile("t3k-gain-link-" + juce::Uuid().toString());
+  const juce::ScopeGuard cleanup{[&] { temp.deleteRecursively(); }};
+  proc.setPresetStoreForTesting(temp);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 1));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.625));
+  const auto saved = proc.savePreset("Gain Link");
+  ASSERT_TRUE(saved.isObject());
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 0));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.5));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "outputGain", 0.5));
+  ASSERT_TRUE(proc.loadPreset(saved["id"].toString()));
+  expectGains(true, 0.625f, 0.375f);
+}
+
+TEST(OutGainTest, UnlinkKeepsCurrentRampThenRestoresLinearResponse) {
+  BlockGainSmoother trim;
+  trim.reset(1000, 0.05);  // 50 steps
+  trim.setCurrentAndTargetValue(1.0f);
+  trim.setTargetValue(4.0f, true);
+  for (int i = 0; i < 10; ++i) trim.getNextValue();
+  trim.setTargetValue(4.0f, false);
+  for (int i = 10; i < 24; ++i) trim.getNextValue();
+  EXPECT_NEAR(trim.getNextValue(), 2.0f, 1.0e-5f);  // geometric midpoint
+  trim.setTargetValue(1.0f, false);
+  for (int i = 0; i < 24; ++i) trim.getNextValue();
+  EXPECT_NEAR(trim.getNextValue(), 1.5f, 1.0e-5f);  // linear from the current gain
+}
+
+TEST_F(GainLinkTest, FullScaleLinkedStepStaysLevelThroughoutTheRamp) {
+  // A one-tap IR isolates the gain product from filter memory and group delay.
+  juce::MemoryBlock wav;
+  {
+    juce::WavAudioFormat format;
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::MemoryOutputStream>(wav, false);
+    auto writer = format.createWriterFor(stream, juce::AudioFormatWriterOptions()
+                                                     .withSampleRate(kFs)
+                                                     .withNumChannels(1)
+                                                     .withBitsPerSample(24));
+    ASSERT_NE(writer, nullptr);
+    juce::AudioBuffer<float> impulse(1, 64);
+    impulse.clear();
+    impulse.setSample(0, 0, 1.0f);
+    ASSERT_TRUE(writer->writeFromAudioSampleBuffer(impulse, 0, impulse.getNumSamples()));
+  }
+  auto block = makeIrBlockTree("delta", 2, 101);
+  block.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(wav), nullptr);
+  juce::ValueTree snapshot("ChainSnapshot");
+  snapshot.getOrCreateChildWithName("ChainBlocks", nullptr).appendChild(block, nullptr);
+  proc.restoreFromTree(snapshot);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+
+  // Exactly eight sine periods per block, so repeat buffers are phase-aligned.
+  const auto signal = ::makeSine(8 * kBlock, 750.0, 0.05f);
+  processStereo(proc, signal);
+  const auto reference = processStereo(proc, signal).first;
+  const float peak = *std::max_element(reference.begin(), reference.end());
+  ASSERT_GT(peak, 1.0e-5f);
+  ASSERT_TRUE(proc.setBlockParam("delta", "gainLinked", 1));
+  for (const double input : {1.0, 0.0, 0.5}) {
+    ASSERT_TRUE(proc.setBlockParam("delta", "inputGain", input));
+    const auto transition = processStereo(proc, signal).first;
+    EXPECT_LT(maxAbsDiff(reference, transition, 0), peak * 0.002f) << "input gain " << input;
+  }
+}
+
+TEST_F(GainLinkTest, FullyWetLinearIrOffsetsSixDbAfterSmoothing) {
+  // A 750 Hz sine at 48 kHz has exactly eight periods per block.
+  const auto signal = ::makeSine(kRunBlocks * kBlock, 750.0, 0.1f);
+  const auto level = [&] {
+    processStereo(proc, signal);
+    return db(goertzelPower(processStereo(proc, signal).first, 750.0));
+  };
+  const double baseline = level();
+  ASSERT_GT(baseline, -100.0);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 1));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.625));
+  EXPECT_NEAR(level(), baseline, 0.05);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "outputGain", 0.5));
+  EXPECT_NEAR(level(), baseline + 6.0, 0.05);
+}
+}  // namespace

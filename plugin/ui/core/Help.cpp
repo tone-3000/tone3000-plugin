@@ -230,6 +230,7 @@ std::map<Key, String> buildTable() {
   // Block card
   t[Key::blockIn] = knobDesktop("In", "block input gain, ±24 dB.");
   t[Key::blockOut] = knobDesktop("Out", "block output gain, ±24 dB.");
+  t[Key::blockGainLink] = U("Gain Link: raise In by 1 dB to lower Out by 1 dB. You can still trim Out.");
   t[Key::blockOutIr] = knobDesktop("Out", "block output gain, ±24 dB (IR pre-trimmed -18 dB).");
   t[Key::blockMix] = knobDesktop("Mix", "dry/wet blend.");
   t[Key::blockNormalize] = U("Normalize: level this block’s loudness. Off: raw capture level.");

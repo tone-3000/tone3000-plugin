@@ -370,6 +370,7 @@ target_sources(${PROJECT_NAME}
         include/BlockSpectrum.h
         src/BlockSpectrum.cpp
         include/ChainBlock.h
+        include/GainLink.h
         include/ContentHash.h
         src/ContentHash.cpp
         include/ChainHistory.h

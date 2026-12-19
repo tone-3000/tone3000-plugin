@@ -469,6 +469,12 @@ std::unique_ptr<juce::AccessibilityHandler> Knob::createAccessibilityHandler() {
 }
 
 // Readout / editor
+void Knob::showValueBriefly() {
+  if (dragging_ || wheelActive_) return;
+  setReadoutVisible(true);
+  readoutTimer_.start(kKeyReadoutMs, [this] { setReadoutVisible(false); });
+}
+
 void Knob::setReadoutVisible(bool show) {
   if (readoutVisible_ == show) return;
   readoutVisible_ = show;

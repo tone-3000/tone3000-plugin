@@ -83,6 +83,7 @@ IrImage irImageFromString(const juce::String& s);
 struct BlockParams {
   bool enabled = true;
   bool normalize = true;
+  bool gainLinked = false;
   double slimSize = 0;
   double inputGain = 0.5;
   double outputGain = 0.5;

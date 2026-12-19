@@ -192,6 +192,8 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   blockState.setProperty("normalize", block.normalizeEnabled, nullptr);
   blockState.setProperty("slimSize", block.namSlimSize, nullptr);
   blockState.setProperty("irStereo", block.irStereoEnabled, nullptr);
+  if (block.gainLinked)
+    blockState.setProperty("gainLinked", true, nullptr);
   blockState.setProperty("inputGain", block.inputGainNormalized, nullptr);
   blockState.setProperty("outputGain", block.outputGainNormalized, nullptr);
   blockState.setProperty("mix", block.mixNormalized, nullptr);
@@ -210,6 +212,7 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
   block.enabled = static_cast<bool>(blockState.getProperty("enabled", true));
   block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
   block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
+  block.gainLinked = static_cast<bool>(blockState.getProperty("gainLinked", false));
   block.inputGainNormalized = static_cast<float>(blockState.getProperty("inputGain", 0.5f));
   block.outputGainNormalized = static_cast<float>(blockState.getProperty("outputGain", 0.5f));
   block.mixNormalized = static_cast<float>(blockState.getProperty("mix", 1.0f));

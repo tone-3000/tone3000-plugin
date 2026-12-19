@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "GainLink.h"
 #include <algorithm>
 #include <cmath>
 
@@ -1175,7 +1176,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     bool loaded = false, loadFailed = false, modelLoading = false, irLong = false;
     bool hasInputDbu = false, hasOutputDbu = false;
     double inputDbu = 0.0, outputDbu = 0.0;
-    bool enabled = true, normalize = true;
+    bool enabled = true, normalize = true, gainLinked = false;
     double slimSize = 0.0;
     float inputGain = 0.5f, outputGain = 0.5f, mix = 1.0f;
     juce::var eq;
@@ -1276,6 +1277,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
         }
         row.enabled = block->enabled;
         row.normalize = block->normalizeEnabled;
+        row.gainLinked = block->gainLinked;
         row.slimSize = block->namSlimSize;
         row.inputGain = block->inputGainNormalized;
         row.outputGain = block->outputGainNormalized;
@@ -1362,6 +1364,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
       juce::DynamicObject::Ptr params = new juce::DynamicObject();
       params->setProperty("enabled", row.enabled);
       params->setProperty("normalize", row.normalize);
+      params->setProperty("gainLinked", row.gainLinked);
       params->setProperty("slimSize", row.slimSize);
       params->setProperty("inputGain", row.inputGain);
       params->setProperty("outputGain", row.outputGain);
@@ -1736,7 +1739,7 @@ bool TONE3000Processor::swapChains() {
 }
 
 bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::String& param,
-                                      double value) {
+                                      double value, const juce::String& gestureId) {
   juce::ScopedLock lock(chainMutex);
   ChainBlock* block = findBlockById(blockId);
   if (block == nullptr || block->type == ChainBlockType::INSERT)
@@ -1744,22 +1747,31 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
 
   // Validate before recording history, so failed calls never leave an entry.
   const bool isContinuous = param == "inputGain" || param == "outputGain" || param == "mix";
-  const bool isKnown = isContinuous || param == "enabled" || param == "normalize";
+  const bool isKnown = isContinuous || param == "enabled" || param == "normalize" || param == "gainLinked";
   if (!isKnown) {
     DBG("setBlockParam: unknown param: " << param);
     return false;
   }
 
-  // Continuous params coalesce a whole knob drag into one undo step.
-  pushChainHistory(isContinuous ? "param:" + juce::String(blockId) + ":" + param
-                                : juce::String());
+  // An explicit gesture survives a pause mid-drag and separates quick successive
+  // edits. Controls without a gesture ID keep the usual sliding time window.
+  auto key = isContinuous ? "param:" + juce::String(blockId) + ":" + param : juce::String();
+  if (isContinuous && gestureId.isNotEmpty())
+    key << ":" << gestureId;
+  if (gestureId.isEmpty() || !chainHistory.isCurrentGesture(key))
+    pushChainHistory(key);
 
   if (param == "enabled") {
     block->enabled = value > 0.5;
   } else if (param == "normalize") {
     block->normalizeEnabled = value > 0.5;
+  } else if (param == "gainLinked") {
+    block->gainLinked = value > 0.5;
   } else if (param == "inputGain") {
-    block->inputGainNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
+    const float next = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
+    if (block->gainLinked)
+      block->outputGainNormalized = t3k::linkedOutputGain(block->inputGainNormalized, block->outputGainNormalized, next);
+    block->inputGainNormalized = next;
   } else if (param == "outputGain") {
     block->outputGainNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
   } else if (param == "mix") {

@@ -72,7 +72,8 @@ public:
   bool setMerge(ChainSide side, const std::string& afterBlockId);
   bool clearMerge();
   // Fire-and-forget (safe at drag rates); no resync.
-  void setBlockParam(const std::string& blockId, const juce::String& param, double value);
+  void setBlockParam(const std::string& blockId, const juce::String& param, double value,
+                     const juce::String& gestureId = {});
   void setBlockParam(const std::string& blockId, const juce::String& param, bool value) {
     setBlockParam(blockId, param, value ? 1.0 : 0.0);
   }
