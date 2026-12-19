@@ -48,7 +48,7 @@ public:
               SegmentedText::selection()) {
     addAndMakeVisible(mode_);
     addChildComponent(drive_);
-    const bool match = !state.enabled || (!state.models.empty() && static_cast<bool>(state.models[0].raw["dynamicDrive"]));
+    const bool match = state.enabled && !state.models.empty() && static_cast<bool>(state.models[0].raw["dynamicDrive"]);
     drive_.select(match ? 1 : 0);
     drive_.onCellClick = [this](int i) {
       drive_.select(i);

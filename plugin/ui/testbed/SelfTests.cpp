@@ -3309,6 +3309,7 @@ struct DynamicAmpTests : juce::UnitTest {
     if (!chain.state().findBlock("blk-2")) return;
     press("DYNAMIC AMP");
     expect(!state().enabled);
+    expect(!drive::buttonNamed(root, "MATCH DRIVE"));
     expect(drive::unnamedFocusables(root).isEmpty());
     press("Enable");
     const auto loaded = state();
@@ -3317,7 +3318,6 @@ struct DynamicAmpTests : juce::UnitTest {
     for (const auto& model : loaded.models) expect(model.name.startsWith("Lead"));
     expectEquals(static_cast<int>(loaded.axes.size()), 7);
     expect(!loaded.rectangular);
-    expect(!drive::byHelpPrefix(root, "Match drive:"));
     if (!loaded.enabled || loaded.axes.size() != 7) return;
 
     beginTest("All measured controls have named sliders, keyboard input and MIDI targets");
@@ -3430,13 +3430,12 @@ struct DynamicAmpTests : juce::UnitTest {
       high->setText("4", true);
       drive::wait(30);
       expect(enable->isEnabled());
-      auto* blend = drive::byHelpPrefix(catalog, "Blend:");
-      auto* match = drive::byHelpPrefix(catalog, "Match drive:");
-      expect(blend && match);
-      if (blend && match) {
-        drive::click(catalog, *blend);
-        drive::click(catalog, *match);
-      }
+      auto* blend = drive::buttonNamed(catalog, "BLEND");
+      auto* match = drive::buttonNamed(catalog, "MATCH DRIVE");
+      expect(blend && match && blend->getToggleState() && !match->getToggleState());
+      if (!blend || !match) return;
+      drive::click(catalog, *match);
+      expect(match->getToggleState() && !blend->getToggleState());
       drive::click(catalog, *enable);
       drive::wait(50);
       const auto& bank = catalog.services().chain.state().findBlock("blk-2")->dynamicAmp;
@@ -3447,6 +3446,15 @@ struct DynamicAmpTests : juce::UnitTest {
         expectWithinAbsoluteError(bank.axes[0].low, 0.3, 0.0001);
         expectWithinAbsoluteError(bank.axes[0].high, 0.4, 0.0001);
       }
+      for (auto name : {"Edit captures", "BLEND", "Apply"}) {
+        auto* button = drive::buttonNamed(catalog, name);
+        expect(button != nullptr, name);
+        if (!button) return;
+        drive::click(catalog, *button);
+        drive::wait(50);
+      }
+      const auto& edited = catalog.services().chain.state().findBlock("blk-2")->dynamicAmp;
+      expect(edited.enabled && !edited.models.empty() && !edited.models[0].raw.hasProperty("dynamicDrive"));
     }
 
     beginTest("A single local file has no Dynamic Amp action");

@@ -293,7 +293,6 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
   };
   matched = false;
   offsets = {};
-  std::array<int, capturegrid::maxCaptures> shifts{};
   for (int tier = 0; tier < 2; ++tier) {
     anchor.setSlimmableSize(tier);
     setSlimmableSize(tier);
@@ -303,8 +302,17 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
       return error;
     if (auto error = check(0.8f, false); error.isNotEmpty())
       return error;
-    if (measureDrive) {
-      std::vector<Sweep> sweeps(2);
+  }
+  if (measureDrive) {
+    // Finish both polarity checks first. Changing tiers resets a container
+    // but leaves the previous probe in the history of a fixed-size model.
+    std::array<int, capturegrid::maxCaptures> shifts{};
+    std::vector<Sweep> sweeps(2);
+    for (int tier : {1, 0}) {
+      if (tier == 0) {
+        anchor.setSlimmableSize(0);
+        setSlimmableSize(0);
+      }
       for (int i = 0; i < count; ++i) {
         const int hi = order[i];
         auto& engine = engines[hi] ? *engines[hi] : anchor;
@@ -316,7 +324,7 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
             (engine.hasInputLevel() && std::abs(engine.getInputLevel() - previous.getInputLevel()) > 0.01))
           continue;
         const int shift = driveShift(sweeps[(i - 1) % 2], sweeps[i % 2]);
-        if (tier == 0) shifts[i] = shift;
+        if (tier == 1) shifts[i] = shift;
         else if (shift && shifts[i] && std::abs(shift - shifts[i]) <= 1) {
           offsets[lo][hi] = (shift + shifts[i]) / 12.0f;
           offsets[hi][lo] = -offsets[lo][hi];
@@ -373,9 +381,9 @@ void DynamicAmp::applyWeights(const capturegrid::Weights& targets, bool snap) {
       float octaves = 0;
       for (int j = 0; j < count; ++j)
         octaves += offsets[i][j] * targets[j];
-      // Limit the correction to +/-6 dB. Return inactive models smoothly
-      // to unity so their history is natural at every captured setting.
-      const float scale = std::exp2(std::clamp(octaves, -1.0f, 1.0f) * std::min(1.0f, 8 * targets[i]));
+      // Each offset is bounded by the measured range (two octaves).
+      // Taper the correction back to unity as the model leaves the mix.
+      const float scale = std::exp2(octaves * std::min(1.0f, 8 * targets[i]));
       drives[i].setCurrentAndTargetValue(snap ? scale : drives[i].getCurrentValue());
       drives[i].setTargetValue(scale);
     }

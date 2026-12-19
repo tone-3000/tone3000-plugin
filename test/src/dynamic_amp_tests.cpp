@@ -227,6 +227,44 @@ TEST_F(DynamicAmpTest, RealA2EndpointsAndMidpointCorrectPolarityAndKeepAnchorWar
   EXPECT_NEAR(settledLevel() / reference, 1.0, 0.01);
 }
 
+TEST_F(DynamicAmpTest, DriveSweepCannotPolluteTheNextTierPolarityCheck) {
+  // A fixed model keeps history across tier changes. A container resets.
+  struct Fixed : nam::DSP {
+    Fixed() : nam::DSP(1, 1, kFs) {}
+    void process(NAM_SAMPLE** in, NAM_SAMPLE** out, int frames) override {
+      for (int n = 0; n < frames; ++n) {
+        const auto x = in[0][n];
+        out[0][n] = x + 0.6 * std::exchange(history[cursor++ % history.size()], x);
+      }
+    }
+    std::array<double, 4096> history{};
+    size_t cursor = 0;
+  };
+  struct Switched : Fixed, nam::SlimmableModel {
+    void SetSlimmableSize(double) override { history.fill(0); }
+  };
+  auto engine = [](std::unique_ptr<nam::DSP> dsp) {
+    std::vector<std::unique_ptr<nam::DSP>> instances;
+    instances.push_back(std::move(dsp));
+    auto result = std::make_unique<NamEngine>(std::move(instances), 1);
+    result->prepare(127);
+    return result;
+  };
+  models = juce::JSON::parse(R"([
+    {"id":100,"name":"Atlas Gain 0","dynamicDrive":true},
+    {"id":101,"name":"Atlas Gain 10","model_url":"file:///b.nam"}
+  ])");
+  juce::String error;
+  auto settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr);
+  auto anchor = engine(std::make_unique<Fixed>());
+  DynamicAmp::Engines extras;
+  extras[1] = engine(std::make_unique<Switched>());
+  DynamicAmp amp(std::move(extras), settings);
+  EXPECT_TRUE(amp.validateAndPrepare(*anchor, 127).isEmpty());
+  EXPECT_FALSE(amp.matchesDrive());
+}
+
 TEST_F(DynamicAmpTest, OutputTrimAloneCannotTriggerDriveMatching) {
   ASSERT_NO_FATAL_FAILURE(load());
   ASSERT_FALSE(static_cast<bool>(bank(proc)["driveMatched"]));
@@ -248,7 +286,7 @@ TEST_F(DynamicAmpTest, OutputTrimAloneCannotTriggerDriveMatching) {
 // unmodified fixture. Scale both the rechannel and every condition tap.
 TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints) {
   const auto original = nlohmann::json::parse(testFile("a2-amp-test.nam").loadFileAsString().toStdString());
-  auto build = [&](float gain) {
+  auto scaled = [&](float gain) {
     auto config = original;
     for (auto& tier : config["config"]["submodels"]) {
       auto& model = tier["model"];
@@ -267,6 +305,10 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
         at += width * width + width;
       }
     }
+    return config;
+  };
+  auto build = [&](float gain) {
+    auto config = scaled(gain);
     std::vector<std::unique_ptr<nam::DSP>> instances;
     instances.push_back(nam::get_dsp(config));
     auto result = std::make_unique<NamEngine>(std::move(instances), 1);
@@ -328,10 +370,29 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
       if (position == 0 || position == 1) EXPECT_EQ(match, 0);
       else {
         EXPECT_LT(match, blend * 0.5);
-        if (position == 0.5f) EXPECT_LT(match / energy, 1.0e-8);
+        EXPECT_LT(match / energy, 1.0e-6);
       }
     }
   }
+
+  // The actual preset loader must retain the option and publish the match.
+  auto block = fixture(1.0);
+  for (auto cached : block.getChildWithName("ModelCache")) {
+    const auto bytes = scaled(static_cast<int>(cached["modelId"]) == 100 ? 0.5f : 2.0f).dump();
+    cached.setProperty("data", juce::MemoryBlock(bytes.data(), bytes.size()), nullptr);
+  }
+  settings.position[0] = 0.5f;
+  settings.write(block);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(block, nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.setPlayConfigDetails(2, 2, kFs, 127);
+  proc.prepareToPlay(kFs, 127);
+  proc.restoreFromTree(snapshot);
+  ASSERT_TRUE(loaded(proc));
+  const auto restored = bank(proc);
+  ASSERT_TRUE(static_cast<bool>(restored["driveMatched"])) << restored["error"].toString();
+  EXPECT_DOUBLE_EQ(static_cast<double>(restored["axes"][0]["value"]), 0.5);
 }
 
 TEST_F(DynamicAmpTest, SilentCaptureFailsWithoutDroppingThePlayingEngine) {
