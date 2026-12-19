@@ -272,7 +272,7 @@ struct DynamicAmpView::Dial {
 DynamicAmpView::DynamicAmpView(Services& services, const ChainItem& block, std::vector<Model> models)
     : services_(services), blockId_(block.blockId), activeId_(block.activeModelId), local_(block.tone.local),
       title_(block.tone.title), models_(std::move(models)) {
-  for (auto* button : {&edit_, &off_, &apply_, &cancel_}) {
+  for (auto* button : {&edit_, &retry_, &off_, &apply_, &cancel_}) {
     button->setMetrics(PillButton::kOutline);
     addChildComponent(*button);
   }
@@ -280,6 +280,13 @@ DynamicAmpView::DynamicAmpView(Services& services, const ChainItem& block, std::
     const bool keyboard = edit_.hasKeyboardFocus(false);
     beginEdit();
     if (keyboard) focusContent();
+  };
+  retry_.setTitle("Retry Dynamic Amp");
+  retry_.setHelpText("Retry Dynamic Amp: reload the saved captures and dial settings.");
+  retry_.onClick = [this] {
+    focusOnLoad_ = retry_.hasKeyboardFocus(false);
+    // Resubmitting the model list would reset all dials to the anchor.
+    services_.modelLoads.retry(blockId_);
   };
   off_.onClick = [this] {
     const bool keyboard = off_.hasKeyboardFocus(false);
@@ -314,7 +321,7 @@ void DynamicAmpView::sync(const DynamicAmpState& state, bool available, const st
     if (isShowing()) help::announce(error_);
   }
   state_ = state;
-  if (state.enabled && finished && state.error.isEmpty()) editing_ = false;
+  if (state.unavailable || (state.enabled && finished && state.error.isEmpty())) editing_ = false;
   if ((!state.enabled && !editing_) || (editing_ && catalogReady)) {
     beginEdit();
   } else {
@@ -381,6 +388,7 @@ void DynamicAmpView::syncDials() {
     if (rebuild) {
       auto dial = std::make_unique<Dial>(axis);
       dial->knob->onChange = [this, id = axis.id](float v) {
+        if (state_.unavailable || state_.loading) return;
         services_.chain.setDynamicAmpAxis(blockId_, id, v);
         repaint();
       };
@@ -395,7 +403,9 @@ void DynamicAmpView::syncDials() {
 
 void DynamicAmpView::updateView() {
   const bool busy = state_.loading || authorizing_;
-  edit_.setVisible(!editing_);
+  retry_.setVisible(!editing_ && state_.unavailable);
+  retry_.setEnabled(!busy);
+  edit_.setVisible(!editing_ && !state_.unavailable);
   edit_.setEnabled(!busy && available_);
   off_.setVisible(!editing_);
   off_.setEnabled(!busy);
@@ -413,8 +423,11 @@ void DynamicAmpView::updateView() {
     }
   }
   for (auto& dial : dials_) {
+    const bool ready = !busy && !state_.unavailable;
     dial->knob->setVisible(!editing_ && state_.enabled);
-    dial->knob->setEnabled(!busy);
+    dial->knob->setEnabled(ready);
+    dial->knob->setInterceptsMouseClicks(ready, ready);
+    dial->knob->setAlpha(ready ? 1.0f : theme::kDisabledOpacity);
   }
   resized();
   repaint();
@@ -423,7 +436,9 @@ void DynamicAmpView::updateView() {
 void DynamicAmpView::focusContent() {
   if (editing_ && setup_) {
     a11y::focusFirst(*setup_);
-  } else if (!dials_.empty()) {
+  } else if (retry_.isVisible() && retry_.isEnabled()) {
+    retry_.grabKeyboardFocus();
+  } else if (!dials_.empty() && dials_.front()->knob->isEnabled()) {
     dials_.front()->knob->grabKeyboardFocus();
   }
 }
@@ -431,7 +446,7 @@ void DynamicAmpView::focusContent() {
 void DynamicAmpView::resized() {
   if (setup_) setup_->setBounds(getLocalBounds().withTrimmedBottom(36));
   int right = getWidth() - kInset;
-  for (auto* button : {&off_, &edit_, &apply_, &cancel_}) {
+  for (auto* button : {&off_, &retry_, &edit_, &apply_, &cancel_}) {
     if (!button->isVisible()) continue;
     right -= button->getWidth();
     button->setTopLeftPosition(right, 26 - button->getHeight() / 2);
@@ -456,7 +471,7 @@ void DynamicAmpView::paint(juce::Graphics& g) {
     g.setFont(Fonts::mono(13));
     for (const auto& dial : dials_) {
       const auto x = dial->knob->getX(), width = dial->knob->getWidth();
-      g.setColour(theme::kBrandYellow);
+      g.setColour(dial->knob->isEnabled() ? theme::kBrandYellow : theme::kMuted);
       g.drawText(dial->scale.format(dial->knob->value()), x, 185, width, 18, juce::Justification::centred);
     }
   }
@@ -464,6 +479,8 @@ void DynamicAmpView::paint(juce::Graphics& g) {
   juce::String status;
   if (state_.loading || authorizing_)
     status = "Loading captures...";
+  else if (state_.unavailable)
+    status = "Your dial settings are saved. " + (error_.isEmpty() ? juce::String("Captures unavailable.") : error_);
   else if (error_.isNotEmpty())
     status = error_;
   else if (editing_ && !available_)

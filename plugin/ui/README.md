@@ -58,8 +58,9 @@ REAPER and standalone dialog procedure and its opt-in launcher.
 
 The `Dynamic Amp` self-test filter covers the capture editor, dial ranges,
 keyboard changes and MIDI target names. Run `--capture out main-detail-dynamic`
-to inspect the proposed set, manual edits and enabled knobs. These drives use
-synthetic capture names and the mock backend. DSP checks are separate.
+to inspect the proposed set, manual edits, enabled knobs and recovery after a
+failed restore. These drives use synthetic capture names and the mock backend.
+DSP checks are separate.
 
 ### Measuring load
 

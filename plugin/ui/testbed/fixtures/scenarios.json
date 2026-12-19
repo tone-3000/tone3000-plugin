@@ -1839,6 +1839,42 @@
    "hasDrive": true
   },
   {
+   "id": "main-detail-dynamic-offline",
+   "section": "main",
+   "title": "Dynamic Amp, recover a saved pack with missing captures",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 101,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [{"id": 8101, "name": "Lead Gain 2"}]
+      },
+      "activeModelId": 8101,
+      "loaded": true,
+      "dynamicAmp": {
+       "enabled": true,
+       "unavailable": true,
+       "error": "Could not load Lead Gain 8.",
+       "models": [{"id": 8101, "name": "Lead Gain 2"}, {"id": 8102, "name": "Lead Gain 8"}],
+       "rectangular": true,
+       "axes": [{"id": "gain", "label": "Gain", "min": 0.2, "max": 0.8, "value": 0.63}]
+      },
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": false,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
    "id": "main-detail-local",
    "section": "main",
    "title": "Block detail card, local file",

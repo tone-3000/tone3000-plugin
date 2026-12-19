@@ -176,7 +176,8 @@ ChainItem parseItem(const juce::var& v) {
   if (amp.isObject()) {
     auto& state = item.dynamicAmp;
     state.enabled = boolean(amp, "enabled");
-    state.loading = boolean(amp, "loading");
+    state.unavailable = boolean(amp, "unavailable");
+    state.loading = boolean(amp, "loading") || (state.unavailable && item.modelLoading);
     state.rectangular = boolean(amp, "rectangular");
     state.error = str(amp, "error");
     state.manualAxis = str(amp, "manualAxis");

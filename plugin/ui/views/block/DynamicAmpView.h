@@ -39,6 +39,7 @@ private:
   bool available_ = false, editing_ = false, authorizing_ = false, applying_ = false, focusOnLoad_ = false;
   juce::String error_;
   PillButton edit_{"Edit captures", PillButton::Style::outline};
+  PillButton retry_{"Retry", PillButton::Style::filled};
   PillButton off_{"Turn off", PillButton::Style::outline};
   PillButton apply_{"Enable", PillButton::Style::filled};
   PillButton cancel_{"Cancel", PillButton::Style::outline};

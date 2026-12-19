@@ -3337,6 +3337,40 @@ struct DynamicAmpTests : juce::UnitTest {
       expectWithinAbsoluteError(state().axes[i].value, 0.01, 0.0001);
     }
 
+    beginTest("A failed edit leaves the live bank usable. A missing bank retries at the saved values.");
+    auto publish = [&](bool unavailable, bool loading) {
+      auto next = backend.getChainState(-1).clone();
+      auto* amp = next["chain"][0]["dynamicAmp"].getDynamicObject();
+      amp->setProperty("error", loading ? "" : "Could not load a capture.");
+      amp->setProperty("unavailable", unavailable);
+      amp->setProperty("loading", loading);
+      backend.setChain(std::move(next));
+      chain.refresh();
+    };
+    auto* gain = dynamic_cast<Knob*>(drive::byHelpPrefix(root, "Amp Gain:"));
+    expect(gain != nullptr);
+    if (!gain) return;
+    publish(false, false);
+    expect(gain->isEnabled() && !drive::buttonNamed(root, "Retry"));
+    publish(false, true);
+    expect(!gain->isEnabled());
+    publish(true, false);
+    expect(!gain->isEnabled() && state().unavailable);
+    expect(!gain->keyPressed(juce::KeyPress(juce::KeyPress::endKey)));
+    auto gainHandler = gain->createAccessibilityHandler();
+    auto* control = gainHandler->getValueInterface();
+    expect(control && control->isReadOnly());
+    if (control) control->setValue(8);
+    gainHandler.reset();
+    expectWithinAbsoluteError(gain->value(), 0.01f, 0.0001f);
+    press("Retry");
+    drive::wait(80);
+    const auto restored = state();
+    expect(gain->isEnabled() && !restored.unavailable && restored.error.isEmpty());
+    expect(!drive::buttonNamed(root, "Retry"));
+    expectEquals(static_cast<int>(restored.axes.size()), 7);
+    for (const auto& axis : restored.axes) expectWithinAbsoluteError(axis.value, 0.01, 0.0001);
+
     beginTest("Bad manual dial values block Apply. An edit survives an unrelated chain refresh.");
     press("Edit captures");
     press("MANUAL");

@@ -143,6 +143,8 @@ struct DynamicAmpState {
     double low, high, value;  // Measured endpoints and position within them, all in [0, 1].
   };
   bool enabled = false, loading = false, rectangular = false;
+  // The saved set is intact, but only its original capture could be loaded.
+  bool unavailable = false;
   juce::String error, manualAxis;
   std::vector<Model> models;
   std::vector<Axis> axes;

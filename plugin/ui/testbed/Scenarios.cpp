@@ -164,6 +164,11 @@ const std::map<juce::String, Drive>& drives() {
          clickByHelp(root, "Dynamic Amp:");
          unhover(root);
        }},
+      {"main-detail-dynamic-offline",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         unhover(root);
+       }},
       {"main-detail-dynamic-manual",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Dynamic Amp:");

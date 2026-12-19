@@ -50,7 +50,7 @@ public:
   bool switchModel(const std::string&, int, const juce::var&) override { return true; }
   bool setDynamicAmp(const std::string& blockId, const juce::var& models, const juce::String& manualAxis) override;
   bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value) override;
-  bool retryModelLoad(const std::string&) override { return true; }
+  bool retryModelLoad(const std::string& blockId) override;
   bool removeChainBlock(const std::string&) override { return true; }
   bool reorderChainBlocks(const std::vector<std::string>&) override { return true; }
   // Moves the block between lanes like the processor, and records the call

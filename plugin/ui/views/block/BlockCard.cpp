@@ -558,7 +558,9 @@ void BlockCard::syncAmp() {
   if (!visible && showAmp_) setShowAmp(false);
   amp_.setVisible(visible);
   amp_.setEnabled(showAmp_ || state.enabled || state.loading || (!modelBusy() && !block_.loadFailed));
-  amp_.setArmed(state.enabled);
+  amp_.setArmed(state.enabled && !state.unavailable);
+  amp_.setHelpText(state.unavailable ? juce::String("Dynamic Amp: saved captures unavailable. Open to retry.")
+                                     : help::text(help::Key::dynamicAmp));
   if (ampEditor_) ampEditor_->sync(state, available, models_);
 }
 

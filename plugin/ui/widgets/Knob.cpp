@@ -364,7 +364,7 @@ void Knob::visibilityChanged() {
 
 // Keyboard / screen reader
 void Knob::nudgeTo(float normalised) {
-  if (dragging_) return;
+  if (dragging_ || !isEnabled()) return;
   const float v = snapToStep(juce::jlimit(options_.min, options_.max, normalised));
   if (onDragStateChange) onDragStateChange(true);
   live_ = v;
@@ -388,6 +388,7 @@ bool Knob::keyboardReset() {
 }
 
 bool Knob::keyPressed(const juce::KeyPress& key) {
+  if (!isEnabled()) return false;
   using KP = juce::KeyPress;
   if (key.isKeyCode(KP::upKey) || key.isKeyCode(KP::downKey))
     if (auto* menu = findParentComponentOfClass<Popover>()) return menu->keyPressed(key);
@@ -421,7 +422,7 @@ public:
   KnobValue(Knob& knob, const Knob::Options& options, std::function<void(float)> set)
       : knob_(knob), options_(options), set_(std::move(set)) {}
 
-  bool isReadOnly() const override { return false; }
+  bool isReadOnly() const override { return !knob_.isEnabled(); }
   double getCurrentValue() const override { return options_.scale->toDisplay(knob_.value()); }
   juce::String getCurrentValueAsString() const override { return options_.scale->format(knob_.value()); }
   void setValue(double display) override { set_(static_cast<float>(options_.scale->fromDisplay(display))); }

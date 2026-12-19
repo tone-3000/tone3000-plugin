@@ -209,6 +209,16 @@ bool MockBackend::setDynamicAmpAxis(const std::string& blockId, const juce::Stri
   return false;
 }
 
+bool MockBackend::retryModelLoad(const std::string& blockId) {
+  auto block = blockWithId(chain_, blockId);
+  if (auto* amp = block["dynamicAmp"].getDynamicObject(); amp && static_cast<bool>(amp->getProperty("unavailable"))) {
+    amp->setProperty("unavailable", false);
+    amp->setProperty("error", "");
+    bumpChain();
+  }
+  return true;
+}
+
 void MockBackend::notifyMidiMapChanged() {
   listeners.call([](Listener& l) { l.midiMapChanged(); });
 }
