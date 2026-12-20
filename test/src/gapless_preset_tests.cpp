@@ -341,6 +341,78 @@ TEST(GaplessPresetTest, RapidRetriggerKeepsPartialGainAcrossALargerCallback) {
   }
 }
 
+// A retained block and the image mixer already have their own glides.
+// They must not carry the old, louder setting past the global splice.
+TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) {
+  for (const juce::String scenario : {"bypass", "stereo", "merged", "eq"}) {
+    SCOPED_TRACE(scenario.toStdString());
+    TempPresetDir tmp;
+    ChainTestProcessor proc;
+    proc.setPresetStoreForTesting(tmp.dir);
+    proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+    proc.prepareToPlay(kFs, kBlock);
+    const bool eq = scenario == "eq";
+    const bool bypass = scenario == "bypass";
+    auto set = [&](const char* id, float value) {
+      proc.parameters.getParameter(id)->setValueNotifyingHost(value);
+    };
+    auto recall = [&](bool incoming) {
+      juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks"), right("RightChainBlocks");
+      rig.setProperty("stereoEnabled", !eq && !bypass, nullptr);
+      if (!eq) {
+        auto cab = makeIrBlockTree("cab", 1, 100);
+        cab.setProperty("enabled", !bypass || incoming, nullptr);
+        cab.setProperty("mix", 0.0, nullptr);
+        cab.setProperty("outputGain", bypass ? 0.0 : 0.5, nullptr);
+        left.appendChild(cab, nullptr);
+      }
+      rig.appendChild(left, nullptr);
+      rig.appendChild(right, nullptr);
+      if (scenario == "merged") {
+        auto tail = makeIrBlockTree("tail", 2, 200);
+        tail.setProperty("mix", 0.0, nullptr);
+        juce::ValueTree lane("TailChainBlocks");
+        lane.appendChild(tail, nullptr);
+        rig.appendChild(lane, nullptr);
+        rig.setProperty("mergeSide", "left", nullptr);
+        rig.setProperty("merged", true, nullptr);
+      }
+      proc.restoreFromTree(rig);
+      EXPECT_TRUE(waitForChainLoaded(proc));
+      set("gateEnabled", 0.0f);
+      if (eq) {
+        set("toneEqEnabled", 1.0f);
+        set("toneBass", 1.0f);
+        set("inputLevel", incoming ? 0.0f : 0.5f);
+        set("outputLevel", incoming ? 0.75f : 0.0f);
+      } else if (!bypass) {
+        set("outputBalance", incoming ? 1.0f : 0.0f);
+      }
+    };
+    recall(true);
+    const auto target = proc.savePreset("Target")["id"].toString();
+    ASSERT_TRUE(target.isNotEmpty());
+    recall(false);
+    AudioRunner audio(proc, true);
+    ASSERT_TRUE(audio.waitForBlocks(100));
+    const auto begin = audio.blockCount();
+    ASSERT_TRUE(proc.loadPreset(target));
+    ASSERT_TRUE(pumpUntilActive(proc, target));
+    ASSERT_TRUE(audio.waitForBlocks(begin + 120));
+    const auto trace = audio.signalFrom(begin);
+    const auto peaks = audio.peaksFrom(begin);
+    const float steady = *std::max_element(peaks.end() - 12, peaks.end());
+    ASSERT_GT(steady, 1e-5f);
+    const auto held = std::find_if(trace.rbegin(), trace.rend(), [](const auto& b) { return b.held; });
+    ASSERT_NE(held, trace.rend());
+    const auto first = std::distance(trace.begin(), held.base());
+    ASSERT_GE(peaks.size(), first + 12);
+    const float peak = *std::max_element(peaks.begin() + first, peaks.begin() + first + 12);
+    EXPECT_LT(peak, steady * 1.3f) << "Incoming steady peak " << steady;
+    EXPECT_GT(peak, steady * 0.90f);
+  }
+}
+
 TEST(GaplessPresetTest, QuietRigStartsAtItsSavedMasterAndNormalization) {
   TempPresetDir tmp;
   ChainTestProcessor proc;

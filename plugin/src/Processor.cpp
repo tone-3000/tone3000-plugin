@@ -1261,7 +1261,8 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     const bool swapPending = block->swapFadePending.load();
     const bool muteSwap = swapPending && block->swapMuteWet.load();
     const bool wantsWet = block->enabled && !(swapPending && !muteSwap);
-    block->wetFadeGain.setTargetValue(block->loaded && wantsWet ? 1.0f : 0.0f);
+    setGainTarget(block->wetFadeGain, block->loaded && wantsWet ? 1.0f : 0.0f,
+                  rtRecallGains && !swapPending);
     block->swapWetMuteGain.setTargetValue(muteSwap ? 0.0f : 1.0f);
     const bool wetSilent =
         !block->wetFadeGain.isSmoothing() && block->wetFadeGain.getCurrentValue() <= 0.001f;
@@ -1724,7 +1725,7 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
     runAutoBalanceStage(outputs[0], outputs[1], numFrames, chainSampleRate());
 
   const auto params = mergeMixerParams(rtStereoRig && !mergeTailHasNam());
-  if (mergeMixerSnapPending) {
+  if (mergeMixerSnapPending || rtRecallGains) {
     mergeMixer.snapTo(params);
     mergeMixerSnapPending = false;
   }
@@ -1874,10 +1875,10 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
   // moves AND the solo/invert/fold gating glide instead of stepping (pop).
   if (stereoRig || monoFold) {
     const auto g = imageStageGains(busImage, stereoRig);
-    imageGainLtoL.setTargetValue(g.lToL);
-    imageGainLtoR.setTargetValue(g.lToR);
-    imageGainRtoL.setTargetValue(g.rToL);
-    imageGainRtoR.setTargetValue(g.rToR);
+    setGainTarget(imageGainLtoL, g.lToL, rtRecallGains);
+    setGainTarget(imageGainLtoR, g.lToR, rtRecallGains);
+    setGainTarget(imageGainRtoL, g.rToL, rtRecallGains);
+    setGainTarget(imageGainRtoR, g.rToR, rtRecallGains);
 
     const bool smoothing = imageGainLtoL.isSmoothing() || imageGainLtoR.isSmoothing() ||
                            imageGainRtoL.isSmoothing() || imageGainRtoR.isSmoothing();
@@ -2175,8 +2176,17 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // second one here would high-pass every channel twice.
     juce::dsp::AudioBlock<float> block(buffer);
     juce::dsp::ProcessContextReplacing<float> context(block);
+    // A quieter input can come with much larger output gain. Do not
+    // amplify the outgoing rig's filter history with the new master.
+    if (rtRecallGains) {
+      dcBlocker.reset();
+      toneEqWasEnabled = false;
+    }
     dcBlocker.process(context);
   }
+
+  // Ramp the complete sound, including the global EQ tail.
+  processToneStack(buffer);
 
   // ##########
   // Chain-edit fade (see ChainEditFade): structural edits that can't be
@@ -2194,7 +2204,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    hold and the new rig's DC would step through it at release, an
   //    audible thump on every preset/undo switch. Downstream of the
   //    blocker, the blocker tracks the live chain (including its DC)
-  //    throughout the hold, so release ramps in an already-centered signal.
+  //    throughout ordinary edits. Presets start both filters fresh under
+  //    the incoming ramp because their level can change substantially.
   // ##########
   {
     const bool editPending = heldAtEntry || chainEditFadePending.load();
@@ -2202,11 +2213,6 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
                              chainEditFadeSeconds.load(), editPending))
       chainEditFadeDone.store(true);
   }
-
-  // ##########
-  // EQ section (global 3-band tone stack), post-chain.
-  // ##########
-  processToneStack(buffer);
 
   // ##########
   // Auto-align probe mute: fades the output before the probe starts, holds
