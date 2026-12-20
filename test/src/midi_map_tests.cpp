@@ -287,6 +287,34 @@ TEST(MidiExpressionTest, OneCcDrivesIndependentRangesAndRelearnKeepsTheRange) {
   EXPECT_TRUE(map.getState()["mappings"].getArray()->isEmpty());
 }
 
+TEST(MidiExpressionTest, OlderReadersCannotTurnPausedOrReversedRangesIntoFullSweeps) {
+  TONE3000Processor proc;
+  auto& map = proc.midiMapper;
+  map.setAdvanced(true);
+  ASSERT_TRUE(map.setExpression("outputLevel", 11, 85, 15));
+  ASSERT_TRUE(map.setCcMapping("inputLevel", 12));
+  auto* output = proc.parameters.getParameter("outputLevel");
+  ASSERT_NE(output, nullptr);
+  for (bool enabled : {true, false}) {
+    map.setAdvanced(enabled);
+    auto state = map.toValueTree();
+    // The released reader accepts only Mapping children.
+    ASSERT_EQ(state.getNumChildren(), 2);
+    EXPECT_EQ(state.getChildWithName("Mapping")["targetId"].toString(), "inputLevel");
+    auto range = state.getChildWithName("RangeMapping");
+    ASSERT_EQ(range["targetId"].toString(), "outputLevel");
+    map.restoreFromValueTree(state);
+    output->setValueNotifyingHost(0.5f);
+    map.processMidi(ccEvent(11, 127));
+    EXPECT_NEAR(output->getValue(), enabled ? 0.15f : 0.5f, 1e-5f);
+  }
+
+  auto incomplete = map.toValueTree();
+  incomplete.getChildWithName("RangeMapping").removeProperty("end", nullptr);
+  map.restoreFromValueTree(incomplete);
+  EXPECT_EQ(map.toValueTree().getNumChildren(), 1);
+}
+
 TEST(MidiExpressionTest, RealAudioFollowsBlockMixAndOutputWithoutMessagePump) {
   ChainTestProcessor proc;
   proc.setPlayConfigDetails(2, 2, kFs, 512);

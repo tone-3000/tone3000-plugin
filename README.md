@@ -403,6 +403,9 @@ Each target has one source. Learning a different CC keeps that knob's range.
 Notes toggle between the two extremes. **Remove** clears only that target.
 Turning the switch off pauses custom ranges and block expression while ordinary
 full-range mappings, power switches and preset controls keep working.
+Older versions skip restricted and reversed mappings, even when they know
+the target knob. Saving in an older version drops those mappings. Keep a
+copy of the original session if you need to go back.
 Shift+right-click or **Open controls** takes you to the usual Gate, Pitch,
 Spread or Align panel. Setup controls such as Pitch Window stay outside Learn.
 

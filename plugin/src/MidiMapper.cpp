@@ -353,12 +353,17 @@ juce::ValueTree MidiMapper::toValueTree() const {
 
   const juce::SpinLock::ScopedLockType lock(mapLock);
   for (const auto& mapping : mappings) {
-    juce::ValueTree child("Mapping");
+    // Older readers apply every recognised Mapping over the full travel.
+    // Keep limited and reversed gain sweeps invisible to those readers.
+    const bool ranged = mapping.start != 0 || mapping.end != 100;
+    juce::ValueTree child(ranged ? "RangeMapping" : "Mapping");
     child.setProperty("targetId", mapping.targetId, nullptr);
     child.setProperty("source", sourceToString(mapping.source), nullptr);
     child.setProperty("number", mapping.number, nullptr);
-    if (mapping.start != 0) child.setProperty("start", mapping.start, nullptr);
-    if (mapping.end != 100) child.setProperty("end", mapping.end, nullptr);
+    if (ranged) {
+      child.setProperty("start", mapping.start, nullptr);
+      child.setProperty("end", mapping.end, nullptr);
+    }
     tree.appendChild(child, nullptr);
   }
   return tree;
@@ -371,7 +376,8 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
   if (tree.hasType("MidiMappings")) {
     channel = juce::jlimit(0, 16, static_cast<int>(tree.getProperty("channel", 0)));
     for (const auto& child : tree) {
-      if (!child.hasType("Mapping"))
+      const bool ranged = child.hasType("RangeMapping");
+      if (!ranged && !child.hasType("Mapping"))
         continue;
       const auto targetId = child.getProperty("targetId").toString();
       if (!isValidTarget(targetId))
@@ -379,6 +385,10 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
       const int number = static_cast<int>(child.getProperty("number", 0));
       if (number < 0 || number > 127) continue;
       auto mapping = makeMapping(targetId, sourceFromString(child.getProperty("source").toString()), number);
+      if (ranged && (mapping.toggle || !child["start"].isInt() || !child["end"].isInt() ||
+                     static_cast<int>(child["start"]) < 0 || static_cast<int>(child["start"]) > 100 ||
+                     static_cast<int>(child["end"]) < 0 || static_cast<int>(child["end"]) > 100))
+        continue;
       if (!mapping.toggle) {
         mapping.start = juce::jlimit(0, 100, static_cast<int>(child.getProperty("start", 0)));
         mapping.end = juce::jlimit(0, 100, static_cast<int>(child.getProperty("end", 100)));
