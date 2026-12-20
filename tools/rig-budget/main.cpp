@@ -92,22 +92,35 @@ int a2Channels(const Json& model) {
   return channels;
 }
 
-enum class Capture { lite, full, pair };
+struct Capture {
+  bool pair, canSeed;
+};
+
+// Rig to NAM reads the entire file, including the Full child, before
+// training. A playable model need not meet its stricter input contract.
+bool seedHeader(const Json& model) {
+  return model.contains("version") && model.at("version") == "0.7.0" &&
+         model.contains("sample_rate") && model.at("sample_rate") == rate;
+}
+
+bool seedModel(const Json& model) {
+  return seedHeader(model) && std::abs(model.at("weights").back().get<double>()) >= 1e-12;
+}
 
 Capture inspectCapture(const juce::MemoryBlock& bytes) {
   check(bytes.getSize() <= 4 * 1024 * 1024, "A2 file too large.");
   const auto* start = static_cast<const uint8_t*>(bytes.getData());
   const auto model = Json::parse(start, start + bytes.getSize());
   if (model.at("architecture") == "WaveNet")
-    return a2Channels(model) == 3 ? Capture::lite : Capture::full;
-  check(model.at("architecture") == "SlimmableContainer" && model.at("sample_rate") == rate,
+    return {false, a2Channels(model) == 3 && seedModel(model)};
+  check(model.at("architecture") == "SlimmableContainer" && model.value("sample_rate", double(rate)) == rate,
         "Expected an A2 capture.");
   const auto& sizes = model.at("config").at("submodels");
   check(sizes.is_array() && sizes.size() == 2 && sizes[0].at("max_value") == 0.5 &&
             sizes[1].at("max_value") == 1 && a2Channels(sizes[0].at("model")) == 3 &&
             a2Channels(sizes[1].at("model")) == 8,
         "Expected the standard Lite and Full A2 pair.");
-  return Capture::pair;
+  return {true, seedHeader(model) && seedModel(sizes[0].at("model")) && seedModel(sizes[1].at("model"))};
 }
 
 // A "cab" tag can override the player's long-IR classification. A teacher
@@ -187,9 +200,9 @@ Rig inspect(const File& file, bool teacher) {
         const auto capture = inspectCapture(*bytes);
         // Full-only stages still colour the teacher. The student starts
         // from the first active model that actually contains Lite weights.
-        if (teacher && audible && capture != Capture::full && rig.seed.getSize() == 0)
+        if (teacher && audible && capture.canSeed && rig.seed.getSize() == 0)
           rig.seed = *bytes;
-        if (audible && capture == Capture::pair) {
+        if (audible && capture.pair) {
           const auto size = double(block.getProperty("slimSize", 0.0));
           check(size == 0.0 || size == 1.0, "Choose Lite or Full on each A2 block.");
           rig.tiers.push_back({id, String(chainSideName(side)) + " " + String(index), size == 1.0});
@@ -216,7 +229,8 @@ Rig inspect(const File& file, bool teacher) {
     }
   }
   check(!teacher || rig.seed.getSize() > 0,
-        "Rig to NAM needs at least one active A2 Lite or Lite + Full capture. Full alone cannot start training.");
+        "Rig to NAM needs an active A2 Lite or Lite + Full capture. Use NAM 0.7.0 with 48000 Hz "
+        "specified throughout and a nonzero output scale on each model.");
   check(teacher || !rig.tiers.empty(), "No active capture offers both Lite and Full.");
   return rig;
 }

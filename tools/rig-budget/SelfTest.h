@@ -115,10 +115,28 @@ void selfTest(const File& fixtures) {
   {
     const auto* start = static_cast<const uint8_t*>(rig.seed.getData());
     const auto pair = Json::parse(start, start + rig.seed.getSize());
-    auto single = [&](int tier) {
-      const auto bytes = pair.at("config").at("submodels").at(tier).at("model").dump();
+    auto encoded = [](const Json& model) {
+      const auto bytes = model.dump();
       return juce::MemoryBlock(bytes.data(), bytes.size());
     };
+    auto single = [&](int tier) { return encoded(pair.at("config").at("submodels").at(tier).at("model")); };
+    auto checkSkipped = [&](auto change) {
+      auto candidate = pair;
+      change(candidate);
+      const auto capture = inspectCapture(encoded(candidate));
+      check(capture.pair && !capture.canSeed, "An incompatible pair was selected for training.");
+    };
+    checkSkipped([](Json& m) { m["version"] = "0.6.0"; });
+    checkSkipped([](Json& m) { m.erase("sample_rate"); });
+    checkSkipped([](Json& m) { m["config"]["submodels"][1]["model"]["version"] = "0.6.0"; });
+    checkSkipped([](Json& m) { m["config"]["submodels"][0]["model"].erase("sample_rate"); });
+    checkSkipped([](Json& m) { m["config"]["submodels"][0]["model"]["weights"].back() = 0.0; });
+    checkSkipped([](Json& m) { m["config"]["submodels"][1]["model"]["weights"].back() = -1e-13; });
+    auto boundary = pair.at("config").at("submodels").at(0).at("model");
+    boundary["weights"].back() = -1e-12;
+    check(inspectCapture(encoded(boundary)).canSeed, "Exact output scale boundary refused.");
+    boundary["version"] = "0.6.0";
+    check(!inspectCapture(encoded(boundary)).canSeed, "Legacy Lite model selected for training.");
     auto mixed = rig.original.createCopy();
     auto lane = mixed.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks");
     auto first = lane.getChild(0);
@@ -134,6 +152,9 @@ void selfTest(const File& fixtures) {
     auto withPair = inspect(file, true);
     check(withPair.seed == rig.seed && withPair.active == 3 && savedPlan(withPair) == Plan{true},
           "Keep the Full-only stage and seed from the next Lite + Full capture.");
+    first.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(encoded(boundary)), nullptr);
+    writeMixed();
+    check(inspect(file, true).seed == rig.seed, "An older Lite model hid a compatible pair.");
     const auto liteOnly = single(0);
     second.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(liteOnly), nullptr);
     auto third = first.createCopy();

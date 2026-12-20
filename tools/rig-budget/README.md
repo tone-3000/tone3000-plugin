@@ -55,6 +55,8 @@ The preview uses the passage with the highest residual energy from the first pai
 RigBudget --print-only "Example/Amp and cab.t3kpreset" Example/riff.wav Training
 ```
 
-This separate mode renders the saved settings once. It exports sample-aligned 48 kHz mono float WAVs named `dry.wav` and `teacher.wav`, plus `seed.nam`, a byte copy of the first active A2 Lite or Lite + Full capture. Full-only stages still shape the sound. At least one capture must supply Lite weights to start training. Use only material you are entitled to train on.
+This separate mode renders the saved settings once. It exports sample-aligned 48 kHz mono float WAVs named `dry.wav` and `teacher.wav`, plus `seed.nam`, a byte copy of the first compatible active A2 Lite or Lite + Full capture. Use only material you are entitled to train on.
+
+Rig to NAM requires NAM version `0.7.0` and an explicit `sample_rate` of `48000` on the file and every submodel. The last weight of each model must have an absolute value of at least `1e-12`. Full-only and older playable captures still shape the sound, but the tool skips them when choosing the seed. If no capture qualifies, it stops before writing any files.
 
 Use a mono DI lasting 4 to 120 seconds. Keep a single mono chain with active A2 captures and optional short cabinet impulses. Turn off Gate, Pitch, Spread and Align. Remove bypassed and parked models and center Balance. The tool refuses stereo processing, long reverb IRs, latency and unequal output channels. Even a cabinet-tagged impulse must be at most one second long. On each channel at most 0.01% of its energy can remain from frame 4096 at 48 kHz (about 85 ms) onward. It adds no automatic trimming, level normalization or tail extension. Leave silence at the end of the DI if the model response needs to ring out.
