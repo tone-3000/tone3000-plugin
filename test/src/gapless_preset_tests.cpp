@@ -416,10 +416,11 @@ void playOverPendingLoad(bool removeBlock, bool live = true) {
   if (removeBlock)
     ASSERT_TRUE(proc.removeChainBlock("amp-A"));
 
+  AudioRunner audio(proc);
+  ASSERT_TRUE(audio.waitForBlocks(4));  // ordinary recalls stage only during playback
   ASSERT_TRUE(live ? proc.playLivePreset(b) : proc.loadPreset(b));
   ASSERT_TRUE(pumpUntilActive(proc, b));
   EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
-  AudioRunner audio(proc);
   // Let the preset parameter notification settle before comparing worker
   // revisions. The editor consumes its deferred bump after 400 ms.
   pumpMessages(500);
