@@ -43,9 +43,11 @@ Each plan gets five passes, reversing order on alternate passes. Each pass loads
 
 `results.json` contains the per-pass median (p50), 99th percentile (p99), maximum in microseconds, callback count and deadline misses. At 48 kHz a 64-frame callback has about 1.33 ms. The page shows the median of the five p99s, plus the total number of missed deadlines.
 
-A plan qualifies when it stays within 80% of that budget at median p99 and misses no deadlines in any pass. A reduction must also beat the original's median p99, with every candidate p50 below every original p50. Among qualifying reductions the tool picks the smallest stereo waveform difference after matching overall RMS. Among qualifying increases it prefers the most Full blocks. If no plan qualifies, the page recommends keeping the original and lets you hear the lowest-p99 alternative.
+A plan fits when it stays within 80% of that budget at median p99 and misses no deadlines in any pass. If your original rig already fits, the tool recommends keeping it over a reduction to Lite. You can still audition the alternative.
 
-The preview uses the passage with the highest residual energy from the first pair of renders after matching overall RMS. That is a place to listen carefully. A waveform difference cannot predict which sound you will prefer. Repeat the test under normal system load before relying on the result.
+A reduction must also beat the original's median p99, with every candidate p50 below every original p50. Among qualifying reductions the tool picks the smallest stereo waveform difference after matching overall RMS. When every adjustable block already uses Lite, it prefers the most Full blocks that fit. If no plan qualifies, the page recommends keeping the original and lets you hear the lowest-p99 alternative.
+
+The preview uses the passage with the highest residual energy from the first pair of renders after matching overall RMS. The player then fades the excerpt edges, matches RMS again on those exact excerpts and applies the same peak reduction to both. A waveform difference cannot predict which sound you will prefer. Repeat the test under normal system load before relying on the result.
 
 ## Render a teaching pair
 
@@ -55,4 +57,4 @@ RigBudget --print-only "Example/Amp and cab.t3kpreset" Example/riff.wav Training
 
 This separate mode renders the saved settings once. It exports sample-aligned 48 kHz mono float WAVs named `dry.wav` and `teacher.wav`, plus `seed.nam`, a byte copy of the first active A2 model. The seed is **not** a trained replacement for the chain. Use only material you are entitled to train on.
 
-For this mode use a 0.1 to 180 second mono DI. Keep a single mono chain with active A2 captures and optional short cabinet impulses. Turn off Gate, Pitch, Spread and Align. Remove bypassed and parked models and center Balance. The tool refuses stereo processing, long reverb IRs, latency and unequal output channels. It adds no automatic trimming, level normalization or tail extension. Leave silence at the end of the DI if the model response needs to ring out.
+For this mode use a 0.1 to 180 second mono DI. Keep a single mono chain with active A2 captures and optional short cabinet impulses. Turn off Gate, Pitch, Spread and Align. Remove bypassed and parked models and center Balance. The tool refuses stereo processing, long reverb IRs, latency and unequal output channels. Even a cabinet-tagged impulse must be at most one second long. On each channel at most 0.01% of its energy can remain from frame 4096 at 48 kHz (about 85 ms) onward. It adds no automatic trimming, level normalization or tail extension. Leave silence at the end of the DI if the model response needs to ring out.

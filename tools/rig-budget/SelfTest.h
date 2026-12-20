@@ -44,10 +44,40 @@ void example(const File& fixtures, const File& out) {
 
 void selfTest(const File& fixtures) {
   Workspace test;
+#if JUCE_WINDOWS
+  // GetTempPath consults TMP first. Redirect this short-lived test process
+  // before constructing its first processor, so even a regression can only
+  // sweep our private directory. Use a file old enough for the legacy GC.
+  check(_wputenv_s(L"TMP", test.dir.getFullPathName().toWideCharPointer()) == 0 &&
+            File::getSpecialLocation(File::tempDirectory) == test.dir, "Could not isolate the temp directory.");
+  const auto sentinel = test.dir.getChildFile("keep_ir.wav");
+  check(sentinel.replaceWithText("preserve") &&
+            sentinel.setLastModificationTime(juce::Time::getCurrentTime() - juce::RelativeTime::hours(2)),
+        "Sentinel setup failed.");
+#endif
   const auto demo = test.dir.getChildFile("Demo");
   example(fixtures, demo);
   const File source = demo.getChildFile("Amp and cab.t3kpreset");
   const auto rig = inspect(source, true);
+  auto bank = rig.original.createCopy();
+  auto amp = bank.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks").getChild(0);
+  amp.setProperty("toneId", 0, nullptr);
+  amp.setProperty("toneJson", R"({"id":0,"format":"nam","models":[{"id":1},{"id":3}]})", nullptr);
+  auto cache = amp.getChildWithName("ModelCache");
+  auto extra = cache.getChild(0).createCopy();
+  extra.setProperty("modelId", 3, nullptr);
+  cache.addChild(extra, 0, nullptr);
+  const auto bankFile = demo.getChildFile("Bank.t3kpreset");
+  check(t3k::presetfile::write(bankFile, bank), "Could not write the model bank.");
+  const auto local = inspect(bankFile, false);
+  auto models = [](const ValueTree& preset) {
+    return preset.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks")
+        .getChild(0).getChildWithName("ModelCache");
+  };
+  check(models(local.playback).getNumChildren() == 1 &&
+            int(models(local.playback).getChild(0)["modelId"]) == 1 &&
+            models(variant(local.original, local, Plan{false})).isEquivalentTo(cache),
+        "Playback must keep only the active capture and the variant must preserve the bank.");
   const auto di = readDI(demo.getChildFile("riff.wav"), false);
   const auto plans = choices(savedPlan(rig));
   check(plans.size() == 2 && plans[0].plan == Plan{true} && plans[1].plan == Plan{false}, "Tier discovery failed.");
@@ -101,6 +131,23 @@ void selfTest(const File& fixtures) {
   block.setProperty("effectType", "delay", nullptr);
   check(rejected(), "Unknown effect accepted.");
   block.removeProperty("effectType", nullptr);
+  auto irData = block.getParent().getChild(1).getChildWithName("ModelCache").getChild(0);
+  auto substituteIR = [&](int frames, bool echo) {
+    Audio ir(1, frames);
+    ir.clear();
+    ir.setSample(0, 0, 0.9f);
+    if (echo)
+      ir.setSample(0, 4096, 0.25f);
+    auto file = test.dir.getChildFile(echo ? "echo.wav" : "long.wav");
+    writeWav(file, ir);
+    juce::MemoryBlock data;
+    check(file.loadFileAsData(data), "Could not read the test impulse.");
+    irData.setProperty("data", juce::var(data), nullptr);
+  };
+  substituteIR(rate + 1, false);
+  check(rejected(), "Cab tag hid an IR longer than one second.");
+  substituteIR(rate / 2, true);
+  check(rejected(), "Cab tag hid a late echo.");
   block.removeChild(block.getChildWithName("ModelCache"), nullptr);
   check(rejected(), "Missing capture accepted.");
   auto candidates = choices({true, true});
@@ -108,12 +155,33 @@ void selfTest(const File& fixtures) {
     candidates[i].sound.relative = double(i);
     candidates[i].runs.assign(rounds, Timing{200 - 10.0 * i, 300 - 10.0 * i, 500, 0, 100});
   }
-  check(choose(candidates, 600).index == 1, "The smallest audible change should win.");
+  const auto comfortable = choose(candidates, 600);
+  check(comfortable.reason == "Keep the original. It already fits." && comfortable.index == 1,
+        "Keep a comfortable rig and offer the smallest change for listening.");
+  candidates[0].runs[0].over = 1;
+  check(choose(candidates, 600).reason.startsWith("Lite"), "A missed deadline should allow a reduction.");
   candidates[1].runs[0].over = 1;
   check(choose(candidates, 600).index == 2, "A deadline miss should disqualify a choice.");
   check(choose(candidates, 100).reason.startsWith("Keep"), "No headroom should preserve the original.");
+  auto upgrades = choices({false});
+  for (auto& trial : upgrades)
+    trial.runs.assign(rounds, Timing{100, 200, 300, 0, 100});
+  check(choose(upgrades, 600).reason.startsWith("Full"), "A Lite rig can still audition Full.");
   auto sameLevel = full.audio;
   sameLevel.applyGain(0.1f);
   check(difference(full.audio, sameLevel).relative < 1e-6, "Matching left a pure gain change.");
+  Audio a(2, 9600), b(2, 9600);
+  for (int c = 0; c < 2; ++c)
+    for (int i = 0; i < 9600; ++i) {
+      a.setSample(c, i, i < 4800 ? 0.25f : 1.1f);
+      b.setSample(c, i, i < 4800 ? 6.0f : (i < 5040 ? 10.0f : 2.0f));
+    }
+  const auto clips = listeningClips(a, b, {0.0, 4800, 4800});
+  check(std::abs(energy(clips.first) / energy(clips.second) - 1.0) < 1.0e-5,
+        "Different dynamics left the faded excerpts at unequal RMS.");
+  check(std::abs(clips.second.getMagnitude(0, 4800) - 0.85f) < 1.0e-5f, "Linked peak trim failed.");
+#if JUCE_WINDOWS
+  check(sentinel.loadFileAsString() == "preserve", "The tool swept an unrelated IR.");
+#endif
   std::cout << "PASS  A2 + IR render, Lite/Full plans, dry/wet alignment, variant recall and refusal cases.\n";
 }

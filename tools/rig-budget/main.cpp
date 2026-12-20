@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <set>
@@ -109,6 +110,25 @@ bool hasTiers(const juce::MemoryBlock& bytes) {
   return true;
 }
 
+// A "cab" tag can override the player's long-IR classification. A teacher
+// also needs a measured decay bound at the model's 48 kHz rate.
+void checkTeacherIR(juce::AudioFormatReader& reader) {
+  check(reader.lengthInSamples <= reader.sampleRate, "Use a cabinet IR of at most one second.");
+  Audio samples(int(reader.numChannels), int(reader.lengthInSamples));
+  check(reader.read(&samples, 0, samples.getNumSamples(), 0, true, true), "Cannot read the cabinet IR.");
+  const int boundary = int(std::ceil(4096.0 * reader.sampleRate / rate));
+  for (int c = 0; c < samples.getNumChannels(); ++c) {
+    double total = 0, tail = 0;
+    for (int i = 0; i < samples.getNumSamples(); ++i) {
+      const double x = samples.getSample(c, i);
+      total += x * x;
+      if (i >= boundary)
+        tail += x * x;
+    }
+    check(std::isfinite(total) && tail <= total * 1.0e-4, "Cabinet IR has a significant late response.");
+  }
+}
+
 Rig inspect(const File& file, bool teacher) {
   check(file.existsAsFile() && file.hasFileExtension("t3kpreset") &&
             file.getSize() > 0 && file.getSize() <= 64 * 1024 * 1024,
@@ -148,7 +168,7 @@ Rig inspect(const File& file, bool teacher) {
       check(!teacher || audible, "Remove parked, bypassed and fully dry blocks before printing.");
       rig.active += live ? 1 : 0;
       const int modelId = block["activeModelId"];
-      const auto cache = block.getChildWithName("ModelCache");
+      auto cache = block.getChildWithName("ModelCache");
       const juce::MemoryBlock* bytes = nullptr;
       for (auto model : cache) {
         if (int(model["modelId"]) != modelId)
@@ -158,6 +178,11 @@ Rig inspect(const File& file, bool teacher) {
         bytes = model["data"].getBinaryData();
       }
       check(bytes && bytes->getSize() > 0, "Missing model. Wait for the rig to load and save again.");
+      // Local tones can retain an entire folder of captures. The measurement
+      // needs just the selected one, but a saved copy must keep the whole bank.
+      for (int i = cache.getNumChildren(); --i >= 0;)
+        if (int(cache.getChild(i)["modelId"]) != modelId)
+          cache.removeChild(i, nullptr);
       if (type == "nam") {
         const bool pair = hasTiers(*bytes);
         if (audible && rig.seed.getSize() == 0)
@@ -174,6 +199,8 @@ Rig inspect(const File& file, bool teacher) {
         check(ir && ir->lengthInSamples > 0 && ir->lengthInSamples <= 30 * rate &&
                   ir->numChannels >= 1 && ir->numChannels <= 2 && ir->sampleRate >= 8000 &&
                   ir->sampleRate <= 192000, "Expected an embedded mono or stereo WAV impulse.");
+        if (teacher)
+          checkTeacherIR(*ir);
       }
       // The processor needs gear for its cab/reverb gain rule. It never needs a
       // download URL, a stash path or artwork to render the active capture.
@@ -278,7 +305,7 @@ Run render(const Rig& rig, const Plan& plan, const Audio& di, int blockSize, boo
   // mode even though we feed it from disk without opening an audio device.
   static Log logger;
   juce::Logger::setCurrentLogger(&logger);
-  TONE3000Processor proc;
+  TONE3000Processor proc(TONE3000Processor::StartupMaintenance::Skip);
   proc.setPresetStoreForTesting(t3k::appdata::root());
   const auto info = proc.presetStoreForTransfer().save("Playback", variant(rig.playback, rig, plan));
   proc.setRateAndBufferSizeDetails(rate, blockSize);
@@ -349,7 +376,7 @@ void print(const Rig& rig, const Audio& di, int blockSize, const File& out) {
 // Compare stereo waveforms at matched overall RMS. The loudest residual
 // passage is a listening aid, not a threshold for transparent quality.
 struct Difference {
-  double gain, relative;
+  double relative;
   int start, length;
 };
 double energy(const Audio& audio) {
@@ -382,7 +409,32 @@ Difference difference(const Audio& original, const Audio& trial) {
       }
     }
   }
-  return {gain, std::sqrt(residual.back() / reference), start, length};
+  return {std::sqrt(residual.back() / reference), start, length};
+}
+
+// The overall gain used to locate the passage can be misleading on the
+// excerpt itself. Match exactly what the player hears, including the fades.
+std::pair<Audio, Audio> listeningClips(const Audio& original, const Audio& trial, Difference passage) {
+  auto excerpt = [passage](const Audio& source) {
+    Audio clip(2, passage.length);
+    for (int c = 0; c < 2; ++c)
+      clip.copyFrom(c, 0, source, c, passage.start, passage.length);
+    clip.applyGainRamp(0, 240, 0.0f, 1.0f);
+    clip.applyGainRamp(passage.length - 240, 240, 1.0f, 0.0f);
+    return clip;
+  };
+  auto a = excerpt(original), b = excerpt(trial);
+  const auto ea = energy(a), eb = energy(b);
+  check(ea > 0 && eb > 0, "One audition excerpt is silent. Choose another DI.");
+  const auto target = std::min(ea, eb);
+  a.applyGain(float(std::sqrt(target / ea)));
+  b.applyGain(float(std::sqrt(target / eb)));
+  const float peak = std::max(a.getMagnitude(0, passage.length), b.getMagnitude(0, passage.length));
+  if (peak > 0.85f) {
+    a.applyGain(0.85f / peak);
+    b.applyGain(0.85f / peak);
+  }
+  return {std::move(a), std::move(b)};
 }
 
 
@@ -460,6 +512,8 @@ Pick choose(const std::vector<Trial>& trials, double deadline) {
     if (better)
       best = i;
   }
+  if (!upgrading && fits(baseline))
+    return {best, "Keep the original. It already fits."};
   if (!candidate(trials[best]))
     return {best, "Keep the original. This run found no clear upgrade."};
   return {best, upgrading ? "Full fits the measured budget. Keep it only if you prefer the sound."
@@ -520,20 +574,10 @@ void compare(const Rig& rig, const Audio& di, int blockSize, const File& out) {
   info["length"] = sound.length;
   info["decision"] = pick.reason.toStdString();
 
+  const auto clips = listeningClips(original.audio, alternative.audio, sound);
   claim(out);
-  const double peak = std::max(double(original.audio.getMagnitude(sound.start, sound.length)),
-                               sound.gain * alternative.audio.getMagnitude(sound.start, sound.length));
-  const double trim = std::min(1.0, 0.85 / std::max(peak, 1.0e-9));
-  for (const bool alt : {false, true}) {
-    const auto& audio = alt ? alternative.audio : original.audio;
-    Audio clip(2, sound.length);
-    for (int c = 0; c < 2; ++c)
-      clip.copyFrom(c, 0, audio.getReadPointer(c, sound.start), sound.length,
-                    float(trim * (alt ? sound.gain : 1.0)));
-    clip.applyGainRamp(0, 240, 0.0f, 1.0f);
-    clip.applyGainRamp(sound.length - 240, 240, 1.0f, 0.0f);
-    writeWav(out.getChildFile(alt != swap ? "B.wav" : "A.wav"), clip, 24);
-  }
+  writeWav(out.getChildFile(swap ? "B.wav" : "A.wav"), clips.first, 24);
+  writeWav(out.getChildFile(swap ? "A.wav" : "B.wav"), clips.second, 24);
 
   check(out.getChildFile("results.json").replaceWithText(String(info.dump(2))), "Could not write measurements.");
   writeReport(out, info, trials);
