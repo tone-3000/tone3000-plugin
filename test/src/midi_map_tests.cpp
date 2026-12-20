@@ -308,11 +308,49 @@ TEST(MidiExpressionTest, OlderReadersCannotTurnPausedOrReversedRangesIntoFullSwe
     map.processMidi(ccEvent(11, 127));
     EXPECT_NEAR(output->getValue(), enabled ? 0.15f : 0.5f, 1e-5f);
   }
+}
 
-  auto incomplete = map.toValueTree();
-  incomplete.getChildWithName("RangeMapping").removeProperty("end", nullptr);
-  map.restoreFromValueTree(incomplete);
-  EXPECT_EQ(map.toValueTree().getNumChildren(), 1);
+TEST(MidiExpressionTest, RejectsDamagedRangesAndReadsEarlierSingleEndpointSessions) {
+  TONE3000Processor proc;
+  auto& map = proc.midiMapper;
+  auto* output = proc.parameters.getParameter("outputLevel");
+  ASSERT_NE(output, nullptr);
+  juce::ValueTree state("MidiMappings");
+  juce::ValueTree old("Mapping");
+  old.setProperty("targetId", "outputLevel", nullptr);
+  old.setProperty("source", "cc", nullptr);
+  old.setProperty("number", 11, nullptr);
+  old.setProperty("end", 15, nullptr);
+  state.appendChild(old, nullptr);
+  map.restoreFromValueTree(state);
+  map.setAdvanced(true);
+  map.processMidi(ccEvent(11, 127));
+  EXPECT_NEAR(output->getValue(), 0.15f, 1e-5f);
+
+  auto expectDropped = [&] {
+    map.restoreFromValueTree(state);
+    EXPECT_EQ(map.toValueTree().getNumChildren(), 0);
+    output->setValueNotifyingHost(0.5f);
+    map.processMidi(ccEvent(11, 127));
+    EXPECT_NEAR(output->getValue(), 0.5f, 1e-5f);
+  };
+  old.setProperty("start", -1, nullptr);
+  old.setProperty("end", 101, nullptr);
+  expectDropped();
+  juce::ValueTree range("RangeMapping");
+  range.copyPropertiesFrom(old, nullptr);
+  state.removeAllChildren(nullptr);
+  state.appendChild(range, nullptr);
+  range.setProperty("start", 0, nullptr);
+  range.setProperty("end", 100, nullptr);
+  expectDropped();
+  range.removeProperty("end", nullptr);
+  expectDropped();
+  range.setProperty("end", "15", nullptr);
+  expectDropped();
+  range.setProperty("end", 15, nullptr);
+  range.setProperty("targetId", "pitchWindow", nullptr);
+  expectDropped();
 }
 
 TEST(MidiExpressionTest, RealAudioFollowsBlockMixAndOutputWithoutMessagePump) {

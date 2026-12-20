@@ -385,13 +385,19 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
       const int number = static_cast<int>(child.getProperty("number", 0));
       if (number < 0 || number > 127) continue;
       auto mapping = makeMapping(targetId, sourceFromString(child.getProperty("source").toString()), number);
-      if (ranged && (mapping.toggle || !child["start"].isInt() || !child["end"].isInt() ||
-                     static_cast<int>(child["start"]) < 0 || static_cast<int>(child["start"]) > 100 ||
-                     static_cast<int>(child["end"]) < 0 || static_cast<int>(child["end"]) > 100))
-        continue;
-      if (!mapping.toggle) {
-        mapping.start = juce::jlimit(0, 100, static_cast<int>(child.getProperty("start", 0)));
-        mapping.end = juce::jlimit(0, 100, static_cast<int>(child.getProperty("end", 100)));
+      if (ranged || child.hasProperty("start") || child.hasProperty("end")) {
+        // Earlier sessions omitted either endpoint when it was the default.
+        // Never widen a malformed range by clamping it to full travel.
+        const auto start = ranged ? child["start"] : child.getProperty("start", 0);
+        const auto end = ranged ? child["end"] : child.getProperty("end", 100);
+        if (mapping.toggle || !mapping.param->isAutomatable() || !child["number"].isInt() ||
+            child["source"].toString() != "cc" || !start.isInt() || !end.isInt())
+          continue;
+        mapping.start = static_cast<int>(start);
+        mapping.end = static_cast<int>(end);
+        if (mapping.start < 0 || mapping.start > 100 || mapping.end < 0 || mapping.end > 100 ||
+            (ranged && mapping.start == 0 && mapping.end == 100))
+          continue;
       }
       restored.push_back(std::move(mapping));
     }
