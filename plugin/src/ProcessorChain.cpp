@@ -1701,9 +1701,9 @@ bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slim
   // block's size when that engine lands.
   if (block->namEngine != nullptr)
     block->namEngine->setSlimmableSize(slimSize);
+
   if (block->dynamicAmp)
     block->dynamicAmp->setSlimmableSize(slimSize);
-
   bumpChainRevision();
   return true;
 }
