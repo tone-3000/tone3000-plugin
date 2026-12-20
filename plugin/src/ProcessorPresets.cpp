@@ -281,13 +281,13 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
   for (auto& [blockId, engine] : staged->engines) {
     if (presetStageGeneration.load() != staged->generation)
       return;  // superseded
+    const juce::String filename = "model " + juce::String(engine.modelId) +
+                                  (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
     if (engine.tier.weights) {
-      // On allocation failure applyBlockSettings keeps the playing tier.
       engine.tier.prepare();
       continue;
     }
-    const juce::String filename = "model " + juce::String(engine.modelId) +
-                                  (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
+
     engine.prepared =
         prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize);
     std::vector<uint8_t>().swap(engine.bytes);
@@ -334,6 +334,17 @@ int TONE3000Processor::supersedeStagedPreset() {
 
 void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
                                     StagedPreset* staged) {
+  if (staged) {
+    for (const auto& entry : staged->engines) {
+      const auto& tier = entry.second.tier;
+      if (tier.weights && tier.bank.empty()) {
+        // Allocation failed. Never label the playing tier as the new preset.
+        supersedeStagedPreset();
+        juce::Logger::writeToLog("[Presets] Could not prepare the new A2 size.");
+        return;
+      }
+    }
+  }
   // The whole chain is replaced and the faceplate parameters jump with it,
   // so the output is muted across the splice.
   ChainEditFade editFade(*this, kSwitchFadeSeconds);

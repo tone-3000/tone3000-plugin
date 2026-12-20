@@ -196,6 +196,29 @@ TEST(GaplessPresetTest, LiveSwitchMutesOnlyForTheSplice) {
   EXPECT_GT(*std::min_element(tail.begin(), tail.end()), 1e-4f);
 }
 
+TEST(GaplessPresetTest, TierPlanSurvivesADeviceRestartBeforeDelivery) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, 64);
+  proc.prepareToPlay(kFs, 64);
+  const auto lite = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  ASSERT_TRUE(proc.setBlockSlimSize("amp-A", 1.0));
+  const auto full = proc.savePreset("Full")["id"].toString();
+  {
+    AudioRunner audio(proc);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    ASSERT_TRUE(proc.loadPreset(lite));
+    ASSERT_EQ(activePresetId(proc), full);
+  }
+  proc.releaseResources();
+  proc.setPlayConfigDetails(2, 2, kFs, 128);
+  proc.prepareToPlay(kFs, 128);
+  ASSERT_TRUE(pumpUntilActive(proc, lite));
+  const auto state = proc.getChainState(-1);
+  EXPECT_EQ(static_cast<double>(state["chain"][0]["params"]["slimSize"]), 0.0);
+}
+
 TEST(GaplessPresetTest, PrepareAnotherTierOfTheSameModelWhilePlaying) {
   TempPresetDir tmp;
   ChainTestProcessor proc;

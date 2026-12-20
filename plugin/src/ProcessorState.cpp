@@ -223,8 +223,14 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
   NamEngine::TierChange* tier = nullptr;
   if (stagedEngines) {
     auto it = stagedEngines->find(block.id);
-    if (it != stagedEngines->end() && it->second.tier.weights)
-      tier = &it->second.tier;
+    if (it != stagedEngines->end() && it->second.tier.weights && block.namEngine) {
+      auto& staged = it->second.tier;
+      // Device or model replacement between planning and delivery is rare.
+      // Rebuild for the new engine rather than committing the wrong tier.
+      const auto current = block.namEngine->planTier(block.namSlimSize);
+      if (current.weights == staged.weights && current.frames == staged.frames)
+        tier = &staged;
+    }
   }
   // A swap keeps the outgoing engine live until its replacement arrives.
   // Only a retained engine may override the incoming model's requested size.
