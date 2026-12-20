@@ -69,12 +69,12 @@ juce::String activePresetId(TONE3000Processor& proc) {
 // A device callback loop: processBlock on its own thread at realtime pace
 // over a loopable sine, recording each block's peak.
 struct AudioRunner {
-  explicit AudioRunner(TONE3000Processor& p, bool captureSignal = false)
+  explicit AudioRunner(TONE3000Processor& p, bool captureSignal = false, bool dc = false)
       : capture(captureSignal), proc(p) {
     if (capture)
       signal.reserve(1024);
     // 250 Hz = 192 samples per cycle; 3 blocks of 256 = 4 whole cycles.
-    sine = makeSine(3 * kBlock, 250.0, 0.25f);
+    sine = dc ? std::vector<float>(3 * kBlock, 0.1f) : makeSine(3 * kBlock, 250.0, 0.25f);
     thread = std::thread([this] { run(); });
   }
   ~AudioRunner() {
@@ -344,7 +344,7 @@ TEST(GaplessPresetTest, RapidRetriggerKeepsPartialGainAcrossALargerCallback) {
 // A retained block and the image mixer already have their own glides.
 // They must not carry the old, louder setting past the global splice.
 TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) {
-  for (const juce::String scenario : {"bypass", "stereo", "merged", "eq"}) {
+  for (const juce::String scenario : {"bypass", "stereo", "merged", "eq", "align", "pitch"}) {
     SCOPED_TRACE(scenario.toStdString());
     TempPresetDir tmp;
     ChainTestProcessor proc;
@@ -352,13 +352,14 @@ TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) 
     proc.setPlayConfigDetails(2, 2, kFs, kBlock);
     proc.prepareToPlay(kFs, kBlock);
     const bool eq = scenario == "eq";
+    const bool pitch = scenario == "pitch";
     const bool bypass = scenario == "bypass";
     auto set = [&](const char* id, float value) {
       proc.parameters.getParameter(id)->setValueNotifyingHost(value);
     };
     auto recall = [&](bool incoming) {
       juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks"), right("RightChainBlocks");
-      rig.setProperty("stereoEnabled", !eq && !bypass, nullptr);
+      rig.setProperty("stereoEnabled", !eq && !bypass && !pitch, nullptr);
       if (!eq) {
         auto cab = makeIrBlockTree("cab", 1, 100);
         cab.setProperty("enabled", !bypass || incoming, nullptr);
@@ -385,6 +386,11 @@ TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) 
         set("toneBass", 1.0f);
         set("inputLevel", incoming ? 0.0f : 0.5f);
         set("outputLevel", incoming ? 0.75f : 0.0f);
+      } else if (scenario == "align" || pitch) {
+        set(pitch ? "pitchEnabled" : "alignEnabled", 1.0f);
+        set("alignOffset", 0.0f);
+        set("inputLevel", incoming ? 0.0f : 0.5f);
+        set("outputLevel", incoming ? 1.0f : 0.5f);
       } else if (!bypass) {
         set("outputBalance", incoming ? 1.0f : 0.0f);
       }
@@ -411,6 +417,25 @@ TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) 
     EXPECT_LT(peak, steady * 1.3f) << "Incoming steady peak " << steady;
     EXPECT_GT(peak, steady * 0.90f);
   }
+}
+
+TEST(GaplessPresetTest, SameRigKeepsTheDcBlockerSettled) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+  const auto id = proc.savePreset("DC")["id"].toString();
+  ASSERT_TRUE(id.isNotEmpty());
+  AudioRunner audio(proc, false, true);
+  ASSERT_TRUE(audio.waitForBlocks(130));
+  const auto begin = audio.blockCount();
+  ASSERT_TRUE(proc.loadPreset(id));
+  ASSERT_TRUE(pumpUntilActive(proc, id));
+  ASSERT_TRUE(audio.waitForBlocks(begin + 30));
+  const auto peaks = audio.peaksFrom(begin - 2);
+  EXPECT_LT(*std::max_element(peaks.begin(), peaks.end()), 1e-4f);
 }
 
 TEST(GaplessPresetTest, QuietRigStartsAtItsSavedMasterAndNormalization) {

@@ -1219,12 +1219,6 @@ void TONE3000Processor::updateCachedParameters() {
   cachePitch.mix = paramRefs.pitchMix->load();
 }
 
-// ##########################
-// RT PROCESS A SINGLE CHAIN
-// ##########################
-// Runs the per-block chain loop on `buffer`. The buffer may be mono (a single side in stereo
-// mode) or 1-2 channels (mono mode). All per-channel work is keyed on buffer.getNumChannels().
-// Must be called while holding chainMutex.
 static void setGainTarget(juce::LinearSmoothedValue<float>& gain, float target, bool recall) {
   if (recall)
     gain.setCurrentAndTargetValue(target);
@@ -1232,6 +1226,12 @@ static void setGainTarget(juce::LinearSmoothedValue<float>& gain, float target, 
     gain.setTargetValue(target);
 }
 
+// ##########################
+// RT PROCESS A SINGLE CHAIN
+// ##########################
+// Runs the per-block chain loop on `buffer`. The buffer may be mono (a single side in stereo
+// mode) or 1-2 channels (mono mode). All per-channel work is keyed on buffer.getNumChannels().
+// Must be called while holding chainMutex.
 void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& buffer) {
   T3K_PROFILE_STAGE("Chain", side == ChainSide::Right ? 1 : 0);
   Lane& blocks = lane(side);
@@ -1725,9 +1725,11 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
     runAutoBalanceStage(outputs[0], outputs[1], numFrames, chainSampleRate());
 
   const auto params = mergeMixerParams(rtStereoRig && !mergeTailHasNam());
-  if (mergeMixerSnapPending || rtRecallGains) {
+  if (mergeMixerSnapPending) {
     mergeMixer.snapTo(params);
     mergeMixerSnapPending = false;
+  } else if (rtRecallGains) {
+    mergeMixer.snapGains(params);
   }
   mergeMixer.process(outputs[0], outputs[1], numFrames, params);
 
@@ -1928,7 +1930,10 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // parameter cache on the new rig. Take the new gains on the next one.
   const bool heldAtEntry = chainEditFadePending.load() && chainEditFadeDone.load();
   rtRecallGains = !heldAtEntry && presetGainsPending.load() && presetGainsPending.exchange(false);
+  const float previousInput = cacheInputLevel;
   updateCachedParameters();
+  if ((heldAtEntry || rtRecallGains) && cacheInputLevel < previousInput && pitchShift.isRunning())
+    pitchShift.attenuateHistory(mainStageGain(cacheInputLevel) / mainStageGain(previousInput));
 
   // Heartbeat for isAudioActive(): fade handshakes skip their bounded waits
   // when no callbacks are running (nothing is audible then).
@@ -2097,7 +2102,14 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // only once the second voice is awake (resolvePreVoices). A placement
     // flip hands the engine from one stage to the other, on a muted chain.
     const bool spreadPreNow = stereoRig && !rtDualMono && !rtStereoChains && isSpreadPre();
-    if (spreadPreNow != rtSpreadPre)
+    // Delayed audio from the old rig must not hit a louder master. Keep
+    // stable offsets running across recalls at the same output level.
+    const bool rising = rtRecallGains && mainStageGain(cacheOutputLevel) > outputGainSmoother.getCurrentValue();
+    if (rising) {
+      stereoOffset.forceIdle();
+      mergeMixerSnapPending = true;
+    }
+    if (rising || spreadPreNow != rtSpreadPre)
       spread.forceIdle();
     rtSpreadPre = spreadPreNow;
     resolvePreVoices();
@@ -2176,10 +2188,13 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // second one here would high-pass every channel twice.
     juce::dsp::AudioBlock<float> block(buffer);
     juce::dsp::ProcessContextReplacing<float> context(block);
-    // A quieter input can come with much larger output gain. Do not
-    // amplify the outgoing rig's filter history with the new master.
+    // A held splice has already tracked the new rig's DC. Preserve it,
+    // including across identical recalls. Only an immediate upward master
+    // step risks amplifying the previous rig's stored offset.
     if (rtRecallGains) {
-      dcBlocker.reset();
+      if (!lastChainEditMuteWaitedOnLoads.load() &&
+          mainStageGain(cacheOutputLevel) > outputGainSmoother.getCurrentValue())
+        dcBlocker.reset();
       toneEqWasEnabled = false;
     }
     dcBlocker.process(context);
@@ -2204,8 +2219,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    hold and the new rig's DC would step through it at release, an
   //    audible thump on every preset/undo switch. Downstream of the
   //    blocker, the blocker tracks the live chain (including its DC)
-  //    throughout ordinary edits. Presets start both filters fresh under
-  //    the incoming ramp because their level can change substantially.
+  //    throughout the hold. A ready splice with a rising master handles
+  //    stale offsets separately above.
   // ##########
   {
     const bool editPending = heldAtEntry || chainEditFadePending.load();
