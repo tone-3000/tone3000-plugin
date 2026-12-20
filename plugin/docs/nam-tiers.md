@@ -4,7 +4,7 @@ Choose **Lite** or **Full** as usual. For a standard 48 kHz A2 capture that cont
 
 ## What changes during playback
 
-Moving within a tier keeps every sample of history. Crossing the capture's own boundary selects Full at the boundary, as in NeuralAmpModelerCore. The existing chain-edit fade covers the change. The new bank is ready before the old one is released, so both exist briefly during the edit. Switching tiers requires extra temporary memory and initialization time. If allocation fails, the live engine keeps its last complete bank.
+Moving within a tier keeps every sample of history. Crossing the capture's own boundary selects Full at the boundary, as in NeuralAmpModelerCore. When a playing preset reuses a model at a different size, the staging worker prewarms the new tier while the old one keeps playing. A manual size change also prepares before the short switch fade. Undo and stopped playback can build synchronously. The new bank is ready before the old one is released, so both exist briefly during the edit. Switching tiers requires extra temporary memory and initialization time. If allocation fails, the live engine keeps its last complete bank.
 
 A background load that finishes on the wrong tier goes back to the loader with the cached capture. The audio callback never builds or selects a bank. The model file, preset format, normalization and container calibration stay the same. Single models, alternate layouts and other sample rates keep using the regular Core loader.
 

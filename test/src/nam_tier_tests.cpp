@@ -76,7 +76,9 @@ TEST(NamTierTest, InterleavedAndDualMonoStayBitExactAcrossTierChanges) {
     unsigned seed = 41;
     for (const double size : {0.0, 0.374, 0.375, 0.9, 0.0, 1.0, 0.0}) {
       SCOPED_TRACE(size);
-      ASSERT_TRUE(compact->setSlimmableSize(size));
+      auto plan = compact->planTier(size);
+      ASSERT_TRUE(plan.prepare());
+      ASSERT_TRUE(compact->setSlimmableSize(size, &plan));
       ASSERT_TRUE(reference.setSlimmableSize(size));
       EXPECT_EQ(compact->getTierHistoryBytes(), 8u * NamTiers::historyBytes(size < 0.375));
       EXPECT_EQ(compact->getWarmupFrames(), reference.getWarmupFrames());
@@ -118,6 +120,28 @@ TEST(NamTierTest, RejectsBrokenInactiveWeightsAndDefersOtherModelsToCore) {
   children[0]["max_value"] = 1.0;
   EXPECT_EQ(NamTiers::read(config), nullptr);
   EXPECT_NE(nam::get_dsp(config), nullptr);
+}
+
+TEST(NamTierTest, PreparedTierRequiresTheSameEngineAndBufferAndIsConsumedOnce) {
+  const auto config = loadPair();
+  auto a = NamEngine::fromA2Tiers(config, 1, 1, 0.0);
+  auto b = NamEngine::fromA2Tiers(config, 1, 1, 0.0);
+  ASSERT_TRUE(a && b);
+  a->prepare(64);
+  b->prepare(64);
+  auto plan = a->planTier(1.0);
+  EXPECT_FALSE(a->setSlimmableSize(1.0, &plan));  // unfinished
+  ASSERT_TRUE(plan.prepare());
+  EXPECT_FALSE(b->setSlimmableSize(1.0, &plan));
+  EXPECT_EQ(b->getSlimmableSize(), 0.0);
+  a->prepare(128);
+  EXPECT_FALSE(a->setSlimmableSize(1.0, &plan));
+  EXPECT_EQ(a->getSlimmableSize(), 0.0);
+  plan = a->planTier(1.0);
+  ASSERT_TRUE(plan.prepare());
+  ASSERT_TRUE(a->setSlimmableSize(1.0, &plan));
+  EXPECT_FALSE(a->setSlimmableSize(0.0, &plan));
+  EXPECT_EQ(a->getSlimmableSize(), 1.0);
 }
 
 TEST(NamTierTest, ProcessorRestoresTheOriginalSizeOnUndoAndRedo) {

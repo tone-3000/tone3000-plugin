@@ -246,8 +246,15 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
-      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
+      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId) {
+        // Even when the model ID stays the same, a different A2 tier needs
+        // new histories. Share the live weights without reparsing the preset.
+        if (kept->namEngine && kept->namEngine->needsTierSwitch(engine.slimSize)) {
+          engine.tier = kept->namEngine->planTier(engine.slimSize);
+          engines[blockId] = std::move(engine);
+        }
         continue;
+      }
 
       // Bytes in hand: embedded in the preset, else cached on the kept block.
       for (const auto& cached : blockState.getChildWithName("ModelCache"))
@@ -274,6 +281,11 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
   for (auto& [blockId, engine] : staged->engines) {
     if (presetStageGeneration.load() != staged->generation)
       return;  // superseded
+    if (engine.tier.weights) {
+      // On allocation failure applyBlockSettings keeps the playing tier.
+      engine.tier.prepare();
+      continue;
+    }
     const juce::String filename = "model " + juce::String(engine.modelId) +
                                   (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
     engine.prepared =

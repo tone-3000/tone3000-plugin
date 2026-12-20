@@ -91,16 +91,41 @@ void NamEngine::prepare(int newMaxBlockSize) {
   isPrepared = true;
 }
 
-bool NamEngine::setSlimmableSize(double val) {
+NamEngine::TierChange NamEngine::planTier(double size) const {
+  if (!needsTierSwitch(size))
+    return {};
+  return {tiers, instances.size(), isPrepared ? primary().GetMaxBufferSize() : 0, size, {}};
+}
+
+bool NamEngine::TierChange::prepare() {
+  if (!weights)
+    return true;
+  try {
+    bank = weights->make(count, target, frames);
+    return true;
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+}
+
+bool NamEngine::setSlimmableSize(double val, TierChange* prepared) {
   const double size = juce::jlimit(0.0, 1.0, val);
   if (needsTierSwitch(size)) {
     // All slots change together. Keep the old bank and requested size if
     // even the last voice cannot be allocated. No change to phaseOffset.
-    try {
-      auto next = tiers->make(instances.size(), size, isPrepared ? primary().GetMaxBufferSize() : 0);
-      instances.swap(next);
-    } catch (const std::bad_alloc&) {
-      return false;
+    if (prepared) {
+      // A newer model or device prepare can invalidate an in-flight plan.
+      if (prepared->weights != tiers || prepared->bank.size() != instances.size() ||
+          prepared->frames != (isPrepared ? primary().GetMaxBufferSize() : 0) ||
+          tiers->lite(prepared->target) != tiers->lite(size))
+        return false;
+      instances.swap(prepared->bank);
+      prepared->weights.reset();  // one use, even if the player switches back
+    } else {
+      auto immediate = planTier(size);
+      if (!immediate.prepare())
+        return false;
+      instances.swap(immediate.bank);
     }
   } else if (!tiers && isPrepared) {
     for (auto& instance : instances) {

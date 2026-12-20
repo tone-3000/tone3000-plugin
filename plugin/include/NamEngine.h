@@ -178,7 +178,18 @@ public:
    * every phase instance so all phases always run the same tier.
    */
   // Loader or muted edit only. False leaves the current A2 bank intact.
-  bool setSlimmableSize(double val);
+  struct TierChange {
+    std::shared_ptr<const NamTiers> weights;
+    size_t count = 0;
+    int frames = 0;
+    double target = 0.0;
+    NamTiers::Bank bank;
+
+    // Only the immutable weights travel to the worker. No live DSP access.
+    bool prepare();
+  };
+  TierChange planTier(double size) const;
+  bool setSlimmableSize(double val, TierChange* prepared = nullptr);
 
   double getSlimmableSize() const noexcept { return requestedSlimmableSize; }
 
@@ -196,7 +207,7 @@ private:
     return kChainBaseSampleRate * oversampleFactor / static_cast<double>(phases);
   }
 
-  std::unique_ptr<NamTiers> tiers;
+  std::shared_ptr<const NamTiers> tiers;
   std::vector<std::unique_ptr<nam::DSP>> instances;
   int oversampleFactor = 1;
   int voices = 1;

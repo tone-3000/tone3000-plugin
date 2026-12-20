@@ -1200,6 +1200,7 @@ private:
   // the identity it was built against, the bytes to build from, and the
   // result once built.
   struct StagedEngine {
+    NamEngine::TierChange tier;
     ChainBlockType type = ChainBlockType::NAM;
     int toneId = 0;
     int modelId = 0;

@@ -196,6 +196,43 @@ TEST(GaplessPresetTest, LiveSwitchMutesOnlyForTheSplice) {
   EXPECT_GT(*std::min_element(tail.begin(), tail.end()), 1e-4f);
 }
 
+TEST(GaplessPresetTest, PrepareAnotherTierOfTheSameModelWhilePlaying) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  auto lite = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  ASSERT_TRUE(proc.setBlockSlimSize("amp-A", 1.0));
+  const auto full = proc.savePreset("Full")["id"].toString();
+  ASSERT_FALSE(full.isEmpty());
+  AudioRunner audio(proc);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  for (const auto& target : {lite, full}) {
+    const auto old = activePresetId(proc);
+    ASSERT_NE(old, target);
+    ASSERT_TRUE(proc.loadPreset(target));
+    // Withhold the worker delivery. Building the new tier must never
+    // request a mute or replace the playing preset.
+    const auto start = audio.blockCount();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(activePresetId(proc), old);
+    EXPECT_FALSE(proc.isChainEditFadeHeld());
+    const auto playing = audio.peaksFrom(start);
+    ASSERT_FALSE(playing.empty());
+    EXPECT_GT(*std::min_element(playing.begin(), playing.end()), 1e-3f);
+    ASSERT_TRUE(pumpUntilActive(proc, target));
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
+    const auto state = proc.getChainState(-1);
+    const auto* blocks = state["chain"].getArray();
+    ASSERT_NE(blocks, nullptr);
+    ASSERT_FALSE(blocks->isEmpty());
+    EXPECT_EQ(static_cast<double>(blocks->getReference(0)["params"]["slimSize"]),
+              target == full ? 1.0 : 0.0);
+  }
+}
+
 TEST(GaplessPresetTest, NewerSwitchSupersedesOneStillBuilding) {
   TempPresetDir tmp;
   ChainTestProcessor proc;
