@@ -1328,7 +1328,7 @@ void TONE3000Processor::requestChainEditFadeAndWait() {
   // so a timed-out fade can't leave the chain muted.
   const juce::uint32 deadline = juce::Time::getMillisecondCounter() + 250;
   while (juce::Time::getMillisecondCounter() < deadline) {
-    juce::Thread::sleep(2);
+    juce::Thread::sleep(1);
     if (chainEditFadeDone.load())
       return;
   }
@@ -1344,11 +1344,9 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
   constexpr juce::uint32 kStallMs = 2000;
   chainEditFadeHoldDeadlineMs.store(juce::Time::getMillisecondCounter() + kStallMs);
 
-  // Arm the mute even when requestChainEditFadeAndWait skipped it (audio
-  // idle): if callbacks resume mid-reload the chain comes up muted instead
-  // of blasting dry input, and the waiter below bounds the hold either way.
-  chainEditFadeDone.store(false);
-  chainEditFadePending.store(true);
+  // ChainEditFade already armed the mute, even for an idle device.
+  // Never clear the landed flag here. A callback during the scan must
+  // still be able to skip a busy chain lock.
 
   // Generation captured *after* the restore queued its loads (and after the
   // ChainEditFade ctor bumped it): a newer fade session invalidates this
@@ -1420,23 +1418,31 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
       if (loadsQueued)
         juce::Thread::sleep(60);
 
-      juce::ScopedLock lock(processor.chainMutex);
-      if (processor.chainEditFadeHoldGeneration.load() == generation) {
-        processor.chainEditFadePending.store(false);
-        // Request-to-release time of this restore's mute (see
-        // getLastChainEditMute).
-        const int mutedMs = static_cast<int>(juce::Time::getMillisecondCounter() -
-                                             processor.chainEditFadeStartMs.load());
+      release();
+      return jobHasFinished;
+    }
+
+    void release() {
+      int mutedMs;
+      {
+        juce::ScopedLock lock(processor.chainMutex);
+        if (processor.chainEditFadeHoldGeneration.load() != generation)
+          return;
+        mutedMs = static_cast<int>(juce::Time::getMillisecondCounter() -
+                                    processor.chainEditFadeStartMs.load());
         processor.lastChainEditMuteMs.store(mutedMs);
         processor.lastChainEditMuteWaitedOnLoads.store(loadsQueued);
-        juce::Logger::writeToLog("[ChainEdit] Output muted for " + juce::String(mutedMs) +
-                                 " ms" + (loadsQueued ? " (waited on model loads)" : ""));
+        processor.chainEditFadePending.store(false);
       }
-      return jobHasFinished;
+      juce::Logger::writeToLog("[ChainEdit] Output muted for " + juce::String(mutedMs) +
+                               " ms" + (loadsQueued ? " (waited on model loads)" : ""));
     }
   };
 
-  loadingThreadPool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
+  if (loadsQueued)
+    loadingThreadPool.addJob(new ReleaseJob(*this, generation, true), true);
+  else
+    ReleaseJob(*this, generation, false).release();
 }
 
 void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,

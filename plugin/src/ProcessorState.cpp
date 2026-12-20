@@ -209,7 +209,11 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
 void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueTree& blockState) {
   block.enabled = static_cast<bool>(blockState.getProperty("enabled", true));
   block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
-  block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
+  const bool irStereo = static_cast<bool>(blockState.getProperty("irStereo", true));
+  if (block.irStereoEnabled != irStereo) {
+    block.irStereoEnabled = irStereo;
+    block.resetIr();  // do not resume a dormant convolver's old tail
+  }
   block.inputGainNormalized = static_cast<float>(blockState.getProperty("inputGain", 0.5f));
   block.outputGainNormalized = static_cast<float>(blockState.getProperty("outputGain", 0.5f));
   block.mixNormalized = static_cast<float>(blockState.getProperty("mix", 1.0f));

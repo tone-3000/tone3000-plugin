@@ -72,12 +72,16 @@ public:
       restarts from idle. Only safe while the chain output is silent (the
       chain-edit fade that covers every merge set / clear / restore). */
   void snapTo(const MergeMixerParams& params) {
+    aligner.forceIdle();
+    snapGains(params);
+  }
+
+  void snapGains(const MergeMixerParams& params) {
     const auto g = gainsFor(params);
     gainLtoL.setCurrentAndTargetValue(g.lToL);
     gainLtoR.setCurrentAndTargetValue(g.lToR);
     gainRtoL.setCurrentAndTargetValue(g.rToL);
     gainRtoR.setCurrentAndTargetValue(g.rToR);
-    aligner.forceIdle();
   }
 
   /** Mixes the two chain signals in place: on return `left` and `right` hold

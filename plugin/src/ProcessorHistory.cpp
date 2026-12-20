@@ -206,18 +206,17 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       // A staged preset switch has this engine ready (see loadPreset) and
       // it goes in right here; everything else loads in the background,
       // and the restore's fade waits for it.
-      const bool staged = installStagedEngine(*block);
-      // One release-level line per reloading block: enough to diagnose
-      // "stuck loading after relaunch" reports from a user's log file.
-      juce::Logger::writeToLog(
-          "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
-          " model " + juce::String(activeModelId) +
-          (staged ? " installed from staged build"
-                  : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
-                                                                             : " (needs fetch)") +
-                        " queued for load"));
-      if (!staged)
+      // FileLogger opens the log on every line. A ready switch already
+      // reports its engine count after release. Only queued loads need
+      // a per-block diagnostic here.
+      if (!installStagedEngine(*block)) {
+        juce::Logger::writeToLog(
+            "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
+            " model " + juce::String(activeModelId) +
+            (block->modelCache.count(activeModelId) != 0 ? " (cached)" : " (needs fetch)") +
+            " queued for load");
         queueActiveModelLoad(*block);
+      }
     }
 
     target.push_back(std::move(block));

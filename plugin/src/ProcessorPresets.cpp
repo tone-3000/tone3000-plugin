@@ -337,11 +337,13 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     activePresetName = preset.getProperty("name").toString();
     pendingPresetId.clear();
   }
-  retired.clear();
-
   // Under the mute, after the splice: the outgoing rig never plays with the
   // incoming rig's settings.
   applyPresetParameters(preset.getChildWithName("Params"));
+  presetGainsPending.store(true);
+  // Teardown and host notifications can wait until the rig is audible.
+  editFade.releaseWhenChainLoadsSettle();
+  retired.clear();
 
   juce::Logger::writeToLog(
       "[Presets] Loaded preset: " + activePresetName +
@@ -353,11 +355,6 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   // follow (the VST3 wrapper syncs its program parameter off this; its echo
   // is suppressed by applyHostProgram's target guard).
   updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
-
-  // Immediate when every engine was staged. Blocks the restore had to queue
-  // hold the mute until they land (bounded), so the chain never comes back
-  // up on unloaded pass-through blocks.
-  editFade.releaseWhenChainLoadsSettle();
 }
 
 void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {
