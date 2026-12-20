@@ -21,3 +21,5 @@ target_link_libraries(PresetTool PRIVATE
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags
 )
+
+add_subdirectory(rig-budget)

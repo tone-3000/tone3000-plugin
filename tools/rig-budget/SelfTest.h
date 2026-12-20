@@ -1,0 +1,119 @@
+// The demonstration uses only the existing test fixtures and a synthetic
+// plucked riff. Nothing from the player's library is read or copied.
+void example(const File& fixtures, const File& out) {
+  ValueTree preset("T3KPreset"), params("Params"), gate("Param"), snapshot("ChainSnapshot"), lane("ChainBlocks");
+  preset.setProperty("schemaVersion", 1, nullptr);
+  preset.setProperty("name", "Amp and cab", nullptr);
+  preset.setProperty("id", juce::Uuid().toString(), nullptr);
+  gate.setProperty("id", "gateEnabled", nullptr);
+  gate.setProperty("value", 0.0, nullptr);
+  params.appendChild(gate, nullptr);
+  preset.appendChild(params, nullptr);
+  for (int i = 0; i < 2; ++i) {
+    juce::MemoryBlock bytes;
+    check(fixtures.getChildFile(i ? "cab-ir-test.wav" : "a2-amp-test.nam").loadFileAsData(bytes),
+          "Run this command at the root of the source tree.");
+    ValueTree block("ChainBlock"), cache("ModelCache"), model("CachedModel");
+    block.setProperty("id", i ? "cab" : "amp", nullptr);
+    block.setProperty("type", i ? "ir" : "nam", nullptr);
+    block.setProperty("toneId", i + 1, nullptr);
+    block.setProperty("activeModelId", i + 1, nullptr);
+    block.setProperty("slimSize", 1.0, nullptr);
+    block.setProperty("toneJson", i ? R"({"id":2,"title":"Cab","gear":"cab","format":"ir","models":[{"id":2,"name":"Cab"}]})"
+                                    : R"({"id":1,"title":"Amp","format":"nam","models":[{"id":1,"name":"Amp"}]})", nullptr);
+    model.setProperty("modelId", i + 1, nullptr);
+    model.setProperty("data", juce::var(bytes), nullptr);
+    cache.appendChild(model, nullptr);
+    block.appendChild(cache, nullptr);
+    lane.appendChild(block, nullptr);
+  }
+  snapshot.appendChild(lane, nullptr);
+  preset.appendChild(snapshot, nullptr);
+  Audio riff(1, 5 * rate + 37);
+  constexpr double notes[] = {82.41, 82.41, 110.0, 123.47, 98.0, 123.47, 146.83, 110.0};
+  for (int i = 0; i < riff.getNumSamples(); ++i) {
+    const double t = (i % (rate / 4)) / double(rate);
+    const double phase = juce::MathConstants<double>::twoPi * notes[(i / (rate / 4)) % 8] * t;
+    const double note = std::sin(phase) + 0.35 * std::sin(2 * phase) + 0.1 * std::sin(5 * phase);
+    riff.setSample(0, i, float(0.18 * note * std::exp(-14 * t) * std::min(1.0, t * 1000)));
+  }
+  claim(out);
+  check(t3k::presetfile::write(out.getChildFile("Amp and cab.t3kpreset"), preset), "Fixture write failed.");
+  writeWav(out.getChildFile("riff.wav"), riff);
+}
+
+void selfTest(const File& fixtures) {
+  Workspace test;
+  const auto demo = test.dir.getChildFile("Demo");
+  example(fixtures, demo);
+  const File source = demo.getChildFile("Amp and cab.t3kpreset");
+  const auto rig = inspect(source, true);
+  const auto di = readDI(demo.getChildFile("riff.wav"), false);
+  const auto plans = choices(savedPlan(rig));
+  check(plans.size() == 2 && plans[0].plan == Plan{true} && plans[1].plan == Plan{false}, "Tier discovery failed.");
+  check(choices({true, true}).size() == 4 && choices({false, false}).size() == 4, "Combined plans missing.");
+  const auto full = render(rig, plans[0].plan, di, 128, false);
+  const auto lite = render(rig, plans[1].plan, di, 128, false);
+  check(full.timing.count == (di.getNumSamples() + 127) / 128, "Final block lost.");
+  check(difference(full.audio, lite.audio).relative > 0.001, "Tier toggle had no effect.");
+  const auto printed = test.dir.getChildFile("Print");
+  print(rig, di, 128, printed);
+  const auto wet = readDI(printed.getChildFile("teacher.wav"), true);
+  const auto dry = readDI(printed.getChildFile("dry.wav"), true);
+  check(wet.getNumSamples() == di.getNumSamples() && dry.getNumSamples() == di.getNumSamples(),
+        "Teacher length changed.");
+  for (int i = 0; i < di.getNumSamples(); ++i)
+    if (dry.getSample(0, i) != di.getSample(0, i) || wet.getSample(0, i) != full.audio.getSample(0, i))
+      throw std::runtime_error("Teacher samples differ from the processor.");
+  saveCopy(rig, plans[1].plan, test.dir);
+  const auto copy = inspect(test.dir.getChildFile("Variant/Performance.t3kpreset"), false);
+  check(copy.original["id"] != rig.original["id"] && savedPlan(copy) == plans[1].plan, "Variant identity failed.");
+  const auto replay = render(copy, savedPlan(copy), di, 128, false);
+  check(difference(lite.audio, replay.audio).relative < 1e-6, "Saved variant differs from the audition.");
+  check(rig.original.isEquivalentTo(t3k::presetfile::read(source)), "Original changed.");
+  auto refused = [](auto action) {
+    try { action(); } catch (const std::runtime_error&) { return true; }
+    return false;
+  };
+  check(refused([&] { saveCopy(rig, plans[1].plan, test.dir); }), "Overwrote a variant.");
+  check(refused([&] { claim(demo); }), "Reused an existing folder.");
+  auto gated = rig;
+  gated.playback = rig.playback.createCopy();
+  gated.playback.getChildWithName("Params").getChild(0).setProperty("value", 1.0, nullptr);
+  check(refused([&] { render(gated, plans[0].plan, di, 128, true); }), "Gate accepted.");
+  Audio silence(1, 2 * rate);
+  silence.clear();
+  writeWav(test.dir.getChildFile("silence.wav"), silence);
+  check(refused([&] { readDI(test.dir.getChildFile("silence.wav"), false); }), "Silence accepted.");
+  auto invalid = rig.original.createCopy();
+  auto block = invalid.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks").getChild(0);
+  block.setProperty("enabled", false, nullptr);
+  const auto bad = demo.getChildFile("Bad.t3kpreset");
+  auto rejected = [&] {
+    check(t3k::presetfile::write(bad, invalid), "Invalid fixture write failed.");
+    return refused([&] { inspect(bad, true); });
+  };
+  check(rejected(), "Bypass accepted.");
+  block.setProperty("enabled", true, nullptr);
+  invalid.getChildWithName("ChainSnapshot").setProperty("stereoEnabled", true, nullptr);
+  check(rejected(), "Stereo teacher accepted.");
+  invalid.getChildWithName("ChainSnapshot").setProperty("stereoEnabled", false, nullptr);
+  block.setProperty("effectType", "delay", nullptr);
+  check(rejected(), "Unknown effect accepted.");
+  block.removeProperty("effectType", nullptr);
+  block.removeChild(block.getChildWithName("ModelCache"), nullptr);
+  check(rejected(), "Missing capture accepted.");
+  auto candidates = choices({true, true});
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    candidates[i].sound.relative = double(i);
+    candidates[i].runs.assign(rounds, Timing{200 - 10.0 * i, 300 - 10.0 * i, 500, 0, 100});
+  }
+  check(choose(candidates, 600).index == 1, "The smallest audible change should win.");
+  candidates[1].runs[0].over = 1;
+  check(choose(candidates, 600).index == 2, "A deadline miss should disqualify a choice.");
+  check(choose(candidates, 100).reason.startsWith("Keep"), "No headroom should preserve the original.");
+  auto sameLevel = full.audio;
+  sameLevel.applyGain(0.1f);
+  check(difference(full.audio, sameLevel).relative < 1e-6, "Matching left a pure gain change.");
+  std::cout << "PASS  A2 + IR render, Lite/Full plans, dry/wet alignment, variant recall and refusal cases.\n";
+}

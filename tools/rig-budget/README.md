@@ -1,0 +1,58 @@
+# Rig Budget
+
+Compare Lite and Full on the riff you actually play. Rig Budget runs the desktop TONE3000 processor offline and lets you listen before you save a new preset. It never switches tiers while you play.
+
+This optional command-line tool is outside the normal plug-in and app builds. It uses no audio device or online service. Keep your recordings and model files local unless you have permission to share them.
+
+## Try it
+
+Configure a Release build as for the desktop plug-in. From the repository root, build the target and run the included checks. With a single-configuration generator the executable lives under `build/tools/rig-budget`. With a multi-configuration generator use its Release subfolder.
+
+```sh
+cmake --build build --config Release --target RigBudget
+build/tools/rig-budget/RigBudget --self-test
+build/tools/rig-budget/RigBudget --example Example
+build/tools/rig-budget/RigBudget "Example/Amp and cab.t3kpreset" Example/riff.wav Listen 128
+```
+
+On Windows use `RigBudget.exe`. The example combines a synthetic plucked riff with the repository's A2 amp and cab IR test fixtures. Choose a **new folder** for each command that creates files. Existing destinations are refused.
+
+1. Open `Listen/listen.html` in a browser while the command waits.
+2. Switch between **Play A** and **Play B**. The first play starts a loop of up to three seconds. Switching keeps your position. The labels are randomized.
+3. Choose **Reveal settings and timings**. Check the original and alternative block positions, callback times and deadline misses. Keep the original if you prefer the sound or the result is unclear.
+4. Press Enter in the terminal to finish with the report alone. Type **SAVE** and press Enter to write the alternative to `Listen/Variant/Performance.t3kpreset`. It has its own ID and a new display name. Import it separately in TONE3000. Your original stays in place. A closed input stream never authorizes a save.
+
+The two WAVs sit beside the page. If a browser cannot play local files, audition them directly. Only the listening copies are level-matched and faded at the edges. Recheck actual output level when you load a saved variant.
+
+## Use your own rig
+
+```sh
+RigBudget "My rig.t3kpreset" dry.wav RiffReview 64
+```
+
+- Save the rig after the models finish loading. Use a current preset up to 64 MiB with embedded 48 kHz A2 models and WAV impulses. At least one audible capture must offer both Lite and Full. Single-size A2 models stay in the chain at their original setting.
+- Use a 2 to 15 second mono, 48 kHz WAV direct recording with both quiet and hard playing. Silence and non-finite samples are rejected. The callback size can be 32, 64, 128, 256 or 512 frames. The default is 128.
+- Head, left, right and tail lanes, cabinet IRs and the faceplate run through the normal processor. Inactive right lanes, bypassed blocks and blocks at zero mix are never reduced. The tool rejects missing assets, Dynamic Amp, external plug-ins and additional effect slots instead of measuring a partial rig.
+- The processor uses its default machine settings, including no oversampling and no input calibration. This isolates the comparison from machine preferences. It does not measure your DAW, driver, device buffers or other applications.
+
+## Read the results
+
+The search starts with your saved settings. It tries each audible Full block at Lite separately, then all of them together. If every adjustable block already uses Lite, it checks available headroom for Full. The search handles up to eight changes at once. It does not enumerate every possible combination.
+
+Each plan gets five passes, reversing order on alternate passes. Each pass loads a fresh processor, verifies the embedded models and lets the fades settle with at least 200 ms of silence. Only the complete `processBlock` call is timed. The last callback is zero-padded if needed. The output retains the exact input length.
+
+`results.json` contains the per-pass median (p50), 99th percentile (p99), maximum in microseconds, callback count and deadline misses. At 48 kHz a 64-frame callback has about 1.33 ms. The page shows the median of the five p99s, plus the total number of missed deadlines.
+
+A plan qualifies when it stays within 80% of that budget at median p99 and misses no deadlines in any pass. A reduction must also beat the original's median p99, with every candidate p50 below every original p50. Among qualifying reductions the tool picks the smallest stereo waveform difference after matching overall RMS. Among qualifying increases it prefers the most Full blocks. If no plan qualifies, the page recommends keeping the original and lets you hear the lowest-p99 alternative.
+
+The preview uses the passage with the highest residual energy from the first pair of renders after matching overall RMS. That is a place to listen carefully. A waveform difference cannot predict which sound you will prefer. Repeat the test under normal system load before relying on the result.
+
+## Render a teaching pair
+
+```sh
+RigBudget --print-only "Example/Amp and cab.t3kpreset" Example/riff.wav Training
+```
+
+This separate mode renders the saved settings once. It exports sample-aligned 48 kHz mono float WAVs named `dry.wav` and `teacher.wav`, plus `seed.nam`, a byte copy of the first active A2 model. The seed is **not** a trained replacement for the chain. Use only material you are entitled to train on.
+
+For this mode use a 0.1 to 180 second mono DI. Keep a single mono chain with active A2 captures and optional short cabinet impulses. Turn off Gate, Pitch, Spread and Align. Remove bypassed and parked models and center Balance. The tool refuses stereo processing, long reverb IRs, latency and unequal output channels. It adds no automatic trimming, level normalization or tail extension. Leave silence at the end of the DI if the model response needs to ring out.
