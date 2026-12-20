@@ -1058,26 +1058,32 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
             juce::String(oversampleFactor));
       }
 
-      std::vector<std::unique_ptr<nam::DSP>> instances;
-      instances.reserve(static_cast<size_t>(instanceCount));
-      for (int i = 0; i < instanceCount; ++i) {
-        std::unique_ptr<nam::DSP> rawDsp = nam::get_dsp(config);
-        if (!rawDsp) {
-          juce::Logger::writeToLog("[ModelLoader] Failed to load NAM model: null DSP returned");
-          return out;
+      // Never force a non-phase-safe model into an interleaved bank.
+      auto engine = phaseCount == oversampleFactor
+                        ? NamEngine::fromA2Tiers(config, oversampleFactor, voices, namSlimSize)
+                        : nullptr;
+      if (!engine) {
+        std::vector<std::unique_ptr<nam::DSP>> instances;
+        instances.reserve(static_cast<size_t>(instanceCount));
+        for (int i = 0; i < instanceCount; ++i) {
+          std::unique_ptr<nam::DSP> rawDsp = nam::get_dsp(config);
+          if (!rawDsp) {
+            juce::Logger::writeToLog("[ModelLoader] Failed to load NAM model: null DSP returned");
+            return out;
+          }
+          if (rawDsp->NumInputChannels() != 1) {
+            throw std::runtime_error("NAM model must have 1 input channel, but has " +
+                                     std::to_string(rawDsp->NumInputChannels()));
+          }
+          if (rawDsp->NumOutputChannels() != 1) {
+            throw std::runtime_error("NAM model must have 1 output channel, but has " +
+                                     std::to_string(rawDsp->NumOutputChannels()));
+          }
+          instances.push_back(std::move(rawDsp));
         }
-        if (rawDsp->NumInputChannels() != 1) {
-          throw std::runtime_error("NAM model must have 1 input channel, but has " +
-                                   std::to_string(rawDsp->NumInputChannels()));
-        }
-        if (rawDsp->NumOutputChannels() != 1) {
-          throw std::runtime_error("NAM model must have 1 output channel, but has " +
-                                   std::to_string(rawDsp->NumOutputChannels()));
-        }
-        instances.push_back(std::move(rawDsp));
-      }
 
-      auto engine = std::make_unique<NamEngine>(std::move(instances), oversampleFactor, voices);
+        engine = std::make_unique<NamEngine>(std::move(instances), oversampleFactor, voices);
+      }
 
       // The chain domain runs everything at the chain rate. A2 models are
       // all trained at 48k; anything else is rare enough that we just run it
@@ -1089,9 +1095,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
             " Hz; the chain runs at " + juce::String(chainSampleRate()) + " Hz regardless");
       }
 
-      // The block's A2 size (no-op for non-slimmable models); prepare()
-      // applies it.
-      engine->setSlimmableSize(namSlimSize);
+      if (!engine->setSlimmableSize(namSlimSize))
+        return out;
       engine->prepare(domainBlockSize);
 
       out.namEngine = std::move(engine);
@@ -1474,12 +1479,15 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
     const int liveFactor = chainOversampleFactor.load();
     const int liveVoices = wantedNamVoices();
     if (prepared.namEngine->getOversampleFactor() != liveFactor ||
-        prepared.namEngine->getVoiceCount() != liveVoices) {
+        prepared.namEngine->getVoiceCount() != liveVoices ||
+        prepared.namEngine->needsTierSwitch(block.namSlimSize)) {
       juce::Logger::writeToLog(
           "[ModelLoader] Chain requirements changed during prepare (×" +
           juce::String(prepared.namEngine->getOversampleFactor()) + " -> ×" +
           juce::String(liveFactor) + ", " + juce::String(prepared.namEngine->getVoiceCount()) +
-          " -> " + juce::String(liveVoices) + " voices); re-queuing block " +
+          " -> " + juce::String(liveVoices) + " voices, size " +
+          juce::String(prepared.namEngine->getSlimmableSize()) + " -> " +
+          juce::String(block.namSlimSize) + "); re-queuing block " +
           juce::String(block.id));
       block.modelLoading = true;
       queueActiveModelLoad(block);
@@ -1534,8 +1542,8 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
     block.irLengthBaseSamples = 0;
     block.irIsLong = false;
 
-    // Re-assert the block's A2 size in case it changed while this engine
-    // was downloading/preparing (a no-op retier when it didn't).
+    // Compact banks with a stale tier were requeued above, so this never
+    // allocates replacement histories while committing a background load.
     block.namEngine->setSlimmableSize(block.namSlimSize);
 
     block.namNormalizationSmoother.reset(chainSampleRate(), 0.05f);

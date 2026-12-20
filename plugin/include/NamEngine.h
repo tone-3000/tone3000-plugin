@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 #include "NAM/dsp.h"
+#include "NamTiers.h"
 #include "ChainDomain.h"
 
 /**
@@ -95,6 +96,19 @@ public:
             int voices = 1);
   ~NamEngine() = default;
 
+  // Returns null when the normal Core loader should handle this model.
+  static std::unique_ptr<NamEngine> fromA2Tiers(const nlohmann::json& config,
+                                                int factor, int voices, double size);
+
+  bool needsTierSwitch(double size) const {
+    return tiers && tiers->lite(size) != tiers->lite(requestedSlimmableSize);
+  }
+
+  size_t getTierHistoryBytes() const {
+    return tiers ? instances.size() * NamTiers::historyBytes(tiers->lite(requestedSlimmableSize))
+                 : 0;
+  }
+
   NamEngine(const NamEngine&) = delete;
   NamEngine& operator=(const NamEngine&) = delete;
   NamEngine(NamEngine&&) = default;
@@ -163,7 +177,8 @@ public:
    * Applied in prepare() and immediately if already prepared. Fans out to
    * every phase instance so all phases always run the same tier.
    */
-  void setSlimmableSize(double val);
+  // Loader or muted edit only. False leaves the current A2 bank intact.
+  bool setSlimmableSize(double val);
 
   double getSlimmableSize() const noexcept { return requestedSlimmableSize; }
 
@@ -181,6 +196,7 @@ private:
     return kChainBaseSampleRate * oversampleFactor / static_cast<double>(phases);
   }
 
+  std::unique_ptr<NamTiers> tiers;
   std::vector<std::unique_ptr<nam::DSP>> instances;
   int oversampleFactor = 1;
   int voices = 1;

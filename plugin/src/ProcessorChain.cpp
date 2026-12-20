@@ -1804,13 +1804,12 @@ bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slim
   if (block->namSlimSize == slimSize)
     return true;
 
+  // Change the whole bank before committing the size. History serializes
+  // the block's old size, not the live DSP. A pending load checks it again.
+  if (block->namEngine && !block->namEngine->setSlimmableSize(slimSize))
+    return false;
   pushChainHistory();
   block->namSlimSize = slimSize;
-  // A still-loading block only records the size here: the in-flight prepare
-  // read the old value, and applyPreparedModelToChainBlock re-asserts the
-  // block's size when that engine lands.
-  if (block->namEngine != nullptr)
-    block->namEngine->setSlimmableSize(slimSize);
 
   bumpChainRevision();
   return true;

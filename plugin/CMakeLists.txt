@@ -134,6 +134,7 @@ add_library(NAM STATIC
     ${NAM_A2_ENGINE}/engines/simd/a2full/nam_a2full.c
     ${NAM_A2_ENGINE}/adapters/nam-core/a2_engine_dsp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/NamA2Engine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/NamTiers.cpp
 )
 target_include_directories(NAM PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore
