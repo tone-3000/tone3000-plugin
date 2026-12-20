@@ -1167,6 +1167,10 @@ private:
   // Global chain-edit fade (see ChainEditFade / requestChainEditFadeAndWait).
   // The gain rides the host-rate buffer right after the chain stage; the
   // smoother is audio-thread-only, the flags are the cross-thread handshake.
+  // A preset already fades the whole output. Start its block levels,
+  // normalization and master together at their new targets on release.
+  std::atomic<bool> presetGainsPending{false};
+  bool rtRecallGains = false;  // fixed for the callback, including lane workers
   std::atomic<bool> chainEditFadePending{false};
   std::atomic<bool> chainEditFadeDone{false};
   juce::LinearSmoothedValue<float> chainEditFadeGain;

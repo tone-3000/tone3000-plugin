@@ -309,14 +309,8 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
   // The apply arms the block's own entry fade from dry, the right entry for
   // a block loading into a sounding chain. This chain is muted and comes
   // back up on the finished rig, so the block enters fully wet.
-  if (block.loaded) {
-    // A fresh smoother starts at zero. Cascading four 50 ms gain ramps
-    // through an amp and cab makes the new rig inaudible after the splice.
-    // The global switch fade already covers this change of gain.
-    block.inputGainSmoother.setCurrentAndTargetValue(ChainBlock::gainFor(block.inputGainNormalized));
-    block.outputGainSmoother.setCurrentAndTargetValue(ChainBlock::gainFor(block.outputGainNormalized));
+  if (block.loaded)
     block.wetFadeGain.setCurrentAndTargetValue(block.enabled ? 1.0f : 0.0f);
-  }
   return true;
 }
 
@@ -346,6 +340,7 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   // Under the mute, after the splice: the outgoing rig never plays with the
   // incoming rig's settings.
   applyPresetParameters(preset.getChildWithName("Params"));
+  presetGainsPending.store(true);
   // Teardown and host notifications can wait until the rig is audible.
   editFade.releaseWhenChainLoadsSettle();
   retired.clear();

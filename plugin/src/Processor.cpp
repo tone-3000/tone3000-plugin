@@ -1,4 +1,5 @@
 #include "Processor.h"
+#include "SwitchRamp.h"
 #include "ImageGains.h"
 #if !HEADLESS
 #include "NativeEditor.h"
@@ -1224,6 +1225,13 @@ void TONE3000Processor::updateCachedParameters() {
 // Runs the per-block chain loop on `buffer`. The buffer may be mono (a single side in stereo
 // mode) or 1-2 channels (mono mode). All per-channel work is keyed on buffer.getNumChannels().
 // Must be called while holding chainMutex.
+static void setGainTarget(juce::LinearSmoothedValue<float>& gain, float target, bool recall) {
+  if (recall)
+    gain.setCurrentAndTargetValue(target);
+  else
+    gain.setTargetValue(target);
+}
+
 void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& buffer) {
   T3K_PROFILE_STAGE("Chain", side == ChainSide::Right ? 1 : 0);
   Lane& blocks = lane(side);
@@ -1287,7 +1295,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     // block's DSP harder/softer like a drive control. The block input meter
     // reads the post-gain signal (what the model actually receives).
     {
-      block->inputGainSmoother.setTargetValue(ChainBlock::gainFor(block->inputGainNormalized));
+      setGainTarget(block->inputGainSmoother, mainStageGain(block->inputGainNormalized), rtRecallGains);
 
       float blockInputPeak = 0.0f;
       auto* left = buffer.getWritePointer(0);
@@ -1398,7 +1406,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
           }
           blockGain = juce::Decibels::decibelsToGain(targetLufs - modelLoudnessDb);
         }
-        block->namNormalizationSmoother.setTargetValue(blockGain);
+        setGainTarget(block->namNormalizationSmoother, blockGain, rtRecallGains);
 
         // Apply per-block normalization / hand-off gain to the buffer
         auto* left = buffer.getWritePointer(0);
@@ -1459,8 +1467,8 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         // real information, hence NAM's normalize toggle). Attenuation-only;
         // smoother is prepared in prepareChain / model apply, only the
         // target moves on the RT path.
-        block->irNormalizationSmoother.setTargetValue(
-            juce::jlimit(0.0f, 1.0f, block->irNormalizationGainLinear));
+        setGainTarget(block->irNormalizationSmoother,
+                      juce::jlimit(0.0f, 1.0f, block->irNormalizationGainLinear), rtRecallGains);
         for (int i = 0; i < numSamples; ++i) {
           const float g = block->irNormalizationSmoother.getNextValue();
           for (int ch = 0; ch < numChannels; ++ch) {
@@ -1497,8 +1505,8 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     const float irOffsetDb =
         (block->type == ChainBlockType::IR && !block->irIsLong) ? -18.0f : 0.0f;
     const float cabPadGain = juce::Decibels::decibelsToGain(irOffsetDb);
-    block->outputGainSmoother.setTargetValue(ChainBlock::gainFor(block->outputGainNormalized));
-    block->mixSmoother.setTargetValue(juce::jlimit(0.0f, 1.0f, block->mixNormalized));
+    setGainTarget(block->outputGainSmoother, mainStageGain(block->outputGainNormalized), rtRecallGains);
+    setGainTarget(block->mixSmoother, juce::jlimit(0.0f, 1.0f, block->mixNormalized), rtRecallGains);
 
     float blockOutputPeakL = 0.0f, blockOutputPeakR = 0.0f;
     for (int i = 0; i < numSamples; ++i) {
@@ -1915,6 +1923,10 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     return;
   }
 
+  // Releasing midway through this callback must never expose an old
+  // parameter cache on the new rig. Take the new gains on the next one.
+  const bool heldAtEntry = chainEditFadePending.load() && chainEditFadeDone.load();
+  rtRecallGains = !heldAtEntry && presetGainsPending.load() && presetGainsPending.exchange(false);
   updateCachedParameters();
 
   // Heartbeat for isAudioActive(): fade handshakes skip their bounded waits
@@ -2185,43 +2197,10 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    throughout the hold, so release ramps in an already-centered signal.
   // ##########
   {
-    const bool editPending = chainEditFadePending.load();
-    const float fadeTarget = editPending ? 0.0f : 1.0f;
-    int firstFadeSample = 0;
-    if (fadeTarget != chainEditFadeGain.getTargetValue()) {
-      // The fade changes direction: take this session's ramp length (see
-      // ChainEditFade). reset() snaps the smoother to its target, so the
-      // current gain is carried across it.
-      const float current = chainEditFadeGain.getCurrentValue();
-      const float seconds = chainEditFadeSeconds.load();
-      if (editPending && seconds == static_cast<float>(kSwitchFadeSeconds) && numSamples > 0) {
-        // With fixed callback sizes, end the down-ramp on the final sample.
-        // Otherwise 288 frames at 48 kHz leave 224 silent frames at 256.
-        // On larger buffers keep playing the old rig up to the ramp.
-        const int frames = juce::jmax(1, juce::roundToInt(getSampleRate() * seconds));
-        firstFadeSample = juce::jmax(0, numSamples - frames);
-        chainEditFadeGain.reset(frames < numSamples ? frames : frames / numSamples * numSamples);
-      } else {
-        chainEditFadeGain.reset(getSampleRate(), seconds);
-      }
-      chainEditFadeGain.setCurrentAndTargetValue(current);
-    }
-    chainEditFadeGain.setTargetValue(fadeTarget);
-    if (chainEditFadeGain.isSmoothing()) {
-      for (int i = firstFadeSample; i < numSamples; ++i) {
-        const float g = chainEditFadeGain.getNextValue();
-        for (int ch = 0; ch < numChannels; ++ch)
-          buffer.getWritePointer(ch)[i] *= g;
-      }
-      // The ramp landed on silence inside this buffer and the rest of it is
-      // already zeroed, so the splice can go in before the next callback.
-      if (editPending && !chainEditFadeGain.isSmoothing())
-        chainEditFadeDone.store(true);
-    } else if (editPending && chainEditFadeGain.getCurrentValue() <= 0.001f) {
-      // Fully faded: hold silence until the editor thread finishes its splice.
-      buffer.clear();
+    const bool editPending = heldAtEntry || chainEditFadePending.load();
+    if (t3k::applySwitchRamp(buffer, chainEditFadeGain, getSampleRate(),
+                             chainEditFadeSeconds.load(), editPending))
       chainEditFadeDone.store(true);
-    }
   }
 
   // ##########
@@ -2245,7 +2224,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // ###########
   {
     // The tuner mute rides the same glide: only honoured while the tuner is open.
-    outputGainSmoother.setTargetValue(tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel));
+    setGainTarget(outputGainSmoother, tunerMuteActive() ? 0.0f : mainStageGain(cacheOutputLevel),
+                  rtRecallGains);
 
     float peakL = 0.0f, peakR = 0.0f;
     auto* l = buffer.getWritePointer(0);

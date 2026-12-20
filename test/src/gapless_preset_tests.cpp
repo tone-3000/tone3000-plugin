@@ -13,6 +13,7 @@
 // Presets carry their model bytes (cache-first, no network), and the preset
 // store is re-rooted into a temp dir per test.
 #include "Processor.h"
+#include "SwitchRamp.h"
 #include "chain_test_helpers.h"
 
 #include <gtest/gtest.h>
@@ -190,53 +191,6 @@ size_t longestQuietRun(const std::vector<float>& peaks, float floor) {
   return longest;
 }
 
-TEST(GaplessPresetTest, LiveSwitchMutesOnlyForTheSplice) {
-  TempPresetDir tmp;
-  ChainTestProcessor proc;
-  proc.setPresetStoreForTesting(tmp.dir);
-  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
-  proc.prepareToPlay(kFs, kBlock);
-
-  const juce::String a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
-  const juce::String b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
-
-  // Start on A with no audio running: the load is synchronous.
-  ASSERT_TRUE(proc.loadPreset(a));
-  EXPECT_EQ(activePresetId(proc), a);
-  ASSERT_TRUE(waitForChainLoaded(proc));
-
-  AudioRunner audio(proc);
-  // Settle (restore glide-in, smoothers, convolver) and take A's level.
-  std::this_thread::sleep_for(std::chrono::milliseconds(700));
-  const auto settled = audio.peaksFrom(audio.blockCount() - 40);
-  const float steady = *std::min_element(settled.begin(), settled.end());
-  ASSERT_GT(steady, 1e-3f) << "rig A should be audibly processing";
-
-  const size_t switchStart = audio.blockCount();
-  ASSERT_TRUE(proc.loadPreset(b));
-  // Staged: A stays the live rig while B's engines build.
-  EXPECT_EQ(activePresetId(proc), a);
-  ASSERT_TRUE(pumpUntilActive(proc, b)) << "staged switch to B did not complete";
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // glide-in + tail
-
-  // The contract: both of B's engines were ready before the mute, so the
-  // mute waited on nothing. How long the splice takes in wall-clock terms
-  // belongs to the machine (a loaded CI runner stretches every hand-off
-  // between threads), so the measured gap is reported, not bounded.
-  const auto mute = proc.getLastChainEditMute();
-  const double quietMs = blocksToMs(longestQuietRun(audio.peaksFrom(switchStart), 0.05f * steady));
-  RecordProperty("muteMs", mute.ms);
-  RecordProperty("quietMs", static_cast<int>(quietMs));
-  EXPECT_GE(mute.ms, 0);
-  EXPECT_FALSE(mute.waitedOnLoads)
-      << "output muted " << mute.ms << " ms (silent " << quietMs << " ms)\n"
-      << logTail();
-
-  // B is live and sounding.
-  const auto tail = audio.peaksFrom(audio.blockCount() - 20);
-  EXPECT_GT(*std::min_element(tail.begin(), tail.end()), 1e-4f);
-}
-
 TEST(GaplessPresetTest, StagedAmpAndCabReachSavedLevelsWithoutASecondFade) {
   TempPresetDir tmp;
   ChainTestProcessor proc;
@@ -356,12 +310,111 @@ TEST(GaplessPresetTest, StagedAmpAndCabReachSavedLevelsWithoutASecondFade) {
     EXPECT_GE(mute.ms, 0);
     EXPECT_FALSE(mute.waitedOnLoads) << logTail();
     EXPECT_LT(longestOutside, static_cast<size_t>(kBlock));
+    EXPECT_LT(longestSilent, static_cast<size_t>(kBlock * 10));
     // A cached reload adds a 60 ms grace period. A ready splice must stay
     // below that even if the reload finished before the loader's first scan.
     EXPECT_LT(quietMs, 60.0);
     before = after;
     current = next;
   }
+}
+
+TEST(GaplessPresetTest, RapidRetriggerKeepsPartialGainAcrossALargerCallback) {
+  juce::LinearSmoothedValue<float> gain(0.0f);
+  const float seconds = static_cast<float>(kSwitchFadeSeconds);
+  juce::AudioBuffer<float> buffer(2, 64);
+  for (int ch = 0; ch < 2; ++ch)
+    std::fill_n(buffer.getWritePointer(ch), 64, 1.0f);
+  ASSERT_FALSE(t3k::applySwitchRamp(buffer, gain, kFs, seconds, false));
+  const float partial = gain.getCurrentValue();
+  ASSERT_GT(partial, 0.0f);
+  ASSERT_LT(partial, 0.3f);
+  buffer.setSize(2, 512);
+  for (int ch = 0; ch < 2; ++ch)
+    std::fill_n(buffer.getWritePointer(ch), 512, 1.0f);
+  ASSERT_TRUE(t3k::applySwitchRamp(buffer, gain, kFs, seconds, true));
+  for (int ch = 0; ch < 2; ++ch) {
+    EXPECT_FLOAT_EQ(buffer.getSample(ch, 0), partial);
+    EXPECT_FLOAT_EQ(buffer.getMagnitude(ch, 0, 512), partial);
+    EXPECT_FLOAT_EQ(buffer.getSample(ch, 511), 0.0f);
+    EXPECT_GT(buffer.getSample(ch, 510), 0.0f);
+  }
+}
+
+TEST(GaplessPresetTest, QuietRigStartsAtItsSavedMasterAndNormalization) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  auto* output = proc.parameters.getParameter("outputLevel");
+  auto* loudness = proc.parameters.getParameter("targetLoudness");
+  ASSERT_NE(output, nullptr);
+  ASSERT_NE(loudness, nullptr);
+  loudness->setValueNotifyingHost(loudness->convertTo0to1(-42.0f));
+  output->setValueNotifyingHost(0.1f);
+  const auto quiet = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  output->setValueNotifyingHost(0.9f);
+  saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
+  AudioRunner audio(proc, true);
+  ASSERT_TRUE(audio.waitForBlocks(120));
+  ASSERT_TRUE(proc.loadPreset(quiet));
+  ASSERT_TRUE(pumpUntilActive(proc, quiet));
+  const auto start = audio.blockCount();
+  ASSERT_TRUE(audio.waitForBlocks(start + 120));
+  const auto peaks = audio.peaksFrom(start);
+  const float steady = *std::max_element(peaks.end() - 12, peaks.end());
+  const float initial = *std::max_element(peaks.begin(), peaks.begin() + 16);
+  ASSERT_GT(steady, 1e-6f);
+  EXPECT_GT(initial, 0.8f * steady);
+  EXPECT_LT(initial, 1.25f * steady);
+}
+
+TEST(GaplessPresetTest, LiveSwitchMutesOnlyForTheSplice) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+
+  const juce::String a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const juce::String b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
+
+  // Start on A with no audio running: the load is synchronous.
+  ASSERT_TRUE(proc.loadPreset(a));
+  EXPECT_EQ(activePresetId(proc), a);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+
+  AudioRunner audio(proc);
+  // Settle (restore glide-in, smoothers, convolver) and take A's level.
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  const auto settled = audio.peaksFrom(audio.blockCount() - 40);
+  const float steady = *std::min_element(settled.begin(), settled.end());
+  ASSERT_GT(steady, 1e-3f) << "rig A should be audibly processing";
+
+  const size_t switchStart = audio.blockCount();
+  ASSERT_TRUE(proc.loadPreset(b));
+  // Staged: A stays the live rig while B's engines build.
+  EXPECT_EQ(activePresetId(proc), a);
+  ASSERT_TRUE(pumpUntilActive(proc, b)) << "staged switch to B did not complete";
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));  // glide-in + tail
+
+  // The contract: both of B's engines were ready before the mute, so the
+  // mute waited on nothing. How long the splice takes in wall-clock terms
+  // belongs to the machine (a loaded CI runner stretches every hand-off
+  // between threads), so the measured gap is reported, not bounded.
+  const auto mute = proc.getLastChainEditMute();
+  const double quietMs = blocksToMs(longestQuietRun(audio.peaksFrom(switchStart), 0.05f * steady));
+  RecordProperty("muteMs", mute.ms);
+  RecordProperty("quietMs", static_cast<int>(quietMs));
+  EXPECT_GE(mute.ms, 0);
+  EXPECT_FALSE(mute.waitedOnLoads)
+      << "output muted " << mute.ms << " ms (silent " << quietMs << " ms)\n"
+      << logTail();
+
+  // B is live and sounding.
+  const auto tail = audio.peaksFrom(audio.blockCount() - 20);
+  EXPECT_GT(*std::min_element(tail.begin(), tail.end()), 1e-4f);
 }
 
 TEST(GaplessPresetTest, NewerSwitchSupersedesOneStillBuilding) {
