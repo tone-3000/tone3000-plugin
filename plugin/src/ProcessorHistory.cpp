@@ -141,6 +141,10 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     const bool bankChanged =
         !block->dynamicSettings.matches(blockState) ||
         (block->dynamicAmp != nullptr) != (block->dynamicSettings.layout != nullptr);
+    // A replacement bank owns its tier. A failed resize of the outgoing
+    // anchor must not override the incoming preset's saved size.
+    if (bankChanged)
+      block->loaded = false;
     applyBlockSettings(*block, blockState);
 
     if (type == ChainBlockType::INSERT) {

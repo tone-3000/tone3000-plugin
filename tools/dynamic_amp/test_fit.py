@@ -134,23 +134,49 @@ def test_holdout_and_range(tmp_path):
     assert not output.exists()
 
 
-def test_original_endpoint_blend_wins(tmp_path):
-    # A purely linear level sweep is already exact with the two original NAMs.
+@pytest.mark.parametrize("middle", [False, True])
+def test_original_endpoint_blend_wins(tmp_path, middle, capsys):
+    # Gain 4 is exact with the adjacent 2/5 models. The 2/8 range misses this bend.
     path = demo(tmp_path / "demo")
     doc = json.loads(path.read_text())
-    doc["check"] = [doc["check"][1]]
+    if middle:
+        doc["fit"].append(doc["check"].pop())
+        levels = {2: 1., 4: 1.1, 5: 1.15, 8: 1.45}
+    else:
+        doc["check"] = [doc["check"][1]]
+        levels = {2: 1., 5: 1.25, 8: 1.5}
     doc["export"] = [[2], [8]]
     for row in doc["fit"] + doc["check"]:
         gain, = row["at"]
         model = fit.read_lite(SOURCE)
-        model["weights"][-1] *= 1 + (gain - 2) / 12
+        model["weights"][-1] *= levels[gain]
         model["config"]["head_scale"] = model["weights"][-1]
         row["wet"] = f"{gain}.nam"
         (path.parent / row["wet"]).write_text(json.dumps(model))
     path.write_text(json.dumps(doc))
     with pytest.raises(ValueError, match="original NAM Blend"):
         fit.run(path, tmp_path / "bank", 60, 0.05)
+    check, = json.loads(capsys.readouterr().out)["checks"]
+    assert check["original_blend_esr"] < 1e-10
     assert not (tmp_path / "bank").exists()
+
+
+def test_original_blend_uses_only_the_surrounding_cell():
+    amp = fit.Amp(fit.read_lite(SOURCE), (2, 3), (6, 4))
+    dry = torch.from_numpy(phrase(8, 9600))
+    # At (4, 5) the unneeded Gain 8 row is missing. The four local weights
+    # should be 1/6, 1/6, 1/3 and 1/3 for a Master midpoint of 3 and 7.
+    originals = {}
+    for point, level in zip([(2, 3), (2, 7), (5, 3), (5, 7)], (1., 1.2, 1.3, 1.5)):
+        base = fit.read_lite(SOURCE)
+        base["weights"][-1] *= level
+        originals[point] = fit.Amp(base, point, (6, 4))
+    wet = 1.3 * torch.from_numpy(render(amp, dry.numpy(), [2, 3]))
+    exported = {(g, m): amp for g in (2, 8) for m in (3, 7)}
+    args = (amp, exported, (4, 5), [[2, 8], [3, 7]], (dry, wet), ([[2, 5, 8], [3, 7]], originals))
+    assert fit.errors(*args)["original_blend_esr"] < 1e-10
+    del originals[(5, 7)]
+    assert "original_blend_esr" not in fit.errors(*args)
 
 
 def test_unmodeled_eq_is_rejected(tmp_path):

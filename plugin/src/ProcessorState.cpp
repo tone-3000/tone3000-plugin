@@ -226,7 +226,8 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
 
   block.setModelRequest(0);
   block.dynamicSettings = DynamicAmpSettings::read(blockState, block.dynamicError);
-  if (block.dynamicAmp)
+  if (block.dynamicAmp && block.loaded && !block.modelLoading &&
+      block.activeModelId == static_cast<int>(blockState.getProperty("activeModelId", 0)))
     block.dynamicAmp->setSlimmableSize(block.namSlimSize);
 
   if (block.type != ChainBlockType::INSERT) {

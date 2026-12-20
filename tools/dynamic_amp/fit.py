@@ -229,7 +229,7 @@ def train(amp, records, steps):
         optimizer.step()
 
 
-def errors(amp, bank, point, bounds, data, originals=None):
+def errors(amp, bank, point, bounds, data, original_grid=None):
     dry, wet = data
     target = wet[HISTORY:]
 
@@ -241,14 +241,15 @@ def errors(amp, bank, point, bounds, data, originals=None):
         return sum(w * render(models[p], dry) for p, w in blend_weights(axes, point))
 
     scores = {"at": point, "reference_esr": esr(render(amp, dry)), "blend_esr": esr(blend(bounds, bank))}
-    if originals is not None:
+    if original_grid is not None:
         corners = [[axis[0], axis[-1]] for axis in bounds]
         if corners != bounds:
             scores["corners_only_esr"] = esr(blend(corners, bank))
-        # Replay the original captures on this same held-out DI. WAVs from
-        # different performances cannot serve as endpoints for this comparison.
-        if all(p in originals for p, _ in blend_weights(corners, point)):
-            scores["original_blend_esr"] = esr(blend(corners, originals))
+        # Use the local cell of the original grid, which may have different
+        # spacing from the export. A wet WAV cannot be replayed on this DI.
+        train_axes, originals = original_grid
+        if all(p in originals for p, _ in blend_weights(train_axes, point)):
+            scores["original_blend_esr"] = esr(blend(train_axes, originals))
     return scores
 
 
@@ -294,7 +295,7 @@ def run(manifest, output, steps, limit):
             filename.write_text(json.dumps(model, allow_nan=False), encoding="utf-8")
             bank[point] = Amp(read_lite(filename), [0], [1])
         fit_scores = [errors(amp, bank, p, grid, data[p]) for p in fit]
-        scores = [errors(amp, bank, p, grid, take(folder, row, amp), originals)
+        scores = [errors(amp, bank, p, grid, take(folder, row, amp), (train_axes, originals))
                   for p, row in zip(checks, doc["check"])]
         report = {"controls": names, "base_at": anchor, "steps": steps, "max_esr": limit,
                   "fit": fit_scores, "export": export, "checks": scores}

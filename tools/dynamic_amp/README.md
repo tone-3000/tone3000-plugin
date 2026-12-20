@@ -50,7 +50,9 @@ python tools/dynamic_amp/fit.py sweep.json new-bank
 
 The program prints the error-to-signal energy ratio (ESR) at each measured position. Lower is better. It reloads each exported model before scoring, skips the first 6,346 samples of context, and uses the rectangular Blend weights at fixed positions. This tests the raw models with no additional gain adjustment, drive matching or live smoothing.
 
-Each holdout must improve on the fixed base model. When the grid adds interior points, it must also match or beat blending just its fitted corners within rounding tolerance. If the original endpoints are available as NAMs, the tool plays the same held-out DI through those models and requires the new bank to beat their Blend too (`original_blend_esr`). The base counts as an available NAM at its original position. A missing score means an endpoint only had a wet recording and could not be replayed.
+Each holdout must improve on the fixed base model. When the grid adds interior points, it must also match or beat blending just its fitted corners within rounding tolerance.
+
+The tool also requires the bank to beat Blend on the original NAM grid (`original_blend_esr`). For example, with original models at Gain 2, 5 and 8, it compares Gain 4 against a mix of one third Gain 2 and two thirds Gain 5. For two controls it blends the surrounding models along both axes. It plays the same held-out DI through every required neighbor. The base counts at its original position. If a required neighbor has only a wet recording, the score and that check are omitted. Missing models outside those neighbors do not affect the comparison.
 
 The default `--max-esr 0.1` applies to every fit and check. If a check fails, the temporary bank is discarded. Check alignment, record more settings or choose a closer base. On success, the bank contains `validation.json` and the model files. Keep the original recordings and verify the sound by ear.
 
