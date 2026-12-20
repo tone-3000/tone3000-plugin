@@ -369,7 +369,9 @@ TEST(GaplessPresetTest, LiveWakesFreshRightGainsWithoutFadingFromZero) {
   EXPECT_NEAR(static_cast<float>(settled["out"]), inputDb + 2.4f, 0.1f);
 }
 
-TEST(GaplessPresetTest, LiveWaitsForAnEarlierLoadOnTheSameBlockId) {
+// Pause a real model job after it has its result but before it can request
+// a fade. Reuse both ids, once in place and once after removing the block.
+void playOverPendingLoad(bool removeBlock) {
   TempPresetDir tmp;
   ChainTestProcessor proc;
   proc.setPresetStoreForTesting(tmp.dir);
@@ -384,29 +386,66 @@ TEST(GaplessPresetTest, LiveWaitsForAnEarlierLoadOnTheSameBlockId) {
   amp.setProperty("slimSize", 1.0, nullptr);
   const auto b = store.save("Full", preset).id;
   ASSERT_TRUE(prepareLive(proc, b).wasOk());
+  ASSERT_TRUE(store.remove(b));  // Only the preloaded cue can play.
 
-  // A recent callback makes the cached model job wait for its swap fade.
-  // Hold back the next callback until the cue has checked ownership.
-  const auto model = juce::JSON::parse(amp["toneJson"].toString())["models"][0];
-  juce::AudioBuffer<float> buffer(2, kBlock);
-  juce::MidiBuffer midi;
-  buffer.clear();
-  proc.processBlock(buffer, midi);
-  ASSERT_TRUE(proc.switchModel("amp-A", 100, model));
-  auto loading = [&] { return static_cast<bool>(proc.getChainState(-1)["chain"][0]["modelLoading"]); };
-  ASSERT_TRUE(loading());
-  EXPECT_FALSE(proc.playLivePreset(b));
-  EXPECT_FALSE(proc.isChainEditFadeHeld());
-  EXPECT_EQ(activePresetId(proc), a);
+  struct Barrier {
+    juce::WaitableEvent reached, resume;
+    std::atomic<bool> timedOut{false};
+  };
+  auto barrier = std::make_shared<Barrier>();
+  proc.beforeModelFadeForTesting = [barrier] {
+    barrier->reached.signal();
+    if (!barrier->resume.wait(10000))
+      barrier->timedOut.store(true);
+  };
+  auto tone = juce::JSON::parse(amp["toneJson"].toString());
+  auto model = tone["models"][0];
+  ASSERT_TRUE(model.isObject());
+  if (removeBlock) {
+    // A missing local file exercises the late download failure path.
+    const auto missing = tmp.dir.getChildFile(juce::Uuid().toString() + ".nam");
+    model.getDynamicObject()->setProperty("model_url", juce::URL(missing).toString(false));
+    ASSERT_TRUE(proc.swapTone("amp-A", juce::JSON::toString(tone)));
+  } else {
+    ASSERT_TRUE(proc.switchModel("amp-A", 100, model));  // cached Lite bank
+  }
+  ASSERT_TRUE(barrier->reached.wait(10000));
+  ASSERT_TRUE(static_cast<bool>(proc.getChainState(-1)["chain"][0]["modelLoading"]));
+  if (removeBlock)
+    ASSERT_TRUE(proc.removeChainBlock("amp-A"));
 
-  AudioRunner audio(proc);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (loading() && std::chrono::steady_clock::now() < deadline)
-    pumpMessages();
-  ASSERT_FALSE(loading());
   ASSERT_TRUE(proc.playLivePreset(b));
   ASSERT_TRUE(pumpUntilActive(proc, b));
   EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
+  AudioRunner audio(proc);
+  pumpMessages(300);
+  const auto revision = proc.getCurrentChainRevision();
+  const auto start = audio.blockCount();
+  barrier->resume.signal();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!proc.loadingPoolIdleForTesting() && std::chrono::steady_clock::now() < deadline)
+    pumpMessages();
+  ASSERT_TRUE(proc.loadingPoolIdleForTesting());
+  ASSERT_FALSE(barrier->timedOut.load());
+  pumpMessages(100);
+  const auto playing = audio.peaksFrom(start);
+  ASSERT_FALSE(playing.empty());
+  EXPECT_GT(*std::min_element(playing.begin(), playing.end()), 1e-4f);
+  EXPECT_EQ(proc.getCurrentChainRevision(), revision) << "stale job touched the new block";
+  EXPECT_EQ(activePresetId(proc), b);
+  const auto block = proc.getChainState(-1)["chain"][0];
+  EXPECT_TRUE(static_cast<bool>(block["loaded"]));
+  EXPECT_FALSE(static_cast<bool>(block["loadFailed"]));
+  EXPECT_FALSE(static_cast<bool>(block["modelLoading"]));
+  EXPECT_EQ(static_cast<double>(block["params"]["slimSize"]), 1.0);
+}
+
+TEST(GaplessPresetTest, LiveSupersedesCachedLoadWithoutReopeningTheCue) {
+  playOverPendingLoad(false);
+}
+
+TEST(GaplessPresetTest, LateFailureCannotFadeOrDisableAReusedBlockId) {
+  playOverPendingLoad(true);
 }
 
 TEST(GaplessPresetTest, LiveRejectsStaleVoicesAndBufferBeforeMuting) {

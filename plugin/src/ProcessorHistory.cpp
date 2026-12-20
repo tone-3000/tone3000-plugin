@@ -63,6 +63,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
     block.loaded = false;
     block.loadFailed = true;
     block.modelLoading = false;
+    block.cancelModelLoad();
   };
 
   juce::DynamicObject* toneObj = block.toneVar.getDynamicObject();
@@ -84,10 +85,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
 
       // switchModelInBackground prefers the block's in-memory model cache and
       // only hits the network when the bytes are gone: ideal for undo/redo.
-      loadingThreadPool.addJob(std::function<void()>(
-          [this, blockId = block.id, modelId = block.activeModelId, modelUrl, modelName]() {
-            switchModelInBackground(blockId, modelId, modelUrl, modelName);
-          }));
+      queueModelLoad(block, modelUrl, modelName);
       return;
     }
   }
@@ -103,11 +101,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
     juce::Logger::writeToLog("[ModelLoader] Active model " + juce::String(block.activeModelId) +
                              " missing from stored tone JSON; loading from cached bytes (block " +
                              juce::String(block.id) + ")");
-    loadingThreadPool.addJob(std::function<void()>(
-        [this, blockId = block.id, modelId = block.activeModelId]() {
-          switchModelInBackground(blockId, modelId, juce::String(),
-                                  "model " + juce::String(modelId));
-        }));
+    queueModelLoad(block, {}, "model " + juce::String(block.activeModelId));
     return;
   }
 
@@ -275,10 +269,12 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
               (current->getVoiceCount() != next->getVoiceCount() ||
                current->getOversampleFactor() != next->getOversampleFactor() ||
                current->getSlimmableSize() != next->getSlimmableSize());
-          if (wakingRight || !b->loaded || changed) {
+          if (wakingRight || !b->loaded || b->modelLoading || changed) {
             // Detach before applyBlockSettings can retier the outgoing NAM.
             // Retain the block and its cache for the prepared replacement.
             it->second.retiredNam = std::move(b->namEngine);
+            b->cancelModelLoad();
+            b->applyDefaultMixOnLoad = false;
             b->loaded = false;
           }
         }

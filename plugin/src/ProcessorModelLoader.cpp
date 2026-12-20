@@ -1270,7 +1270,12 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
+void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly,
+                                               const ModelLoad& load) {
+#if defined(T3K_TEST_FILES_DIR)
+  if (load && beforeModelFadeForTesting)
+    beforeModelFadeForTesting();
+#endif
   // No callbacks running → nothing audible; the change can apply directly
   // (and a click gesture on the message thread shouldn't stall on the
   // timeout below).
@@ -1279,7 +1284,7 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
 
   {
     juce::ScopedLock lock(chainMutex);
-    ChainBlock* block = findBlockById(blockId);
+    ChainBlock* block = load ? findLoadingBlock(load) : findBlockById(blockId);
     if (block == nullptr)
       return;
     // Nothing audible to fade: fresh block, failed/unloaded block, powered
@@ -1301,7 +1306,7 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
   while (juce::Time::getMillisecondCounter() < deadline) {
     juce::Thread::sleep(2);
     juce::ScopedLock lock(chainMutex);
-    ChainBlock* block = findBlockById(blockId);
+    ChainBlock* block = load ? findLoadingBlock(load) : findBlockById(blockId);
     if (block == nullptr || block->swapFadeDone.load())
       return;
   }
@@ -1452,6 +1457,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // engine fades in below.
   const bool muteWetSwap = block.swapFadePending.load() && block.swapMuteWet.load();
   block.modelLoading = false;
+  block.pendingLoad.reset();
   block.swapFadePending.store(false);
   block.swapFadeDone.store(false);
   block.swapMuteWet.store(false);
