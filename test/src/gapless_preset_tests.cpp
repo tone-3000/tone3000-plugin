@@ -344,7 +344,7 @@ TEST(GaplessPresetTest, RapidRetriggerKeepsPartialGainAcrossALargerCallback) {
 // A retained block and the image mixer already have their own glides.
 // They must not carry the old, louder setting past the global splice.
 TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) {
-  for (const juce::String scenario : {"bypass", "stereo", "merged", "eq", "align", "pitch"}) {
+  for (const juce::String scenario : {"bypass", "stereo", "merged", "eq", "align", "pitch", "tail", "pre"}) {
     SCOPED_TRACE(scenario.toStdString());
     TempPresetDir tmp;
     ChainTestProcessor proc;
@@ -359,19 +359,24 @@ TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) 
     };
     auto recall = [&](bool incoming) {
       juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks"), right("RightChainBlocks");
-      rig.setProperty("stereoEnabled", !eq && !bypass && !pitch, nullptr);
+      const bool pre = scenario == "pre";
+      rig.setProperty("stereoEnabled", !eq && !bypass && !pitch && !pre, nullptr);
+      if (pre)
+        rig.setProperty("spreadPre", true, nullptr);
       if (!eq) {
         auto cab = makeIrBlockTree("cab", 1, 100);
         cab.setProperty("enabled", !bypass || incoming, nullptr);
         cab.setProperty("mix", 0.0, nullptr);
-        cab.setProperty("outputGain", bypass ? 0.0 : 0.5, nullptr);
+        cab.setProperty("outputGain", bypass ? 0.0 : (pre && incoming ? 1.0 : 0.5), nullptr);
         left.appendChild(cab, nullptr);
       }
       rig.appendChild(left, nullptr);
       rig.appendChild(right, nullptr);
-      if (scenario == "merged") {
+      if (scenario == "merged" || scenario == "tail") {
         auto tail = makeIrBlockTree("tail", 2, 200);
         tail.setProperty("mix", 0.0, nullptr);
+        if (scenario == "tail")
+          tail.setProperty("outputGain", incoming ? 1.0 : 0.5, nullptr);
         juce::ValueTree lane("TailChainBlocks");
         lane.appendChild(tail, nullptr);
         rig.appendChild(lane, nullptr);
@@ -386,11 +391,16 @@ TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) 
         set("toneBass", 1.0f);
         set("inputLevel", incoming ? 0.0f : 0.5f);
         set("outputLevel", incoming ? 0.75f : 0.0f);
-      } else if (scenario == "align" || pitch) {
+      } else if (pre) {
+        set("spreadEnabled", 1.0f);
+        set("spreadWobbleEnabled", 0.0f);
+        set("spreadOffset", 1.0f);
+        set("inputLevel", incoming ? 0.0f : 0.5f);
+      } else if (scenario == "align" || pitch || scenario == "tail") {
         set(pitch ? "pitchEnabled" : "alignEnabled", 1.0f);
         set("alignOffset", 0.0f);
         set("inputLevel", incoming ? 0.0f : 0.5f);
-        set("outputLevel", incoming ? 1.0f : 0.5f);
+        set("outputLevel", incoming && scenario != "tail" ? 1.0f : 0.5f);
       } else if (!bypass) {
         set("outputBalance", incoming ? 1.0f : 0.0f);
       }
@@ -426,6 +436,11 @@ TEST(GaplessPresetTest, SameRigKeepsTheDcBlockerSettled) {
   proc.setPlayConfigDetails(2, 2, kFs, kBlock);
   proc.prepareToPlay(kFs, kBlock);
   proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+  auto* input = proc.parameters.getParameter("inputLevel");
+  input->setValueNotifyingHost(0.0f);
+  const auto quiet = proc.savePreset("Reduced input")["id"].toString();
+  ASSERT_TRUE(quiet.isNotEmpty());
+  input->setValueNotifyingHost(0.5f);
   const auto id = proc.savePreset("DC")["id"].toString();
   ASSERT_TRUE(id.isNotEmpty());
   AudioRunner audio(proc, false, true);
@@ -436,6 +451,14 @@ TEST(GaplessPresetTest, SameRigKeepsTheDcBlockerSettled) {
   ASSERT_TRUE(audio.waitForBlocks(begin + 30));
   const auto peaks = audio.peaksFrom(begin - 2);
   EXPECT_LT(*std::max_element(peaks.begin(), peaks.end()), 1e-4f);
+
+  const auto cut = audio.blockCount();
+  ASSERT_TRUE(proc.loadPreset(quiet));
+  ASSERT_TRUE(pumpUntilActive(proc, quiet));
+  ASSERT_TRUE(audio.waitForBlocks(cut + 30));
+  const auto reduced = audio.peaksFrom(cut);
+  ASSERT_FALSE(reduced.empty());
+  EXPECT_LT(*std::max_element(reduced.begin(), reduced.end()), 0.007f);
 }
 
 TEST(GaplessPresetTest, QuietRigStartsAtItsSavedMasterAndNormalization) {

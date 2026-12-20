@@ -1932,8 +1932,16 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   rtRecallGains = !heldAtEntry && presetGainsPending.load() && presetGainsPending.exchange(false);
   const float previousInput = cacheInputLevel;
   updateCachedParameters();
-  if ((heldAtEntry || rtRecallGains) && cacheInputLevel < previousInput && pitchShift.isRunning())
+  const bool inputCut = cacheInputLevel < previousInput;
+  if ((heldAtEntry || rtRecallGains) && inputCut && pitchShift.isRunning())
     pitchShift.attenuateHistory(mainStageGain(cacheInputLevel) / mainStageGain(previousInput));
+
+  // A cut can be compensated anywhere after the delay, even before the
+  // master. Remember it until the first audible block of this recall.
+  const bool guardHistory = rtRecallGains &&
+                            (inputCut || rtHeldInputCut ||
+                             mainStageGain(cacheOutputLevel) > outputGainSmoother.getCurrentValue());
+  rtHeldInputCut = heldAtEntry && (inputCut || rtHeldInputCut);
 
   // Heartbeat for isAudioActive(): fade handshakes skip their bounded waits
   // when no callbacks are running (nothing is audible then).
@@ -2102,14 +2110,11 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // only once the second voice is awake (resolvePreVoices). A placement
     // flip hands the engine from one stage to the other, on a muted chain.
     const bool spreadPreNow = stereoRig && !rtDualMono && !rtStereoChains && isSpreadPre();
-    // Delayed audio from the old rig must not hit a louder master. Keep
-    // stable offsets running across recalls at the same output level.
-    const bool rising = rtRecallGains && mainStageGain(cacheOutputLevel) > outputGainSmoother.getCurrentValue();
-    if (rising) {
+    if (guardHistory) {
       stereoOffset.forceIdle();
       mergeMixerSnapPending = true;
     }
-    if (rising || spreadPreNow != rtSpreadPre)
+    if (guardHistory || spreadPreNow != rtSpreadPre)
       spread.forceIdle();
     rtSpreadPre = spreadPreNow;
     resolvePreVoices();
@@ -2188,12 +2193,10 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // second one here would high-pass every channel twice.
     juce::dsp::AudioBlock<float> block(buffer);
     juce::dsp::ProcessContextReplacing<float> context(block);
-    // A held splice has already tracked the new rig's DC. Preserve it,
-    // including across identical recalls. Only an immediate upward master
-    // step risks amplifying the previous rig's stored offset.
+    // Keep settled offsets across identical recalls. A cut or boost can
+    // otherwise expose the old offset through the incoming fade.
     if (rtRecallGains) {
-      if (!lastChainEditMuteWaitedOnLoads.load() &&
-          mainStageGain(cacheOutputLevel) > outputGainSmoother.getCurrentValue())
+      if (guardHistory)
         dcBlocker.reset();
       toneEqWasEnabled = false;
     }
@@ -2219,7 +2222,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    hold and the new rig's DC would step through it at release, an
   //    audible thump on every preset/undo switch. Downstream of the
   //    blocker, the blocker tracks the live chain (including its DC)
-  //    throughout the hold. A ready splice with a rising master handles
+  //    throughout the hold. A ready splice with an input cut or master boost handles
   //    stale offsets separately above.
   // ##########
   {

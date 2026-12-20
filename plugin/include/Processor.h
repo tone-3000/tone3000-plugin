@@ -1170,6 +1170,7 @@ private:
   // A preset already fades the whole output. Start its block levels,
   // normalization and master together at their new targets on release.
   std::atomic<bool> presetGainsPending{false};
+  bool rtHeldInputCut = false;  // the parameter cache can update during the mute
   bool rtRecallGains = false;  // fixed for the callback, including lane workers
   std::atomic<bool> chainEditFadePending{false};
   std::atomic<bool> chainEditFadeDone{false};
