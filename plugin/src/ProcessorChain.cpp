@@ -1806,7 +1806,8 @@ bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slim
 
   // Change the whole bank before committing the size. History serializes
   // the block's old size, not the live DSP. A pending load checks it again.
-  if (block->namEngine && !block->namEngine->setSlimmableSize(slimSize, &tier))
+  if (block->namEngine && !block->namEngine->setSlimmableSize(slimSize, &tier) &&
+      !block->namEngine->setSlimmableSize(slimSize))
     return false;
   pushChainHistory();
   block->namSlimSize = slimSize;

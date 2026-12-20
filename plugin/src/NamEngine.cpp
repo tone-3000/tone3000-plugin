@@ -103,7 +103,7 @@ bool NamEngine::TierChange::prepare() {
   try {
     bank = weights->make(count, target, frames);
     return true;
-  } catch (const std::bad_alloc&) {
+  } catch (const std::exception&) {
     return false;
   }
 }
