@@ -105,6 +105,44 @@ void selfTest(const File& fixtures) {
     try { action(); } catch (const std::runtime_error&) { return true; }
     return false;
   };
+  checkDuration(4 * rate, true);
+  checkDuration(120 * rate, true);
+  checkDuration(2 * rate, false);
+  checkDuration(15 * rate, false);
+  check(refused([&] { checkDuration(4 * rate - 1, true); }) &&
+            refused([&] { checkDuration(120 * rate + 1, true); }) &&
+            refused([&] { checkDuration(15 * rate + 1, false); }), "DI length limits changed.");
+  {
+    const auto* start = static_cast<const uint8_t*>(rig.seed.getData());
+    const auto pair = Json::parse(start, start + rig.seed.getSize());
+    auto single = [&](int tier) {
+      const auto bytes = pair.at("config").at("submodels").at(tier).at("model").dump();
+      return juce::MemoryBlock(bytes.data(), bytes.size());
+    };
+    auto mixed = rig.original.createCopy();
+    auto lane = mixed.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks");
+    auto first = lane.getChild(0);
+    auto second = first.createCopy();
+    second.setProperty("id", "second", nullptr);
+    first.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(single(1)), nullptr);
+    const auto file = demo.getChildFile("Mixed.t3kpreset");
+    auto writeMixed = [&] { check(t3k::presetfile::write(file, mixed), "Cannot write mixed preset."); };
+    writeMixed();
+    check(refused([&] { inspect(file, true); }), "A Full-only rig cannot seed Lite training.");
+    lane.addChild(second, 1, nullptr);
+    writeMixed();
+    auto withPair = inspect(file, true);
+    check(withPair.seed == rig.seed && withPair.active == 3 && savedPlan(withPair) == Plan{true},
+          "Keep the Full-only stage and seed from the next Lite + Full capture.");
+    const auto liteOnly = single(0);
+    second.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(liteOnly), nullptr);
+    auto third = first.createCopy();
+    third.setProperty("id", "third", nullptr);
+    third.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(rig.seed), nullptr);
+    lane.addChild(third, 2, nullptr);
+    writeMixed();
+    check(inspect(file, true).seed == liteOnly, "The first eligible Lite seed must win.");
+  }
   check(refused([&] { saveCopy(rig, plans[1].plan, test.dir); }), "Overwrote a variant.");
   check(refused([&] { claim(demo); }), "Reused an existing folder.");
   auto gated = rig;

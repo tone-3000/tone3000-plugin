@@ -92,14 +92,14 @@ int a2Channels(const Json& model) {
   return channels;
 }
 
-bool hasTiers(const juce::MemoryBlock& bytes) {
+enum class Capture { lite, full, pair };
+
+Capture inspectCapture(const juce::MemoryBlock& bytes) {
   check(bytes.getSize() <= 4 * 1024 * 1024, "A2 file too large.");
   const auto* start = static_cast<const uint8_t*>(bytes.getData());
   const auto model = Json::parse(start, start + bytes.getSize());
-  if (model.at("architecture") == "WaveNet") {
-    a2Channels(model);
-    return false;
-  }
+  if (model.at("architecture") == "WaveNet")
+    return a2Channels(model) == 3 ? Capture::lite : Capture::full;
   check(model.at("architecture") == "SlimmableContainer" && model.at("sample_rate") == rate,
         "Expected an A2 capture.");
   const auto& sizes = model.at("config").at("submodels");
@@ -107,7 +107,7 @@ bool hasTiers(const juce::MemoryBlock& bytes) {
             sizes[1].at("max_value") == 1 && a2Channels(sizes[0].at("model")) == 3 &&
             a2Channels(sizes[1].at("model")) == 8,
         "Expected the standard Lite and Full A2 pair.");
-  return true;
+  return Capture::pair;
 }
 
 // A "cab" tag can override the player's long-IR classification. A teacher
@@ -184,10 +184,12 @@ Rig inspect(const File& file, bool teacher) {
         if (int(cache.getChild(i)["modelId"]) != modelId)
           cache.removeChild(i, nullptr);
       if (type == "nam") {
-        const bool pair = hasTiers(*bytes);
-        if (audible && rig.seed.getSize() == 0)
+        const auto capture = inspectCapture(*bytes);
+        // Full-only stages still colour the teacher. The student starts
+        // from the first active model that actually contains Lite weights.
+        if (teacher && audible && capture != Capture::full && rig.seed.getSize() == 0)
           rig.seed = *bytes;
-        if (audible && pair) {
+        if (audible && capture == Capture::pair) {
           const auto size = double(block.getProperty("slimSize", 0.0));
           check(size == 0.0 || size == 1.0, "Choose Lite or Full on each A2 block.");
           rig.tiers.push_back({id, String(chainSideName(side)) + " " + String(index), size == 1.0});
@@ -213,9 +215,15 @@ Rig inspect(const File& file, bool teacher) {
         block.removeChild(art, nullptr);
     }
   }
-  check(rig.seed.getSize() > 0, "The rig needs an active A2 capture.");
+  check(!teacher || rig.seed.getSize() > 0,
+        "Rig to NAM needs at least one active A2 Lite or Lite + Full capture. Full alone cannot start training.");
   check(teacher || !rig.tiers.empty(), "No active capture offers both Lite and Full.");
   return rig;
+}
+
+void checkDuration(juce::int64 frames, bool teacher) {
+  check(frames >= (teacher ? 4 : 2) * rate && frames <= (teacher ? 120 : 15) * rate,
+        teacher ? "Rig to NAM needs a dry recording of 4 to 120 seconds." : "Choose a 2 to 15 second DI.");
 }
 
 Audio readDI(const File& source, bool teacher) {
@@ -225,9 +233,7 @@ Audio readDI(const File& source, bool teacher) {
   std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(stream.release(), true));
   check(reader && reader->sampleRate == rate && reader->numChannels == 1,
         "Use a mono 48 kHz WAV recording.");
-  check(reader->lengthInSamples >= (teacher ? rate / 10 : 2 * rate) &&
-            reader->lengthInSamples <= (teacher ? 180 : 15) * rate,
-        teacher ? "Choose a 0.1 to 180 second DI." : "Choose a 2 to 15 second DI.");
+  checkDuration(reader->lengthInSamples, teacher);
   Audio audio(1, int(reader->lengthInSamples));
   check(reader->read(&audio, 0, audio.getNumSamples(), 0, true, false), "Could not read the DI.");
   for (int i = 0; i < audio.getNumSamples(); ++i)
