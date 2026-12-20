@@ -8,7 +8,7 @@ macOS AUv2 smoke for #437. Register the build under test, then run from the repo
     -framework AudioToolbox -framework AudioUnit -o "$bin" && "$bin"
 )
 
-Unpatched JUCE 9.0.7 should report PresentPreset=1 (expected 0) on fresh restore.
+Unpatched JUCE 9.0.7 should report PresentPreset=1 (expected 0) on unchanged restore.
 This measures synchronous AU property calls only. It doesn't run Logic or render audio.
 */
 
@@ -122,7 +122,15 @@ struct Unit {
     };
 
     expectLevel(0.5f);
-    restore("fresh", @"Untitled", 0);
+    if (index == 2) {
+      // Reopening a saved user preset changes the fresh instance's name.
+      state[key] = @"Session";
+      restore("fresh named", @"Session", 1);
+      restore("repeat named", @"Session", 0);
+      state[key] = @"Untitled";
+      restore("return to default", @"Untitled", 1);
+    }
+    restore("unchanged", @"Untitled", 0);
     auOK(AudioUnitSetParameter(au, ids.front(), global, 0, 0.25f, 0), "SetParameter");
     expectLevel(0.25f);
     state[key] = [@"Untitled" mutableCopy];  // Equal text in a distinct string object.
