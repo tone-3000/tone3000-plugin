@@ -308,6 +308,10 @@ struct ChainBlock {
   // the loaded engine in place.
   double namSlimSize{0.0};
 
+  static float gainFor(float normalized) {
+    return juce::Decibels::decibelsToGain((normalized - 0.5f) * 48.0f);
+  }
+
   // Per-block controls (normalized 0..1)
   float inputGainNormalized{0.5f};  // 0.5 = unity gain; drives the block harder/softer
   juce::LinearSmoothedValue<float> inputGainSmoother;

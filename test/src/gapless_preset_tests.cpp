@@ -19,9 +19,14 @@
 #include <juce_events/juce_events.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <map>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -63,7 +68,10 @@ juce::String activePresetId(TONE3000Processor& proc) {
 // A device callback loop: processBlock on its own thread at realtime pace
 // over a loopable sine, recording each block's peak.
 struct AudioRunner {
-  explicit AudioRunner(TONE3000Processor& p) : proc(p) {
+  explicit AudioRunner(TONE3000Processor& p, bool captureSignal = false)
+      : capture(captureSignal), proc(p) {
+    if (capture)
+      signal.reserve(1024);
     // 250 Hz = 192 samples per cycle; 3 blocks of 256 = 4 whole cycles.
     sine = makeSine(3 * kBlock, 250.0, 0.25f);
     thread = std::thread([this] { run(); });
@@ -83,11 +91,22 @@ struct AudioRunner {
       buffer.copyFrom(0, 0, sine.data() + offset, kBlock);
       buffer.copyFrom(1, 0, sine.data() + offset, kBlock);
       offset = (offset + kBlock) % static_cast<int>(sine.size());
+      const bool held = capture && proc.isChainEditFadeHeld();
       proc.processBlock(buffer, midi);
       const float peak = buffer.getMagnitude(0, 0, kBlock);
       {
         std::lock_guard<std::mutex> lock(mutex);
         peaks.push_back(peak);
+        if (capture) {
+          auto& block = signal.emplace_back();
+          block.held = held || proc.isChainEditFadeHeld();
+          for (int i = 0; i < kBlock; ++i) {
+            const float l = std::abs(buffer.getSample(0, i));
+            const float r = std::abs(buffer.getSample(1, i));
+            block.finite &= std::isfinite(l) && std::isfinite(r);
+            block.levels[static_cast<size_t>(i)] = std::min(l, r);
+          }
+        }
       }
       next += period;
       std::this_thread::sleep_until(next);
@@ -104,6 +123,28 @@ struct AudioRunner {
             peaks.end()};
   }
 
+  bool waitForBlocks(size_t count) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (blockCount() < count) {
+      if (std::chrono::steady_clock::now() >= deadline)
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  }
+
+  struct SignalBlock {
+    std::array<float, kBlock> levels;
+    bool held;
+    bool finite = true;
+  };
+  std::vector<SignalBlock> signalFrom(size_t first) {
+    std::lock_guard<std::mutex> lock(mutex);
+    return {signal.begin() + static_cast<std::ptrdiff_t>(first), signal.end()};
+  }
+
+  const bool capture;
+  std::vector<SignalBlock> signal;
   TONE3000Processor& proc;
   std::vector<float> sine;
   std::vector<float> peaks;
@@ -194,6 +235,133 @@ TEST(GaplessPresetTest, LiveSwitchMutesOnlyForTheSplice) {
   // B is live and sounding.
   const auto tail = audio.peaksFrom(audio.blockCount() - 20);
   EXPECT_GT(*std::min_element(tail.begin(), tail.end()), 1e-4f);
+}
+
+TEST(GaplessPresetTest, StagedAmpAndCabReachSavedLevelsWithoutASecondFade) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+
+  // Within a pair even the block, tone and model IDs match. Only the tier changes.
+  struct Rig {
+    juce::String id;
+    const char* name;
+    int ampModel;
+    double size;
+  };
+  const Rig a{saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav"),
+              "aLite", 100, 0.0};
+  ASSERT_TRUE(proc.setBlockSlimSize("amp-A", 1.0));
+  const Rig aFull{proc.savePreset("A Full")["id"].toString(), "aFull", 100, 1.0};
+  const Rig b{saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav"),
+              "bLite", 300, 0.0};
+  ASSERT_TRUE(proc.setBlockSlimSize("amp-B", 1.0));
+  const Rig bFull{proc.savePreset("B Full")["id"].toString(), "bFull", 300, 1.0};
+
+  ASSERT_TRUE(proc.loadPreset(a.id));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const int latency = proc.getLatencySamples();
+  AudioRunner audio(proc, true);
+  ASSERT_TRUE(audio.waitForBlocks(132));  // ~700 ms to settle the initial rig
+  auto steadyPeak = [&] {
+    const auto tail = audio.peaksFrom(audio.blockCount() - 20);
+    return *std::min_element(tail.begin(), tail.end());
+  };
+  float before = steadyPeak();
+  ASSERT_GT(before, 1e-3f);
+  std::map<std::string, float> settled{{a.name, before}};
+  Rig current = a;
+  for (const Rig& next : {aFull, a, b, a, bFull, aFull, bFull, a}) {
+    const std::string step = std::string(current.name) + "_to_" + next.name;
+    SCOPED_TRACE(step);
+    ASSERT_EQ(activePresetId(proc), current.id);
+    ASSERT_NE(current.id, next.id);
+    const auto first = audio.blockCount();
+    const auto start = std::chrono::steady_clock::now();
+    ASSERT_TRUE(proc.loadPreset(next.id));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    const auto callUs = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+
+    // The old rig must keep playing until the staged engines arrive.
+    // On Core a same-model size change can apply synchronously.
+    const bool staged = activePresetId(proc) == current.id;
+    if (current.ampModel != next.ampModel)
+      EXPECT_TRUE(staged);
+    if (staged) {
+      ASSERT_TRUE(audio.waitForBlocks(audio.blockCount() + 2));
+      EXPECT_FALSE(proc.isChainEditFadeHeld());
+      EXPECT_EQ(activePresetId(proc), current.id);
+    }
+    ASSERT_TRUE(pumpUntilActive(proc, next.id)) << logTail();
+    const auto mute = proc.getLastChainEditMute();
+    // Let the cab impulse and the model history settle before comparing the
+    // level with earlier visits to this preset via a different switch path.
+    ASSERT_TRUE(audio.waitForBlocks(audio.blockCount() + 120));
+    const float after = steadyPeak();
+    ASSERT_GT(after, 1e-4f);
+    const auto [reference, firstVisit] = settled.emplace(next.name, after);
+    if (!firstVisit)
+      EXPECT_NEAR(after, reference->second, reference->second * 0.01f);
+    EXPECT_EQ(proc.getLatencySamples(), latency);
+    const auto state = proc.getChainState(-1);
+    const auto* chain = state["chain"].getArray();
+    ASSERT_NE(chain, nullptr);
+    int tones = 0;
+    for (const auto& block : *chain) {
+      if (block["kind"].toString() != "tone")
+        continue;
+      EXPECT_TRUE(static_cast<bool>(block["loaded"]));
+      EXPECT_FALSE(static_cast<bool>(block["modelLoading"]));
+      EXPECT_TRUE(static_cast<bool>(block["params"]["enabled"]));
+      EXPECT_EQ(static_cast<int>(block["activeModelId"]), next.ampModel + tones);
+      if (tones == 0) {
+        ASSERT_TRUE(block["params"].hasProperty("slimSize"));
+        EXPECT_EQ(static_cast<double>(block["params"]["slimSize"]), next.size);
+      }
+      ++tones;
+    }
+    EXPECT_EQ(tones, 2);
+
+    // Measure both sides of the splice at sample resolution. A callback
+    // straddling a fade change belongs to the splice. Everywhere else a
+    // whole missing callback is a dropout, even across a block boundary.
+    const float floor = 0.05f * std::min(before, after);
+    size_t quiet = 0, longest = 0, outside = 0, longestOutside = 0;
+    size_t silent = 0, longestSilent = 0;
+    for (const auto& block : audio.signalFrom(first)) {
+      ASSERT_TRUE(block.finite);
+      for (float level : block.levels) {
+        silent = level == 0.0f ? silent + 1 : 0;
+        longestSilent = std::max(longestSilent, silent);
+        quiet = level < floor ? quiet + 1 : 0;
+        outside = !block.held && level < floor ? outside + 1 : 0;
+        longest = std::max(longest, quiet);
+        longestOutside = std::max(longestOutside, outside);
+      }
+    }
+    const double quietMs = 1000.0 * static_cast<double>(longest) / kFs;
+    std::printf("  %s staged=%d call=%lld us mute=%d ms reload=%d quiet=%zu frames (%.4f ms) "
+                "outside=%zu frames zero=%zu frames peaks=%.6f/%.6f\n",
+                step.c_str(), static_cast<int>(staged), static_cast<long long>(callUs), mute.ms,
+                static_cast<int>(mute.waitedOnLoads), longest, quietMs, longestOutside,
+                longestSilent, before, after);
+    RecordProperty(step + "_staged", static_cast<int>(staged));
+    RecordProperty(step + "_reload", static_cast<int>(mute.waitedOnLoads));
+    RecordProperty(step + "_callUs", std::to_string(callUs));
+    RecordProperty(step + "_muteMs", mute.ms);
+    RecordProperty(step + "_quietFrames", std::to_string(longest));
+    RecordProperty(step + "_outsideFrames", std::to_string(longestOutside));
+    EXPECT_GE(mute.ms, 0);
+    EXPECT_FALSE(mute.waitedOnLoads) << logTail();
+    EXPECT_LT(longestOutside, static_cast<size_t>(kBlock));
+    // A cached reload adds a 60 ms grace period. A ready splice must stay
+    // below that even if the reload finished before the loader's first scan.
+    EXPECT_LT(quietMs, 60.0);
+    before = after;
+    current = next;
+  }
 }
 
 TEST(GaplessPresetTest, NewerSwitchSupersedesOneStillBuilding) {

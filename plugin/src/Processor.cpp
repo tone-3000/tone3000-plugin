@@ -1287,8 +1287,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     // block's DSP harder/softer like a drive control. The block input meter
     // reads the post-gain signal (what the model actually receives).
     {
-      const float inputGainDbBlock = (block->inputGainNormalized - 0.5f) * 48.0f;
-      block->inputGainSmoother.setTargetValue(juce::Decibels::decibelsToGain(inputGainDbBlock));
+      block->inputGainSmoother.setTargetValue(ChainBlock::gainFor(block->inputGainNormalized));
 
       float blockInputPeak = 0.0f;
       auto* left = buffer.getWritePointer(0);
@@ -1498,8 +1497,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     const float irOffsetDb =
         (block->type == ChainBlockType::IR && !block->irIsLong) ? -18.0f : 0.0f;
     const float cabPadGain = juce::Decibels::decibelsToGain(irOffsetDb);
-    const float gainDb = (block->outputGainNormalized - 0.5f) * 48.0f;
-    block->outputGainSmoother.setTargetValue(juce::Decibels::decibelsToGain(gainDb));
+    block->outputGainSmoother.setTargetValue(ChainBlock::gainFor(block->outputGainNormalized));
     block->mixSmoother.setTargetValue(juce::jlimit(0.0f, 1.0f, block->mixNormalized));
 
     float blockOutputPeakL = 0.0f, blockOutputPeakR = 0.0f;
@@ -2189,17 +2187,28 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   {
     const bool editPending = chainEditFadePending.load();
     const float fadeTarget = editPending ? 0.0f : 1.0f;
+    int firstFadeSample = 0;
     if (fadeTarget != chainEditFadeGain.getTargetValue()) {
       // The fade changes direction: take this session's ramp length (see
       // ChainEditFade). reset() snaps the smoother to its target, so the
       // current gain is carried across it.
       const float current = chainEditFadeGain.getCurrentValue();
-      chainEditFadeGain.reset(getSampleRate(), chainEditFadeSeconds.load());
+      const float seconds = chainEditFadeSeconds.load();
+      if (editPending && seconds == static_cast<float>(kSwitchFadeSeconds) && numSamples > 0) {
+        // With fixed callback sizes, end the down-ramp on the final sample.
+        // Otherwise 288 frames at 48 kHz leave 224 silent frames at 256.
+        // On larger buffers keep playing the old rig up to the ramp.
+        const int frames = juce::jmax(1, juce::roundToInt(getSampleRate() * seconds));
+        firstFadeSample = juce::jmax(0, numSamples - frames);
+        chainEditFadeGain.reset(frames < numSamples ? frames : frames / numSamples * numSamples);
+      } else {
+        chainEditFadeGain.reset(getSampleRate(), seconds);
+      }
       chainEditFadeGain.setCurrentAndTargetValue(current);
     }
     chainEditFadeGain.setTargetValue(fadeTarget);
     if (chainEditFadeGain.isSmoothing()) {
-      for (int i = 0; i < numSamples; ++i) {
+      for (int i = firstFadeSample; i < numSamples; ++i) {
         const float g = chainEditFadeGain.getNextValue();
         for (int ch = 0; ch < numChannels; ++ch)
           buffer.getWritePointer(ch)[i] *= g;

@@ -309,8 +309,14 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
   // The apply arms the block's own entry fade from dry, the right entry for
   // a block loading into a sounding chain. This chain is muted and comes
   // back up on the finished rig, so the block enters fully wet.
-  if (block.loaded)
+  if (block.loaded) {
+    // A fresh smoother starts at zero. Cascading four 50 ms gain ramps
+    // through an amp and cab makes the new rig inaudible after the splice.
+    // The global switch fade already covers this change of gain.
+    block.inputGainSmoother.setCurrentAndTargetValue(ChainBlock::gainFor(block.inputGainNormalized));
+    block.outputGainSmoother.setCurrentAndTargetValue(ChainBlock::gainFor(block.outputGainNormalized));
     block.wetFadeGain.setCurrentAndTargetValue(block.enabled ? 1.0f : 0.0f);
+  }
   return true;
 }
 
@@ -337,11 +343,12 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     activePresetName = preset.getProperty("name").toString();
     pendingPresetId.clear();
   }
-  retired.clear();
-
   // Under the mute, after the splice: the outgoing rig never plays with the
   // incoming rig's settings.
   applyPresetParameters(preset.getChildWithName("Params"));
+  // Teardown and host notifications can wait until the rig is audible.
+  editFade.releaseWhenChainLoadsSettle();
+  retired.clear();
 
   juce::Logger::writeToLog(
       "[Presets] Loaded preset: " + activePresetName +
@@ -353,11 +360,6 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   // follow (the VST3 wrapper syncs its program parameter off this; its echo
   // is suppressed by applyHostProgram's target guard).
   updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
-
-  // Immediate when every engine was staged. Blocks the restore had to queue
-  // hold the mute until they land (bounded), so the chain never comes back
-  // up on unloaded pass-through blocks.
-  editFade.releaseWhenChainLoadsSettle();
 }
 
 void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {
