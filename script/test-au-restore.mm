@@ -127,9 +127,13 @@ struct Unit {
     expectLevel(0.25f);
     state[key] = [@"Untitled" mutableCopy];  // Equal text in a distinct string object.
     restore("parameter reset", @"Untitled", 0);
-    state[key] = @"Smoke";
+    NSMutableString* firstName = [@"Smoke" mutableCopy];
+    state[key] = firstName;
     restore("renamed", @"Smoke", 1);
+    state[key] = @"Smoke";
     restore("repeat", @"Smoke", 0);
+    [firstName setString:@"Discarded"];
+    expectPreset(@"Smoke");
     [state removeObjectForKey:key];
     restore("fallback", @"Untitled", 1);
     restore("repeat fallback", @"Untitled", 0);

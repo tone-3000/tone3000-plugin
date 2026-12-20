@@ -21,15 +21,15 @@ string(REPLACE [=[	const auto* const name = static_cast<CFStringRef>(CFDictionar
 	PropertyChanged(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);]=] [=[	const auto* const name = static_cast<CFStringRef>(CFDictionaryGetValue(dict, kNameString));
 	const auto restoredName = (name != nullptr && CFGetTypeID(name) == CFStringGetTypeID())
 	                              ? name : kUntitledString;
-	if (mCurrentPreset.presetNumber != -1 || mCurrentPreset.presetName == nullptr ||
-	    !CFEqual(mCurrentPreset.presetName, restoredName)) {
-		CFRetain(restoredName);
-		if (mCurrentPreset.presetName != nullptr)
-			CFRelease(mCurrentPreset.presetName);
-		mCurrentPreset.presetName = restoredName;
-		mCurrentPreset.presetNumber = -1;
-		PropertyChanged(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);
-	}]=] _patched "${_original}")
+	const bool changed = mCurrentPreset.presetNumber != -1 || mCurrentPreset.presetName == nullptr ||
+	                     !CFEqual(mCurrentPreset.presetName, restoredName);
+	CFRetain(restoredName);
+	if (mCurrentPreset.presetName != nullptr)
+		CFRelease(mCurrentPreset.presetName);
+	mCurrentPreset.presetName = restoredName;
+	mCurrentPreset.presetNumber = -1;
+	if (changed)
+		PropertyChanged(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);]=] _patched "${_original}")
 if(_patched STREQUAL _original)
     message(FATAL_ERROR "JUCE AUBase::RestoreState changed. Review the PresentPreset guard.")
 endif()
