@@ -291,6 +291,10 @@ juce_add_plugin(${PROJECT_NAME}
     ICON_BIG "${_app_icon}"
 )
 
+if(TARGET ${PROJECT_NAME}_AU)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/QuietAURestore.cmake")
+endif()
+
 # What App Store Connect checks on upload. Nothing here changes how the app
 # behaves; without it the upload is rejected or the icon goes missing.
 if (T3K_IOS)
