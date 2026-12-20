@@ -52,6 +52,7 @@
 #include "views/PresetBar.h"
 #include "views/block/BlockCard.h"
 #include "views/block/BlockDetail.h"
+#include "views/block/DynamicAmpView.h"
 #include "views/browser/FilterChip.h"
 #include "views/browser/Paginator.h"
 #include "views/browser/ToneCard.h"
@@ -3323,7 +3324,33 @@ struct DynamicAmpTests : juce::UnitTest {
     expect(!loaded.rectangular);
     if (!loaded.enabled || loaded.axes.size() != 7) return;
     auto* edit = drive::buttonNamed(root, "Edit captures");
-    expect(edit && edit->getDescription() == "Measured position");
+    expect(edit && edit->getDescription() == "At model position");
+
+    beginTest("Cancel reveals the smaller bank restored during a catalog refresh");
+    {
+      auto block = *chain.state().findBlock("blk-2");
+      block.tone.local = false;
+      DynamicAmpView view(root.services(), block, loaded.models);
+      view.setSize(800, 268);
+      view.setVisible(true);
+      view.sync(loaded, true, loaded.models);
+      auto* open = drive::buttonNamed(view, "Edit captures");
+      expect(open != nullptr);
+      if (!open) return;
+      open->onClick();
+      view.sync(loaded, false, {});
+      // Simulate Undo delivering a gain-only bank as the catalog reappears.
+      auto smaller = loaded;
+      smaller.axes.resize(1);
+      view.sync(smaller, true, smaller.models);
+      auto* cancel = drive::buttonNamed(view, "Cancel");
+      expect(cancel && cancel->isEnabled());
+      if (!cancel) return;
+      expect(drive::find(view, [](juce::Component& c) { return c.getHelpText().startsWith("Amp Bass:"); }) == nullptr);
+      cancel->onClick();
+      expect(drive::byHelpPrefix(view, "Amp Gain:") != nullptr);
+      expect(open->getDescription() == "At model position");
+    }
 
     beginTest("All measured controls have named sliders, keyboard input and MIDI targets");
     for (size_t i = 0; i < loaded.axes.size(); ++i) {

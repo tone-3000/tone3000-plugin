@@ -362,11 +362,13 @@ void DynamicAmpView::sync(const DynamicAmpState& state, bool available, const st
     if (isShowing()) help::announce(error_);
   }
   state_ = state;
+  // A catalog refresh can reopen Setup after Undo replaced the live bank.
+  // Keep the hidden knobs in sync too. Cancel reveals them without another sync.
+  syncDials();
   if (state.unavailable || (state.enabled && finished && state.error.isEmpty())) editing_ = false;
   if ((!state.enabled && !editing_) || (editing_ && catalogReady)) {
     beginEdit();
   } else {
-    syncDials();
     updateView();
   }
   if (focusOnLoad_ && !state.loading && !authorizing_) {
@@ -447,8 +449,7 @@ void DynamicAmpView::updateFeedback() {
   positionLabel_.clear();
   checkLabel_.clear();
   if (!editing_ && !state_.unavailable && !state_.loading && !dials_.empty()) {
-    // All dials must point at the same row. Independently measured settings
-    // can still combine to an unmeasured position in a sparse bank.
+    // Every dial must point to the same row. A model may itself be fitted.
     positionLabel_ = "Estimated between captures";
     for (size_t row = 0; row < state_.models.size(); ++row) {
       size_t a = 0;
@@ -457,7 +458,7 @@ void DynamicAmpView::updateFeedback() {
         if (row >= stops.size() || std::abs(stops[row] - dials_[a]->knob->value()) > 1e-6) break;
       }
       if (a == dials_.size()) {
-        positionLabel_ = "Measured position";
+        positionLabel_ = "At model position";
         break;
       }
     }

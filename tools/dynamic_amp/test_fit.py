@@ -14,6 +14,14 @@ import fit
 SOURCE = Path(__file__).resolve().parents[2] / "test/files/a2-amp-test.nam"
 
 
+@pytest.fixture(scope="module", autouse=True)
+def limit_threads():
+    previous = torch.get_num_threads()
+    torch.set_num_threads(2)
+    yield
+    torch.set_num_threads(previous)
+
+
 def phrase(seed, n=24000):
     """Produce a new short DI-like sequence of harmonic bursts per take."""
     rng = np.random.default_rng(seed)
@@ -78,6 +86,33 @@ def test_fit(tmp_path):
         fit.run(path, output, 100, 0.05)
 
 
+def test_gain_and_master(tmp_path):
+    """Train a 2-D control surface and exercise all six exported models."""
+    amp = fit.Amp(fit.read_lite(SOURCE), (2, 3), (6, 4))
+    grid = [[g, m] for g in (2, 5, 8) for m in (3, 7)]
+    doc = {"base": str(SOURCE), "base_at": [2, 3], "controls": ["Gain", "Master"],
+           "fit": [], "check": [], "export": grid}
+    for seed, (gain, master) in enumerate([(2, 3), (8, 3), (2, 7), (8, 7), (5, 5)]):
+        x = phrase(seed, 9600)
+        # Two independent physical changes, one before saturation and one after it.
+        wet = render(amp, x * np.float32(2**((gain - 2) / 6)), [2, 3])
+        wet *= np.float32(1.4**((master - 3) / 4))
+        row = {"at": [gain, master], "dry": f"{seed}-dry.wav", "wet": f"{seed}-wet.wav"}
+        sf.write(tmp_path / row["dry"], x, 48000, subtype="FLOAT")
+        sf.write(tmp_path / row["wet"], wet, 48000, subtype="FLOAT")
+        doc["fit" if gain != 5 else "check"].append(row)
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(doc))
+    output = tmp_path / "bank"
+    score, = fit.run(path, output, 180, 0.05)["checks"]
+    assert score["blend_esr"] < score["corners_only_esr"]
+    for g, m in grid:
+        model = fit.read_lite(output / f"Learned Gain {g} Master {m}.nam")
+        assert model["version"] == amp.base["version"]
+        meta = model["metadata"]["dynamic_amp"]
+        assert meta["controls"] == ["Gain", "Master"] and meta["at"] == [g, m]
+
+
 def test_holdout_and_range(tmp_path):
     path = demo(tmp_path / "demo")
     output = tmp_path / "bank"
@@ -97,6 +132,42 @@ def test_holdout_and_range(tmp_path):
     with pytest.raises(ValueError, match="Holdout failed"):
         fit.run(path, output, 10, 0.05)
     assert not output.exists()
+
+
+def test_original_endpoint_blend_wins(tmp_path):
+    # A purely linear level sweep is already exact with the two original NAMs.
+    path = demo(tmp_path / "demo")
+    doc = json.loads(path.read_text())
+    doc["check"] = [doc["check"][1]]
+    doc["export"] = [[2], [8]]
+    for row in doc["fit"] + doc["check"]:
+        gain, = row["at"]
+        model = fit.read_lite(SOURCE)
+        model["weights"][-1] *= 1 + (gain - 2) / 12
+        model["config"]["head_scale"] = model["weights"][-1]
+        row["wet"] = f"{gain}.nam"
+        (path.parent / row["wet"]).write_text(json.dumps(model))
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="original NAM Blend"):
+        fit.run(path, tmp_path / "bank", 60, 0.05)
+    assert not (tmp_path / "bank").exists()
+
+
+def test_unmodeled_eq_is_rejected(tmp_path):
+    # A separate high-pass filter changes frequency response beyond the fixed kernels.
+    path = demo(tmp_path / "demo")
+    doc = json.loads(path.read_text())
+    doc["controls"] = ["Bass"]
+    amp = fit.Amp(fit.read_lite(SOURCE), (2,), (6,))
+    for row in doc["fit"] + doc["check"]:
+        x, _ = sf.read(path.parent / row["dry"], dtype="float32")
+        y = render(amp, x, [2])
+        y[1:] -= 0.95 * (row["at"][0] - 2) / 6 * y[:-1]
+        sf.write(path.parent / row["wet"], y, 48000, subtype="FLOAT")
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="Holdout failed|Poor fit"):
+        fit.run(path, tmp_path / "bank", 60, 0.01)
+    assert not (tmp_path / "bank").exists()
 
 
 def test_linked_or_incomplete_grid():
@@ -135,6 +206,46 @@ def test_conditioned_or_non_lite_source_refused(tmp_path):
         path.write_text(json.dumps(invalid))
         with pytest.raises(ValueError, match="A2 Lite"):
             fit.read_lite(path)
+
+
+def test_core_versions(tmp_path):
+    for fixture in SOURCE.parent.glob("a2-*.nam"):
+        assert fit.read_lite(fixture)["version"] == "0.7.0"
+    model = fit.read_lite(SOURCE)
+    path = tmp_path / "version.nam"
+    for version in ("0.5.0", "0.6.1", "0.7.0"):
+        path.write_text(json.dumps(dict(model, version=version)))
+        assert fit.read_lite(path)["version"] == version
+    with pytest.warns(UserWarning, match="partially"):
+        fit.check_version({"version": "0.7.1"})
+    for version in (None, 0.7, "0.7", "0.7.0-beta", "0.4.99", "0.8.0", "1.0.0", "0.6.2147483648"):
+        with pytest.raises(ValueError, match="NAM version"):
+            fit.check_version({"version": version})
+    for level in ("outer", "lite", "full"):
+        container = json.loads(SOURCE.read_text())
+        if level == "outer":
+            del container["version"]
+        else:
+            container["config"]["submodels"][int(level == "full")]["model"]["version"] = "0.8.0"
+        path.write_text(json.dumps(container))
+        with pytest.raises(ValueError, match="NAM version"):
+            fit.read_lite(path)
+
+
+def test_recheck_serialized_version_before_publishing(tmp_path, monkeypatch):
+    path = demo(tmp_path / "demo")
+    output = tmp_path / "bank"
+    freeze = fit.Amp.freeze
+
+    def broken_export(amp, at):
+        model = freeze(amp, at)
+        del model["version"]
+        return model
+
+    monkeypatch.setattr(fit.Amp, "freeze", broken_export)
+    with pytest.raises(ValueError, match="NAM version"):
+        fit.run(path, output, 2, 0.05)
+    assert not output.exists()
 
 
 if __name__ == "__main__":

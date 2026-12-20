@@ -282,7 +282,10 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
   // Each interior point on a one-dial sweep can serve as a held-out
   // measurement. The existing probes feed every model the same signal, so
   // compare raw Blend only when the input calibrations agree.
-  bool canCheck = count >= 3 && sweepValues[order.front()] < sweepValues[order[count - 1]];
+  bool canCheck = count >= 3;
+  for (int i = 1; i < count; ++i)
+    if (sweepValues[order[i]] <= sweepValues[order[i - 1]])
+      canCheck = false;
   for (const auto& engine : engines) {
     if (engine && (engine->hasInputLevel() != anchor.hasInputLevel() ||
                    (anchor.hasInputLevel() && std::abs(engine->getInputLevel() - anchor.getInputLevel()) > 0.01)))

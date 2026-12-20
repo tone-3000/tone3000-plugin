@@ -21,15 +21,15 @@ The suggestion below the table gives you one change to make on the physical amp.
 
 ## Read the dials
 
-The white dots under a dial mark the selected capture settings. Yellow shows the current position. **Measured position** means one capture matches every dial at once. **Estimated between captures** means the block is interpolating. In a sparse set, every dial can sit on a white dot while the combination is still an estimate.
+The white dots under a dial mark the selected model settings. Yellow shows the current position. **At model position** means one loaded model matches every dial at once. That model may come from a physical measurement or an offline prediction. **Estimated between captures** means the block is interpolating. In a sparse set, every dial can sit on a white dot while the combination is still an estimate.
 
-With at least three captures and just one dial changing, the loader can check how well **Blend** predicts a known setting. For example, it leaves Gain 5 out of a 2, 5, 8 sweep, estimates the response from 2 and 8, then compares it with the Gain 5 model. Smaller errors mean a closer match on those test signals. If the error is large, check the dial labels and recording levels, then try shorter intervals near the displayed setting. The measured model still plays at Gain 5.
+With at least three captures and just one dial changing, the loader can check how well **Blend** predicts a known setting. For example, it leaves Gain 5 out of a 2, 5, 8 sweep, estimates the response from 2 and 8, then compares it with the Gain 5 model. Smaller errors mean a closer match on those test signals. If the error is large, check the dial labels and recording levels, then try shorter intervals near the displayed setting. The loaded Gain 5 model still plays at that setting.
 
 The check shows the largest RMS difference as a percentage of the held-out model's RMS. It covers each interior position, both model tiers and two input levels. It uses the existing polarity-corrected, DC-removed loader probes before normalization or Match Drive. Models must agree on input calibration for this comparison. The check measures consistency within the set. It cannot establish the sound of the physical amp at an unrecorded setting. Neither the result nor the suggested setting is saved in presets.
 
 ## What you hear
 
-At a measured setting you hear the corresponding model, with the block's normal calibration and loudness options. Between settings you can choose how the block uses the models. Leave normalization off to hear the captured level differences, including changes in master volume.
+At a model position you hear the corresponding model, with the block's normal calibration and loudness options. Between settings you can choose how the block uses the models. Leave normalization off to hear the captured level differences, including changes in master volume.
 
 **Match Drive** is available when only Gain varies. For example, choose nearby Gain 4 and Gain 6 captures from the same channel, select Match Drive, then Enable. At Gain 5, the quieter model can receive a hotter input and the driven model a softer one. Both networks respond to the new input before their outputs mix. The loader estimates this relationship from the files. It never uses your live guitar as a test signal.
 

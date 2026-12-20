@@ -4,7 +4,9 @@ import argparse
 import itertools
 import json
 import math
+import re
 import tempfile
+import warnings
 from pathlib import Path
 
 import soundfile as sf
@@ -22,12 +24,32 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def check_version(model):
+    # Match the pinned CoreVersionSupportChecker in NAM/get_dsp.cpp and get_dsp.h.
+    version = model.get("version")
+    require(isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version),
+            "Missing or malformed NAM version. Use a model with a numeric x.y.z version.")
+    parts = tuple(map(int, version.split(".")))
+    require((0, 5, 0) <= parts < (0, 8, 0) and parts[-1] <= 2147483647,
+            f"Unsupported NAM version {version}.")
+    if parts > (0, 7, 0):
+        warnings.warn(f"NAM Core only partially supports version {version}.", stacklevel=2)
+
+
 def read_lite(path):
     model = json.loads(path.read_text(encoding="utf-8"))
+    check_version(model)
     meta = model.get("metadata") or {}
     if model["architecture"] == "SlimmableContainer":
-        subs = [s["model"] for s in model["config"]["submodels"]
-                if len(s["model"]["weights"]) == 1871]
+        subs = []
+        require(model["sample_rate"] == 48000 and "weights" in model,
+                "Choose a 48 kHz NAM container including the weights field.")
+        for entry in model["config"]["submodels"]:
+            child = entry["model"]
+            check_version(child)
+            require(child["sample_rate"] == 48000, "All tiers must run at 48 kHz.")
+            if len(child["weights"]) == 1871:
+                subs.append(child)
         require(len(subs) == 1, "Choose a container with a single A2 Lite tier.")
         model = subs[0]
     cfg = model["config"]
@@ -158,7 +180,7 @@ def render(model, dry):
                       for i in range(0, len(dry) - HISTORY, 48000)])
 
 
-def take(folder, item, amp):
+def take(folder, item, amp, originals=None):
     def read(key):
         with sf.SoundFile(folder / item[key]) as audio:
             require(audio.samplerate == 48000 and audio.channels == 1
@@ -172,7 +194,10 @@ def take(folder, item, amp):
         for key in ("input_level_dbu", "output_level_dbu"):
             require(teacher["metadata"].get(key) == amp.base["metadata"].get(key),
                     "Capture calibration differs. Supply level-matched wet WAV files.")
-        wet = render(Amp(teacher, [0], [1]), F.pad(dry, (HISTORY, 0)))
+        model = Amp(teacher, [0], [1])
+        if originals is not None:
+            originals[tuple(item["at"])] = model
+        wet = render(model, F.pad(dry, (HISTORY, 0)))
     else:
         wet = read("wet")
     require(len(dry) == len(wet) and all(t.isfinite().all() and t[HISTORY:].square().mean() > 1e-10
@@ -204,7 +229,7 @@ def train(amp, records, steps):
         optimizer.step()
 
 
-def errors(amp, bank, point, bounds, data, check=False):
+def errors(amp, bank, point, bounds, data, originals=None):
     dry, wet = data
     target = wet[HISTORY:]
 
@@ -212,12 +237,18 @@ def errors(amp, bank, point, bounds, data, check=False):
         return ((y - target).square().sum() / target.square().sum()).item()
 
     # Exercise the serialized weights, including the actual neighbouring points in Blend.
-    def blend(axes):
-        return sum(w * render(bank[p], dry) for p, w in blend_weights(axes, point))
+    def blend(axes, models):
+        return sum(w * render(models[p], dry) for p, w in blend_weights(axes, point))
 
-    scores = {"at": point, "reference_esr": esr(render(amp, dry)), "blend_esr": esr(blend(bounds))}
-    if check and any(len(axis) > 2 for axis in bounds):
-        scores["corners_only_esr"] = esr(blend([[axis[0], axis[-1]] for axis in bounds]))
+    scores = {"at": point, "reference_esr": esr(render(amp, dry)), "blend_esr": esr(blend(bounds, bank))}
+    if originals is not None:
+        corners = [[axis[0], axis[-1]] for axis in bounds]
+        if corners != bounds:
+            scores["corners_only_esr"] = esr(blend(corners, bank))
+        # Replay the original captures on this same held-out DI. WAVs from
+        # different performances cannot serve as endpoints for this comparison.
+        if all(p in originals for p, _ in blend_weights(corners, point)):
+            scores["original_blend_esr"] = esr(blend(corners, originals))
     return scores
 
 
@@ -249,7 +280,8 @@ def run(manifest, output, steps, limit):
     sources = [(folder / r["wet"]).resolve() for r in doc["fit"] + doc["check"]]
     require(len(set(sources)) == len(sources), "Each dial position needs its own wet reference.")
     amp = Amp(read_lite(folder / doc["base"]), anchor, [v[-1] - v[0] for v in train_axes])
-    data = {p: take(folder, row, amp) for p, row in zip(fit, doc["fit"])}
+    originals = {anchor: amp}
+    data = {p: take(folder, row, amp, originals) for p, row in zip(fit, doc["fit"])}
     train(amp, data, steps)
     with tempfile.TemporaryDirectory(dir=output.parent) as stage:
         bank = {}
@@ -262,7 +294,7 @@ def run(manifest, output, steps, limit):
             filename.write_text(json.dumps(model, allow_nan=False), encoding="utf-8")
             bank[point] = Amp(read_lite(filename), [0], [1])
         fit_scores = [errors(amp, bank, p, grid, data[p]) for p in fit]
-        scores = [errors(amp, bank, p, grid, take(folder, row, amp), check=True)
+        scores = [errors(amp, bank, p, grid, take(folder, row, amp), originals)
                   for p, row in zip(checks, doc["check"])]
         report = {"controls": names, "base_at": anchor, "steps": steps, "max_esr": limit,
                   "fit": fit_scores, "export": export, "checks": scores}
@@ -272,6 +304,8 @@ def run(manifest, output, steps, limit):
                 "Holdout failed. Check alignment or measure a closer setting. No bank was saved.")
         require(all(s["blend_esr"] <= limit for s in fit_scores),
                 "Poor fit at a measured setting. No bank was saved.")
+        require(all(s["blend_esr"] < s["original_blend_esr"] for s in scores if "original_blend_esr" in s),
+                "The original NAM Blend was at least as accurate on a holdout. Keep the original models.")
         (Path(stage) / "validation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         Path(stage).rename(output)
     return report
