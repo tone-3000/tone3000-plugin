@@ -104,7 +104,16 @@ bool seedHeader(const Json& model) {
 }
 
 bool seedModel(const Json& model) {
-  return seedHeader(model) && std::abs(model.at("weights").back().get<double>()) >= 1e-12;
+  if (!seedHeader(model) || std::abs(model.at("weights").back().get<double>()) < 1e-12)
+    return false;
+  const auto& layer = model.at("config").at("layers").at(0);
+  for (const auto& activation : layer.at("activation"))
+    if (std::abs(activation.at("negative_slope").get<double>() - 0.01) >= 1e-8)
+      return false;
+  for (const auto& weight : model.at("weights"))
+    if (std::abs(weight.get<double>()) > 3.4e38)
+      return false;
+  return true;
 }
 
 Capture inspectCapture(const juce::MemoryBlock& bytes) {

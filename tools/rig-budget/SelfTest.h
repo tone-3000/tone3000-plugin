@@ -132,6 +132,11 @@ void selfTest(const File& fixtures) {
     checkSkipped([](Json& m) { m["config"]["submodels"][0]["model"].erase("sample_rate"); });
     checkSkipped([](Json& m) { m["config"]["submodels"][0]["model"]["weights"].back() = 0.0; });
     checkSkipped([](Json& m) { m["config"]["submodels"][1]["model"]["weights"].back() = -1e-13; });
+    checkSkipped([](Json& m) { m["config"]["submodels"][1]["model"]["weights"][0] = 3.401e38; });
+    checkSkipped([](Json& m) {
+      auto& model = m["config"]["submodels"][0]["model"];
+      model["config"]["layers"][0]["activation"][0]["negative_slope"] = 0.01000005;
+    });
     auto boundary = pair.at("config").at("submodels").at(0).at("model");
     boundary["weights"].back() = -1e-12;
     check(inspectCapture(encoded(boundary)).canSeed, "Exact output scale boundary refused.");
