@@ -417,7 +417,10 @@ void playOverPendingLoad(bool removeBlock, bool live = true) {
     ASSERT_TRUE(proc.removeChainBlock("amp-A"));
 
   AudioRunner audio(proc);
-  ASSERT_TRUE(audio.waitForBlocks(4));  // ordinary recalls stage only during playback
+  // An ordinary recall stages only during playback.
+  for (int i = 0; i < 200 && audio.blockCount() < 4; ++i)
+    pumpMessages();
+  ASSERT_GE(audio.blockCount(), 4u);
   ASSERT_TRUE(live ? proc.playLivePreset(b) : proc.loadPreset(b));
   ASSERT_TRUE(pumpUntilActive(proc, b));
   EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
