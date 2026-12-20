@@ -1212,6 +1212,8 @@ private:
     double slimSize = 0.0;
     std::vector<uint8_t> bytes;
     PreparedBlockModel prepared;
+    // Keep an outgoing Live engine alive until the splice releases chainMutex.
+    std::unique_ptr<NamEngine> retiredNam;
   };
   struct StagedPreset {
     int generation = 0;

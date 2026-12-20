@@ -264,7 +264,7 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
     for (auto& b : l) {
       if (!b)
         continue;
-      if (liveCue && b->loaded && b->type != ChainBlockType::INSERT) {
+      if (liveCue && b->type != ChainBlockType::INSERT) {
         // Keep compatible histories. Mark a dormant right lane or a changed
         // engine for replacement from the cue, preserving the model cache.
         const auto it = stagedEngines->find(b->id);
@@ -275,8 +275,12 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
               (current->getVoiceCount() != next->getVoiceCount() ||
                current->getOversampleFactor() != next->getOversampleFactor() ||
                current->getSlimmableSize() != next->getSlimmableSize());
-          if (wakingRight || b->modelLoading || changed)
+          if (wakingRight || !b->loaded || changed) {
+            // Detach before applyBlockSettings can retier the outgoing NAM.
+            // Retain the block and its cache for the prepared replacement.
+            it->second.retiredNam = std::move(b->namEngine);
             b->loaded = false;
+          }
         }
       }
       live[b->id] = std::move(b);
@@ -301,8 +305,21 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // Mirrors setStereoMode: the right chain's engines must be ready before the
   // audio thread starts running them. (The other lanes are always live, so
   // their blocks are prepared as they load, like the Left chain's.)
-  if (snapStereo && !wasStereo && !liveCue)
-    prepareChain(lane(ChainSide::Right));
+  if (snapStereo && !wasStereo) {
+    auto& right = lane(ChainSide::Right);
+    if (!liveCue) {
+      prepareChain(right);
+    } else {
+      // The staged engines are already warm. Match prepareChain's gain
+      // starts so a fresh lane does not ramp up from zero for 50 ms.
+      for (auto& block : right) {
+        if (block->type == ChainBlockType::INSERT)
+          continue;
+        block->inputGainSmoother.setCurrentAndTargetValue(1.0f);
+        block->outputGainSmoother.setCurrentAndTargetValue(1.0f);
+      }
+    }
+  }
 
   // Engines kept by the reconciliation were built for the voice count in
   // force when they loaded. A restore can move the requirement (a stereo

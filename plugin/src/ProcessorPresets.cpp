@@ -411,6 +411,16 @@ bool TONE3000Processor::playLivePreset(const juce::String& id) {
       return false;
   }
 
+  // Earlier model jobs complete by block id. A cue reusing that id must
+  // wait for its owner to finish, or the job could replace the new sound.
+  {
+    juce::ScopedLock lock(chainMutex);
+    for (const auto& l : lanes)
+      for (const auto& block : l)
+        if (block && block->modelLoading && preparedLive->engines.count(block->id))
+          return false;
+  }
+
   auto staged = std::move(preparedLive);
   supersedeStagedPreset();
   applyPreset(id, staged->preset, staged.get());

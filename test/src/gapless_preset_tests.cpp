@@ -322,6 +322,93 @@ TEST(GaplessPresetTest, LiveCueUsesTheDestinationTierAndRoutingAtTheSplice) {
   EXPECT_FALSE(proc.isSpreadPre());
 }
 
+TEST(GaplessPresetTest, LiveWakesFreshRightGainsWithoutFadingFromZero) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto mono = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto store = proc.presetStoreForTransfer();
+  auto preset = store.load(mono);
+  auto snapshot = preset.getChildWithName("ChainSnapshot");
+  snapshot.setProperty("stereoEnabled", true, nullptr);
+  auto right = snapshot.getChildWithName("RightChainBlocks");
+  ASSERT_TRUE(right.isValid());
+  auto cab = makeIrBlockTree("right-cab", 8, 800);
+  cab.setProperty("inputGain", 0.6, nullptr);   // +4.8 dB
+  cab.setProperty("outputGain", 0.55, nullptr); // +2.4 dB
+  cab.setProperty("mix", 0.0, nullptr);         // isolate post-mix gain from the IR response
+  right.appendChild(cab, nullptr);
+  const auto stereo = store.save("Stereo", preset).id;
+  ASSERT_TRUE(prepareLive(proc, stereo).wasOk());
+  ASSERT_TRUE(proc.playLivePreset(stereo));
+  ASSERT_TRUE(pumpUntilActive(proc, stereo));
+
+  // Measure before the normal output switch ramp. A zero-start smoother
+  // would cost the first block more than 15 dB at either gain stage.
+  proc.getParameters().getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+  const auto sine = makeSine(kBlock, 250.0, 0.25f);
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer midi;
+  auto process = [&] {
+    for (int c = 0; c < 2; ++c)
+      buffer.copyFrom(c, 0, sine.data(), kBlock);
+    proc.processBlock(buffer, midi);
+  };
+  process();
+  const auto first = proc.getMeterLevels()["blocks"]["right-cab"];
+  ASSERT_TRUE(first.isObject());
+  EXPECT_GT(static_cast<float>(first["in"]), -15.0f);
+  EXPECT_GT(static_cast<float>(first["out"]), -15.0f);
+  for (int i = 0; i < 12; ++i)
+    process();
+  const auto settled = proc.getMeterLevels()["blocks"]["right-cab"];
+  const float inputDb = juce::Decibels::gainToDecibels(0.25f);
+  EXPECT_NEAR(static_cast<float>(settled["in"]), inputDb + 4.8f, 0.1f);
+  EXPECT_NEAR(static_cast<float>(settled["out"]), inputDb + 2.4f, 0.1f);
+}
+
+TEST(GaplessPresetTest, LiveWaitsForAnEarlierLoadOnTheSameBlockId) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto store = proc.presetStoreForTransfer();
+  auto preset = store.load(a);
+  auto amp = preset.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks")
+                 .getChildWithProperty("id", "amp-A");
+  ASSERT_TRUE(amp.isValid());
+  amp.setProperty("slimSize", 1.0, nullptr);
+  const auto b = store.save("Full", preset).id;
+  ASSERT_TRUE(prepareLive(proc, b).wasOk());
+
+  // A recent callback makes the cached model job wait for its swap fade.
+  // Hold back the next callback until the cue has checked ownership.
+  const auto model = juce::JSON::parse(amp["toneJson"].toString())["models"][0];
+  juce::AudioBuffer<float> buffer(2, kBlock);
+  juce::MidiBuffer midi;
+  buffer.clear();
+  proc.processBlock(buffer, midi);
+  ASSERT_TRUE(proc.switchModel("amp-A", 100, model));
+  auto loading = [&] { return static_cast<bool>(proc.getChainState(-1)["chain"][0]["modelLoading"]); };
+  ASSERT_TRUE(loading());
+  EXPECT_FALSE(proc.playLivePreset(b));
+  EXPECT_FALSE(proc.isChainEditFadeHeld());
+  EXPECT_EQ(activePresetId(proc), a);
+
+  AudioRunner audio(proc);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (loading() && std::chrono::steady_clock::now() < deadline)
+    pumpMessages();
+  ASSERT_FALSE(loading());
+  ASSERT_TRUE(proc.playLivePreset(b));
+  ASSERT_TRUE(pumpUntilActive(proc, b));
+  EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
+}
+
 TEST(GaplessPresetTest, LiveRejectsStaleVoicesAndBufferBeforeMuting) {
   TempPresetDir tmp;
   ChainTestProcessor proc;
