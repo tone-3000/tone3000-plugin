@@ -3308,6 +3308,9 @@ struct DynamicAmpTests : juce::UnitTest {
     expect(chain.state().findBlock("blk-2") != nullptr);
     if (!chain.state().findBlock("blk-2")) return;
     press("DYNAMIC AMP");
+    auto* proposed = drive::buttonNamed(root, "Enable");
+    expect(proposed && proposed->getDescription().contains("Gain always changes") &&
+           proposed->getDescription().contains("Copy row 1"));
     expect(!state().enabled);
     expect(!drive::buttonNamed(root, "MATCH DRIVE"));
     expect(drive::unnamedFocusables(root).isEmpty());
@@ -3319,6 +3322,8 @@ struct DynamicAmpTests : juce::UnitTest {
     expectEquals(static_cast<int>(loaded.axes.size()), 7);
     expect(!loaded.rectangular);
     if (!loaded.enabled || loaded.axes.size() != 7) return;
+    auto* edit = drive::buttonNamed(root, "Edit captures");
+    expect(edit && edit->getDescription() == "Measured position");
 
     beginTest("All measured controls have named sliders, keyboard input and MIDI targets");
     for (size_t i = 0; i < loaded.axes.size(); ++i) {
@@ -3337,6 +3342,9 @@ struct DynamicAmpTests : juce::UnitTest {
       chain.refresh();
       expectWithinAbsoluteError(state().axes[i].value, 0.01, 0.0001);
     }
+
+    edit = drive::buttonNamed(root, "Edit captures");
+    expect(edit && edit->getDescription() == "Estimated between captures");
 
     beginTest("A failed edit leaves the live bank usable. A missing bank retries at the saved values.");
     auto publish = [&](bool unavailable, bool loading) {
@@ -3430,6 +3438,7 @@ struct DynamicAmpTests : juce::UnitTest {
       high->setText("4", true);
       drive::wait(30);
       expect(enable->isEnabled());
+      expect(enable->getDescription().contains("Gain 3.5"));
       auto* blend = drive::buttonNamed(catalog, "BLEND");
       auto* match = drive::buttonNamed(catalog, "MATCH DRIVE");
       expect(blend && match && blend->getToggleState() && !match->getToggleState());

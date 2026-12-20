@@ -1051,6 +1051,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     DynamicAmpSettings dynamicSettings;
     bool dynamicLoading = false;
     bool dynamicUnavailable = false, driveMatched = false;
+    DynamicAmp::BlendCheck blendCheck;
     juce::String dynamicError;
     bool rtFailed = false;
     juce::String irImage;  // loaded IR blocks only
@@ -1126,6 +1127,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
         row.activeModelId = block->activeModelId;
         row.dynamicSettings = block->dynamicSettings;
         row.driveMatched = block->dynamicAmp && block->dynamicAmp->matchesDrive();
+        if (block->dynamicAmp) row.blendCheck = block->dynamicAmp->blendCheck();
         row.dynamicLoading = block->dynamicLoading ||
                              (block->dynamicSettings.layout && block->modelLoading);
         row.dynamicUnavailable = block->dynamicSettings.layout && !block->dynamicAmp &&
@@ -1226,6 +1228,10 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
       auto dynamic = row.dynamicSettings.toVar(row.dynamicLoading, row.dynamicError);
       dynamic.getDynamicObject()->setProperty("unavailable", row.dynamicUnavailable);
       dynamic.getDynamicObject()->setProperty("driveMatched", row.driveMatched);
+      if (row.blendCheck.setting >= 0) {
+        dynamic.getDynamicObject()->setProperty("blendSetting", row.blendCheck.setting);
+        dynamic.getDynamicObject()->setProperty("blendError", row.blendCheck.relativeError);
+      }
       item->setProperty("dynamicAmp", dynamic);
       item->setProperty("loaded", row.loaded);
       item->setProperty("loadFailed", row.loadFailed);

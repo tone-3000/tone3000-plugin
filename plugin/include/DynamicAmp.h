@@ -40,6 +40,13 @@ public:
   int warmupFrames() const;
   bool matchesDrive() const { return matched; }
 
+  // Loader diagnostics only. A negative setting means no independent check.
+  struct BlendCheck {
+    float setting = -1;
+    double relativeError = 0;
+  };
+  BlendCheck blendCheck() const { return worst; }
+
   // 'render' is the exact single-NAM calibration, engine and level path.
   // Scratch and output are preallocated. JUCE's non-owning AudioBuffer views
   // have inline channel pointers for the one/two channels used here.
@@ -98,6 +105,8 @@ private:
   bool matched = false;
   std::array<int, capturegrid::maxCaptures> order{};
   bool measureDrive = false;
+  std::array<float, capturegrid::maxCaptures> sweepValues{};
+  BlendCheck worst;
   Engines engines;
   int count;
   std::array<float, capturegrid::maxCaptures> polarity{};

@@ -141,11 +141,13 @@ struct DynamicAmpState {
   struct Axis {
     juce::String id, label;
     double low, high, value;  // Measured endpoints and position within them, all in [0, 1].
+    std::vector<double> stops;  // In model order, including repeated positions.
   };
   bool enabled = false, loading = false, rectangular = false, driveMatched = false;
   // The saved set is intact, but only its original capture could be loaded.
   bool unavailable = false;
   juce::String error, manualAxis;
+  double blendSetting = -1, blendError = 0;
   std::vector<Model> models;
   std::vector<Axis> axes;
 };

@@ -134,6 +134,10 @@ juce::var DynamicAmpSettings::toVar(bool loading, const juce::String& error) con
       axis->setProperty("min", layout->grid.low[a]);
       axis->setProperty("max", layout->grid.high[a]);
       axis->setProperty("value", position[a]);
+      juce::Array<juce::var> stops;
+      for (int i = 0; i < layout->grid.count; ++i)
+        stops.add(layout->grid.position(i)[a]);
+      axis->setProperty("stops", stops);
       axes.add(juce::var(axis.get()));
     }
     state->setProperty("axes", axes);
@@ -149,11 +153,14 @@ DynamicAmp::DynamicAmp(Engines extras, const DynamicAmpSettings& settings)
   const auto& grid = settings.layout->grid;
   measureDrive = grid.gainSweep() && settings.layout->models[0]["dynamicDrive"].isBool() &&
                  static_cast<bool>(settings.layout->models[0]["dynamicDrive"]);
-  if (measureDrive) {
-    for (int i = 0; i < count; ++i)
+  if (std::count(grid.active.begin(), grid.active.end(), true) == 1) {
+    const auto axis = std::find(grid.active.begin(), grid.active.end(), true) - grid.active.begin();
+    for (int i = 0; i < count; ++i) {
+      sweepValues[i] = grid.values[i][axis];
       order[i] = i;
+    }
     std::sort(order.begin(), order.begin() + count, [&](int a, int b) {
-      return grid.values[a][0] < grid.values[b][0];
+      return sweepValues[a] < sweepValues[b];
     });
   }
   setPosition(settings, true);
@@ -271,12 +278,24 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
   // The card can switch tiers in place. Check both while the engines are
   // private to the loader, and require a consistent polarity correction.
   const double size = anchor.getSlimmableSize();
+  worst = {};
+  // Each interior point on a one-dial sweep can serve as a held-out
+  // measurement. The existing probes feed every model the same signal, so
+  // compare raw Blend only when the input calibrations agree.
+  bool canCheck = count >= 3 && sweepValues[order.front()] < sweepValues[order[count - 1]];
+  for (const auto& engine : engines) {
+    if (engine && (engine->hasInputLevel() != anchor.hasInputLevel() ||
+                   (anchor.hasInputLevel() && std::abs(engine->getInputLevel() - anchor.getInputLevel()) > 0.01)))
+      canCheck = false;
+  }
   std::vector<Response> responses(static_cast<size_t>(count));
   const auto check = [&](float drive, bool first) -> juce::String {
     const auto reference = probe(anchor, drive);
     for (int i = 0; i < count; ++i) {
-      if (!engines[i])
+      if (!engines[i]) {
+        if (canCheck) responses[i] = reference;
         continue;
+      }
       auto& response = responses[i];
       response = probe(*engines[i], drive);
       const float sign = relativePolarity(reference, response);
@@ -291,6 +310,23 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
       for (int j = 0; j < i; ++j)
         if (engines[j] && relativePolarity(responses[j], response) != 1.0f)
           return "Two captures conflict when blended. Choose aligned takes of the same amp.";
+    }
+    if (!canCheck) return {};
+    for (int j = 1; j + 1 < count; ++j) {
+      const int lo = order[j - 1], held = order[j], hi = order[j + 1];
+      const double t = (sweepValues[held] - sweepValues[lo]) / (sweepValues[hi] - sweepValues[lo]);
+      double error = 0, power = 0;
+      for (int n = 1024; n < probeLength; ++n) {
+        const double estimate = (1 - t) * responses[lo][n] + t * responses[hi][n];
+        const double actual = responses[held][n];
+        error += (estimate - actual) * (estimate - actual);
+        power += actual * actual;
+      }
+      if (power > 1e-20 && std::isfinite(error) && std::isfinite(power)) {
+        const double relative = std::sqrt(error / power);
+        if (worst.setting < 0 || relative > worst.relativeError)
+          worst = {sweepValues[held], relative};
+      }
     }
     return {};
   };

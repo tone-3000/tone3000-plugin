@@ -113,6 +113,59 @@ private:
   std::array<Settings, maxCaptures> positions{}, previous{}, next{};
 };
 
+// Guide a new measurement without changing the map. Only one dial moves
+// from an existing take. Prefer a dial that has never been measured alone,
+// then a missing combination, then the midpoint of the widest interval.
+struct NextCapture {
+  int row = -1, axis = -1;
+  float value = 0;
+  bool linked = false;
+};
+
+inline NextCapture suggest(const Grid& grid) {
+  NextCapture best;
+  if (!grid.valid()) return best;
+  float widest = 0;
+  for (int a = 0; a < numAxes; ++a) {
+    if (!grid.active[a]) continue;
+    if (!grid.rectangular) {
+      NextCapture gap;
+      bool isolated = false;
+      for (int i = 0; i < grid.count; ++i) {
+        auto target = grid.values[i];
+        for (int j = 0; j < grid.count; ++j) {
+          target[a] = grid.values[j][a];
+          if (target[a] == grid.values[i][a]) continue;
+          const auto end = grid.values.begin() + grid.count;
+          if (std::find(grid.values.begin(), end, target) != end)
+            isolated = true;
+          else if (gap.row < 0)
+            gap = {i, a, target[a]};
+        }
+      }
+      if (!isolated) {
+        gap.linked = true;
+        return gap;
+      }
+      if (best.row < 0) best = gap;
+      continue;
+    }
+    for (int i = 0; i < grid.count; ++i) {
+      const auto lo = grid.values[i][a];
+      auto hi = grid.high[a];
+      for (int j = 0; j < grid.count; ++j)
+        if (grid.values[j][a] > lo) hi = std::min(hi, grid.values[j][a]);
+      // The setup table shows three decimal places on a 0..10 dial.
+      const float mid = std::round((lo + hi) * 5000.0f) / 10000.0f;
+      if (hi - lo > widest && mid > lo && mid < hi) {
+        widest = hi - lo;
+        best = {i, a, mid};
+      }
+    }
+  }
+  return best;
+}
+
 inline Grid invalid(const char* reason) {
   Grid grid;
   grid.error = reason;

@@ -28,6 +28,7 @@ private:
   void apply();
   void updateView();
   void syncDials();
+  void updateFeedback();
 
   Services& services_;
   const std::string blockId_;
@@ -37,7 +38,7 @@ private:
   std::vector<Model> models_;
   DynamicAmpState state_;
   bool available_ = false, editing_ = false, authorizing_ = false, applying_ = false, focusOnLoad_ = false;
-  juce::String error_;
+  juce::String error_, positionLabel_, checkLabel_;
   PillButton edit_{"Edit captures", PillButton::Style::outline};
   PillButton retry_{"Retry", PillButton::Style::filled};
   PillButton off_{"Turn off", PillButton::Style::outline};

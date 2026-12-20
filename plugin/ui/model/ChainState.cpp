@@ -180,12 +180,15 @@ ChainItem parseItem(const juce::var& v) {
     state.loading = boolean(amp, "loading") || (state.unavailable && item.modelLoading);
     state.rectangular = boolean(amp, "rectangular");
     state.driveMatched = boolean(amp, "driveMatched");
+    state.blendSetting = num(amp, "blendSetting", -1);
+    state.blendError = num(amp, "blendError");
     state.error = str(amp, "error");
     state.manualAxis = str(amp, "manualAxis");
     state.models = list<Model>(amp, "models", Model::parse);
     state.axes = list<DynamicAmpState::Axis>(amp, "axes", [](const juce::var& axis) {
       return DynamicAmpState::Axis{str(axis, "id"), str(axis, "label"),
-                                   num(axis, "min"), num(axis, "max"), num(axis, "value")};
+                                   num(axis, "min"), num(axis, "max"), num(axis, "value"),
+                                   numbers(axis, "stops")};
     });
   }
   return item;

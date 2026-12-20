@@ -83,6 +83,38 @@ TEST(CaptureGridTest, AutomaticSelectionSpansPackAndIncludesCurrentCapture) {
   EXPECT_TRUE(capturegrid::select({"Pack", "Pack Gain 5"}, 0).empty());
 }
 
+TEST(CaptureGridTest, NextMeasurementSeparatesDialsBeforeFillingOtherGaps) {
+  // Gain is isolated by rows 0 and 1. Bass is never varied on its own.
+  const auto grid = infer({"Amp Gain 2 Bass 2", "Amp Gain 5 Bass 2", "Amp Gain 8 Bass 6"});
+  checkAnchors(grid);
+  const auto next = suggest(grid);
+  EXPECT_TRUE(next.linked);
+  EXPECT_EQ(next.row, 0);
+  EXPECT_EQ(next.axis, 1);
+  EXPECT_FLOAT_EQ(next.value, 0.6f);
+
+  const auto corner = infer({"Amp Gain 2 Bass 2", "Amp Gain 8 Bass 2", "Amp Gain 8 Bass 6"});
+  const auto missing = suggest(corner);
+  ASSERT_GE(missing.axis, 0);
+  ASSERT_GE(missing.row, 0);
+  EXPECT_FALSE(missing.linked);
+  auto target = corner.values[missing.row];
+  target[missing.axis] = missing.value;
+  EXPECT_EQ(target, detect("Amp Gain 2 Bass 6").values);
+}
+
+TEST(CaptureGridTest, NextMeasurementUsesRealDialUnitsAndSkipsUnknownValues) {
+  const auto sweep = infer({"Amp Bass 8", "Amp Bass 2", "Amp Bass 7"});
+  const auto next = suggest(sweep);
+  EXPECT_FALSE(next.linked);
+  EXPECT_EQ(next.row, 1);
+  EXPECT_EQ(next.axis, 1);
+  EXPECT_FLOAT_EQ(next.value, 0.45f);
+  EXPECT_FLOAT_EQ(suggest(infer({"Amp Gain 10", "Amp Gain 0"})).value, 0.5f);
+  EXPECT_EQ(suggest(infer({"Amp Gain 8", "Amp Gain 8"})).row, -1);
+  EXPECT_EQ(suggest(infer({"Amp Gain 5", "Amp Gain 5.001"})).row, -1);
+}
+
 TEST(CaptureGridTest, NonUniformSweepUsesAdjacentTakesAndClampsToMeasuredEndpoints) {
   const Grid grid = infer({"SVT Bass 8 Gain 3", "SVT Bass 2 Gain 3", "SVT Bass 3.5 Gain 3"});
   checkAnchors(grid);

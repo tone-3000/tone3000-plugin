@@ -185,9 +185,12 @@ bool MockBackend::setDynamicAmp(const std::string& blockId, const juce::var& mod
     if (current < 0 || !grid.valid()) return false;
     juce::Array<juce::var> axes;
     for (int a = 0; a < capturegrid::numAxes; ++a)
-      if (grid.active[a])
-        axes.add(obj({{"id", capturegrid::ids[a]}, {"label", capturegrid::labels[a]},
+      if (grid.active[a]) {
+        juce::Array<juce::var> stops;
+        for (int i = 0; i < grid.count; ++i) stops.add(grid.position(i)[a]);
+        axes.add(obj({{"id", capturegrid::ids[a]}, {"label", capturegrid::labels[a]}, {"stops", stops},
                       {"min", grid.low[a]}, {"max", grid.high[a]}, {"value", grid.position(current)[a]}}));
+      }
     state = obj({{"enabled", true}, {"models", models}, {"manualAxis", manualAxis},
                  {"axes", axes}, {"rectangular", grid.rectangular}});
   }

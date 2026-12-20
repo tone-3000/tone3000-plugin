@@ -117,7 +117,24 @@ public:
   bool manual = false;
   capturegrid::Grid grid;
 
-  bool matching() const { return drive_.isOn(1); }
+  juce::String guidance() const {
+    if (!grid.valid()) return grid.error;
+    const auto next = capturegrid::suggest(grid);
+    if (next.row < 0) return "Keep the same amp, channel and recording setup.";
+    const juce::String dial = capturegrid::labels[next.axis];
+    const juce::String value = dialText(next.value);
+    const juce::String action = grid.count == kCaptures ? "Check separately" : "Next capture";
+    if (std::count(grid.active.begin(), grid.active.end(), true) == 1)
+      return action + " at " + dial + " " + value + ". Keep all other settings fixed.";
+    int row = 0, selected = 0;
+    for (const auto& entry : rows_) {
+      ++row;
+      if (entry.index >= 0 && selected++ == next.row) break;
+    }
+    const auto reason = next.linked ? dial + " always changes with other dials. "
+                                   : grid.rectangular ? action + ". " : juce::String("Missing combination. ");
+    return reason + "Copy row " + juce::String(row) + " and change only " + dial + " to " + value + ".";
+  }
 
   juce::var payload() const {
     juce::Array<juce::var> result;
@@ -125,7 +142,7 @@ public:
       if (row.index < 0) continue;
       auto model = models_[static_cast<size_t>(row.index)].raw.clone();
       model.getDynamicObject()->removeProperty("dynamicDrive");
-      if (result.isEmpty() && grid.gainSweep() && matching())
+      if (result.isEmpty() && grid.gainSweep() && drive_.isOn(1))
         model.getDynamicObject()->setProperty("dynamicDrive", true);
       if (manual) {
         auto* values = new juce::DynamicObject();
@@ -144,7 +161,7 @@ public:
     drive_.setTopLeftPosition(mode_.getRight() + 16, 16);
     for (int i = 0; i < kCaptures; ++i) {
       auto& row = rows_[i];
-      row.pick.setBounds(kInset, kFirstRow + i * kRowHeight, cell(0).getX() - kInset - 10, kRowHeight - 4);
+      row.pick.setBounds(kInset + 18, kFirstRow + i * kRowHeight, cell(0).getX() - kInset - 28, kRowHeight - 4);
       for (int a = 0; a < kAxes; ++a)
         row.fields[a].setBounds(cell(a).withY(row.pick.getY()).reduced(3, 0));
     }
@@ -162,7 +179,10 @@ public:
                mode_.getRight() + 16, 11, 405, 30, juce::Justification::centredLeft);
     g.setColour(theme::kMuted);
     g.setFont(Fonts::mono(11));
-    g.drawText("CAPTURE", kInset + 10, 41, 190, 22, juce::Justification::centredLeft);
+    g.drawText("CAPTURE", kInset + 28, 41, 190, 22, juce::Justification::centredLeft);
+    for (int i = 0; i < kCaptures; ++i)
+      if (rows_[i].index >= 0)
+        g.drawText(juce::String(i + 1), kInset, rows_[i].pick.getY(), 12, kRowHeight - 4, juce::Justification::centred);
     for (int a = 0; a < kAxes; ++a) {
       const auto column = cell(a);
       if (!manual && !std::any_of(rows_.begin(), rows_.end(), [a](const Row& row) {
@@ -326,7 +346,7 @@ DynamicAmpView::DynamicAmpView(Services& services, const ChainItem& block, std::
     if (keyboard) focusContent();
   };
   apply_.onClick = [this] { apply(); };
-  apply_.setHelpText("Load the selected captures. Each additional capture uses more CPU.");
+  apply_.setHelpText("Use the same amp, channel and recording setup. More captures use more CPU.");
 }
 
 DynamicAmpView::~DynamicAmpView() = default;
@@ -411,6 +431,7 @@ void DynamicAmpView::syncDials() {
       dial->knob->onChange = [this, id = axis.id](float v) {
         if (state_.unavailable || state_.loading) return;
         services_.chain.setDynamicAmpAxis(blockId_, id, v);
+        updateFeedback();
         repaint();
       };
       addChildComponent(*dial->knob);
@@ -420,6 +441,31 @@ void DynamicAmpView::syncDials() {
     dial.scale = scales::linear(axis.low * 10, axis.high * 10, {}, 2);
     dial.knob->setValue(static_cast<float>(axis.value));
   }
+}
+
+void DynamicAmpView::updateFeedback() {
+  positionLabel_.clear();
+  checkLabel_.clear();
+  if (!editing_ && !state_.unavailable && !state_.loading && !dials_.empty()) {
+    // All dials must point at the same row. Independently measured settings
+    // can still combine to an unmeasured position in a sparse bank.
+    positionLabel_ = "Estimated between captures";
+    for (size_t row = 0; row < state_.models.size(); ++row) {
+      size_t a = 0;
+      for (; a < dials_.size(); ++a) {
+        const auto& stops = state_.axes[a].stops;
+        if (row >= stops.size() || std::abs(stops[row] - dials_[a]->knob->value()) > 1e-6) break;
+      }
+      if (a == dials_.size()) {
+        positionLabel_ = "Measured position";
+        break;
+      }
+    }
+    if (state_.blendSetting >= 0 && state_.axes.size() == 1)
+      checkLabel_ = "Blend check at " + state_.axes.front().label + " " + dialText(static_cast<float>(state_.blendSetting)) +
+                    "   /   Worst probe error " + juce::String(state_.blendError * 100, 1) + "% RMS";
+  }
+  edit_.setDescription(checkLabel_.isEmpty() ? positionLabel_ : positionLabel_ + ". " + checkLabel_);
 }
 
 void DynamicAmpView::updateView() {
@@ -437,6 +483,7 @@ void DynamicAmpView::updateView() {
     setup_->setVisible(editing_);
     setup_->setEnabled(!busy && available_);
     apply_.setEnabled(!busy && available_ && setup_->grid.valid());
+    apply_.setDescription(setup_->guidance());
     const juce::String label = busy ? "Loading" : state_.enabled ? "Apply" : "Enable";
     if (apply_.getButtonText() != label) {
       apply_.setLabel(label);
@@ -450,6 +497,7 @@ void DynamicAmpView::updateView() {
     dial->knob->setInterceptsMouseClicks(ready, ready);
     dial->knob->setAlpha(ready ? 1.0f : theme::kDisabledOpacity);
   }
+  updateFeedback();
   resized();
   repaint();
 }
@@ -489,9 +537,28 @@ void DynamicAmpView::paint(juce::Graphics& g) {
     g.drawText(title_, kInset, 11, getWidth() - 290, 30, juce::Justification::centredLeft);
     g.setColour(theme::kBorder);
     g.fillRect(kInset, 52, getWidth() - 2 * kInset, 1);
+    g.setFont(Fonts::sans(14, true));
+    g.setColour(theme::kWhite);
+    g.drawText(positionLabel_, kInset, 59, getWidth() - 2 * kInset, 24, juce::Justification::centred);
+    g.setFont(Fonts::sans(13));
+    g.setColour(theme::kMuted);
+    g.drawText(checkLabel_, kInset, 217, getWidth() - 2 * kInset, 20, juce::Justification::centred);
     g.setFont(Fonts::mono(13));
-    for (const auto& dial : dials_) {
+    for (size_t i = 0; i < dials_.size(); ++i) {
+      const auto& dial = dials_[i];
       const auto x = dial->knob->getX(), width = dial->knob->getWidth();
+      const auto& stops = state_.axes[i].stops;
+      if (dial->knob->isEnabled() && !stops.empty()) {
+        const float span = static_cast<float>(theme::kKnobSizePrimary);
+        const float left = x + (width - span) / 2;
+        g.setColour(theme::kBorder);
+        g.fillRect(left, 208.0f, span, 1.0f);
+        g.setColour(theme::kWhite);
+        for (auto stop : stops)
+          g.fillEllipse(left + static_cast<float>(stop) * span - 2, 206.5f, 4, 4);
+        g.setColour(theme::kBrandYellow);
+        g.fillEllipse(left + dial->knob->value() * span - 3, 205.5f, 6, 6);
+      }
       g.setColour(dial->knob->isEnabled() ? theme::kBrandYellow : theme::kMuted);
       g.drawText(dial->scale.format(dial->knob->value()), x, 185, width, 18, juce::Justification::centred);
     }
@@ -506,17 +573,12 @@ void DynamicAmpView::paint(juce::Graphics& g) {
     status = error_;
   else if (editing_ && !available_)
     status = "Load the full model list to edit these captures.";
-  else if (editing_ && setup_ && !setup_->grid.valid())
-    status = setup_->grid.error;
+  else if (editing_ && setup_)
+    status = apply_.getDescription();
   else {
-    const bool rectangular = editing_ ? setup_->grid.rectangular : state_.rectangular;
-    const auto count = editing_ ? setup_->grid.count : static_cast<int>(state_.models.size());
-    status = juce::String(count) + " captures. ";
-    if (!rectangular) status += "Some settings are linked. ";
-    if (editing_ && setup_->grid.gainSweep() && setup_->matching())
-      status += "Match Drive estimates gain between takes. Use the same amp, channel and setup.";
-    else if (editing_) status += "Match the amp, channel and recording setup. More captures use more CPU.";
-    else if (state_.driveMatched) status += "Drive matched where the captures agree. Other intervals use Blend.";
+    status = juce::String(static_cast<int>(state_.models.size())) + " captures. ";
+    if (!state_.rectangular) status += "Some combinations are missing. ";
+    if (state_.driveMatched) status += "Drive matched where the captures agree. Other intervals use Blend.";
     else if (!state_.models.empty() && static_cast<bool>(state_.models[0].raw["dynamicDrive"]))
       status += "No reliable drive match. Using Blend.";
     else status += "Each knob spans its recorded range.";

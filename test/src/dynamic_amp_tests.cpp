@@ -166,6 +166,91 @@ TEST_F(DynamicAmpTest, ChecksEveryCorrectedPairEvenWhenBothCapturesMatchTheAncho
   EXPECT_TRUE(check(1.5, -2).isNotEmpty());
 }
 
+TEST_F(DynamicAmpTest, ChecksAnInteriorCaptureAgainstItsTwoNeighboursOnBothTiers) {
+  struct Scaled : nam::DSP, nam::SlimmableModel {
+    Scaled(double lite, double full) : nam::DSP(1, 1, kFs), lo(lite), hi(full) {}
+    void SetSlimmableSize(double size) override { factor = size < 0.5 ? lo : hi; }
+    void process(NAM_SAMPLE** in, NAM_SAMPLE** out, int frames) override {
+      for (int n = 0; n < frames; ++n) out[0][n] = factor * in[0][n];
+    }
+    double lo, hi, factor = 1;
+  };
+  const auto engine = [](double lite, double full) {
+    std::vector<std::unique_ptr<nam::DSP>> instances;
+    instances.push_back(std::make_unique<Scaled>(lite, full));
+    auto result = std::make_unique<NamEngine>(std::move(instances), 1);
+    result->prepare(127);
+    return result;
+  };
+  // The anchor is the held-out model a quarter of the way from Bass 2 to 10.
+  // Correcting the reversed endpoint gives 0.75 * 1 + 0.25 * 3 = 1.5.
+  models = juce::JSON::parse(R"([
+    {"id":101,"name":"Atlas Bass 10","model_url":"file:///b.nam"},
+    {"id":100,"name":"Atlas Bass 4"},
+    {"id":102,"name":"Atlas Bass 2","model_url":"file:///c.nam"}
+  ])");
+  juce::String error;
+  auto settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr);
+  const auto check = [&](double lite, double full) {
+    auto anchor = engine(lite, full);
+    DynamicAmp::Engines extras;
+    extras[0] = engine(-3, -3);
+    extras[2] = engine(1, 1);
+    DynamicAmp amp(std::move(extras), settings);
+    EXPECT_TRUE(amp.validateAndPrepare(*anchor, 127).isEmpty());
+    return amp.blendCheck();
+  };
+  EXPECT_NEAR(check(1.5, 1.5).relativeError, 0.0, 1e-6);
+  const auto mismatch = check(1.5, 2);
+  EXPECT_FLOAT_EQ(mismatch.setting, 0.4f);
+  EXPECT_NEAR(mismatch.relativeError, 0.25, 1e-6);
+  EXPECT_NEAR(check(2, 1.5).relativeError, 0.25, 1e-6);
+  models[0].getDynamicObject()->setProperty("name", "Atlas Bass 10 Gain 2");
+  models[1].getDynamicObject()->setProperty("name", "Atlas Bass 4 Gain 5");
+  models[2].getDynamicObject()->setProperty("name", "Atlas Bass 2 Gain 8");
+  settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr);
+  EXPECT_LT(check(1.5, 2).setting, 0);
+}
+
+TEST_F(DynamicAmpTest, RestoreChecksRealA2AgainstTheSavedMiddleCapture) {
+  // A 1.0x model at Gain 5 differs from the 0.75x predicted by the two
+  // endpoints. Restore must retain the actual model and publish the error.
+  auto block = fixture(-0.5);
+  auto cache = block.getChildWithName("ModelCache");
+  auto copy = cache.getChildWithProperty("modelId", 100).createCopy();
+  ASSERT_TRUE(copy.isValid());
+  copy.setProperty("modelId", 102, nullptr);
+  cache.appendChild(copy, nullptr);
+  models = juce::JSON::parse(block["toneJson"].toString())["models"];
+  auto middle = models[0].clone();
+  middle.getDynamicObject()->setProperty("name", "Atlas Gain 5");
+  middle.getDynamicObject()->setProperty("id", 102);
+  models.getArray()->add(middle);
+  juce::String error;
+  auto settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr);
+  settings.position[0] = 0.5f;
+  settings.write(block);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(block, nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.setPlayConfigDetails(2, 2, kFs, 127);
+  proc.prepareToPlay(kFs, 127);
+  proc.restoreFromTree(snapshot);
+  ASSERT_TRUE(loaded(proc));
+  const auto restored = bank(proc);
+  ASSERT_TRUE(restored.hasProperty("blendError")) << restored["error"].toString();
+  EXPECT_NEAR(static_cast<double>(restored["blendSetting"]), 0.5, 1e-6);
+  EXPECT_NEAR(static_cast<double>(restored["blendError"]), 0.25, 1e-4);
+  EXPECT_EQ(restored["axes"][0]["stops"].size(), 3);
+  const double level = settledLevel();
+  ASSERT_GT(level, 1e-5);
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.0));
+  EXPECT_NEAR(settledLevel() / level, 1.0, 0.01);
+}
+
 TEST_F(DynamicAmpTest, WeightRampRunsBothEnginesAcrossShortAndPartialSlices) {
   const auto raw = fixture(1.0);
   models = juce::JSON::parse(raw["toneJson"].toString())["models"];
@@ -212,6 +297,11 @@ TEST_F(DynamicAmpTest, WeightRampRunsBothEnginesAcrossShortAndPartialSlices) {
 TEST_F(DynamicAmpTest, RealA2EndpointsAndMidpointCorrectPolarityAndKeepAnchorWarm) {
   ASSERT_NO_FATAL_FAILURE(load());
   ASSERT_TRUE(static_cast<bool>(bank(proc)["enabled"])) << bank(proc)["error"].toString();
+  EXPECT_FALSE(bank(proc).hasProperty("blendError"));
+  const auto stops = bank(proc)["axes"][0]["stops"];
+  ASSERT_EQ(stops.size(), 2);
+  EXPECT_FLOAT_EQ(static_cast<float>(stops[0]), 0.0f);
+  EXPECT_FLOAT_EQ(static_cast<float>(stops[1]), 1.0f);
   EXPECT_FALSE(proc.setDynamicAmpAxis("amp", "bass", 0.5));
   EXPECT_FALSE(proc.setDynamicAmpAxis("amp", "gain", std::numeric_limits<double>::quiet_NaN()));
 
