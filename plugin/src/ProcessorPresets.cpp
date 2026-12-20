@@ -246,8 +246,15 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
-      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
+      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId) {
+        // Even when the model ID stays the same, a different A2 tier needs
+        // new histories. Share the live weights without reparsing the preset.
+        if (kept->namEngine && kept->namEngine->needsTierSwitch(engine.slimSize)) {
+          engine.tier = kept->namEngine->planTier(engine.slimSize);
+          engines[blockId] = std::move(engine);
+        }
         continue;
+      }
 
       // Bytes in hand: embedded in the preset, else cached on the kept block.
       for (const auto& cached : blockState.getChildWithName("ModelCache"))
@@ -276,6 +283,11 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
       return;  // superseded
     const juce::String filename = "model " + juce::String(engine.modelId) +
                                   (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
+    if (engine.tier.weights) {
+      engine.tier.prepare();
+      continue;
+    }
+
     engine.prepared =
         prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize);
     std::vector<uint8_t>().swap(engine.bytes);
@@ -322,6 +334,17 @@ int TONE3000Processor::supersedeStagedPreset() {
 
 void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
                                     StagedPreset* staged) {
+  if (staged) {
+    for (const auto& entry : staged->engines) {
+      const auto& tier = entry.second.tier;
+      if (tier.weights && tier.bank.empty()) {
+        // Allocation failed. Never label the playing tier as the new preset.
+        supersedeStagedPreset();
+        juce::Logger::writeToLog("[Presets] Could not prepare the new A2 size.");
+        return;
+      }
+    }
+  }
   // The whole chain is replaced and the faceplate parameters jump with it,
   // so the output is muted across the splice.
   ChainEditFade editFade(*this, kSwitchFadeSeconds);

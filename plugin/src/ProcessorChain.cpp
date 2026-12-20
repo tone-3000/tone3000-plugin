@@ -1778,8 +1778,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
 bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slimSize) {
   slimSize = juce::jlimit(0.0, 1.0, slimSize);
 
-  // Cheap early-out first: no fade (and no history entry) when nothing
-  // changes.
+  NamEngine::TierChange tier;
   {
     juce::ScopedLock lock(chainMutex);
     const ChainBlock* block = findBlockById(blockId);
@@ -1789,13 +1788,14 @@ bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slim
     }
     if (block->namSlimSize == slimSize)
       return true;
+    if (block->namEngine)
+      tier = block->namEngine->planTier(slimSize);
   }
 
-  // Retiering swaps the running engine's weights discontinuously and can
-  // prewarm the new submodel while holding chainMutex, so mute-splice like
-  // a structural edit; the fade keeps the audio thread off the lock (see
-  // processBlock's try-lock) while the swap runs.
-  ChainEditFade editFade(*this);
+  // Build before requesting the fade. The old bank dies after lock release.
+  if (!tier.prepare())
+    return false;
+  ChainEditFade editFade(*this, kSwitchFadeSeconds);
   juce::ScopedLock lock(chainMutex);
 
   ChainBlock* block = findBlockById(blockId);
@@ -1804,13 +1804,13 @@ bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slim
   if (block->namSlimSize == slimSize)
     return true;
 
+  // Change the whole bank before committing the size. History serializes
+  // the block's old size, not the live DSP. A pending load checks it again.
+  if (block->namEngine && !block->namEngine->setSlimmableSize(slimSize, &tier) &&
+      !block->namEngine->setSlimmableSize(slimSize))
+    return false;
   pushChainHistory();
   block->namSlimSize = slimSize;
-  // A still-loading block only records the size here: the in-flight prepare
-  // read the old value, and applyPreparedModelToChainBlock re-asserts the
-  // block's size when that engine lands.
-  if (block->namEngine != nullptr)
-    block->namEngine->setSlimmableSize(slimSize);
 
   bumpChainRevision();
   return true;
