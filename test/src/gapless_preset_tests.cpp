@@ -439,6 +439,9 @@ TEST(GaplessPresetTest, SameRigKeepsTheDcBlockerSettled) {
   auto* input = proc.parameters.getParameter("inputLevel");
   input->setValueNotifyingHost(0.0f);
   const auto quiet = proc.savePreset("Reduced input")["id"].toString();
+  input->setValueNotifyingHost(0.499f);
+  const auto trim = proc.savePreset("Minor trim")["id"].toString();
+  ASSERT_TRUE(trim.isNotEmpty());
   ASSERT_TRUE(quiet.isNotEmpty());
   input->setValueNotifyingHost(0.5f);
   const auto id = proc.savePreset("DC")["id"].toString();
@@ -451,6 +454,14 @@ TEST(GaplessPresetTest, SameRigKeepsTheDcBlockerSettled) {
   ASSERT_TRUE(audio.waitForBlocks(begin + 30));
   const auto peaks = audio.peaksFrom(begin - 2);
   EXPECT_LT(*std::max_element(peaks.begin(), peaks.end()), 1e-4f);
+
+  const auto minor = audio.blockCount();
+  ASSERT_TRUE(proc.loadPreset(trim));
+  ASSERT_TRUE(pumpUntilActive(proc, trim));
+  ASSERT_TRUE(audio.waitForBlocks(minor + 30));
+  const auto trimmed = audio.peaksFrom(minor);
+  ASSERT_FALSE(trimmed.empty());
+  EXPECT_LT(*std::max_element(trimmed.begin(), trimmed.end()), 0.001f);
 
   const auto cut = audio.blockCount();
   ASSERT_TRUE(proc.loadPreset(quiet));

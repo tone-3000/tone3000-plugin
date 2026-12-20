@@ -1938,10 +1938,11 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
   // A cut can be compensated anywhere after the delay, even before the
   // master. Remember it until the first audible block of this recall.
+  const float outgoingInput = rtInputBeforeHold < 0.0f ? previousInput : rtInputBeforeHold;
+  rtInputBeforeHold = heldAtEntry ? outgoingInput : -1.0f;
   const bool guardHistory = rtRecallGains &&
-                            (inputCut || rtHeldInputCut ||
+                            (cacheInputLevel < outgoingInput ||
                              mainStageGain(cacheOutputLevel) > outputGainSmoother.getCurrentValue());
-  rtHeldInputCut = heldAtEntry && (inputCut || rtHeldInputCut);
 
   // Heartbeat for isAudioActive(): fade handshakes skip their bounded waits
   // when no callbacks are running (nothing is audible then).
@@ -2193,10 +2194,13 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // second one here would high-pass every channel twice.
     juce::dsp::AudioBlock<float> block(buffer);
     juce::dsp::ProcessContextReplacing<float> context(block);
-    // Keep settled offsets across identical recalls. A cut or boost can
-    // otherwise expose the old offset through the incoming fade.
+    // A held load has already tracked the new offset. On a ready switch
+    // keep the filter settled for small trims too. Below half the old
+    // input level a fresh filter gives a smaller step than the old offset.
     if (rtRecallGains) {
-      if (guardHistory)
+      if (!lastChainEditMuteWaitedOnLoads.load() &&
+          (mainStageGain(cacheInputLevel) < 0.5f * mainStageGain(outgoingInput) ||
+           mainStageGain(cacheOutputLevel) > 2.0f * outputGainSmoother.getCurrentValue()))
         dcBlocker.reset();
       toneEqWasEnabled = false;
     }
@@ -2222,8 +2226,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   //    hold and the new rig's DC would step through it at release, an
   //    audible thump on every preset/undo switch. Downstream of the
   //    blocker, the blocker tracks the live chain (including its DC)
-  //    throughout the hold. A ready splice with an input cut or master boost handles
-  //    stale offsets separately above.
+  //    throughout the hold. Large level changes on a ready splice are
+  //    handled separately above.
   // ##########
   {
     const bool editPending = heldAtEntry || chainEditFadePending.load();
