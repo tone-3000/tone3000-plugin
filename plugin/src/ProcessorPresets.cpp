@@ -225,7 +225,9 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
   const auto liveBlock = [this](const std::string& blockId) -> const ChainBlock* {
     for (const auto& l : lanes)
       for (const auto& b : l)
-        if (b && b->id == blockId)
+        // A pending block still plays its previous engine. Its selected
+        // model id alone does not establish which sound is installed.
+        if (b && b->id == blockId && !b->modelLoading)
           return b.get();
     return nullptr;
   };

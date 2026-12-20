@@ -371,7 +371,7 @@ TEST(GaplessPresetTest, LiveWakesFreshRightGainsWithoutFadingFromZero) {
 
 // Pause a real model job after it has its result but before it can request
 // a fade. Reuse both ids, once in place and once after removing the block.
-void playOverPendingLoad(bool removeBlock) {
+void playOverPendingLoad(bool removeBlock, bool live = true) {
   TempPresetDir tmp;
   ChainTestProcessor proc;
   proc.setPresetStoreForTesting(tmp.dir);
@@ -385,8 +385,10 @@ void playOverPendingLoad(bool removeBlock) {
   ASSERT_TRUE(amp.isValid());
   amp.setProperty("slimSize", 1.0, nullptr);
   const auto b = store.save("Full", preset).id;
-  ASSERT_TRUE(prepareLive(proc, b).wasOk());
-  ASSERT_TRUE(store.remove(b));  // Only the preloaded cue can play.
+  if (live) {
+    ASSERT_TRUE(prepareLive(proc, b).wasOk());
+    ASSERT_TRUE(store.remove(b));  // Only the preloaded cue can play.
+  }
 
   struct Barrier {
     juce::WaitableEvent reached, resume;
@@ -401,7 +403,7 @@ void playOverPendingLoad(bool removeBlock) {
   auto tone = juce::JSON::parse(amp["toneJson"].toString());
   auto model = tone["models"][0];
   ASSERT_TRUE(model.isObject());
-  if (removeBlock) {
+  if (removeBlock || !live) {
     // A missing local file exercises the late download failure path.
     const auto missing = tmp.dir.getChildFile(juce::Uuid().toString() + ".nam");
     model.getDynamicObject()->setProperty("model_url", juce::URL(missing).toString(false));
@@ -414,11 +416,13 @@ void playOverPendingLoad(bool removeBlock) {
   if (removeBlock)
     ASSERT_TRUE(proc.removeChainBlock("amp-A"));
 
-  ASSERT_TRUE(proc.playLivePreset(b));
+  ASSERT_TRUE(live ? proc.playLivePreset(b) : proc.loadPreset(b));
   ASSERT_TRUE(pumpUntilActive(proc, b));
   EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
   AudioRunner audio(proc);
-  pumpMessages(300);
+  // Let the preset parameter notification settle before comparing worker
+  // revisions. The editor consumes its deferred bump after 400 ms.
+  pumpMessages(500);
   const auto revision = proc.getCurrentChainRevision();
   const auto start = audio.blockCount();
   barrier->resume.signal();
@@ -446,6 +450,10 @@ TEST(GaplessPresetTest, LiveSupersedesCachedLoadWithoutReopeningTheCue) {
 
 TEST(GaplessPresetTest, LateFailureCannotFadeOrDisableAReusedBlockId) {
   playOverPendingLoad(true);
+}
+
+TEST(GaplessPresetTest, OrdinaryRecallAlsoRetiresTheOldRequest) {
+  playOverPendingLoad(false, false);
 }
 
 TEST(GaplessPresetTest, LiveRejectsStaleVoicesAndBufferBeforeMuting) {
