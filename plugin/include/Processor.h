@@ -708,7 +708,8 @@ private:
       tier selection and prewarm run out here instead of under the apply
       lock). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
-                                                const juce::String& filename, double namSlimSize);
+                                                const juce::String& filename, double namSlimSize,
+                                                bool requireA2 = false);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The

@@ -1015,7 +1015,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize, bool requireA2) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1038,6 +1038,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // temp dirs) on Windows and the load fails silently.
       const nlohmann::json config =
           nlohmann::json::parse(modelData.begin(), modelData.end());
+      if (requireA2 && !namConfigIsA2(config))
+        return out;
 
       // Oversampling: phase-safe architectures get one native-rate instance
       // per phase (see NamEngine.h); anything else runs a single instance
@@ -1058,8 +1060,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
             juce::String(oversampleFactor));
       }
 
-      // Never force a non-phase-safe model into an interleaved bank.
-      auto engine = phaseCount == oversampleFactor
+      // Banks that probe both A2 tiers together must keep both ready.
+      auto engine = !requireA2 && phaseCount == oversampleFactor
                         ? NamEngine::fromA2Tiers(config, oversampleFactor, voices, namSlimSize)
                         : nullptr;
       if (!engine) {

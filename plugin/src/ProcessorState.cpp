@@ -220,7 +220,11 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
   // under the chain-edit fade, so a real retier splices in silently.
   block.namSlimSize =
       juce::jlimit(0.0, 1.0, static_cast<double>(blockState.getProperty("slimSize", 0.0)));
-  if (block.namEngine && !block.namEngine->setSlimmableSize(block.namSlimSize)) {
+  // A swap keeps the outgoing engine live until its replacement arrives.
+  // Only a retained engine may override the incoming model's requested size.
+  if (block.loaded && !block.modelLoading && block.namEngine &&
+      block.activeModelId == static_cast<int>(blockState.getProperty("activeModelId", 0)) &&
+      !block.namEngine->setSlimmableSize(block.namSlimSize)) {
     block.namSlimSize = block.namEngine->getSlimmableSize();
     juce::Logger::writeToLog("[Restore] Insufficient memory to change the A2 size. Kept the previous size.");
   }
