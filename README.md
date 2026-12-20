@@ -435,14 +435,16 @@ to return. If you opened Live with the mouse, press **Tab** before **T**.
 These shortcuts pause while you edit setlists. In a DAW they work only
 when the host sends the keys to the plugin.
 
-Live holds one upcoming rig in memory. An **Offline ready** cue can play
-even if its file subsequently moves. Selecting a different rig while it
-prepares keeps the current signal running until the new rig is ready. A
-failed preparation leaves the current rig in place. Press **Next** again
-to move past an unavailable entry or use **Play** to retry it. The normal preset
-switch ramp still applies. Changes to audio settings or the required NAM
-voice count can require another engine build. Check the set again after
-changing files or devices.
+Live holds one upcoming rig in memory. It prepares the saved Lite or Full
+setting and the voices needed for the next rig's stereo and Spread routing.
+An **Offline ready** cue can play even if its file moves, provided the
+audio settings still fit. If a change to the input mode, oversampling or
+device buffer requires new engines, Live reads the preset again while the
+current rig keeps playing. The normal preset switch ramp still applies.
+
+A failed preparation leaves the current rig in place. Press **Next** again
+to move past an unavailable entry or use **Play** to retry it. Check the set
+again after changing files or devices.
 
 ### Settings and where they live
 

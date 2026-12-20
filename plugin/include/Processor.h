@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include "NAM/dsp.h"
@@ -713,7 +714,8 @@ private:
       tier selection and prewarm run out here instead of under the apply
       lock). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
-                                                const juce::String& filename, double namSlimSize);
+                                                const juce::String& filename, double namSlimSize,
+                                                std::optional<int> liveVoices = std::nullopt);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The
@@ -981,7 +983,7 @@ private:
   // never reloads a model); everything else is rebuilt and queued for a
   // background load. Caller must hold chainMutex, and must destroy the
   // returned retired blocks *after* releasing it (engine teardown is heavy).
-  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot);
+  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot, bool liveCue = false);
   // One lane of a restore. `live` holds the rig's blocks by id, from every
   // lane, so a block the snapshot has in another lane moves there with its
   // engine; each block the lane takes leaves the pool.
@@ -1532,12 +1534,13 @@ private:
   // prepareToPlay, which re-prepares (prewarms) every engine, so a voice
   // that idled on a mono rig never resumes with stale history. The loader
   // builds this many voices; the apply path and the helper below enforce it.
-  int wantedNamVoices() const noexcept {
-    return !stereoEnabled.load(std::memory_order_relaxed) &&
-                   (getInputMode() == InputMode::DualMono || isSpreadPre())
-               ? 2
-               : 1;
+  int namVoicesFor(bool stereo, bool pre) const noexcept {
+    return !stereo && (getInputMode() == InputMode::DualMono || pre) ? 2 : 1;
   }
+  int wantedNamVoices() const noexcept {
+    return namVoicesFor(stereoEnabled.load(std::memory_order_relaxed), isSpreadPre());
+  }
+  int livePresetVoices(const juce::ValueTree& preset) const;
   // Rebuild (from the in-memory model cache, off-thread) every loaded NAM
   // engine whose voice count differs from wantedNamVoices(). Voices are
   // fixed at build like the phase count, and an idle voice would resume

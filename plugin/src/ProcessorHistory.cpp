@@ -228,7 +228,8 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
   // single insert get padded there.
 }
 
-TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored) {
+TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored,
+                                                              bool liveCue) {
   Lane retired;
   if (!stored.isValid())
     return retired;
@@ -245,16 +246,41 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   chainMerge = {static_cast<bool>(snapshot.getProperty("merged", false)), homeOf("mergeSide")};
   // Before any block loads: the placement sets the voice count they build.
   spreadPre.store(static_cast<bool>(snapshot.getProperty("spreadPre", false)));
+  const bool wasStereo = stereoEnabled.load();
+  const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
+  // A Live cue has already built every engine for the destination routing.
+  // The model install checks the voice count during reconciliation.
+  if (liveCue)
+    stereoEnabled.store(snapStereo);
 
   // Park the live blocks of every lane by id, so the ones the snapshot still
   // holds move back in, whichever lane it has them in, with their engines
   // and model caches intact. A lane whose routing is not set has no tree and
   // comes back empty.
   BlockPool live;
-  for (auto& l : lanes) {
-    for (auto& b : l)
-      if (b)
-        live[b->id] = std::move(b);
+  for (const ChainSide side : kChainSides) {
+    auto& l = lane(side);
+    const bool wakingRight = !wasStereo && snapStereo && side == ChainSide::Right;
+    for (auto& b : l) {
+      if (!b)
+        continue;
+      if (liveCue && b->loaded && b->type != ChainBlockType::INSERT) {
+        // Keep compatible histories. Mark a dormant right lane or a changed
+        // engine for replacement from the cue, preserving the model cache.
+        const auto it = stagedEngines->find(b->id);
+        if (it != stagedEngines->end()) {
+          const auto& current = b->namEngine;
+          const auto& next = it->second.prepared.namEngine;
+          const bool changed = current && next &&
+              (current->getVoiceCount() != next->getVoiceCount() ||
+               current->getOversampleFactor() != next->getOversampleFactor() ||
+               current->getSlimmableSize() != next->getSlimmableSize());
+          if (wakingRight || b->modelLoading || changed)
+            b->loaded = false;
+        }
+      }
+      live[b->id] = std::move(b);
+    }
     l.clear();
   }
   for (const ChainSide side : kChainSides)
@@ -264,9 +290,8 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   for (auto& [id, b] : live)
     retired.push_back(std::move(b));
 
-  const bool wasStereo = stereoEnabled.load();
-  const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
-  stereoEnabled.store(snapStereo);
+  if (!liveCue)
+    stereoEnabled.store(snapStereo);
 
   // Every lane gets its shape for the restored routing, so the rig comes
   // back exactly as it looked when the snapshot was taken.
@@ -276,7 +301,7 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // Mirrors setStereoMode: the right chain's engines must be ready before the
   // audio thread starts running them. (The other lanes are always live, so
   // their blocks are prepared as they load, like the Left chain's.)
-  if (snapStereo && !wasStereo)
+  if (snapStereo && !wasStereo && !liveCue)
     prepareChain(lane(ChainSide::Right));
 
   // Engines kept by the reconciliation were built for the voice count in

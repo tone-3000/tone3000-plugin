@@ -220,7 +220,7 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
   // under the chain-edit fade, so a real retier splices in silently.
   block.namSlimSize =
       juce::jlimit(0.0, 1.0, static_cast<double>(blockState.getProperty("slimSize", 0.0)));
-  if (block.namEngine != nullptr)
+  if (block.loaded && block.namEngine != nullptr)
     block.namEngine->setSlimmableSize(block.namSlimSize);
 
   if (block.type != ChainBlockType::INSERT) {

@@ -283,7 +283,17 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
   return engines;
 }
 
+int TONE3000Processor::livePresetVoices(const juce::ValueTree& preset) const {
+  // Presets carry chain routing. The input mode belongs to the session.
+  const auto snapshot = preset.getChildWithName("ChainSnapshot");
+  return namVoicesFor(static_cast<bool>(snapshot.getProperty("stereoEnabled", false)),
+                      static_cast<bool>(snapshot.getProperty("spreadPre", false)));
+}
+
 bool TONE3000Processor::prepareStagedEngines(StagedPreset& staged, const std::atomic<int>& generation) {
+  std::optional<int> liveVoices;
+  if (staged.liveOwner)
+    liveVoices = livePresetVoices(staged.preset);
   for (auto& [blockId, engine] : staged.engines) {
     if (generation.load() != staged.generation)
       return false;
@@ -293,7 +303,7 @@ bool TONE3000Processor::prepareStagedEngines(StagedPreset& staged, const std::at
     const juce::String filename = "model " + juce::String(engine.modelId) +
                                   (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
     engine.prepared =
-        prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize);
+        prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize, liveVoices);
     std::vector<uint8_t>().swap(engine.bytes);
   }
   staged.buildMs = static_cast<int>(juce::Time::getMillisecondCounter() - staged.requestedAtMs);
@@ -385,6 +395,22 @@ void TONE3000Processor::deliverLivePreset() {
 bool TONE3000Processor::playLivePreset(const juce::String& id) {
   if (!preparedLive || preparedLive->presetId != id || preparedLive->liveOwner != presetStageGeneration.load())
     return false;
+  // A device or input change can invalidate a cue after preflight. Let
+  // LiveSet prepare it again while the old rig is still playing.
+  const int voices = livePresetVoices(preparedLive->preset);
+  const int factor = chainOversampleFactor.load();
+  const int domainSize = chainDomainBlockSize();
+  const int irSize = irConvolverBlockSize();
+  for (const auto& entry : preparedLive->engines) {
+    const auto& model = entry.second.prepared;
+    if (model.namEngine && (model.namEngine->getVoiceCount() != voices ||
+                            model.namEngine->getOversampleFactor() != factor ||
+                            model.preparedBlockSize < domainSize))
+      return false;
+    if (model.convolverMono && model.preparedIrBlockSize != irSize)
+      return false;
+  }
+
   auto staged = std::move(preparedLive);
   supersedeStagedPreset();
   applyPreset(id, staged->preset, staged.get());
@@ -432,7 +458,8 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     juce::ScopedLock lock(chainMutex);
     pushChainHistory();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
-    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
+    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"),
+                                   staged != nullptr && staged->liveOwner.has_value());
     stagedEngines = nullptr;
     activePresetId = presetId;
     activePresetName = preset.getProperty("name").toString();

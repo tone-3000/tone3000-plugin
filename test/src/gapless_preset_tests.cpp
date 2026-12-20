@@ -262,6 +262,100 @@ TEST(GaplessPresetTest, LivePreflightIsSilentCancellableAndConsumedOnce) {
   EXPECT_FALSE(proc.playLivePreset(b)) << "A newer host request owns the rig";
 }
 
+TEST(GaplessPresetTest, LiveCueUsesTheDestinationTierAndRoutingAtTheSplice) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto mono = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+
+  // Keep the block, tone and model ids across the whole set. The dormant
+  // right lane also needs fresh engines when stereo brings it back.
+  const auto store = proc.presetStoreForTransfer();
+  auto preset = store.load(mono);
+  auto snapshot = preset.getChildWithName("ChainSnapshot");
+  auto amp = snapshot.getChildWithName("ChainBlocks").getChildWithProperty("type", "nam");
+  ASSERT_TRUE(amp.isValid());
+  amp.setProperty("slimSize", 1.0, nullptr);
+  auto right = snapshot.getChildWithName("RightChainBlocks");
+  ASSERT_TRUE(right.isValid());
+  right.appendChild(makeNamBlockTree("right-amp", 7, 700), nullptr);
+  right.appendChild(makeIrBlockTree("right-cab", 8, 800), nullptr);
+  const auto full = store.save("Full", preset).id;
+  snapshot.setProperty("spreadPre", true, nullptr);
+  const auto spread = store.save("Pre", preset).id;
+  snapshot.setProperty("stereoEnabled", true, nullptr);
+  const auto stereo = store.save("Stereo", preset).id;
+
+  AudioRunner audio(proc);
+  pumpMessages(300);
+  const auto start = audio.blockCount();
+  ASSERT_TRUE(prepareLive(proc, full).wasOk());
+  pumpMessages(100);
+  const auto playing = audio.peaksFrom(start);
+  ASSERT_FALSE(playing.empty());
+  EXPECT_GT(*std::min_element(playing.begin(), playing.end()), 1e-4f);
+  EXPECT_EQ(activePresetId(proc), mono);
+
+  auto play = [&](const juce::String& id, int voices, double size) {
+    ASSERT_TRUE(proc.playLivePreset(id));
+    // Check immediately so a late background rebuild cannot pass the test.
+    EXPECT_EQ(proc.namEngineVoiceCount("amp-A"), voices);
+    const auto state = proc.getChainState(-1);
+    EXPECT_EQ(static_cast<double>(state["chain"][0]["params"]["slimSize"]), size);
+    ASSERT_TRUE(pumpUntilActive(proc, id));
+    EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads) << logTail();
+  };
+  play(full, 1, 1.0);
+  ASSERT_TRUE(prepareLive(proc, spread).wasOk());
+  play(spread, 2, 1.0);
+  EXPECT_TRUE(proc.isSpreadPre());
+  ASSERT_TRUE(prepareLive(proc, stereo).wasOk());
+  play(stereo, 1, 1.0);
+  EXPECT_TRUE(proc.isStereoMode());
+  EXPECT_EQ(proc.namEngineVoiceCount("right-amp"), 1);
+  proc.setInputMode(TONE3000Processor::InputMode::DualMono);
+  ASSERT_TRUE(prepareLive(proc, mono).wasOk());
+  play(mono, 2, 0.0);
+  EXPECT_FALSE(proc.isStereoMode());
+  EXPECT_FALSE(proc.isSpreadPre());
+}
+
+TEST(GaplessPresetTest, LiveRejectsStaleVoicesAndBufferBeforeMuting) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
+
+  ASSERT_TRUE(prepareLive(proc, a).wasOk());
+  proc.setInputMode(TONE3000Processor::InputMode::DualMono);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_FALSE(proc.playLivePreset(a));
+  EXPECT_EQ(activePresetId(proc), b);
+  EXPECT_FALSE(proc.isChainEditFadeHeld());
+
+  // Growing the block invalidates the NAM capacity. Shrinking it below
+  // the IR partition cap invalidates only the convolver.
+  for (const int blockSize : {kBlock * 2, kBlock / 2}) {
+    ASSERT_TRUE(prepareLive(proc, a).wasOk());
+    proc.setPlayConfigDetails(2, 2, kFs, blockSize);
+    proc.prepareToPlay(kFs, blockSize);
+    EXPECT_FALSE(proc.playLivePreset(a));
+    EXPECT_EQ(activePresetId(proc), b);
+    EXPECT_FALSE(proc.isChainEditFadeHeld());
+  }
+
+  ASSERT_TRUE(prepareLive(proc, a).wasOk());
+  ASSERT_TRUE(proc.playLivePreset(a));
+  ASSERT_TRUE(pumpUntilActive(proc, a));
+  EXPECT_EQ(proc.namEngineVoiceCount("amp-A"), 2);
+  EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
+}
+
 TEST(GaplessPresetTest, LivePreflightRequiresDecodableEmbeddedModelsEvenForThePlayingRig) {
   TempPresetDir tmp;
   ChainTestProcessor proc;
