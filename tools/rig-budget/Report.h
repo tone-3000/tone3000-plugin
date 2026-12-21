@@ -47,10 +47,22 @@ small{display:block;font-size:14px}meter{width:100%;height:16px}
          << "</p><strong>" << String(p99 / 1000, 3) << " ms</strong><small>p99 of "
          << String(deadline / 1000, 3) << " ms available</small><meter aria-label=\"Callback budget used\" max=\"100\" value=\""
          << String(100 * p99 / deadline, 1) << "\"></meter><small>" << trial.overruns()
-         << (trial.overruns() == 1 ? " callback" : " callbacks") << " over budget</small></article>";
+         << (trial.overruns() == 1 ? " callback" : " callbacks") << " over budget</small>";
+    if (info.contains("optimizer"))
+      page << "<small>Median callback: " << String(trial.median(&Timing::p50), 1) << " &micro;s</small>";
+    page << "</article>";
   }
-  page << "</div><h2>" << String(info.at("decision").get<std::string>())
-       << R"HTML(</h2><p>Type <code>SAVE</code> in the terminal for a new copy of the alternative.
+  page << "</div><h2>" << String(info.at("decision").get<std::string>()) << "</h2>";
+  if (info.contains("optimizer")) {
+    const auto& limits = info.at("optimizer");
+    const auto& row = info.at("trials")[alt];
+    page << "<p>Rig Optimizer tested " << int(trials.size()) << " settings. The fastest qualifying one had "
+         << String(double(row.at("worst_residual_percent")), 2) << "% residual after level matching (limit "
+         << String(double(limits.at("max_residual_percent")), 2) << "%). Its actual output level changed by up to "
+         << String(double(row.at("max_abs_level_change_db")), 2) << " dB (limit "
+         << String(double(limits.at("max_level_change_db")), 2) << " dB).</p>";
+  }
+  page << R"HTML(<p>Type <code>SAVE</code> in the terminal for a new copy of the alternative.
 Press Enter alone to keep your original only.</p><small>Offline test. Timings show the median p99 of five runs.
 Each run measures the entire processor. Device and host overhead can reduce the available time.</small></details>
 <p id="error" role="alert"></p></main>

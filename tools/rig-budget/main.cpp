@@ -9,9 +9,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <locale>
+#include <optional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 #include "AppData.h"
 
@@ -407,6 +411,7 @@ void print(const Rig& rig, const Audio& di, int blockSize, const File& out) {
 struct Difference {
   double relative;
   int start, length;
+  double levelDb = 0;
 };
 double energy(const Audio& audio) {
   double total = 0;
@@ -438,7 +443,7 @@ Difference difference(const Audio& original, const Audio& trial) {
       }
     }
   }
-  return {std::sqrt(residual.back() / reference), start, length};
+  return {std::sqrt(residual.back() / reference), start, length, -20.0 * std::log10(gain)};
 }
 
 // The overall gain used to locate the passage can be misleading on the
@@ -472,6 +477,7 @@ struct Trial {
   Plan plan;
   Audio audio;
   Difference sound{};
+  std::vector<Difference> errors;
   std::vector<Timing> runs;
   std::vector<double> sorted(double Timing::* metric) const {
     std::vector<double> stats;
@@ -568,10 +574,16 @@ void saveCopy(const Rig& rig, const Plan& plan, const File& out) {
         "Could not verify the new preset.");
 }
 
+#include "Optimizer.h"
 #include "Report.h"
 
-void compare(const Rig& rig, const Audio& di, int blockSize, const File& out) {
-  auto trials = choices(savedPlan(rig));
+void compare(const Rig& rig, const Audio& di, int blockSize, const File& out,
+             std::optional<Limits> limits = {}) {
+  auto trials = limits ? allChoices(savedPlan(rig)) : choices(savedPlan(rig));
+  if (limits)
+    std::cout << "Rig Optimizer: " << trials.size() << " settings, " << rounds
+              << " passes each. Limits: " << limits->percent << "% residual, "
+              << limits->db << " dB level change.\n";
   for (int pass = 0; pass < rounds; ++pass) {
     std::cout << "Measuring pass " << pass + 1 << " of " << rounds << "...\n" << std::flush;
     for (size_t j = 0; j < trials.size(); ++j) {
@@ -580,20 +592,33 @@ void compare(const Rig& rig, const Audio& di, int blockSize, const File& out) {
       trial.runs.push_back(run.timing);
       if (pass == 0)
         trial.audio = std::move(run.audio);
+      // Use one fixed reference, including when checking repeatability of
+      // the original. This also bounds storage to one render per plan.
+      if (limits)
+        trial.errors.push_back(difference(trials.front().audio, pass == 0 ? trial.audio : run.audio));
     }
   }
   const auto& original = trials[0];
   const double deadline = 1.0e6 * blockSize / rate;
   Json info = {{"rate", rate}, {"block", blockSize}, {"deadline_us", deadline}, {"frames", di.getNumSamples()}};
   for (auto& trial : trials) {
-    trial.sound = difference(original.audio, trial.audio);
+    trial.sound = limits ? trial.errors.front() : difference(original.audio, trial.audio);
     Json row = {{"plan", planName(rig, trial.plan).toStdString()}, {"residual_rms_ratio", trial.sound.relative}};
     for (const auto& t : trial.runs)
       row["passes"].push_back({{"p50_us", t.p50}, {"p99_us", t.p99}, {"max_us", t.peak},
                                 {"callbacks", t.count}, {"over_budget", t.over}});
     info["trials"].push_back(row);
   }
-  const auto pick = choose(trials, deadline);
+  const auto pick = limits ? optimize(trials, deadline, *limits, info) : choose(trials, deadline);
+  info["decision"] = pick.reason.toStdString();
+  const auto results = out.getChildFile("results.json");
+  if (pick.index == 0) {
+    info["alternative"] = nullptr;
+    claim(out);
+    check(results.replaceWithText(String(info.dump(2))), "Could not write measurements.");
+    std::cout << pick.reason << " See results.json for the measurements.\n";
+    return;
+  }
   const auto& alternative = trials[pick.index];
   const auto& sound = alternative.sound;
   const bool swap = juce::Random::getSystemRandom().nextBool();
@@ -601,14 +626,13 @@ void compare(const Rig& rig, const Audio& di, int blockSize, const File& out) {
   info["original"] = swap ? "B" : "A";
   info["start_frame"] = sound.start;
   info["length"] = sound.length;
-  info["decision"] = pick.reason.toStdString();
 
   const auto clips = listeningClips(original.audio, alternative.audio, sound);
   claim(out);
   writeWav(out.getChildFile(swap ? "B.wav" : "A.wav"), clips.first, 24);
   writeWav(out.getChildFile(swap ? "A.wav" : "B.wav"), clips.second, 24);
 
-  check(out.getChildFile("results.json").replaceWithText(String(info.dump(2))), "Could not write measurements.");
+  check(results.replaceWithText(String(info.dump(2))), "Could not write measurements.");
   writeReport(out, info, trials);
   std::cout << "Open listen.html in the new folder. Listen first, then reveal the two settings.\n"
                "Type SAVE to keep a separate copy of the alternative, or press Enter to finish.\n" << std::flush;
@@ -641,9 +665,14 @@ int main(int argc, char** argv) {
       return 0;
     }
     const bool teacher = argc > 1 && String(argv[1]) == "--print-only";
-    const int first = teacher ? 2 : 1;
+    const bool optimizer = argc > 1 && String(argv[1]) == "--optimize";
+    const int first = optimizer ? 4 : teacher ? 2 : 1;
     check(argc == first + 3 || argc == first + 4,
-          "Usage: RigBudget [--print-only] rig.t3kpreset dry.wav new-folder [32|64|128|256|512]");
+          "Usage: RigBudget [--print-only | --optimize residual-percent level-dB] "
+          "rig.t3kpreset dry.wav new-folder [32|64|128|256|512]");
+    std::optional<Limits> limits;
+    if (optimizer)
+      limits = parseLimits(String(argv[2]), String(argv[3]));
     const auto block = argc == first + 4 ? String(argv[first + 3]) : String("128");
     check(block == "32" || block == "64" || block == "128" || block == "256" || block == "512",
           "Unsupported block size.");
@@ -654,7 +683,7 @@ int main(int argc, char** argv) {
     if (teacher)
       print(rig, di, block.getIntValue(), out);
     else
-      compare(rig, di, block.getIntValue(), out);
+      compare(rig, di, block.getIntValue(), out, limits);
     return 0;
   } catch (const std::exception& e) {
     std::cerr << "RigBudget: " << e.what() << '\n';

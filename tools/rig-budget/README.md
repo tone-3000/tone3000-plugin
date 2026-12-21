@@ -35,11 +35,33 @@ RigBudget "My rig.t3kpreset" dry.wav RiffReview 64
 - Head, left, right and tail lanes, cabinet IRs and the faceplate run through the normal processor. Inactive right lanes, bypassed blocks and blocks at zero mix are never reduced. The tool rejects missing assets, Dynamic Amp, external plug-ins and additional effect slots instead of measuring a partial rig.
 - The processor uses its default machine settings, including no oversampling and no input calibration. This isolates the comparison from machine preferences. It does not measure your DAW, driver, device buffers or other applications.
 
-## Read the results
+## Find the fastest setting within sound limits
+
+```sh
+RigBudget --optimize 15 1.0 "Example/Amp and cab.t3kpreset" Example/riff.wav Optimize 128
+```
+
+Rig Optimizer looks for the lowest median callback time even when your saved settings already fit. The two numbers after `--optimize` set independent limits. Choose them for your own riff. These examples do not imply that a change is inaudible.
+
+- **15** allows a residual of up to 15% of the original RMS. The tool matches the overall stereo RMS first, subtracts the waveforms sample by sample and divides the residual RMS by the original RMS. Enter a percentage from 0 to 200.
+- **1.0** allows the actual RMS output to move up or down by at most 1 dB before matching. Enter a magnitude from 0 to 120 dB. A pure 6 dB drop would pass the first check and fail this one. Saved presets receive no gain correction.
+
+The tool tests every Lite and Full combination on up to four adjustable captures. This includes mixed settings that raise one block to Full and lower another to Lite. Four adjustable captures mean 16 settings and 80 complete renders. Start with a short DI. Larger searches are refused.
+
+Each render must meet both sound limits against the first render of your saved rig. If the original itself varies beyond those limits, the tool keeps it. Alternatives must meet all of these conditions.
+
+- Every pass finishes with p99 at or below 80% of the callback budget. No callback misses its deadline.
+- The slowest pass by p50 beats the original's fastest pass by p50. The median of five p50s drops by at least 5%, and the median p99 also improves.
+
+The lowest median p50 wins. Ties favor lower median p99, then smaller worst residual and smaller worst level change, then enumeration order. The result applies to this recording, buffer size and machine. A quiet section or a short transient can still sound different even if the whole recording measures close.
+
+When a setting qualifies, use the same blind player and **SAVE** prompt as above. Otherwise the command exits with only `results.json` and a null `alternative`. Each trial includes its status, worst differences and signed per-pass level changes in dB. A positive change means louder. The first trial is the original, and a winning `alternative` is a zero-based index into `trials`.
+
+## Read the default comparison results
 
 The search starts with your saved settings. It tries each audible Full block at Lite separately, then all of them together. If every adjustable block already uses Lite, it checks available headroom for Full. The search handles up to eight changes at once. It does not enumerate every possible combination.
 
-Each plan gets five passes, reversing order on alternate passes. Each pass loads a fresh processor, verifies the embedded models and lets the fades settle with at least 200 ms of silence. Only the complete `processBlock` call is timed. The last callback is zero-padded if needed. The output retains the exact input length.
+In both modes each plan gets five passes, reversing order on alternate passes. Each pass loads a fresh processor, verifies the embedded models and lets the fades settle with at least 200 ms of silence. Only the complete `processBlock` call is timed. The last callback is zero-padded if needed. The output retains the exact input length.
 
 `results.json` contains the per-pass median (p50), 99th percentile (p99), maximum in microseconds, callback count and deadline misses. At 48 kHz a 64-frame callback has about 1.33 ms. The page shows the median of the five p99s, plus the total number of missed deadlines.
 

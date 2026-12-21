@@ -105,6 +105,75 @@ void selfTest(const File& fixtures) {
     try { action(); } catch (const std::runtime_error&) { return true; }
     return false;
   };
+  {
+    const auto limits = parseLimits("10", "0.5");
+    check(limits.percent == 10 && limits.db == 0.5 &&
+              refused([] { parseLimits("10%", "1"); }) &&
+              refused([] { parseLimits("-1", "1"); }) &&
+              refused([] { parseLimits("201", "1"); }) &&
+              refused([] { parseLimits("1", "nan"); }) &&
+              refused([] { parseLimits("1", "1.0.0"); }) &&
+              refused([] { parseLimits("1", "121"); }), "Invalid optimizer limits accepted.");
+    const Plan mixed{true, false, true, false};
+    const auto exhaustive = allChoices(mixed);
+    std::set<Plan> unique;
+    for (const auto& trial : exhaustive)
+      unique.insert(trial.plan);
+    check(exhaustive.front().plan == mixed && unique.size() == 16 && exhaustive.size() == 16 &&
+              refused([] { allChoices(Plan(5, true)); }), "Mixed plans missing or unbounded.");
+
+    // Controlled timings keep policy tests independent of the test host.
+    auto options = allChoices({true, true, false});
+    for (auto& trial : options) {
+      trial.runs.assign(rounds, Timing{190, 250, 300, 0, 100});
+      trial.errors.assign(rounds, Difference{0.01, 0, 0, 0.0});
+    }
+    options[0].runs.assign(rounds, Timing{200, 300, 350, 0, 100});
+    options[3].runs.assign(rounds, Timing{90, 160, 200, 0, 100});
+    options[3].errors.back().relative = 0.101;
+    options[7].runs.assign(rounds, Timing{120, 200, 240, 0, 100});
+    options[7].errors.back() = {0.1, 0, 0, -0.5};
+    Json info;
+    auto pick = [&] { return optimize(options, 500, limits, info).index; };
+    check(pick() == 7 && options[7].plan == Plan{false, false, true} &&
+              info.at("trials")[3].at("status") == "outside sound limits",
+          "Pick the cheapest qualifying mix even when the original fits.");
+    options[7].errors.back().levelDb = -0.501;
+    check(pick() == 1, "Reject level changes hidden by matching. Break ties deterministically.");
+    options[7].errors.back().levelDb = 0;
+    auto& run = options[7].runs.back();
+    run.over = 1;
+    check(pick() == 1, "A single deadline miss must disqualify an optimizer choice.");
+    run.over = 0;
+    run.p99 = 401;
+    check(pick() == 1, "Insufficient headroom on one pass.");
+    run.p99 = 200;
+    run.p50 = 200;
+    check(pick() == 1, "Overlapping timing ranges must disqualify an optimizer choice.");
+    options[0].runs.front().p50 = 190;
+    check(pick() == 0, "Keep the original if all choices fail.");
+    options[0].runs.front().p50 = 200;
+    options[7].runs.assign(rounds, Timing{120, 300, 350, 0, 100});
+    check(pick() == 1, "Require a p99 improvement.");
+    options[0].runs.assign(rounds, Timing{199, 300, 350, 0, 100});
+    check(pick() == 0, "Reject savings below five percent.");
+    options[7].runs.assign(rounds, Timing{120, 200, 240, 0, 100});
+    options[0].errors.back().relative = 0.2;
+    check(pick() == 0, "An unstable reference must not authorize a change.");
+  }
+  {
+    // Exercise the real render and refusal path without assuming a speedup.
+    Audio shortDI(1, 2 * rate);
+    shortDI.copyFrom(0, 0, di, 0, 0, shortDI.getNumSamples());
+    const auto noWin = test.dir.getChildFile("NoWin");
+    compare(rig, shortDI, 128, noWin, Limits{0, 0});
+    const auto info = Json::parse(noWin.getChildFile("results.json").loadFileAsString().toStdString());
+    check(info.at("alternative").is_null() && info.at("trials").size() == 2 &&
+              info.at("trials")[1].at("passes").size() == rounds &&
+              info.at("trials")[1].at("worst_residual_percent") > 0 &&
+              noWin.getNumberOfChildFiles(File::findFilesAndDirectories) == 1,
+          "A rejected alternative must leave only measurements.");
+  }
   checkDuration(4 * rate, true);
   checkDuration(120 * rate, true);
   checkDuration(2 * rate, false);
@@ -233,7 +302,9 @@ void selfTest(const File& fixtures) {
   check(choose(upgrades, 600).reason.startsWith("Full"), "A Lite rig can still audition Full.");
   auto sameLevel = full.audio;
   sameLevel.applyGain(0.1f);
-  check(difference(full.audio, sameLevel).relative < 1e-6, "Matching left a pure gain change.");
+  const auto quiet = difference(full.audio, sameLevel);
+  check(quiet.relative < 1e-6 && std::abs(quiet.levelDb + 20) < 1e-5,
+        "Matching should remove pure gain while recording the actual level change.");
   Audio a(2, 9600), b(2, 9600);
   for (int c = 0; c < 2; ++c)
     for (int i = 0; i < 9600; ++i) {
@@ -247,5 +318,6 @@ void selfTest(const File& fixtures) {
 #if JUCE_WINDOWS
   check(sentinel.loadFileAsString() == "preserve", "The tool swept an unrelated IR.");
 #endif
-  std::cout << "PASS  A2 + IR render, Lite/Full plans, dry/wet alignment, variant recall and refusal cases.\n";
+  std::cout << "PASS  A2 + IR render, Lite/Full plans, optimizer limits and timing, "
+               "dry/wet alignment, variant recall and refusal cases.\n";
 }
