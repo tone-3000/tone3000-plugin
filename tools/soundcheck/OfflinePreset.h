@@ -42,6 +42,7 @@ struct Cue {
   File file;
   String label, playbackId, error;
   std::map<String, int> active;
+  bool audible = false;
 };
 
 inline bool validA2(const Json& model, int expected = 0) {
@@ -77,10 +78,12 @@ inline bool validModel(const juce::MemoryBlock& bytes, bool nam) {
   juce::WavAudioFormat format;
   std::unique_ptr<juce::AudioFormatReader> ir(
       format.createReaderFor(new juce::MemoryInputStream(bytes, false), true));
-  if (!ir || ir->sampleRate < 8000 || ir->sampleRate > 192000 || ir->numChannels < 1 ||
-      ir->numChannels > 2 || ir->lengthInSamples < 1 || ir->lengthInSamples > rate * 30)
+  if (!ir || !std::isfinite(ir->sampleRate) || ir->sampleRate < 8000 || ir->sampleRate > 192000 || ir->numChannels < 1 ||
+      ir->numChannels > 2 || ir->lengthInSamples < 1)
     return false;
-  juce::AudioBuffer<float> data(int(ir->numChannels), int(ir->lengthInSamples));
+  // Match ProcessorModelLoader's ten-second cap before resampling.
+  const auto frames = std::min(ir->lengthInSamples, juce::int64(10 * ir->sampleRate));
+  juce::AudioBuffer<float> data(int(ir->numChannels), static_cast<int>(frames));
   if (!ir->read(&data, 0, data.getNumSamples(), 0, true, true))
     return false;
   double energy = 0;

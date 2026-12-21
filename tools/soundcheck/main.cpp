@@ -89,6 +89,7 @@ struct Probe {
       return meter;
     // Retain the last sample to catch a step on the very first frame of a cue.
     Meter fresh;
+    fresh.quiet = meter.quiet;
     fresh.haveSample = meter.haveSample;
     std::copy_n(meter.previous, 2, fresh.previous);
     return std::exchange(meter, fresh);
@@ -134,7 +135,8 @@ struct Rehearsal final : private juce::Timer {
   Clock::time_point start;
   int readyAt = 0;
   double loadMs = 0, previousDb = 0;
-  Meter baseline;
+  Meter transition;
+  float previousStep = 0;
 
   Rehearsal(std::vector<Cue>& list, int frames) : cues(list), block(frames) {
     proc.setPresetStoreForTesting(t3k::appdata::root().getChildFile("Playback"));
@@ -202,19 +204,32 @@ struct Rehearsal final : private juce::Timer {
       if ((m.blocks - readyAt) * block < rate / 4)
         return;
       // The first cue has no outgoing audio. Exclude its startup fade.
+      transition = probe->read(true);
       if (!previous)
-        probe->read(true);
-      baseline = probe->read();
+        transition = {};
       phase = Phase::measuring;
       return;
     }
-    const int frames = (m.blocks - baseline.blocks) * block;
+    const int frames = m.blocks * block;
     if (frames < rate / 8)
       return;
     require(loaded(cue), "Playback changed while measuring.");
-    const auto db = 10 * std::log10(std::max(1e-12, (m.energy - baseline.energy) / (2 * frames)));
+    const auto db = 10 * std::log10(std::max(1e-12, m.energy / (2 * frames)));
+    cue.audible = !m.invalid && !transition.invalid && std::isfinite(db) && db > -80;
     const auto delta = previous ? db - previousDb : 0;
-    const auto flags = m.warnings(delta);
+    Meter total = m;
+    total.blocks += transition.blocks;
+    total.over += transition.over;
+    total.clips += transition.clips;
+    total.invalid |= transition.invalid;
+    total.maxMs = std::max(m.maxMs, transition.maxMs);
+    total.peak = std::max(m.peak, transition.peak);
+    total.longest = std::max(m.longest, transition.longest);
+    // Compare the transition against the settled sound on both sides.
+    // A consistently distorted signal alone is not a switch discontinuity.
+    total.jump = transition.jump > 1.25f * std::max(m.jump, previousStep) ? transition.jump : 0;
+    previousStep = m.jump;
+    const auto flags = total.warnings(delta);
     if (flags.isNotEmpty())
       ++warnings;
     std::cout << (flags.isEmpty() ? String("OK") : "CHECK " + flags)
@@ -224,10 +239,10 @@ struct Rehearsal final : private juce::Timer {
       std::cout << " from [" << previous << "], mute " << proc.getLastChainEditMute().ms
                 << " ms, change " << String(delta, 1) << " dB";
     }
-    std::cout << ", RMS " << String(db, 1) << " dBFS, peak " << String(m.peak, 3)
-              << ", clips " << m.clips << ", quiet " << String(1000.0 * m.longest / rate, 2)
-              << " ms, max step " << String(m.jump, 3) << ", slowest callback " << String(m.maxMs, 3)
-              << " ms, over budget " << m.over << "/" << m.blocks << "\n";
+    std::cout << ", RMS " << String(db, 1) << " dBFS, peak " << String(total.peak, 3)
+              << ", clips " << total.clips << ", quiet " << String(1000.0 * total.longest / rate, 2)
+              << " ms, switch step " << String(transition.jump, 3) << ", settled step " << String(m.jump, 3) << ", slowest callback " << String(total.maxMs, 3)
+              << " ms, over budget " << total.over << "/" << total.blocks << "\n";
     previous = ++position;
     previousDb = db;
     phase = Phase::request;
@@ -352,9 +367,10 @@ void selfTest(const File& root) {
                         {scratch.getChildFile("absent.t3kpreset"), "Expected missing file"}, {second, "B"}, {first, "A"}};
   Rehearsal run(cues, 128);
   run.run();
-  require(run.errors == 3 && run.transitions == 2 && cues[1].error.contains("Missing embedded") &&
+  require(cues[0].audible && cues[4].audible && cues[5].audible &&
+              run.errors == 3 && run.transitions == 2 && cues[1].error.contains("Missing embedded") &&
               cues[2].error.contains("Invalid or unsupported embedded") && cues[3].error.contains("Missing preset") &&
-              run.previousDb > -80 && original.isEquivalentTo(t3k::presetfile::read(first)),
+              original.isEquivalentTo(t3k::presetfile::read(first)),
           "Expected A -> B -> A playback, three rejected inputs, audible output and unchanged source.");
   std::cout << "Soundcheck self-test passed. The three errors above were intentional.\n";
 }
@@ -362,8 +378,14 @@ void selfTest(const File& root) {
 
 #if JUCE_WINDOWS
 int wmain(int argc, wchar_t** argv) {
+  const auto arg = [argv](int i) { return juce::String(argv[i]); };
 #else
+#include <sys/stat.h>
 int main(int argc, char** argv) {
+  // Restrict newly staged presets and JUCE temporary IRs to this user.
+  const auto mask = umask(077);
+  umask(mask | 077);
+  const auto arg = [argv](int i) { return juce::String::fromUTF8(argv[i]); };
 #endif
   using namespace soundcheck;
   try {
@@ -371,19 +393,19 @@ int main(int argc, char** argv) {
     SilentLog log;
     Processor::disableMachineDefaultParametersForTesting();
     const auto cwd = File::getCurrentWorkingDirectory();
-    if (argc == 2 && String(argv[1]) == "--self-test") {
+    if (argc == 2 && arg(1) == "--self-test") {
       selfTest(cwd);
       return 0;
     }
     const String usage = "Soundcheck [--block 32|64|128|256|512] cue.t3kpreset ...\n"
                          "Soundcheck [--block N] --live sets.json set-name preset-directory\n"
                          "Soundcheck --self-test";
-    if (argc == 2 && String(argv[1]) == "--help") {
+    if (argc == 2 && arg(1) == "--help") {
       std::cout << usage << "\n";
       return 0;
     }
     int first = 1, block = 128;
-    if (argc > 2 && String(argv[1]) == "--block") {
+    if (argc > 2 && arg(1) == "--block") {
       const String value(argv[2]);
       require(value == "32" || value == "64" || value == "128" || value == "256" || value == "512", usage);
       first = 3;
@@ -391,13 +413,13 @@ int main(int argc, char** argv) {
     }
     require(argc > first && argc - first <= 128, usage);
     std::vector<Cue> cues;
-    if (String(argv[first]) == "--live") {
+    if (arg(first) == "--live") {
       require(argc == first + 4, usage);
-      cues = liveSet(cwd.getChildFile(String(argv[first + 1])), String(argv[first + 2]),
-                     cwd.getChildFile(String(argv[first + 3])));
+      cues = liveSet(cwd.getChildFile(arg(first + 1)), arg(first + 2),
+                     cwd.getChildFile(arg(first + 3)));
     } else {
       for (int i = first; i < argc; ++i)
-        cues.push_back({cwd.getChildFile(String(argv[i])), String(argv[i])});
+        cues.push_back({cwd.getChildFile(arg(i)), arg(i)});
     }
     return Rehearsal(cues, block).run();
   } catch (const std::exception& e) {
