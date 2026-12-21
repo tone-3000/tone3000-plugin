@@ -141,6 +141,9 @@ void selfTest(const File& fixtures) {
     options[7].errors.back().levelDb = -0.501;
     check(pick() == 1, "Reject level changes hidden by matching. Break ties deterministically.");
     options[7].errors.back().levelDb = 0;
+    options[7].rejection = "The rig produced silence.";
+    check(pick() == 1, "An invalid alternative must not hide another eligible plan.");
+    options[7].rejection.clear();
     auto& run = options[7].runs.back();
     run.over = 1;
     check(pick() == 1, "A single deadline miss must disqualify an optimizer choice.");

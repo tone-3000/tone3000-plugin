@@ -333,6 +333,10 @@ struct Run {
   Timing timing;
 };
 
+struct InvalidAudio : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 Run render(const Rig& rig, const Plan& plan, const Audio& di, int blockSize, bool teacher) {
   // One fresh processor per pass. The audio path is in its normal realtime
   // mode even though we feed it from disk without opening an audio device.
@@ -384,11 +388,12 @@ Run render(const Rig& rig, const Plan& plan, const Audio& di, int blockSize, boo
   for (int i = 0; i < result.getNumSamples(); ++i) {
     const float left = result.getSample(0, i), right = result.getSample(1, i);
     if (!std::isfinite(left) || !std::isfinite(right))
-      throw std::runtime_error("The rig produced invalid samples.");
+      throw InvalidAudio("The rig produced invalid samples.");
     if (teacher && left != right)
       throw std::runtime_error("The two outputs differ. Use a mono chain and center Balance.");
   }
-  check(result.getMagnitude(0, result.getNumSamples()) > 1e-5f, "The rig produced silence.");
+  if (result.getMagnitude(0, result.getNumSamples()) <= 1e-5f)
+    throw InvalidAudio("The rig produced silence.");
   std::sort(us.begin(), us.end());
   const int count = int(us.size());
   const int over = int(us.end() - std::upper_bound(us.begin(), us.end(), deadline));
@@ -477,6 +482,7 @@ struct Trial {
   Plan plan;
   Audio audio;
   Difference sound{};
+  std::string rejection;
   std::vector<Difference> errors;
   std::vector<Timing> runs;
   std::vector<double> sorted(double Timing::* metric) const {
@@ -588,7 +594,17 @@ void compare(const Rig& rig, const Audio& di, int blockSize, const File& out,
     std::cout << "Measuring pass " << pass + 1 << " of " << rounds << "...\n" << std::flush;
     for (size_t j = 0; j < trials.size(); ++j) {
       auto& trial = trials[pass % 2 == 0 ? j : trials.size() - 1 - j];
-      auto run = render(rig, trial.plan, di, blockSize, false);
+      if (!trial.rejection.empty())
+        continue;
+      Run run;
+      try {
+        run = render(rig, trial.plan, di, blockSize, false);
+      } catch (const InvalidAudio& failure) {
+        if (!limits || &trial == &trials.front())
+          throw;
+        trial.rejection = failure.what();
+        continue;
+      }
       trial.runs.push_back(run.timing);
       if (pass == 0)
         trial.audio = std::move(run.audio);
@@ -602,6 +618,10 @@ void compare(const Rig& rig, const Audio& di, int blockSize, const File& out,
   const double deadline = 1.0e6 * blockSize / rate;
   Json info = {{"rate", rate}, {"block", blockSize}, {"deadline_us", deadline}, {"frames", di.getNumSamples()}};
   for (auto& trial : trials) {
+    if (!trial.rejection.empty()) {
+      info["trials"].push_back({{"plan", planName(rig, trial.plan).toStdString()}, {"status", trial.rejection}});
+      continue;
+    }
     trial.sound = limits ? trial.errors.front() : difference(original.audio, trial.audio);
     Json row = {{"plan", planName(rig, trial.plan).toStdString()}, {"residual_rms_ratio", trial.sound.relative}};
     for (const auto& t : trial.runs)
@@ -649,37 +669,43 @@ void compare(const Rig& rig, const Audio& di, int blockSize, const File& out,
 
 #if JUCE_WINDOWS
 int wmain(int argc, wchar_t** argv) {
+  const auto arg = [argv](int i) { return juce::String(argv[i]); };
 #else
+#include <sys/stat.h>
 int main(int argc, char** argv) {
+  // Restrict newly staged presets and JUCE temporary IRs to this user.
+  const auto mask = umask(077);
+  umask(mask | 077);
+  const auto arg = [argv](int i) { return juce::String::fromUTF8(argv[i]); };
 #endif
   try {
     juce::ScopedJuceInitialiser_GUI gui;
     TONE3000Processor::disableMachineDefaultParametersForTesting();
     const auto cwd = File::getCurrentWorkingDirectory();
-    if (argc == 2 && String(argv[1]) == "--self-test") {
+    if (argc == 2 && arg(1) == "--self-test") {
       selfTest(cwd.getChildFile("test/files"));
       return 0;
     }
-    if (argc == 3 && String(argv[1]) == "--example") {
-      example(cwd.getChildFile("test/files"), cwd.getChildFile(String(argv[2])));
+    if (argc == 3 && arg(1) == "--example") {
+      example(cwd.getChildFile("test/files"), cwd.getChildFile(arg(2)));
       return 0;
     }
-    const bool teacher = argc > 1 && String(argv[1]) == "--print-only";
-    const bool optimizer = argc > 1 && String(argv[1]) == "--optimize";
+    const bool teacher = argc > 1 && arg(1) == "--print-only";
+    const bool optimizer = argc > 1 && arg(1) == "--optimize";
     const int first = optimizer ? 4 : teacher ? 2 : 1;
     check(argc == first + 3 || argc == first + 4,
           "Usage: RigBudget [--print-only | --optimize residual-percent level-dB] "
           "rig.t3kpreset dry.wav new-folder [32|64|128|256|512]");
     std::optional<Limits> limits;
     if (optimizer)
-      limits = parseLimits(String(argv[2]), String(argv[3]));
-    const auto block = argc == first + 4 ? String(argv[first + 3]) : String("128");
+      limits = parseLimits(arg(2), arg(3));
+    const auto block = argc == first + 4 ? arg(first + 3) : String("128");
     check(block == "32" || block == "64" || block == "128" || block == "256" || block == "512",
           "Unsupported block size.");
-    auto out = cwd.getChildFile(String(argv[first + 2]));
+    auto out = cwd.getChildFile(arg(first + 2));
     check(!out.exists(), "Use a new folder. Existing files are never replaced.");
-    const auto rig = inspect(cwd.getChildFile(String(argv[first])), teacher);
-    const auto di = readDI(cwd.getChildFile(String(argv[first + 1])), teacher);
+    const auto rig = inspect(cwd.getChildFile(arg(first)), teacher);
+    const auto di = readDI(cwd.getChildFile(arg(first + 1)), teacher);
     if (teacher)
       print(rig, di, block.getIntValue(), out);
     else

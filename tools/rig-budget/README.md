@@ -61,7 +61,9 @@ When a setting qualifies, use the same blind player and **SAVE** prompt as above
 
 The search starts with your saved settings. It tries each audible Full block at Lite separately, then all of them together. If every adjustable block already uses Lite, it checks available headroom for Full. The search handles up to eight changes at once. It does not enumerate every possible combination.
 
-In both modes each plan gets five passes, reversing order on alternate passes. Each pass loads a fresh processor, verifies the embedded models and lets the fades settle with at least 200 ms of silence. Only the complete `processBlock` call is timed. The last callback is zero-padded if needed. The output retains the exact input length.
+A silent or non-finite alternative in optimizer mode is rejected in the report. An unusable original or a failed model load stops the run.
+
+In both modes each valid plan gets five passes, reversing order on alternate passes. Each pass loads a fresh processor, verifies the embedded models and lets the fades settle with at least 200 ms of silence. Only the complete `processBlock` call is timed. The last callback is zero-padded if needed. The output retains the exact input length.
 
 `results.json` contains the per-pass median (p50), 99th percentile (p99), maximum in microseconds, callback count and deadline misses. At 48 kHz a 64-frame callback has about 1.33 ms. The page shows the median of the five p99s, plus the total number of missed deadlines.
 

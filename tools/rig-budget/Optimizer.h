@@ -60,6 +60,8 @@ Pick optimize(const std::vector<Trial>& trials, double deadline, Limits limits, 
   auto winner = reference;
   for (size_t i = 0; i < trials.size(); ++i) {
     const auto& trial = trials[i];
+    if (!trial.rejection.empty())
+      continue;
     const auto m = measure(trial);
     auto& row = info["trials"][i];
     row["median_p50_us"] = m.cost;
