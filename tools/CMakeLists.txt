@@ -1,3 +1,5 @@
+add_subdirectory(soundcheck)
+
 # Maintainer utilities. Not built by default and never shipped:
 #   cmake --build build --target PresetTool
 #   build/tools/PresetTool_artefacts/Release/PresetTool migrate resources/factory-presets
