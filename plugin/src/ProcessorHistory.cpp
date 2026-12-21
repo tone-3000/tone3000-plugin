@@ -113,7 +113,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
 }
 
 void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target,
-                                               BlockPool& existing) {
+                                               BlockPool& existing, bool liveCue) {
 
   for (int i = 0; i < chainState.getNumChildren(); ++i) {
     juce::ValueTree blockState = chainState.getChild(i);
@@ -202,15 +202,17 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       // it goes in right here; everything else loads in the background,
       // and the restore's fade waits for it.
       const bool staged = installStagedEngine(*block);
-      // One release-level line per reloading block: enough to diagnose
-      // "stuck loading after relaunch" reports from a user's log file.
-      juce::Logger::writeToLog(
-          "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
-          " model " + juce::String(activeModelId) +
-          (staged ? " installed from staged build"
-                  : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
-                                                                             : " (needs fetch)") +
-                        " queued for load"));
+      // File logging may wait on storage. Keep cold-load diagnostics, but
+      // never write a line per successfully staged block during a Live mute.
+      if (!liveCue || !staged) {
+        juce::Logger::writeToLog(
+            "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
+            " model " + juce::String(activeModelId) +
+            (staged ? " installed from staged build"
+                    : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
+                                                                               : " (needs fetch)") +
+                          " queued for load"));
+      }
       if (!staged)
         queueActiveModelLoad(*block);
     }
@@ -285,7 +287,7 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
     l.clear();
   }
   for (const ChainSide side : kChainSides)
-    reconcileChainFromTree(snapshot.getChildWithName(chainSideTreeName(side)), lane(side), live);
+    reconcileChainFromTree(snapshot.getChildWithName(chainSideTreeName(side)), lane(side), live, liveCue);
   // Whatever is still parked was removed by this restore; the caller
   // destroys those after releasing chainMutex (engine teardown is heavy).
   for (auto& [id, b] : live)

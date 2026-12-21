@@ -452,6 +452,7 @@ bool TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
                                     StagedPreset* staged, juce::Range<int> cueWindow) {
   // The whole chain is replaced and the faceplate parameters jump with it,
   // so the output is muted across the splice.
+  const bool liveCue = staged && staged->liveOwner.has_value();
   ChainEditFade editFade(*this, kSwitchFadeSeconds);
 
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
@@ -460,40 +461,42 @@ bool TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     // A DAW can stop, seek or loop while ChainEditFade waits for audio.
     // Recheck before changing either the playing rig or pending requests.
     if (!cueWindow.isEmpty() && !cueWindow.contains(liveClockMs())) return false;
-    if (staged && staged->liveOwner) {
+    if (liveCue) {
       if (*staged->liveOwner != presetStageGeneration.load()) return false;
       supersedeStagedPreset();
     }
     pushChainHistory();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
-    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"),
-                                   staged != nullptr && staged->liveOwner.has_value());
+    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"), liveCue);
     stagedEngines = nullptr;
     activePresetId = presetId;
     activePresetName = preset.getProperty("name").toString();
     pendingPresetId.clear();
   }
-  retired.clear();
+  if (!liveCue) retired.clear();
 
   // Under the mute, after the splice: the outgoing rig never plays with the
   // incoming rig's settings.
   applyPresetParameters(preset.getChildWithName("Params"));
 
-  juce::Logger::writeToLog(
-      "[Presets] Loaded preset: " + activePresetName +
-      (staged != nullptr ? " (" + juce::String(static_cast<int>(staged->engines.size())) +
-                               " engines built ahead in " + juce::String(staged->buildMs) + " ms)"
-                         : juce::String()));
+  if (liveCue) {
+    // Resume before host notifications and disposal of the outgoing rig.
+    // FileLogger writes synchronously, so avoid it on the live switch path.
+    editFade.releaseWhenChainLoadsSettle(true);
+  } else {
+    juce::Logger::writeToLog(
+        "[Presets] Loaded preset: " + activePresetName +
+        (staged != nullptr ? " (" + juce::String(static_cast<int>(staged->engines.size())) +
+                                 " engines built ahead in " + juce::String(staged->buildMs) + " ms)"
+                           : juce::String()));
+  }
 
   // Tell hosts the current program moved so their program parameter/menus
   // follow (the VST3 wrapper syncs its program parameter off this; its echo
   // is suppressed by applyHostProgram's target guard).
   updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
 
-  // Immediate when every engine was staged. Blocks the restore had to queue
-  // hold the mute until they land (bounded), so the chain never comes back
-  // up on unloaded pass-through blocks.
-  editFade.releaseWhenChainLoadsSettle();
+  if (!liveCue) editFade.releaseWhenChainLoadsSettle();
   return true;
 }
 

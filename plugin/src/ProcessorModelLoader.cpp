@@ -1340,7 +1340,7 @@ void TONE3000Processor::requestChainEditFadeAndWait() {
   }
 }
 
-void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
+void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle(bool liveCue) {
   // The deadline is a *stall* detector, not a total budget: every completed
   // load pushes it out again (see the job below), so a heavy preset that
   // rebuilds many engines holds the mute as long as loads keep landing. Only
@@ -1371,6 +1371,19 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
       for (const auto& b : l)
         if (b->modelLoading)
           loadsQueued = true;
+
+    // Live preflight already built the engines. Wake the next audio block
+    // directly, without scheduling a pool job or logging under chainMutex.
+    // A restore that did queue work still needs the ordinary bounded hold.
+    if (liveCue && !loadsQueued) {
+      if (chainEditFadeHoldGeneration.load() == generation) {
+        lastChainEditMuteMs.store(static_cast<int>(juce::Time::getMillisecondCounter() -
+                                                   chainEditFadeStartMs.load()));
+        lastChainEditMuteWaitedOnLoads.store(false);
+        chainEditFadePending.store(false);
+      }
+      return;
+    }
   }
 
   struct ReleaseJob : public juce::ThreadPoolJob {

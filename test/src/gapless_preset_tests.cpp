@@ -410,6 +410,41 @@ juce::Result prepareLive(TONE3000Processor& proc, const juce::String& id) {
   return result;
 }
 
+TEST(GaplessPresetTest, PreparedLiveChangeDoesNotLogOrWaitForAReleaseJob) {
+  // A file logger may block on every line. Count synchronous writes rather
+  // than asserting a wall-clock budget on a shared runner.
+  struct LogProbe final : juce::Logger {
+    juce::Logger* previous = getCurrentLogger();
+    const std::thread::id caller = std::this_thread::get_id();
+    int writes = 0;
+    bool watching = false;
+    LogProbe() { setCurrentLogger(this); }
+    ~LogProbe() override { setCurrentLogger(previous); }
+    void logMessage(const juce::String&) override {
+      if (std::this_thread::get_id() == caller && watching) ++writes;
+    }
+  } log;
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
+  AudioRunner audio(proc);
+  ASSERT_TRUE(pumpUntilActive(proc, b));
+  ASSERT_TRUE(prepareLive(proc, a).wasOk());
+  log.watching = true;
+  const bool played = proc.playLivePreset(a);
+  const bool held = proc.isChainEditFadeHeld();
+  log.watching = false;
+  EXPECT_TRUE(played);
+  EXPECT_FALSE(held);
+  EXPECT_EQ(log.writes, 0);
+  EXPECT_EQ(activePresetId(proc), a);
+  EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
+}
+
 TEST(GaplessPresetTest, TimedLiveCueRechecksTransportAfterWaitingForAudio) {
   TempPresetDir tmp;
   LivePlayHead host;

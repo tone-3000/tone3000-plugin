@@ -767,7 +767,7 @@ private:
       `modelLoading` anymore (or a bounded cap expires; a network fetch
       shouldn't hold the rig silent), then glides back in on the ready rig.
       Called via ChainEditFade::releaseWhenChainLoadsSettle. */
-  void releaseChainEditFadeWhenLoadsSettle();
+  void releaseChainEditFadeWhenLoadsSettle(bool liveCue);
 
   /** RAII wrapper for the chain-edit fade: fades the chain output to silence
       on construction, lets it glide back on scope exit (after the mutation,
@@ -789,9 +789,9 @@ private:
       if (!deferred)
         p.chainEditFadePending.store(false);
     }
-    void releaseWhenChainLoadsSettle() {
+    void releaseWhenChainLoadsSettle(bool liveCue = false) {
       deferred = true;
-      p.releaseChainEditFadeWhenLoadsSettle();
+      p.releaseChainEditFadeWhenLoadsSettle(liveCue);
     }
     TONE3000Processor& p;
     bool deferred{false};
@@ -1000,7 +1000,8 @@ private:
   // lane, so a block the snapshot has in another lane moves there with its
   // engine; each block the lane takes leaves the pool.
   using BlockPool = std::map<std::string, std::unique_ptr<ChainBlock>>;
-  void reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target, BlockPool& live);
+  void reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target, BlockPool& live,
+                              bool liveCue);
   // Queue a background download+prepare of `block`'s active model, resolving
   // url/name from its tone JSON. Used by undo/redo when a restored block's
   // model isn't cached in memory anymore. When the model can't even be
