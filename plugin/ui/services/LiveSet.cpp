@@ -1,8 +1,8 @@
 #include "LiveSet.h"
-#include <limits>
 #include "CueTimes.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 
 namespace t3k::ui {
@@ -36,6 +36,7 @@ LiveSet::LiveSet(Backend& backend, ChainStore& chain, PresetStore& presets, UiPr
 }
 
 void LiveSet::load() {
+  ++reloadCount_;
   lists_.resize(1);
   selected_ = 0;
   std::map<juce::String, juce::String> names;

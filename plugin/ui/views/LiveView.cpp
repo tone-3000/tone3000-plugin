@@ -74,7 +74,9 @@ LiveView::LiveView(Services& services)
   };
   follow_.onClick = [this] { set_.setArmed(!set_.armed()); };
   midi_.setLeadingIcon(Icon::Download, 16);
-  midi_.setDescription("Export channel 1 Program Changes. On the receiving device select PC uses setlist.");
+  midi_.setDescription(services_.backend.receivesMidiPrograms()
+      ? "Export channel 1 Program Changes. On the receiver select PC uses setlist."
+      : "Export for another MIDI player. Use Follow DAW here. VST3 programs select library presets.");
   midi_.onClick = [this] { exportTrack(); };
   name_.setAccessibleLabel("New setlist name");
   name_.setPlaceholder("New setlist name");
@@ -340,7 +342,10 @@ void LiveView::updateEditor() {
   }
   const int ms = custom && entries ? set_.times()[slot_] : -1;
   // A background preload can finish while the musician is typing.
-  if (displayedSlot_ != slot_ || displayedList_ != set_.selected() || displayedTime_ != ms) {
+  // A conflicting edit can replace the slot without changing its index or time.
+  if (displayedReload_ != set_.reloadCount() || displayedSlot_ != slot_ ||
+      displayedList_ != set_.selected() || displayedTime_ != ms) {
+    displayedReload_ = set_.reloadCount();
     displayedSlot_ = slot_;
     displayedList_ = set_.selected();
     displayedTime_ = ms;

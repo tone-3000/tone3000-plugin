@@ -23,6 +23,7 @@ public:
 
   const auto& lists() const { return lists_; }
   int selected() const { return selected_; }
+  unsigned reloadCount() const { return reloadCount_; }
   const auto& slots() const { return lists_[selected_].slots; }
   int size() const { return static_cast<int>(slots().size()); }
   int current() const { return current_; }
@@ -74,6 +75,7 @@ private:
   juce::String activeId_, snapshot_;
   bool armed_ = false;
   bool writable_ = false;
+  unsigned reloadCount_ = 0;
   int selected_ = 0, current_ = -1, cue_ = -1, checked_ = 0;
   bool ready_ = false, switching_ = false, checking_ = false, missed_ = false;
 };

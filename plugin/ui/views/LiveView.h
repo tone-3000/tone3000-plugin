@@ -67,6 +67,7 @@ private:
   PillButton setTime_{"Set time", Style::outline}, clearTime_{"Clear time", Style::outline};
   PillButton midi_{"Export MIDI", Style::outline}, follow_{"Start cues", Style::outline};
   std::unique_ptr<juce::FileChooser> chooser_;
+  unsigned displayedReload_ = 0;
   int displayedSlot_ = -1, displayedList_ = -1, displayedTime_ = -1, second_ = -3;
   PillButton create_{"Create", Style::outline}, erase_{"Delete list", Style::outline};
   PillButton add_{"Add preset", Style::outline}, remove_{"Remove", Style::outline};

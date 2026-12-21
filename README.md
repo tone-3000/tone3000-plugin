@@ -461,7 +461,8 @@ Choose **Done** and use one of these methods.
   seek or loop selects the most recent cue at the new time. Before the first
   cue, the current sound stays in place. If the host reports a stop or no
   position, Live waits. A host that suspends callbacks without reporting a
-  stop leaves the clock at the last block. Starting midway through a song
+  stop can leave its last position visible for up to 150 ms. After that Live
+  waits for audio to resume. Starting midway through a song
   or jumping to another section may need a fresh preload. The previous
   rig continues playing while Live prepares it.
 - **Start cues** in the standalone app counts from zero using audio frames.

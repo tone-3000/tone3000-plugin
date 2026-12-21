@@ -422,6 +422,15 @@ TEST(GaplessPresetTest, TimedLiveCueRechecksTransportAfterWaitingForAudio) {
   const auto b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
   ASSERT_TRUE(pumpUntilActive(proc, b));
   proc.enableLiveClock(true);
+  ASSERT_TRUE(prepareLive(proc, a).wasOk());
+  host.position.setIsPlaying(true);
+  host.position.setTimeInSeconds(1.0);
+  ASSERT_EQ(renderClockBlock(proc), 1000);
+  // There is no Stop callback. Let the fade exhaust its wait for audio.
+  EXPECT_FALSE(proc.playLivePreset(a, {1000, 2000}));
+  EXPECT_EQ(proc.liveClockMs(), -1);
+  EXPECT_EQ(activePresetId(proc), b);
+
   for (int target : {-1, 999, 2000, 1500}) {
     ASSERT_TRUE(prepareLive(proc, a).wasOk());
     host.position.setIsPlaying(true);

@@ -3704,6 +3704,20 @@ struct LivePerformanceTests : juce::UnitTest {
     expect(cueTime && cueTime->getText().isEmpty(), "A replacement slot cannot inherit an unsaved time");
     press("Add preset");
     press("Move up");
+    // A second editor removes the first of two manual positions.
+    drive::fill(root, "mm:ss.sss", "01:11");
+    auto other = services.prefs.getJson("t3k.live.setlists");
+    auto* positions = other[0]["slots"].getArray();
+    if (positions && positions->size() == 2) {
+      positions->remove(0);
+      services.prefs.setJson("t3k.live.setlists", other);
+      press("Set time");
+      expect(cueTime && cueTime->getText().isEmpty(), "A stale edit must not move to a new position");
+      press("Add preset");
+      press("Move up");
+    } else {
+      expect(false, "Two positions in the test list");
+    }
     drive::submit(root, "mm:ss.sss", "00:60");
     expect(LiveScenario::until([&] { return root.live()->getDescription().contains("Enter a time"); }));
     drive::submit(root, "mm:ss.sss", "00:12.500");
@@ -3774,6 +3788,10 @@ struct LivePerformanceTests : juce::UnitTest {
       return c.getName() == "MIDI Program Change";
     }));
     expect(fixed && fixed->value() == juce::String("library"));
+#if !JUCE_IOS && !JUCE_ANDROID
+    auto* exportButton = drive::buttonNamed(root, "Export MIDI");
+    expect(exportButton && exportButton->getDescription().contains("Follow DAW"));
+#endif
     if (fixed) {
       fixed->open();
       expect(!fixed->isOpen() && !fixed->getWantsKeyboardFocus());

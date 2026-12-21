@@ -541,7 +541,12 @@ public:
   // -1 when stopped / awaiting audio, or -2 for unavailable host time.
   bool liveUsesHostClock() const noexcept { return !isStandalone(); }
   void enableLiveClock(bool enabled) noexcept;
-  int liveClockMs() const noexcept { return liveClock.load(std::memory_order_relaxed).ms; }
+  int liveClockMs() const noexcept {
+    const auto ms = liveClock.load(std::memory_order_relaxed).ms;
+    // Some hosts suspend callbacks without sending Stop or releaseResources.
+    // The last playing position must not authorize a late preset change.
+    return ms >= 0 && !isAudioActive() ? -1 : ms;
+  }
   bool renamePreset(const juce::String& presetId, const juce::String& newName);
   bool deletePreset(const juce::String& presetId);
   // Move a preset by `delta` steps within its browser section (negative =
