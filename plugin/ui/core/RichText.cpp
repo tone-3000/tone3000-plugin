@@ -18,6 +18,12 @@ void drawUnderline(juce::Graphics& g, const juce::Font& font, float x, float wid
 }  // namespace
 
 // RichLine
+juce::String plainText(const RichText& runs) {
+  juce::String text;
+  for (const auto& run : runs) text << run.text;
+  return text;
+}
+
 float RichLine::width(const RichText& runs, float px) {
   float w = 0;
   for (const auto& run : runs) w += Fonts::width(runFont(run, px), run.text);

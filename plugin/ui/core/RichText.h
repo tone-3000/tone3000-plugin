@@ -72,6 +72,8 @@ using RichText = std::vector<TextRun>;
 // Paragraph breaks inside a RichText are runs of exactly "\n".
 inline TextRun paragraphBreak() { return TextRun::plain("\n"); }
 inline bool isParagraphBreak(const TextRun& r) { return r.text == "\n"; }
+// The words alone, as a screen reader says them.
+juce::String plainText(const RichText& runs);
 
 struct RichLine {
   // Draw `runs` on one line box at `origin` of the given width: CSS

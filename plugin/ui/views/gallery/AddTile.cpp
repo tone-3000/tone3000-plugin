@@ -8,13 +8,6 @@
 
 namespace t3k::ui {
 
-AddTile::Routing AddTile::routingFor(int index, int count) {
-  if (count <= 1) return Routing::none;
-  if (index == 0) return Routing::right;
-  if (index == count - 1) return Routing::left;
-  return Routing::both;
-}
-
 AddTile::AddTile(Services& services, std::string blockId, int size)
     : GalleryTile(services, std::move(blockId), size) {
   setHelpText(help::text(help::Key::addTile));

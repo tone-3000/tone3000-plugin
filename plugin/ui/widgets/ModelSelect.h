@@ -2,8 +2,14 @@
 // buttons, a hairline divider and the "n/N" folder tally; clicking the name
 // opens the option list *above* the track (the picker sits at the card's
 // bottom edge). The list lands scrolled to the active row, shows at most
-// five rows before scrolling, and appends a dots row while the catalog
-// fetch is in flight.
+// five rows before scrolling (rows fade out under its edges), and appends a
+// dots row while the catalog fetch is in flight. The active row carries a
+// check. With more than one option the list is headed by a search field,
+// styled as the preset browser's, that filters the rows by name, ignoring
+// case; it is focused by a click or Tab, never on open. From the field Up
+// and Down move a highlight over the rows (the first match once there is a
+// query, else the active row) and Enter loads the highlighted one. The
+// steppers keep walking the full list.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -50,6 +56,7 @@ private:
   class Dropdown;
 
   int currentIndex() const;
+  juce::String spokenValue(int index) const;
   void step(int delta);
   void toggleList();
   void dismissAndSelect(const juce::String& id);

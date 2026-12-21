@@ -95,12 +95,12 @@ machine. The park/publish race is closed with a seq_cst fence pairing
 (worker: set bit, then re-check for armed jobs; publisher: arm jobs, then
 read the mask), and the join steal bounds a doubly-missed wakeup to one
 serial-cost block. Parked workers also re-check on a 100 ms timeout as a
-last resort. That timeout was 1 ms originally, and with every wake
-signalled explicitly it only added kernel time: 13 parked workers timing
-out 1,000 times a second cost about 11% of a core while the plugin was
-idle, more than the neural net itself. Profiled on a 14-core M-series Mac
-with `ps -M`: the worker threads showed ~0.8% system time each and ~0.1%
-user time; at 100 ms they show 0.0%.
+last resort. The timeout is that long on purpose: with every wake
+signalled explicitly a short one only adds kernel time. At 1 ms, 13 parked
+workers timing out 1,000 times a second cost about 11% of a core while the
+plugin is idle, more than the neural net itself. Profiled on a 14-core
+M-series Mac with `ps -M`: at 1 ms the worker threads show ~0.8% system
+time each and ~0.1% user time; at 100 ms they show 0.0%.
 
 One easy-to-miss detail: FTZ/DAZ denormal flags are per-thread CPU state.
 Each worker sets `ScopedNoDenormals` in its own loop; without it, NAM decay
@@ -116,8 +116,32 @@ joining thread rethrows once every phase has completed
 it, flag it, log from the message thread) then works exactly as it does for
 a serial throw.
 
-## Branch mode
+## Branch and merge
 
-When a chain is branched, the lane-level parallel split is the branch lane
-versus the trunk's post-tap remainder rather than left versus right. Mono
-mode never forks lanes; its oversampled NAM blocks still fork their phases.
+The lane-level fork covers the Left and Right chains only. The shared lanes
+of a branched or merged rig (see [`chain-merge-spec.md`](chain-merge-spec.md))
+run on the audio thread: the Head before the fork, and the merge mixer and
+the Tail after both chains have joined. A chain with no work (a dry path
+beside the other) is not forked. Mono mode never forks lanes; its
+oversampled NAM blocks still fork their phases. The output is bit-identical
+with the pool on or off, as everywhere else (`ChainMergeTest`'s multicore
+case).
+
+## Reverb tails
+
+A long IR is split at 1024 samples (`plugin/include/IrTail.h`). The audio
+thread convolves the head with no latency. The tail runs through JUCE's
+non-uniform engine on a thread of its own and is mixed back 1024 samples
+late, which is where it belongs. That keeps the engine's 8192-sample
+partition, which lands in a single call, off the audio thread.
+
+This thread is separate from the worker pool: nothing joins it.
+
+- The output is the same whoever does the work. If the audio thread reaches
+  tail the thread hasn't produced, it waits for the chunk in flight and
+  finishes the rest itself.
+- The thread leaves a chunk alone once the audio thread is within 256
+  samples of needing it.
+- Offline renders and base-rate blocks over 512 samples run the tail on the
+  audio thread.
+- Short IRs (cabs) have no tail and no thread.

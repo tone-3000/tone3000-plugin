@@ -1,11 +1,15 @@
 #include "Scenarios.h"
 
 
+#include <cmath>
 #include <map>
+#include <vector>
 
 #include "Drive.h"
+#include "services/AudioClip.h"
 #include "views/PluginRoot.h"
 #include "views/browser/FilterChip.h"
+#include "views/modals/AudioSearchModal.h"
 #include "widgets/DbMeter.h"
 #include "widgets/DragScroller.h"
 
@@ -34,6 +38,51 @@ const Scenario* Fixtures::find(const juce::String& id) const {
 }
 
 namespace {
+
+// A two-bar riff's worth of decaying tone as a WAV file, for the Search by
+// Audio dialog.
+juce::File recordedClip() {
+  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("t3k-testbed-plexi-riff.wav");
+  constexpr int kRate = 44100;
+  std::vector<float> samples(static_cast<size_t>(kRate) * 12);
+  for (size_t i = 0; i < samples.size(); ++i) {
+    const auto t = static_cast<float>(i) / kRate;
+    const auto beat = std::fmod(t, 0.75f);
+    samples[i] = 0.8f * std::exp(-3.0f * beat) * std::sin(juce::MathConstants<float>::twoPi * 110.0f * t) *
+                 (0.6f + 0.4f * std::sin(t * 1.3f));
+  }
+  const auto wav = AudioClip::encodeWav24(samples, kRate);
+  file.replaceWithData(wav.getData(), wav.getSize());
+  return file;
+}
+
+juce::File unusableClip() {
+  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("t3k-testbed-notes.wav");
+  file.replaceWithText("not a recording");
+  return file;
+}
+
+// Open the Search by Audio dialog and drop `file` on it.
+void dropOnDialog(PluginRoot& root, const juce::File& file) {
+  drive::clickByHelp(root, "Audio:");
+  drive::wait(300);
+  drive::unhover(root);
+  auto* hit = drive::find(root, [](juce::Component& c) { return dynamic_cast<AudioSearchModal*>(&c) != nullptr; });
+  if (auto* dialog = dynamic_cast<AudioSearchModal*>(hit)) dialog->filesDropped({file.getFullPathName()}, 0, 0);
+}
+
+// Open the dialog on the recording and wait for it to be staged.
+void stageClip(PluginRoot& root) {
+  dropOnDialog(root, recordedClip());
+  drive::wait(900);
+}
+
+void searchByClip(PluginRoot& root) {
+  stageClip(root);
+  if (auto* search = drive::buttonNamed(root, "Search")) drive::click(root, *search);
+  drive::wait(700);
+  drive::unhover(root);
+}
 
 // Drive steps keyed by scenario id: what a user does from the scenario's
 // initial state to reach the screen being captured.
@@ -104,10 +153,14 @@ const std::map<juce::String, Drive>& drives() {
          clickByHelp(root, "'02 Vox AC30/6 Top Boost.", /*right=*/true);
          wait(200);
        }},
-      // The detail card opens from the seeded t3k.detailBlockId; the suite's
-      // tile click (the web dropped the seed before the chain arrived) only
-      // re-opens it, leaving no hover behind once the gallery is gone.
+      // The detail card opens from the seeded t3k.detailBlockId: the
+      // main-detail drives only wait, leaving no hover behind.
+      {"main-stereo-routing-menu",
+       [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},
+      {"main-detail-stretched", [](PluginRoot&, MockBackend&) { wait(300); }},
+      {"main-detail-local", [](PluginRoot&, MockBackend&) { wait(300); }},
+      {"main-detail-local-matched", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"load-detail-loading", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"load-detail-failed", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-info",
@@ -139,6 +192,15 @@ const std::map<juce::String, Drive>& drives() {
            click(root, *trigger);
          wait(400);
        }},
+      {"main-detail-model-search",
+       [](PluginRoot& root, MockBackend&) {
+         wait(200);  // the catalog list lands
+         if (auto* trigger = find(root, [](juce::Component& c) { return c.getName() == "model select"; }))
+           click(root, *trigger);
+         wait(400);
+         if (auto* search = inputTitled(root, "Search captures")) search->setText("nrm", true);
+         wait(100);
+       }},
       {"main-tuner-idle", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(200); }},
       {"main-tuner-intune", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
       {"main-tuner-flat", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
@@ -167,6 +229,24 @@ const std::map<juce::String, Drive>& drives() {
          wait(100);
          if (auto* login = buttonNamed(root, "Login")) click(root, *login);
          wait(300);
+         unhover(root);
+       }},
+      // The iOS AUv3: Login lands on the device page itself (no browser
+      // page to go through), the code answering a beat later.
+      {"load-oauth-app-device",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Account:");
+         wait(100);
+         if (auto* login = buttonNamed(root, "Login")) click(root, *login);
+         wait(400);
+         unhover(root);
+       }},
+      {"load-oauth-app-device-expired",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Account:");
+         wait(100);
+         if (auto* login = buttonNamed(root, "Login")) click(root, *login);
+         wait(400);
          unhover(root);
        }},
       {"load-oauth-copied",
@@ -228,12 +308,43 @@ const std::map<juce::String, Drive>& drives() {
          if (auto* v = dynamic_cast<DragScroller*>(scroller)) v->setViewPosition(0, 100);
          wait(100);
        }},
+      {"browser-toast",
+       [](PluginRoot& root, MockBackend&) {
+         // The mock backend cannot audition: pin the toast an audition pins.
+         root.services().toast.pin("Auditioning");
+         wait(100);
+       }},
       {"browser-search-typed",
        [](PluginRoot& root, MockBackend&) {
          submit(root, juce::String::fromUTF8("Search\xe2\x80\xa6"), "vox");
          wait(400);
          unhover(root);
        }},
+      {"browser-audio-modal",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Audio:");
+         wait(400);
+         unhover(root);
+       }},
+      {"browser-audio-ready", [](PluginRoot& root, MockBackend&) { stageClip(root); }},
+      {"browser-audio-file-error",
+       [](PluginRoot& root, MockBackend&) {
+         dropOnDialog(root, unusableClip());
+         wait(600);
+       }},
+      {"browser-audio-searching", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-search-error", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-results", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-filters",
+       [](PluginRoot& root, MockBackend&) {
+         searchByClip(root);
+         clickByHelp(root, "Filters:");
+         wait(400);
+         unhover(root);
+       }},
+      {"browser-audio-loading", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-failed", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
+      {"browser-audio-empty", [](PluginRoot& root, MockBackend&) { searchByClip(root); }},
       {"browser-gear",
        [](PluginRoot& root, MockBackend&) {
          if (auto* chip = buttonNamed(root, "Pedal")) click(root, *chip);
@@ -488,6 +599,11 @@ const std::map<juce::String, Drive>& drives() {
        [](PluginRoot& root, MockBackend&) {
          openSettings(root);
          scrollSettingsTo(root, "Presets");
+       }},
+      {"settings-account",
+       [](PluginRoot& root, MockBackend&) {
+         openSettings(root);
+         scrollSettingsTo(root, "Account");
        }},
       {"settings-system", [](PluginRoot& root, MockBackend&) { openSystemSettings(root); }},
       {"settings-system-mic-denied", [](PluginRoot& root, MockBackend&) { openSystemSettings(root); }},

@@ -7,14 +7,17 @@
 #include "AccountMenu.h"
 #include "PresetBar.h"
 #include "StereoModeToggle.h"
+#include "core/Design.h"
 #include "services/Services.h"
 #include "widgets/IconButton.h"
+#include "widgets/AccessibleGroup.h"
 
 namespace t3k::ui {
 
 class PluginHeader : public juce::Component, private ChainStore::Listener, private ToneSession::Listener {
 public:
-  static constexpr int kHeight = 64;
+  std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::ignoredHandler(*this); }
+  static constexpr int kHeight = design::kHeaderHeight;
 
   explicit PluginHeader(Services& services);
   ~PluginHeader() override;
@@ -22,6 +25,8 @@ public:
   PresetBar& presetBar() { return presetBar_; }
 
   void setTunerShown(bool shown);
+  void focusTunerButton() { if (tuner_.isShowing()) tuner_.grabKeyboardFocus(); }
+  void focusAccount() { if (account_.isShowing()) account_.grabKeyboardFocus(); }
 
   std::function<void(bool show)> onToggleTuner;
   std::function<void(bool stereo)> onStereoToggle;
@@ -47,6 +52,9 @@ private:
   IconButton undo_{Icon::Undo2, 28};
   IconButton redo_{Icon::Redo2, 28};
   AccountMenu account_;
+  // Mono/stereo, tuner, undo/redo and account: one group for screen
+  // readers and the group keys, the preset bar being another.
+  a11y::AccessibleGroup tools_{"Toolbar", true};
   bool tunerShown_ = false;
 };
 

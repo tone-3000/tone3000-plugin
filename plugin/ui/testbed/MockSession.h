@@ -21,10 +21,13 @@ public:
   void getTone(int toneId, Reply<Tone> reply) override;
   void listToneModels(int toneId, const juce::String& format,
                       Reply<std::vector<Model>> reply) override;
+  // The fixture tone holding a model with that `content_hash`, if any
+  // (`api.lookup`).
+  void findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) override;
   void setToneFavorite(int toneId, bool favorite, Done done) override;
   // The catalog search filters and pages `apiTones` the way the API would
-  // (`api.search`); a profile filter answers with the suite's 3-page slice
-  // of them (`api.gated`).
+  // (`api.search`); a profile filter answers with the fixtures' `gatedPage`
+  // (`api.gated`).
   void searchTones(const ToneQuery& query, int page, int pageSize, Reply<TonePage> reply) override;
   // The fixture tones of the gear (all of them when none), at most ten, in
   // fixture order (`api.trending`).
@@ -32,16 +35,26 @@ public:
   // The names carried by `apiTones` (their tags, makes and creators),
   // narrowed by the text (`api.taxonomy`).
   void listTaxonomy(Taxonomy kind, const juce::String& text, Reply<std::vector<TaxonomyEntry>> reply) override;
-  // The tone (`api.tone`) with its first model, then onToneSelected.
-  void selectTone(int toneId, Done done) override;
+  // Search by audio: the upload reports half-way then done (`api.upload`),
+  // the vector is a stand-in (`api.embedding`), and the nearest tones are
+  // the fixture tones of the query's gear, tags, makes and creators, NAM
+  // only, in fixture order (`api.similar`).
+  void stageAudio(const juce::String& filename, const juce::MemoryBlock& wav, std::function<void(float)> progress,
+                  Reply<juce::String> reply) override;
+  void embedAudio(const juce::String& uploadId, Reply<juce::var> reply) override;
+  void similarTones(const juce::var& embedding, const ToneQuery& query, Reply<std::vector<Tone>> reply) override;
+  // The tone (`api.tone`) with its first model.
+  void resolveTone(int toneId, Reply<Tone> reply) override { getTone(toneId, std::move(reply)); }
   void ensureNativeAuth(Done done) override;
 
   // Login honours `api.authorize`: 'stall' (the browser never comes back:
-  // the sign-in screen stays up) and 'browser-failed' (the same, with the
-  // browser reported as not opened). The initial phase comes from the
-  // suite's `query`: `?code=` lands as returning (with `api.token: 'stall'`
-  // it stays there), `?t3k-nav-error=1` as the failed-navigation error, and
-  // `?canceled=true` with a `browse` login intent lands in the tone browser.
+  // the sign-in screen stays up), 'browser-failed' (the same, with the
+  // browser reported as not opened) and 'app' (the iOS AUv3: no browser,
+  // straight to the device page, `api.device` as below). The initial
+  // phase comes from the scenario's `query`: `?code=` lands as returning
+  // (with `api.token: 'stall'` it stays there), `?t3k-nav-error=1` as the
+  // failed-navigation error, and `?canceled=true` with a `browse` login
+  // intent lands in the tone browser.
   void login(LoginIntent intent) override;
   void logout() override;
   const AuthFlow& authFlow() const override { return flow_; }
@@ -59,7 +72,7 @@ public:
   void fetchPluginVersion(Reply<juce::var> reply) override;
 
 private:
-  // The fixture tone by id, else the first one (the suite's fallback).
+  // The fixture tone by id, else the first one.
   juce::var apiTone(int toneId) const;
   // Override for an endpoint group: void when none.
   juce::var override(const char* group) const;

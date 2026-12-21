@@ -73,11 +73,15 @@ juce::var MockSignal::meters(const juce::var& chain) {
   const bool hot = s.note != nullptr && s.note->peakDb > 0 && s.t < 0.05;
 
   auto* blocks = new juce::DynamicObject();
+  // Signal order: the head feeds both chains, the tail carries on from the
+  // louder chain onto both outputs.
   float outL = inL, outR = inR;
-  for (const char* lane : {"chain", "chainRight"}) {
+  for (const char* lane : {"chainHead", "chain", "chainRight", "chainTail"}) {
     const auto* items = chain[lane].getArray();
     if (items == nullptr) continue;
-    float level = juce::String(lane) == "chain" ? inL : inR;
+    const juce::String name(lane);
+    const bool shared = name == "chainHead" || name == "chainTail";
+    float level = shared ? std::max(outL, outR) : name == "chain" ? outL : outR;
     size_t k = 0;
     for (const auto& item : *items) {
       if (item["kind"].toString() != "tone") continue;
@@ -87,7 +91,8 @@ juce::var MockSignal::meters(const juce::var& chain) {
       blocks->setProperty(item["blockId"].toString(), obj({{"in", in}, {"out", out}}));
       level = out;
     }
-    (juce::String(lane) == "chain" ? outL : outR) = level;
+    if (shared || name == "chain") outL = level;
+    if (shared || name == "chainRight") outR = name == "chainTail" ? level - 0.6f : level;
   }
   if (!stereo) outR = outL - 0.8f + jitter(0.4f);
   const auto t = (juce::Time::getMillisecondCounterHiRes() - startMs_) / 1000.0;

@@ -35,12 +35,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # Runtime dependency handling
 
-# Captured once: `ldconfig -p | grep -q ...` (the previous approach) is racy
-# under `set -o pipefail`: grep -q exits as soon as it finds a match, which
+# Captured once: piping `ldconfig -p` into `grep -q` per library is racy
+# under `set -o pipefail`. grep -q exits as soon as it finds a match, which
 # can SIGPIPE a still-writing ldconfig, and pipefail then reports that SIGPIPE
-# exit as the whole pipeline failing even though grep found the library. That
-# made this script randomly claim present libraries were missing. Matching in-shell against a single captured snapshot avoids the
-# pipe entirely.
+# exit as the whole pipeline failing even though grep found the library, so
+# present libraries read as missing at random. Matching in-shell against a
+# single captured snapshot avoids the pipe entirely.
 LDCONFIG_CACHE="$(ldconfig -p 2>/dev/null || true)"
 
 # Returns 0 if a shared library is resolvable by the dynamic loader.

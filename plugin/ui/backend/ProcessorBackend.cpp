@@ -1,5 +1,7 @@
 #include "ProcessorBackend.h"
 
+#include "T3kConfig.h"
+
 #include "WindowKeyEvents.h"
 
 namespace t3k::ui {
@@ -18,11 +20,16 @@ ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component
   processor_.midiMapper.onChanged = [this] {
     listeners.call([](Listener& l) { l.midiMapChanged(); });
   };
+  processor_.midiMapper.onTunerToggle = [this] {
+    listeners.call([](Listener& l) { l.tunerToggleRequested(); });
+  };
 }
 
 ProcessorBackend::~ProcessorBackend() {
-  // The mapper outlives the editor (it's the processor's): detach our hook.
+  masterReference.clear();
+  // The mapper outlives the editor (it's the processor's): detach our hooks.
   processor_.midiMapper.onChanged = nullptr;
+  processor_.midiMapper.onTunerToggle = nullptr;
   // Tear down the audio settings controller before the listeners it reports to.
   audioSettings_.reset();
   // The tuner and block spectrum analyzers are only useful while the UI is
@@ -60,6 +67,11 @@ juce::var ProcessorBackend::loadLocalToneUrls(const juce::Array<juce::URL>& sour
 bool ProcessorBackend::swapTone(const std::string& blockId, const juce::String& toneJson) {
   return processor_.swapTone(blockId, toneJson);
 }
+bool ProcessorBackend::beginAudition(const juce::String& toneJson, const std::string& targetId) {
+  return processor_.beginAudition(toneJson, targetId);
+}
+bool ProcessorBackend::commitAudition() { return processor_.commitAudition(); }
+bool ProcessorBackend::cancelAudition() { return processor_.cancelAudition(); }
 bool ProcessorBackend::refreshToneMetadata(const juce::String& toneJson) {
   return processor_.refreshToneMetadata(toneJson);
 }
@@ -94,7 +106,12 @@ bool ProcessorBackend::setChainBranch(const juce::String& side, const std::strin
   return processor_.setChainBranch(side, afterBlockId);
 }
 bool ProcessorBackend::clearChainBranch() { return processor_.clearChainBranch(); }
+bool ProcessorBackend::setChainMerge(const juce::String& side, const std::string& afterBlockId) {
+  return processor_.setChainMerge(side, afterBlockId);
+}
+bool ProcessorBackend::clearChainMerge() { return processor_.clearChainMerge(); }
 void ProcessorBackend::setStereoMode(bool enabled) { processor_.setStereoMode(enabled); }
+void ProcessorBackend::setSpreadPre(bool pre) { processor_.setSpreadPre(pre); }
 void ProcessorBackend::setInputMode(const juce::String& mode) {
   processor_.setInputMode(TONE3000Processor::inputModeFromString(mode));
 }
@@ -116,6 +133,9 @@ bool ProcessorBackend::setBlockParam(const std::string& blockId, const juce::Str
 }
 bool ProcessorBackend::setBlockSlimSize(const std::string& blockId, double slimSize) {
   return processor_.setBlockSlimSize(blockId, slimSize);
+}
+bool ProcessorBackend::setBlockIrStereo(const std::string& blockId, bool stereo) {
+  return processor_.setBlockIrStereo(blockId, stereo);
 }
 bool ProcessorBackend::setBlockEqBand(const std::string& blockId, int bandIndex,
                                       const juce::var& band) {
@@ -179,6 +199,44 @@ juce::var ProcessorBackend::duplicatePresets(const juce::StringArray& ids) {
 }
 bool ProcessorBackend::deletePresets(const juce::StringArray& ids) {
   return processor_.deletePresets(ids);
+}
+
+void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransferDone done) {
+  // The worker owns a file-store copy, never an editor or processor pointer.
+  juce::Thread::launch([store = processor_.presetStoreForTransfer(), file, done = std::move(done)] {
+    const auto result = store.exportBackup(file);
+    juce::MessageManager::callAsync([done, result] { done(result); });
+  });
+}
+
+void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) {
+  juce::WeakReference<ProcessorBackend> self(this);
+  juce::Thread::launch([store = processor_.presetStoreForTransfer(), urls, self, done = std::move(done)] {
+    // Keep the bookmarked URLs alive and open them through URL, not File: on
+    // iOS an iCloud/Files document may be outside the app's sandbox.
+    const auto result = [&]() -> juce::Result {
+      constexpr juce::int64 maxBytes = 2LL * 1024 * 1024 * 1024;
+      juce::OwnedArray<juce::TemporaryFile> copies;
+      juce::Array<juce::File> files;
+      for (const auto& url : urls) {
+        auto input = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
+        if (!input) return juce::Result::fail("Could not open " + url.getFileName());
+        const auto local = copies.add(new juce::TemporaryFile())->getFile();
+        juce::FileOutputStream output(local);
+        if (!output.openedOk()) return juce::Result::fail("Could not create the import file.");
+        const auto size = output.writeFromInputStream(*input, maxBytes + 1);
+        output.flush();
+        if (size > maxBytes || output.getStatus().failed())
+          return juce::Result::fail(url.getFileName() + " is too large or could not be read.");
+        files.add(local);
+      }
+      return store.importPresets(files);
+    }();
+    juce::MessageManager::callAsync([self, done, result] {
+      if (self != nullptr && result.wasOk()) self->processor_.presetsImported();
+      done(result);
+    });
+  });
 }
 
 // Audio device settings (standalone only)
@@ -250,6 +308,7 @@ bool ProcessorBackend::setMidiCcMapping(const juce::String& targetId, int cc) {
 // Meters / tuner / auto-measure
 juce::var ProcessorBackend::getMeterLevels() { return processor_.getMeterLevels(); }
 void ProcessorBackend::setTunerEnabled(bool enabled) { processor_.setTunerEnabled(enabled); }
+void ProcessorBackend::setTunerMuted(bool muted) { processor_.setTunerMuted(muted); }
 juce::var ProcessorBackend::getTunerReading() { return processor_.getTunerReading(); }
 void ProcessorBackend::startAutoBalance() { processor_.startAutoBalance(); }
 void ProcessorBackend::cancelAutoBalance() { processor_.cancelAutoBalance(); }
@@ -259,10 +318,10 @@ void ProcessorBackend::cancelAutoOffset() { processor_.cancelAutoOffset(); }
 juce::var ProcessorBackend::pollAutoOffset() { return processor_.pollAutoOffset(); }
 
 // Misc
-juce::String ProcessorBackend::pluginVersion() { return JucePlugin_VersionString; }
+juce::String ProcessorBackend::pluginVersion() { return config::kPluginVersion; }
 juce::String ProcessorBackend::uniqueDeviceId() { return juce::SystemStats::getUniqueDeviceID(); }
 void ProcessorBackend::setAccessToken(const juce::String& token) {
-  processor_.setAccessToken(token);
+  processor_.setAccessToken(token, config::kApiOrigin);
 }
 void ProcessorBackend::copyToClipboard(const juce::String& text) {
   juce::SystemClipboard::copyTextToClipboard(text);

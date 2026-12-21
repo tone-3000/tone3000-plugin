@@ -115,7 +115,7 @@ All three return the same `Result`:
 | `latencyFine`    | sub-sample refinement |
 | `onsetSamples`   | first lag with ≥ 30% of the peak: where the response starts |
 | `inverted`       | polarity flipped |
-| `confidence`     | normalized correlation at the peak, 0..1; diagnostic only (nonlinear models legitimately read 0.3–0.8) |
+| `confidence`     | normalized correlation at the peak, 0..1; diagnostic only (nonlinear models legitimately read 0.3-0.8) |
 | `peakRatio`      | peak over the best competitor more than 1 ms away; the plugin's gate (rejects below 2) |
 | `lobeRatio`      | peak over the largest lobe 2 samples to 1 ms away: the competitors `peakRatio` ignores |
 | `ambiguous`      | `lobeRatio` below `lobeTolerance` (1.1): the peak lag and polarity are a coin flip between two lobes (see "At catalog scale") |
@@ -148,10 +148,9 @@ Longer edge fades make the sidelobes worse, not better; 5 ms stays.
 ## Results
 
 [`nam_latency_tool`](model-latency/nam_latency_tool.cpp) runs all three
-methods over `.nam` files and `.wav` IRs (convolved directly) and prints
-the estimated impulse response. Build with
-[`build.sh`](model-latency/build.sh) (compiles the vendored NAM core
-straight in, ~20 s), then
+methods over `.nam` files and `.wav` IRs (convolved directly) and prints the
+estimated impulse response. Build with [`build.sh`](model-latency/build.sh)
+(compiles the vendored NAM core straight in, ~20 s), then
 `build/nam_latency_tool test/files/*.nam test/files/*.wav`. Full output in
 [`results-default.txt`](model-latency/results-default.txt) (that run also
 passed `--di "Power - Guitar.wav" --di-seconds 4` for the renders under
@@ -161,7 +160,7 @@ Validation; the clip is at the URL given there).
 |------|------------:|---------:|----------------:|----------|---------------------:|---------------------:|------|
 | `test/files/a2-amp-test.nam` | 5 | 5 | 1 / 0 | normal | 98 / 35 | 1.08 / 1.06 | trainer metadata: detected 5, applied 4. Response starts at 0; lobes at 2 (−0.88) and 5 (+1.00) are near-equal, so the peak is ambiguous (see Robustness) |
 | `test/files/a2-am-test-2.nam` | 17 | 17 | 17 / 17 | normal | 122 / 57 | 1.42 / 1.43 | **0.36 ms of pure delay baked in**: silent until lag 16, sharp impulse at 17 |
-| `test/files/a2-amp-cab-test.nam` | 17 | 18 | 14 / 16 | normal | 8 / 16 | 1.19 / 1.89 | cab-like rise from lag 14, peak 17–18 |
+| `test/files/a2-amp-cab-test.nam` | 17 | 18 | 14 / 16 | normal | 8 / 16 | 1.19 / 1.89 | cab-like rise from lag 14, peak 17-18 |
 | NAM core `wavenet.nam` | 16 | 17 | 16 / 16 | normal | 185 / 121 | 1.48 / 1.63 | trainer metadata: detected −16, applied −17: **matches** (fine lag 16.5) |
 | NAM core `A2.nam` | 3 | 3 | 0 / 2 | inverted | 10 / 14 | 1.28 / 1.96 | |
 | NAM core `lstm.nam` | 0 | 0 | 0 / 0 | normal | 155 / 559 | 6.4 / 6.2 | |
@@ -186,14 +185,14 @@ lobes at 2 and 5 are the near-equal pair the lobe-ratio warns about):
 
 Cost, per model, on an M-series laptop (median over 11,463 catalog
 models): load 3.3 ms, probe through the model 2.8 ms (5280 samples of A2
-inference), analysis 1.0–1.5 ms for either method. The measurement is
+inference), analysis 1.0-1.5 ms for either method. The measurement is
 dominated by running the model over 110 ms of audio; the analysis is
 noise.
 
 ### The probe shape matters for the simple method
 
 The plugin's `AutoOffset` uses an exponential sweep. Fed to the time-domain
-analyzer it gives wrong answers with peak-ratio 1.2–1.7 (no clear winner):
+analyzer it gives wrong answers with peak-ratio 1.2-1.7 (no clear winner):
 the exponential sweep has a pink spectrum, so its autocorrelation is broad
 and low-frequency heavy and the correlation peak lands on the model's
 low-frequency phase, not its onset. GCC-PHAT is unaffected (its whitening
@@ -209,14 +208,14 @@ would be harmless and is noted under Follow-ups.)
 at −6, −20, −34, −46 and −60 dBFS against the sweep methods on six
 models. Where the thing being measured is linear it is exact: the three
 `.wav` IRs, `lstm.nam` (0 at every level) and the near-linear
-`wavenet.nam` (16–17 at every level) all match the sweep to the sample.
+`wavenet.nam` (16-17 at every level) all match the sweep to the sample.
 On the A2 amp models it is not usable:
 
 | model (sweep answer) | click −6 dBFS | −20 | −34 | −46 | −60 |
 |----------------------|--------------:|----:|----:|----:|----:|
 | `a2-amp-test` (5, onset 0) | 215 | 206 | 67 | 4 | 8 |
 | `a2-am-test-2` (17) | 68 inv | 17 | 20 inv | 17 | 17 |
-| `a2-amp-cab-test` (17–18) | 18 | 23 inv | 23 inv | 23 inv | 23 inv |
+| `a2-amp-cab-test` (17-18) | 18 | 23 inv | 23 inv | 23 inv | 23 inv |
 | `A2.nam` (3 inv) | 7 | 6 | 6 | 3 inv | 3 inv |
 
 The answer depends on the click level and never settles, and at −34 dBFS
@@ -235,7 +234,7 @@ model across the probe's range), which is the processing gain that
 matters here. It is not about noise; a model is deterministic. It is about
 the nonlinearity.
 
-The onset reading is steadier (2–4, 17, 15–16, 2 across the levels) but
+The onset reading is steadier (2-4, 17, 15-16, 2 across the levels) but
 is a fraction of a peak that is itself unstable, so it inherits the
 problem. Nothing in the result distinguishes a good click from a bad one.
 Verdict: fine for an IR, where the sweep is overkill anyway; not for a
@@ -254,13 +253,13 @@ measurement is a one-time import cost regardless.
   unchanged.
 - **Trainer metadata.** Where the `.nam` records what the trainer did, it
   matches: `wavenet.nam` detected −16, applied −17, measures 16.5;
-  `a2-amp-test.nam` detected 5, applied 4, measures onset 0–1.
+  `a2-amp-test.nam` detected 5, applied 4, measures onset 0-1.
 - **Real DI.** `--di <file.wav> --di-seconds 4` renders real playing
   through each model and writes `<model>-<di>-aligned.wav`: left = model
   output, right = the DI delayed by the measured latency and
   polarity-corrected. The DIs are the clips the TONE3000 web player ships
-  (`ui/public/inputs/` in
-  [neural-amp-modeler-wasm](https://github.com/tone-3000/neural-amp-modeler-wasm/tree/main/ui/public/inputs)):
+  (`library/inputs/` in
+  [nam-wasm](https://github.com/tone-3000/nam-wasm/tree/main/library/inputs)):
   `Power - Guitar.wav` for the guitar renders ([`results-default.txt`](model-latency/results-default.txt))
   and `Downtown - Bass.wav` for the bass ones ([`results-bass-di.txt`](model-latency/results-bass-di.txt)).
   NAM core's own `example_audio/input.wav` is synthetic and was not used.
@@ -269,7 +268,7 @@ measurement is a one-time import cost regardless.
 
 ![First pick attack: DI as played, DI delayed by the measured latency, model output](model-latency/renders.png)
 
-  On the three 16–18-sample models the DI as played (dashed) starts moving
+  On the three 16-18-sample models the DI as played (dashed) starts moving
   ~16 samples before the model output does, and the delayed DI (blue) lands
   on the output's onset. On `a2-amp-test` the output follows the DI almost
   immediately. The DI is at its recorded level, so the high-gain models
@@ -304,8 +303,8 @@ measurement is a one-time import cost regardless.
   level from −40 to −10 dBFS and every length from 30 to 280 ms.
 - `a2-amp-cab-test` (lobe-ratio 1.19 / 1.89): GCC-PHAT says 18 throughout;
   the time-domain peak jumps to the opposite-sign lobe at 23 at −40 dBFS
-  and at 30 ms, and its lobe-ratio reads 1.05–1.06 when it does.
-- `a2-amp-test` (lobe-ratio 1.06–1.08, `ambiguous`): both analyzers flip
+  and at 30 ms, and its lobe-ratio reads 1.05-1.06 when it does.
+- `a2-amp-test` (lobe-ratio 1.06-1.08, `ambiguous`): both analyzers flip
   between the +1.00 lobe at 5 and the −0.88 lobe at 2 (reported as 2,
   inverted) at 30 and 50 ms. Neither is wrong; the response has no dominant
   arrival. `earlySamples` says 2 / inverted at every length.
@@ -343,13 +342,13 @@ them:
 
 | min(lobe-ratio) | share | td ≈ phat | same polarity | phat unchanged at −30 dBFS | at 50 ms |
 |---|---:|---:|---:|---:|---:|
-| 1.0–1.1 (`ambiguous`) | 16.5% | 59% | 62% | 76% | 86% |
-| 1.1–1.25 | 17.4% | 87% | 89% | 92% | 96% |
-| 1.25–1.5 | 25.4% | 98% | 99% | 99% | 99% |
+| 1.0-1.1 (`ambiguous`) | 16.5% | 59% | 62% | 76% | 86% |
+| 1.1-1.25 | 17.4% | 87% | 89% | 92% | 96% |
+| 1.25-1.5 | 25.4% | 98% | 99% | 99% | 99% |
 | ≥ 1.5 | 40.7% | 100% | 100% | 100% | 100% |
 
 Gating at lobe-ratio ≥ 1.1 keeps 83.5% of models and brings agreement to
-97%, polarity to 97%, and stability under probe level / length to 98–99%.
+97%, polarity to 97%, and stability under probe level / length to 98-99%.
 Ambiguity is a property of the model, not the analyzer: when two lobes are
 within 1 dB, either lag sums about as well with a parallel path (the
 correlation is the same by definition), and the honest output is "either,
@@ -363,23 +362,22 @@ on 5% of models overall. It does not remove the ambiguity (a tie rule has
 a boundary too); the flag is still what matters.
 
 **Baked-in delay is common.** Onset is where the response starts, so it is
-the number for "how late is this model", independent of lobe choice, and
-it is the most stable quantity measured (level-stable on 97%, and still
+the number for "how late is this model", independent of lobe choice, and it
+is the most stable quantity measured (level-stable on 97%, and still
 level-stable on 81% of the models whose peak fails the gate). Over the
-catalog: 34% of models start ≥ 8 samples late (0.17 ms), 29% ≥ 12
-(0.25 ms), 17% ≥ 20 (0.42 ms). By gear: 62% of amp-only models start ≥ 8
-late (median onset 13 samples), 40% of pedals, 20% of amp-cab, 5% of
-outboard. The late ones are flat and then rise: on a random 300 of the
-late amp-only models the response goes from 15% to 30% of its peak within
-2 samples on 90% (3 samples on 97%), so this is delay, not a slow
-response. 52% of all models are
+catalog: 34% of models start ≥ 8 samples late (0.17 ms), 29% ≥ 12 (0.25 ms),
+17% ≥ 20 (0.42 ms). By gear: 62% of amp-only models start ≥ 8 late (median
+onset 13 samples), 40% of pedals, 20% of amp-cab, 5% of outboard. The late
+ones are flat and then rise: on a random 300 of the late amp-only models the
+response goes from 15% to 30% of its peak within 2 samples on 90% (3 samples
+on 97%), so this is delay, not a slow response. 52% of all models are
 polarity-inverted at the peak (65% of amp-cab, 9% of outboard): with a cab
 in the model, the sign of the biggest lobe is whatever the mic chain made
 it.
 
 **1.8% are unmeasurable by sweep.** 206 models fail `peakRatio ≥ 2` at the
 defaults. They are high-gain captures whose output is nearly uncorrelated
-with the probe (confidence 0.02–0.08 against a median of 0.50).
+with the probe (confidence 0.02-0.08 against a median of 0.50).
 [`results-catalog-hardcases.txt`](model-latency/results-catalog-hardcases.txt)
 re-probes them hotter (−4 dBFS), quieter (down to −50 dBFS), with a 2 ms
 window, and with 280 ms and 1 s sweeps: at best one in six passes (the
@@ -398,21 +396,20 @@ perturbation. The pairing warning stands.
 
 ## What the measurement found about the trainer
 
-The catalog numbers above say baked-in delay is not an outlier: one model
-in three starts at least 0.17 ms late, and among amp-only captures it is
-the majority. Two of the local test files show what the mechanism looks
-like. NAM core's own
-`wavenet.nam` example records `calibration.delays: [-16]`, `recommended:
--17`. A *negative* detected delay is physically impossible (the recorded
-blip cannot arrive before the dry one) and means the reamp chain already
-compensated for its latency somewhere upstream. The trainer applied the
-shift anyway and produced a model that is 16 samples late. `a2-am-test-2`
-(trained through a different path, no latency record) shows the identical
-signature: 17 samples of clean delay. The upstream fix is small: refuse or
-zero a negative detected delay, and warn; and for any training path that
-does its own alignment, verify it against the trained model with this
-probe. Until then, measuring on the player side is the only defence, and
-the player should expect 0.2–0.4 ms to be common.
+The catalog numbers above say baked-in delay is not an outlier: one model in
+three starts at least 0.17 ms late, and among amp-only captures it is the
+majority. Two of the local test files show what the mechanism looks like.
+NAM core's own `wavenet.nam` example records `calibration.delays: [-16]`,
+`recommended: -17`. A *negative* detected delay is physically impossible
+(the recorded blip cannot arrive before the dry one) and means the reamp
+chain already compensated for its latency somewhere upstream. The trainer
+applied the shift anyway and produced a model that is 16 samples late.
+`a2-am-test-2` (trained through a different path, no latency record) shows
+the identical signature: 17 samples of clean delay. The upstream fix is
+small: refuse or zero a negative detected delay, and warn; and for any
+training path that does its own alignment, verify it against the trained
+model with this probe. Until then, measuring on the player side is the only
+defence, and the player should expect 0.2-0.4 ms to be common.
 
 ## Notes for an embedded implementation
 
@@ -439,7 +436,7 @@ the player should expect 0.2–0.4 ms to be common.
   and on `ambiguous == false` (16.5% fails: the two lobes are a coin flip;
   keep the onset, which is stable, and mark peak/polarity uncertain rather
   than apply a correction that may flip next time). On the catalog that
-  keeps 83% of models with a 97–99% stable answer and names the rest.
+  keeps 83% of models with a 97-99% stable answer and names the rest.
 - Keep the sweep to 20 kHz and the onset threshold at −10 dB (the
   header's defaults); the 16 kHz / −20 dB combination reads the probe's own
   sidelobes as onset.

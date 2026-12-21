@@ -2,7 +2,7 @@
 //
 // Multi-core mode spreads the chain stage across the RtWorkerPool realtime
 // workers (see RtWorkerPool.h) in two places: stereo mode forks the two
-// lanes (the Right/branch lane on a worker, the other on the audio thread),
+// chains (the Right chain on a worker, the Left on the audio thread),
 // and a NAM engine forks its voice × phase instances (oversampling phases,
 // dual mono voices, or both), nested inside a lane fork when both apply.
 // Parallelism is pure scheduling (no arithmetic or ordering changes
@@ -16,8 +16,8 @@
 //     with audio flowing throughout.
 //
 // The stereo rigs deliberately give the lanes different chains and sub-unity
-// mix values: a cross-lane scratch race (the historical hazard: the dry-mix
-// buffer used to be shared) corrupts exactly the dry portion of the blend,
+// mix values: a cross-lane scratch race (a dry-mix buffer shared between
+// the lanes, say) corrupts exactly the dry portion of the blend,
 // which identical lanes or mix = 1.0 would hide. The mono rigs isolate the
 // phase fork: no lanes fork in mono, so any serial/parallel divergence there
 // is the NAM phase path alone.
@@ -119,8 +119,8 @@ TEST(MultiCoreTest, IndependentLanesParallelMatchesSerialBitExact) {
   }
 }
 
-// Branched routing: the trunk prefix runs serially up to the tap, then the
-// trunk remainder and the branch lane fork. Same bit-exactness contract.
+// Branched routing: the head lane runs serially, then the Left and Right
+// chains fork. Same bit-exactness contract.
 TEST(MultiCoreTest, BranchedParallelMatchesSerialBitExact) {
   const auto in = makeNoise(240 * kBlock, 31415, 0.1f);
 
@@ -130,8 +130,8 @@ TEST(MultiCoreTest, BranchedParallelMatchesSerialBitExact) {
     const auto [sl, sr] = runRig({false, true, 48000.0, oversample}, in);
     const auto [pl, pr] = runRig({true, true, 48000.0, oversample}, in);
 
-    EXPECT_EQ(settledDiff(sl, pl), 0.0f) << "trunk lane diverged under the parallel schedule";
-    EXPECT_EQ(settledDiff(sr, pr), 0.0f) << "branch lane diverged under the parallel schedule";
+    EXPECT_EQ(settledDiff(sl, pl), 0.0f) << "left chain diverged under the parallel schedule";
+    EXPECT_EQ(settledDiff(sr, pr), 0.0f) << "right chain diverged under the parallel schedule";
   }
 }
 

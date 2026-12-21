@@ -18,7 +18,7 @@
 
 namespace t3k::ui {
 
-class ToneTile : public GalleryTile, private Pointer::Listener {
+class ToneTile : public GalleryTile, private Pointer::Listener, private ToneIdentity::Listener {
 public:
   static constexpr int kChromeHeight = 32;
   static constexpr int kChromePad = 4;
@@ -31,6 +31,7 @@ public:
 
   // A fresh snapshot of the same block (resync).
   void setBlock(const ChainItem& block);
+  // The block as shown (ToneIdentity).
   const ChainItem& block() const { return block_; }
 
   std::function<void(const std::string& blockId)> onOpen;
@@ -68,6 +69,7 @@ private:
   void pointerMoved(const juce::MouseEvent& e, bool leaving);
   void setHovered(bool hovered);
   void pointerChanged() override { setHovered(hovered_); }
+  void toneIdentityChanged() override;
   void syncState();
   void togglePower();
 

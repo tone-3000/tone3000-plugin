@@ -4,8 +4,10 @@
 
 #include "core/CustomIcons.h"
 #include "core/Fonts.h"
+#include "core/Help.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
+#include "widgets/AccessibleGroup.h"
 #include "widgets/Clickable.h"
 #include "widgets/form/FormControls.h"
 
@@ -179,6 +181,7 @@ SystemSettingsPage::SystemSettingsPage(Services& services)
                  {{"Allow Access", [this] { apply([&] { return services_.audioDevice.openMicSettings(); }); }}}),
       inlineError_(AlertVariant::error, {},
                    {{"Retry", [this] { apply([&] { return services_.audioDevice.restartDevice(); }); }}}),
+      inlineWarning_(AlertVariant::warn, {}),
       hearYourself_("Hear Yourself", "Hear your instrument while playing."),
       group_("Audio Interface", custom_icons::kAudioInterface),
       driver_("Audio Driver"),
@@ -203,11 +206,13 @@ SystemSettingsPage::SystemSettingsPage(Services& services)
   // (unlike the other inline mirrors) it keeps its action button.
   add(micDenied_);
   add(inlineError_);
+  add(inlineWarning_);
 
   // Output monitoring goes at the top of the tab; this is how sound starts.
   hearYourself_.onChange = [this, &dev](bool hear) { apply([&] { return dev.setHearYourself(hear); }); };
   hearYourself_.content().add(feedbackRisk_);
   hearYourself_.content().add(inputMuted_);
+  a11y::makeGroup(hearYourself_, "Monitoring");
   add(hearYourself_);
 
   // Audio interface card.
@@ -272,6 +277,7 @@ SystemSettingsPage::SystemSettingsPage(Services& services)
 
   // MIDI hardware: which devices feed the plugin. Every section carries the
   // SECTION_GAP below it, the last one included.
+  a11y::makeGroup(midiInputs_, "MIDI Inputs");
   add(midiInputs_);
   setTrailing(form::kSectionGap);
 
@@ -287,6 +293,7 @@ template <typename Fn>
 void SystemSettingsPage::apply(Fn&& fn) {
   error_ = fn();
   sync();
+  if (error_.isNotEmpty()) help::announce(error_);
 }
 
 void SystemSettingsPage::sync() {
@@ -305,6 +312,9 @@ void SystemSettingsPage::sync() {
   if (inlineError.isNotEmpty())
     inlineError_.setContent(boldThen(inlineError, " Plug the interface back in, hit Retry, or choose another device."));
   setShown(inlineError_, inlineError.isNotEmpty());
+  const auto& warning = services_.audioDevice.warning();
+  inlineWarning_.setContent(boldThen(warning, {}));
+  setShown(inlineWarning_, warning.isNotEmpty() && inlineError.isEmpty());
 
   // Inline mirrors of the main-window banners, gated to a running device (a
   // dead device is already covered by the top-of-form error above), placed

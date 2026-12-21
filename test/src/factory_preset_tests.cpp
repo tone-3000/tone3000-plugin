@@ -7,10 +7,10 @@
 //     after its preset, with the stable factory id inside,
 //   - every tone block's active model bytes are embedded, so a fresh install
 //     loads the preset offline (no network, no auth),
-//   - no block embeds bytes its tone no longer references: auditioned
-//     leftovers baked in at authoring time bloated every user project that
-//     loaded the preset until the persistence prune landed (issue #127; see
-//     state_cache_tests.cpp for the runtime invariant),
+//   - no block embeds bytes its tone does not reference: auditioned
+//     leftovers baked in at authoring time would bloat every user project
+//     that loads the preset (issue #127; see state_cache_tests.cpp for the
+//     runtime invariant),
 //   - the chain actually restores and loads through the real processor.
 #include "PresetManager.h"
 #include "Processor.h"
@@ -80,9 +80,14 @@ TEST(FactoryPresetTest, ShippedPresetsAreSlimAndLoadOffline) {
     const juce::ValueTree snapshot = preset.getChildWithName("ChainSnapshot");
     ASSERT_TRUE(snapshot.isValid());
 
-    // File-level invariants, per tone block in both lanes.
+    // The chain snapshot is in the current shape too (ChainSnapshotMigration.h).
+    EXPECT_FALSE(snapshot.hasProperty("branchAfterBlockId"))
+        << "shipped preset stores its branch in the legacy shape; run PresetTool migrate";
+
+    // File-level invariants, per tone block in every lane.
     int toneBlocks = 0;
-    for (const auto* laneName : {"ChainBlocks", "RightChainBlocks"}) {
+    for (const auto* laneName :
+         {"HeadChainBlocks", "ChainBlocks", "RightChainBlocks", "TailChainBlocks"}) {
       const juce::ValueTree lane = snapshot.getChildWithName(laneName);
       for (int i = 0; i < lane.getNumChildren(); ++i) {
         const juce::ValueTree block = lane.getChild(i);

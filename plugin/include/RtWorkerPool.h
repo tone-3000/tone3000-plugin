@@ -27,8 +27,8 @@
 //
 // The pool is an extension of the audio callback, not a general scheduler:
 // workers only ever run strictly inside the audio thread's chainMutex
-// critical section, so jobs take no locks and the message-thread mutation
-// story is unchanged.
+// critical section, so jobs take no locks and message-thread mutations are
+// excluded exactly as they are for the audio thread.
 //
 // Job protocol (all lock-free, one atomic state per slot):
 //
@@ -111,10 +111,9 @@ public:
     // imprecise one: JUCE 9's macOS realtime start then exits the pthread
     // before threadEntryPoint, leaving a stale thread handle that makes the
     // fallback startThread() a silent no-op and every later stopThread()
-    // burn its full timeout (see the matching T3K_RT_START_STALE_HANDLE
-    // JUCE patch in the root CMakeLists). The budget is a scheduling hint,
-    // not a correctness contract, so clamp it to a range the kernel always
-    // accepts.
+    // burn its full timeout (fixed upstream in JUCE 9.0.6). The budget is a
+    // scheduling hint, not a correctness contract, so clamp it to a range
+    // the kernel always accepts.
     const double frameMs =
         1000.0 * juce::jmax(1, samplesPerBlock) / juce::jmax(1.0, sampleRate);
     const double budgetMs = juce::jlimit(0.1, 40.0, frameMs);

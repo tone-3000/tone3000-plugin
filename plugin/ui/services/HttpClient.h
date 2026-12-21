@@ -19,6 +19,10 @@ struct HttpRequest {
   // Sent as the body for POST/PUT with `contentType`.
   juce::String body;
   juce::String contentType;
+  // A binary body, sent in place of `body` when not empty (a file upload).
+  juce::MemoryBlock data;
+  // How much of the body has gone out, 0 to 1, on the message thread.
+  std::function<void(float)> onSendProgress;
   int timeoutMs = 15000;
 };
 

@@ -1,7 +1,6 @@
 #include "ToneBrowser.h"
 
 #include <algorithm>
-#include <cmath>
 
 #include "core/Fonts.h"
 #include "core/Help.h"
@@ -17,6 +16,8 @@ constexpr const char* kTrendingFooterCopy = "Discover a zillion more tones.";
 constexpr const char* kSignInHeading = "Sign in to see your tones and discover a zillion new ones.";
 constexpr const char* kSignInLabel = "Sign in or create free account";
 constexpr const char* kFetchError = "Failed to load tones from TONE3000.";
+constexpr const char* kAudioEmptyCopy = "No close matches. Try a different clip or fewer filters.";
+constexpr const char* kAudioFailed = "Search failed.";
 constexpr const char* kPickError = "Failed to load that tone. Please try again.";
 constexpr float kPickErrorPx = 12;
 constexpr float kEmptyPx = 13;
@@ -25,24 +26,8 @@ constexpr int kSearchIcon = 18;
 constexpr int kSearchPadX = 16;
 constexpr int kSearchIconGap = 10;
 // Cards slide under the filter row and the paginator through this much
-// black: a solid band right at the edge, then a fade that starts steep
-// (alpha (1-t)^1.5) so the cards read as gone before they reach it.
+// black (paint::scrollFades).
 constexpr int kScrollFade = 32;
-constexpr float kFadeSolid = 0.2f;  // 6px
-constexpr float kFadePower = 1.5f;
-
-// One fade band, solid at its top (or bottom) edge running to clear at the
-// other.
-void fillScrollFade(juce::Graphics& g, juce::Rectangle<float> band, bool solidAtTop) {
-  const float edge = solidAtTop ? band.getY() : band.getBottom();
-  const float far = solidAtTop ? band.getBottom() : band.getY();
-  auto fade = juce::ColourGradient::vertical(juce::Colours::black, edge, juce::Colours::transparentBlack, far);
-  fade.addColour(kFadeSolid, juce::Colours::black);
-  for (const float t : {0.25f, 0.5f, 0.75f})
-    fade.addColour(kFadeSolid + t * (1 - kFadeSolid), juce::Colours::black.withAlpha(std::pow(1 - t, kFadePower)));
-  g.setGradientFill(fade);
-  g.fillRect(band);
-}
 
 std::unique_ptr<PillButton> makeFilledButton(const juce::String& label) {
   return std::make_unique<PillButton>(label, PillButton::Style::filled);
@@ -61,8 +46,9 @@ private:
 
 // The scrolled column: hosts the cards, prompts and paginator, and paints
 // the two bare text rows (pick error, empty copy) itself.
-class ToneBrowser::Content : public juce::Component {
+class ToneBrowser::Content : public a11y::AccessibleGroup {
 public:
+  Content() : AccessibleGroup("Results") {}
   juce::String pickError, emptyCopy;
   juce::Rectangle<int> pickErrorBox, emptyBox;
 
@@ -82,6 +68,7 @@ ToneBrowser::ToneBrowser(Services& services)
       filters_(services, services.browser),
       scroller_(std::make_unique<DragScroller>(DragScroller::Axis::vertical)),
       content_(std::make_unique<Content>()) {
+  a11y::makeGroup(*this, "Select Tone");
   setOpaque(true);  // covers the meters, chain and faceplate outright
   back_.onClick = [this] {
     if (onClose) onClose();
@@ -94,10 +81,14 @@ ToneBrowser::ToneBrowser(Services& services)
   search_.setPlaceholder(juce::String::fromUTF8("Search\xe2\x80\xa6"));
   search_.setFontSize(kSearchPx);
   search_.setCornerRadius(kSearchHeight / 2.0f);
-  search_.setPadding(0, kSearchPadX + kSearchIcon + kSearchIconGap, kSearchPadX + kSearchIcon + kSearchIconGap);
+  // The right end holds the × while there is text, the Audio button otherwise.
+  search_.setPadding(0, kSearchPadX + kSearchIcon + kSearchIconGap,
+                     std::max(kSearchPadX + kSearchIcon + kSearchIconGap,
+                              AudioButton::kInset + audioButton_.getWidth() + kSearchIconGap));
   search_.setLeadingIcon(Icon::Search, kSearchIcon, kSearchPadX, theme::kGray);
   search_.setClearButton(kSearchIcon, kSearchPadX);
   search_.setText(state_.query.text);
+  search_.onChange = [this](const juce::String&) { syncAudioButton(); };
   search_.onEnter = [this] { submit(); };
   search_.onClear = [this] { submit(); };
   search_.onEscape = [this] {
@@ -105,6 +96,15 @@ ToneBrowser::ToneBrowser(Services& services)
     submit();
   };
   body_->addChildComponent(search_);
+
+  audioField_.setTrailingInset(AudioButton::kInset + audioButton_.getWidth());
+  audioField_.onRemove = [this] { removeAudioSearch(); };
+  audioField_.onRetry = [this] { fetch(); };
+  body_->addChildComponent(audioField_);
+  audioButton_.onClick = [this] {
+    if (onSearchByAudio) onSearchByAudio();
+  };
+  body_->addChildComponent(audioButton_);
 
   filters_.onChange = [this] { queryChanged(); };
   body_->addChildComponent(filters_);
@@ -117,7 +117,9 @@ ToneBrowser::ToneBrowser(Services& services)
   body_->addChildComponent(paginator_);
 
   services_.session.addListener(this);
+  services_.audition.addListener(this);
   services_.zoom.addListener(this);
+  if (signedOut() && !authPending()) state_.audio.reset();  // it went with the session
   // Back to the page this screen was left on, so long as it is the same
   // kind of page (a signed-in search page, or the signed-out trending feed);
   // a fresh visit, or one across a sign-in / out, fetches.
@@ -132,14 +134,16 @@ ToneBrowser::ToneBrowser(Services& services)
 
 ToneBrowser::~ToneBrowser() {
   services_.zoom.removeListener(this);
+  services_.audition.removeListener(this);
   services_.session.removeListener(this);
 }
 
 // State
 void ToneBrowser::sessionChanged() {
   // Signed in from the sign-in page: it is done with; signed out: the
-  // preview starts on its cards.
+  // preview starts on its cards, and a search by audio goes with the session.
   signInPage_ = false;
+  if (signedOut()) state_.audio.reset();
   fetch();
 }
 
@@ -177,6 +181,10 @@ void ToneBrowser::fetch() {
     fetchTrending();
     return;
   }
+  if (byAudio()) {
+    fetchSimilar();
+    return;
+  }
 
   fetchScope_.reset();  // a newer request supersedes anything in flight
   loading_ = true;
@@ -208,6 +216,54 @@ void ToneBrowser::fetchTrending() {
   }));
 }
 
+// The nearest tones are one screen: they land as a single page. A failure
+// keeps the cards that were showing; the chip in the search box reports it.
+void ToneBrowser::fetchSimilar() {
+  fetchScope_.reset();
+  loading_ = true;
+  error_ = false;
+  state_.audio->failed = false;
+  rebuildBody();
+  services_.session.similarTones(state_.audio->embedding, state_.query,
+                                 fetchScope_.wrap([this](ui::Result<std::vector<Tone>> r) {
+    if (!state_.audio) return;
+    if (!r) {
+      state_.audio->failed = true;
+      loading_ = false;
+      rebuildBody();
+      help::announce(kAudioFailed);
+      return;
+    }
+    TonePage page;
+    page.data = std::move(*r.value);
+    state_.resultIsTrending = false;
+    pageLoaded(std::move(page));
+  }));
+}
+
+void ToneBrowser::startAudioSearch(AudioSearch search) {
+  if (signedOut()) return;
+  // A search by audio starts clean: the text, the sort and every filter go.
+  state_.query = ToneQuery{};
+  state_.audio = std::move(search);
+  search_.setText({});
+  filters_.refresh();
+  queryChanged();
+}
+
+void ToneBrowser::removeAudioSearch() {
+  if (!state_.audio) return;
+  state_.audio.reset();
+  queryChanged();
+}
+
+// The box holds text or a clip, never both: typed text swaps the button for
+// the field's ×.
+void ToneBrowser::syncAudioButton() {
+  const bool show = !preview() && !signInPage_ && (byAudio() || search_.text().isEmpty());
+  if (show != audioButton_.isVisible()) audioButton_.setVisible(show);
+}
+
 void ToneBrowser::pageLoaded(TonePage page) {
   state_.result = std::move(page);
   loading_ = false;
@@ -230,8 +286,33 @@ void ToneBrowser::pageFailed() {
   help::announce(kFetchError);
 }
 
+void ToneBrowser::syncAudition(ToneCard& card) {
+  const int id = card.tone().id;
+  card.setAudition(services_.audition.status(id), services_.audition.blockId(id));
+}
+
+// The play buttons, the glow and the error line follow the audition.
+void ToneBrowser::auditionChanged() {
+  for (auto& card : cards_) syncAudition(*card);
+  if (content_->pickError == errorLine()) return;
+  content_->pickError = errorLine();
+  layoutContent();
+}
+
 void ToneBrowser::pick(const Tone& tone) {
   if (pickingId_) return;
+  // The tone auditioning lands as it plays, nothing to resolve. Deferred:
+  // landing closes the browser, and this is still inside the card's click.
+  if (services_.audition.status(tone.id) != ToneAudition::Status::off) {
+    juce::MessageManager::callAsync(scope_.wrap([this, tone] {
+      if (!services_.loadFlow.pickAuditioned(tone)) select(tone);
+    }));
+    return;
+  }
+  select(tone);
+}
+
+void ToneBrowser::select(const Tone& tone) {
   pickError_.clear();
   pickingId_ = tone.id;
   rebuildBody();
@@ -241,6 +322,7 @@ void ToneBrowser::pick(const Tone& tone) {
     pickError_ = kPickError;
     pickingId_.reset();
     rebuildBody();
+    help::announce(pickError_);
   }));
 }
 
@@ -254,6 +336,7 @@ void ToneBrowser::setSignInPageShown(bool shown) {
 
 const char* ToneBrowser::emptyCopy() const {
   if (state_.resultIsTrending) return "No trending tones of this type right now. Try another.";
+  if (byAudio()) return kAudioEmptyCopy;
   if (state_.query.text.isNotEmpty()) return "No tones match. Try a different search or fewer filters.";
   switch (state_.query.profile) {
     case Profile::none: return "No tones match. Try fewer filters.";
@@ -269,7 +352,7 @@ void ToneBrowser::rebuildCards() {
   cards_.clear();
   if (!state_.result) return;
   for (const auto& tone : state_.result->data) {
-    auto card = std::make_unique<ToneCard>(services_.images, tone);
+    auto card = std::make_unique<ToneCard>(services_.images, services_.meters, tone);
     card->onClick = [this, id = tone.id] {
       // Loading a tone needs the session: signed out, a card is the way to
       // the sign-in page.
@@ -278,8 +361,14 @@ void ToneBrowser::rebuildCards() {
         return;
       }
       const auto it = std::find_if(cards_.begin(), cards_.end(), [id](const auto& c) { return c->tone().id == id; });
-      if (it != cards_.end()) pick((*it)->tone());
+      if (it != cards_.end() && (*it)->canSelect()) pick((*it)->tone());
     };
+    card->onPlay = [this, tone] {
+      // Like a pick, an audition needs the session.
+      if (preview()) setSignInPageShown(true);
+      else services_.loadFlow.toggleAudition(tone);
+    };
+    syncAudition(*card);
     content_->addAndMakeVisible(*card);
     cards_.push_back(std::move(card));
   }
@@ -300,8 +389,15 @@ void ToneBrowser::rebuildBody() {
   // The search box exists only for a session; signed out the filter row is
   // the gear chips alone (the trending feed's one filter). A profile
   // filter's stream searches titles alone.
-  search_.setVisible(!previewing);
+  const bool audio = byAudio();
+  search_.setVisible(!previewing && !audio);
+  audioField_.setVisible(!previewing && audio);
+  if (audio)
+    audioField_.setClip(state_.audio->clipName,
+                        state_.audio->failed ? AudioSearchField::State::failed : AudioSearchField::State::ready);
+  syncAudioButton();
   filters_.setGearOnly(previewing);
+  filters_.setAudioMode(audio);
   filters_.setVisible(!signInPage);
   search_.setHelpText(help::text(filters_.profileLocked() ? help::Key::browserSearchProfile : help::Key::browserSearch));
 
@@ -332,7 +428,11 @@ void ToneBrowser::rebuildBody() {
 
   // First load (nothing to dim yet): dots alone. Nothing found: the copy.
   dots_.setVisible(!signInPage && !showError && !hasCards && loading_);
-  content_->emptyCopy = !signInPage && !showError && !hasCards && !loading_ ? emptyCopy() : juce::String();
+  // A failed search by audio with nothing on screen is not "no matches": the
+  // chip already says what happened.
+  const bool audioFailed = audio && state_.audio->failed;
+  content_->emptyCopy =
+      !signInPage && !showError && !hasCards && !loading_ && !audioFailed ? emptyCopy() : juce::String();
 
   // Cards stay mounted while a new page loads, dimmed and inert under the
   // busy overlay. Other cards dim while one pick resolves.
@@ -360,7 +460,7 @@ void ToneBrowser::rebuildBody() {
     paginator_.setInterceptsMouseClicks(!loading_, false);
   }
 
-  content_->pickError = pickError_;
+  content_->pickError = errorLine();
   resized();
 }
 
@@ -391,9 +491,12 @@ void ToneBrowser::layoutBody() {
   const int colW = std::min(juce::roundToInt(kColumnWidth * zoom()), w);
   const int colX = (w - colW) / 2;
   int y = 0;
-  if (search_.isVisible()) {
+  if (search_.isVisible() || audioField_.isVisible()) {
     y += kHeaderGap;
     search_.setBounds(colX, y, colW, kSearchHeight);
+    audioField_.setBounds(colX, y, colW, kSearchHeight);
+    audioButton_.setTopLeftPosition(colX + colW - AudioButton::kInset - audioButton_.getWidth(),
+                                    y + (kSearchHeight - AudioButton::kHeight) / 2);
     y += kSearchHeight;
   }
   if (filters_.isVisible()) {
@@ -415,11 +518,9 @@ void ToneBrowser::layoutBody() {
 // Scrolled cards fade out under the filter row and the paginator instead
 // of clipping at them; each band shows only while there is more that way.
 void ToneBrowser::paintScrollFades(juce::Graphics& g) {
-  const auto view = scroller_->getBounds().toFloat();
   const int viewY = scroller_->getViewPositionY();
-  if (viewY > 0) fillScrollFade(g, view.withHeight(kScrollFade), /*solidAtTop=*/true);
-  if (viewY + scroller_->getViewHeight() < content_->getHeight())
-    fillScrollFade(g, view.withTop(view.getBottom() - kScrollFade), /*solidAtTop=*/false);
+  paint::scrollFades(g, scroller_->getBounds().toFloat(), kScrollFade, viewY > 0,
+                     viewY + scroller_->getViewHeight() < content_->getHeight(), juce::Colours::black);
 }
 
 void ToneBrowser::layoutContent() {
@@ -429,7 +530,7 @@ void ToneBrowser::layoutContent() {
   const int colX = (w - colW) / 2;
   int y = 0;
 
-  if (pickError_.isNotEmpty()) {
+  if (errorLine().isNotEmpty()) {
     y += kPickErrorGap;
     const int line = Fonts::normalLineHeight(kPickErrorPx);
     content_->pickErrorBox = {colX, y, colW, line};

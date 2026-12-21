@@ -20,7 +20,20 @@
 // the prompt centred); either CTA starts the browse-intent login, which
 // comes straight back here signed in. Signed in, every query goes to the
 // TONE3000 API through the session; native is only involved for the final
-// load (selectTone), which the parent completes by closing the browser.
+// load (selectTone), which the parent completes by closing the browser,
+// and for auditioning: a card's play button plays its tone in the chain
+// (ToneLoadFlow::toggleAudition) until it is stopped, another starts, a
+// card is picked or the browser closes.
+//
+// Signed in, the search box ends in an Audio button, which asks for the
+// Search by Audio dialog (onSearchByAudio). The dialog hands back
+// an AudioSearch (startAudioSearch), which stands where the text search
+// did: the box shows the clip as a chip, the filter row keeps only what
+// that search narrows by, and the results are one unpaginated screen of the
+// nearest tones (POST /models/similar). The chip's × goes back to the
+// catalog. A results request that fails leaves the cards as they were and
+// turns the chip into "Search failed. Try Again". A sign-out drops the
+// search.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -30,6 +43,7 @@
 #include <optional>
 #include <vector>
 
+#include "AudioSearchField.h"
 #include "BrowserPrompt.h"
 #include "FilterBar.h"
 #include "Paginator.h"
@@ -43,11 +57,16 @@
 #include "widgets/LoadingDots.h"
 #include "widgets/PillButton.h"
 #include "widgets/TextField.h"
+#include "widgets/AccessibleGroup.h"
 
 namespace t3k::ui {
 
-class ToneBrowser : public juce::Component, private ToneSession::Listener, private Zoom::Listener {
+class ToneBrowser : public juce::Component,
+                    private ToneSession::Listener,
+                    private ToneAudition::Listener,
+                    private Zoom::Listener {
 public:
+  std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::groupHandler(*this); }
   // Plugin.tsx's shared 24px pad under the header (design px); half that
   // closes the screen under the paginator (1x body, screen px).
   static constexpr int kPadTop = 24, kPadBottom = 12;
@@ -72,6 +91,11 @@ public:
   std::function<void()> onClose;
   // The preview's sign-in CTAs: the browse-intent login that comes back here.
   std::function<void()> onSignIn;
+  // The Audio button: open the Search by Audio dialog.
+  std::function<void()> onSearchByAudio;
+
+  // The dialog's result: search with this recording, from a clean query.
+  void startAudioSearch(AudioSearch search);
 
   // The results list: the screen's main scroller.
   DragScroller& scroller() { return *scroller_; }
@@ -92,6 +116,7 @@ private:
 
   void sessionChanged() override;
   void authFlowChanged() override;
+  void auditionChanged() override;
   void zoomChanged() override { resized(); }
 
   bool signedOut() const { return !services_.session.authenticated(); }
@@ -108,9 +133,20 @@ private:
   // its gear (signed out).
   void fetch();
   void fetchTrending();
+  void fetchSimilar();
+  // A search by audio is in force (it needs the session).
+  bool byAudio() const { return state_.audio.has_value() && !signedOut(); }
+  void removeAudioSearch();
+  void syncAudioButton();
   void pageLoaded(TonePage page);
   void pageFailed();
   void pick(const Tone& tone);
+  // A card's play button and glow, from the audition.
+  void syncAudition(ToneCard& card);
+  // Resolve a pick through the session; the load flow lands it.
+  void select(const Tone& tone);
+  // The line over the cards: a failed pick, else a failed audition.
+  const juce::String& errorLine() const { return pickError_.isNotEmpty() ? pickError_ : services_.audition.error(); }
   // The preview's card click: the sign-in page, and ← back to the cards.
   void setSignInPageShown(bool shown);
   void rebuildCards();
@@ -139,6 +175,8 @@ private:
   // paginator pinned under it.
   std::unique_ptr<Body> body_;
   TextField search_;
+  AudioSearchField audioField_;  // in the search box's place during a search by audio
+  AudioButton audioButton_;      // at the right end of whichever shows
   FilterBar filters_;
   std::unique_ptr<DragScroller> scroller_;
   std::unique_ptr<Content> content_;

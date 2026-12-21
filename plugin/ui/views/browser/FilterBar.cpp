@@ -47,6 +47,7 @@ FilterBar::FilterBar(Services& services, BrowserState& state)
       state_(state),
       query_(state.query),
       scroller_(std::make_unique<DragScroller>(DragScroller::Axis::horizontal)) {
+  a11y::makeGroup(*this, "Filters");
   scroller_->setViewedComponent(&row_, false);
   scroller_->setFocusMargin(kBleed);  // a focused chip clears the edge fade
   scroller_->onScroll = [this] { repaint(); };
@@ -128,9 +129,13 @@ void FilterBar::buildChips() {
   for (const auto& filter : labels::gearFilters()) {
     auto chip = std::make_unique<FilterChip>(filter.label);
     chip->setLeadingSvg(gear::svgFor(filter.id));
+    chip->setToggleable(true);
     chip->setHelpText(help::text(help::Key::browserGear));
-    chip->onPress = [this, id = juce::String(filter.id)] {
+    chip->setDescription(juce::String::fromUTF8(filter.description));  // screen readers only
+    chip->onPress = [this, id = juce::String(filter.id), label = juce::String(filter.label)] {
       query_.gear = query_.gear == id ? juce::String() : id;
+      help::announce(query_.gear.isEmpty() ? "Showing all gear types. Loading tones."
+                                          : "Filtering tones by " + label + ". Loading tones.");
       changed();
     };
     row_.addChildComponent(*chip);
@@ -149,6 +154,14 @@ void FilterBar::loadAvatar() {
 void FilterBar::setGearOnly(bool gearOnly) {
   if (gearOnly == gearOnly_) return;
   gearOnly_ = gearOnly;
+  closeMenu();
+  refreshChips();
+  scroller_->setViewPosition(0, 0);
+}
+
+void FilterBar::setAudioMode(bool audio) {
+  if (audio == audio_) return;
+  audio_ = audio;
   closeMenu();
   refreshChips();
   scroller_->setViewPosition(0, 0);
@@ -176,7 +189,11 @@ void FilterBar::setExpanded(bool expanded) {
 // Every chip's label / active state from the query, then the row.
 void FilterBar::refreshChips() {
   const auto& gearFilters = labels::gearFilters();
-  for (size_t i = 0; i < gear_.size(); ++i) gear_[i]->setActive(query_.gear == gearFilters[i].id);
+  for (size_t i = 0; i < gear_.size(); ++i) {
+    const bool active = query_.gear == gearFilters[i].id;
+    gear_[i]->setActive(active);
+    gear_[i]->setToggleState(active, juce::dontSendNotification);
+  }
   if (gearOnly_) {
     // Signed out: nothing but the gear chips exists to the user.
     for (auto* chip : {toggle_.get(), sort_.get(), format_.get(), tags_.get(), makes_.get(), creators_.get(),
@@ -189,9 +206,14 @@ void FilterBar::refreshChips() {
   const bool expanded = state_.filtersExpanded;
   const bool locked = profileLocked();
 
-  toggle_->setLeadingIcon(expanded ? Icon::ChevronLeft : Icon::ListFilter);
-  toggle_->setDot(!expanded && query_.hasAdvancedFilters());
-  toggle_->setActive(!expanded && query_.hasAdvancedFilters());
+  // Lit while the row is open, or folded over filters that are set (then
+  // with the dot).
+  // During a search by audio only the taxonomy filters sit behind it.
+  const bool advanced = audio_ ? !query_.tags.empty() || !query_.makes.empty() || !query_.creators.empty()
+                               : query_.hasAdvancedFilters();
+  toggle_->setLeadingIcon(Icon::ListFilter);
+  toggle_->setDot(!expanded && advanced);
+  toggle_->setActive(expanded || advanced);
   // Parked filters can still be folded away, just not opened or changed.
   lockFor(*toggle_, locked && !expanded, expanded ? help::Key::browserFewerFilters : help::Key::browserMoreFilters);
 
@@ -230,18 +252,37 @@ void FilterBar::refreshChips() {
 // Layout
 void FilterBar::layoutChips() {
   std::vector<FilterChip*> order;
-  if (!gearOnly_) {
+  if (audio_ && !gearOnly_) {
+    order.push_back(toggle_.get());
+    if (state_.filtersExpanded) order.insert(order.end(), {tags_.get(), makes_.get(), creators_.get()});
+    order.push_back(verified_.get());
+  } else if (!gearOnly_) {
     order.push_back(toggle_.get());
     if (state_.filtersExpanded)
       for (auto* chip : {sort_.get(), format_.get(), tags_.get(), makes_.get(), creators_.get(), calibrated_.get()})
         order.push_back(chip);
     order.insert(order.end(), {verified_.get(), profile_.get()});
   }
-  for (auto& chip : gear_) order.push_back(chip.get());
+  const auto& gearFilters = labels::gearFilters();
+  for (size_t i = 0; i < gear_.size(); ++i)
+    if (!audio_ || gearOnly_ || AudioSearch::offersGear(gearFilters[i].id)) order.push_back(gear_[i].get());
+
+  // Whatever is not on the row is not there at all. A chip that stays is
+  // never hidden on the way: hiding would drop its keyboard focus.
+  const auto leaves = [&order](FilterChip* chip) {
+    if (std::find(order.begin(), order.end(), chip) == order.end()) chip->setVisible(false);
+  };
+  for (auto* chip : {toggle_.get(), sort_.get(), format_.get(), tags_.get(), makes_.get(), creators_.get(),
+                     calibrated_.get(), verified_.get(), profile_.get()})
+    leaves(chip);
+  for (auto& chip : gear_) leaves(chip.get());
 
   // The divider parts the extra filters (or, folded, the button holding
   // them) from the ones always on show; the gear-only row has none.
-  FilterChip* lastExtra = gearOnly_ ? nullptr : state_.filtersExpanded ? calibrated_.get() : toggle_.get();
+  FilterChip* lastExtra = gearOnly_                   ? nullptr
+                          : !state_.filtersExpanded ? toggle_.get()
+                          : audio_                  ? creators_.get()
+                                                    : calibrated_.get();
   divider_ = {};
   int x = kBleed;
   for (auto* chip : order) {
@@ -306,7 +347,7 @@ void FilterBar::openFormatMenu(FilterChip& chip) {
 void FilterBar::openProfileMenu(FilterChip& chip) {
   std::vector<FilterMenu::Option> options;
   for (const auto profile : kProfiles) {
-    // Favorites carries the bookmark it is kept with (the old tabs' icon).
+    // Favorites carries the bookmark it is kept with.
     const auto icon = profile == Profile::favorited ? std::optional(Icon::Bookmark) : std::nullopt;
     options.push_back({profileEndpoint(profile), profileLabel(profile), {}, icon});
   }

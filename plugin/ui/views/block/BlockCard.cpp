@@ -1,5 +1,7 @@
 #include "BlockCard.h"
 
+#include "widgets/Accessible.h"
+
 #include <algorithm>
 
 #include "core/CustomIcons.h"
@@ -20,6 +22,7 @@ constexpr int kImageSizeInfo = 160;
 constexpr int kImageRadius = 8;
 constexpr int kRailMeterLength = 160;
 constexpr int kRailGap = 12;
+constexpr int kStereoMeterPitch = 8;  // a stereo IR's two Out columns, centre to centre
 constexpr int kNormalizeGap = 10;
 constexpr int kInfoBottomPad = 24;
 constexpr int kEqPillPadX = 12, kEqPillPadY = 4, kEqPillGap = 16;
@@ -64,13 +67,60 @@ private:
   bool active_ = false;
 };
 
+// An IR block's stereo/mono state (ChainItem::irImage): two circles for
+// stereo, one for mono. A button where the choice is the user's, an indicator
+// otherwise. Spread builds its image from the left channel, so while it is on
+// every IR reads mono and there is nothing to choose.
+class BlockCard::IrImageButton : public Clickable {
+public:
+  IrImageButton() { setSize(theme::kIconBoxSize, theme::kIconBoxSize); }
+
+  void set(IrImage image, bool spread) {
+    const bool choice = (image == IrImage::stereo || image == IrImage::monoUser) && !spread;
+    stereo_ = choice && image == IrImage::stereo;
+    setEnabled(choice);
+    setMouseCursor(choice ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    setHelpText(help::text(helpKey(image, spread)));
+    repaint();
+  }
+
+  void paintButton(juce::Graphics& g, bool, bool) override {
+    const auto box = getLocalBounds().toFloat();
+    // Mono by choice looks like a switched-off button; mono by circumstance is just a gray glyph.
+    if (isEnabled() && !stereo_) paint::fill(g, box, theme::kIconBoxRadius, theme::kHighlight);
+    const auto glyph = juce::Rectangle<float>(stereo_ ? 17.4f : 12.0f, 12.0f).withCentre(box.getCentre());
+    Icons::draw(g, stereo_ ? custom_icons::kStereoCircles : custom_icons::kCircleBold, glyph,
+                stereo_ ? theme::kWhite : theme::kGray);
+  }
+
+private:
+  static help::Key helpKey(IrImage image, bool spread) {
+    switch (image) {
+      case IrImage::stereo: return spread ? help::Key::irMonoSpread : help::Key::irStereo;
+      case IrImage::monoUser: return spread ? help::Key::irMonoSpread : help::Key::irMonoUser;
+      case IrImage::monoNamAfter: return help::Key::irMonoNamAfter;
+      case IrImage::monoStereoChains: return help::Key::irMonoStereoChains;
+      case IrImage::monoDualMono: return help::Key::irMonoDualMono;
+      case IrImage::monoOutput: return help::Key::irMonoOutput;
+      case IrImage::monoFile:
+      case IrImage::none: break;
+    }
+    return help::Key::irMonoFile;
+  }
+
+  bool stereo_ = false;
+};
+
 BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstream)
     : services_(services),
-      block_(block),
+      block_(services.identity.shown(block)),
       namDownstream_(namDownstream),
       calibrateInput_(services.backend, "calibrateInput"),
+      spreadEnabled_(services.backend, "spreadEnabled"),
       inMeter_(services.meters, MeterStore::blockInId(block.blockId), kRailMeterLength, /*vertical=*/true),
       outMeter_(services.meters, MeterStore::blockOutId(block.blockId), kRailMeterLength, /*vertical=*/true),
+      outMeterR_(services.meters, MeterStore::blockOutId(block.blockId, MeterStore::Channel::right), kRailMeterLength,
+                 /*vertical=*/true),
       in_(trimKnob("In", scales::gainDb(), 0.5f, help::Key::blockIn)),
       out_(trimKnob("Out", scales::gainDb(), 0.5f, help::Key::blockOut)),
       mix_(trimKnob("Mix", scales::percent(), 1.0f, help::Key::blockMix)),
@@ -81,8 +131,10 @@ BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstr
   buildBody();
 
   calibrateInput_.onChange = [this] { syncHeader(); };
+  spreadEnabled_.onChange = [this] { syncFromBlock(); };
   services_.session.addListener(this);
   services_.prefs.addListener(this);
+  services_.identity.addListener(this);
 
   // Optimistic control values start from the block; native converges.
   enabled_ = block_.params.enabled;
@@ -94,19 +146,21 @@ BlockCard::BlockCard(Services& services, const ChainItem& block, bool namDownstr
 
   // Expand: orphan nothing yet, fetch the latest tone in the background
   // (metadata re-sync + info pre-warm).
-  if (!isLocal() && authenticated()) fetchInfo(/*background=*/true);
+  if (inCatalog() && authenticated()) fetchInfo(/*background=*/true);
   fetchModels();
 
   setSize(kWidth, kHeight);
 }
 
 BlockCard::~BlockCard() {
+  services_.identity.removeListener(this);
   services_.prefs.removeListener(this);
   services_.session.removeListener(this);
 }
 
 // Construction
 void BlockCard::buildHeader() {
+  pre_.setToggleable(true);
   power_.onClick = [this] {
     enabled_ = !enabled_;
     services_.chain.setBlockParam(block_.blockId, "enabled", enabled_);
@@ -171,6 +225,7 @@ void BlockCard::buildBody() {
 
   body_.addAndMakeVisible(inMeter_);
   body_.addAndMakeVisible(outMeter_);
+  body_.addChildComponent(outMeterR_);
 
   in_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "inputGain", static_cast<double>(v)); };
   out_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "outputGain", static_cast<double>(v)); };
@@ -185,6 +240,12 @@ void BlockCard::buildBody() {
   normalizeWrap_.addAndMakeVisible(normalize_);
   normalizeWrap_.setSize(theme::kIconBoxSize, theme::kIconBoxSize);
   body_.addChildComponent(normalizeWrap_);
+
+  irImage_ = std::make_unique<IrImageButton>();
+  irImage_->onClick = [this] {
+    services_.chain.setBlockIrStereo(block_.blockId, block_.irImage != IrImage::stereo);
+  };
+  body_.addChildComponent(*irImage_);
 
   image_.setCornerRadius(kImageRadius);
   imageFrame_.addAndMakeVisible(image_);
@@ -214,7 +275,10 @@ void BlockCard::buildBody() {
 }
 
 // Sync from native
-void BlockCard::setBlock(const ChainItem& block, bool namDownstream) {
+void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
+  // A local file wears the TONE3000 tone it matches, so finding that tone
+  // (or losing it at sign-out) is a tone change like any swap.
+  const ChainItem block = services_.identity.shown(raw);
   const bool toneChanged = block.tone.id != block_.tone.id || block.tone.local != block_.tone.local;
   block_ = block;
   namDownstream_ = namDownstream;
@@ -239,9 +303,11 @@ void BlockCard::setBlock(const ChainItem& block, bool namDownstream) {
     models_.clear();
     modelsLoading_ = false;
     switchingModel_ = false;
+    // The info view belongs to a TONE3000 tone.
+    if (showInfo_ && !inCatalog()) setShowInfo(false);
     // With the info panel already open (swap from the detail view) the fetch
-    // runs foreground so its loading / error UI behaves as before.
-    if (!isLocal() && authenticated()) fetchInfo(/*background=*/!showInfo_);
+    // runs foreground so the panel shows its loading / error UI.
+    if (inCatalog() && authenticated()) fetchInfo(/*background=*/!showInfo_);
     fetchModels();
   }
   syncFromBlock();
@@ -273,8 +339,17 @@ void BlockCard::syncFromBlock() {
   normalize_.setInterceptsMouseClicks(!overridden, false);
   normalizeWrap_.setHelpText(help::text(overridden ? help::Key::blockNormalizeOverridden : help::Key::blockNormalize));
   normalizeWrap_.setMouseCursor(juce::MouseCursor::NormalCursor);
+  normalizeWrap_.setVisible(showsNormalize());
 
-  image_.setTone(block_.tone.image, block_.tone.gear, block_.tone.local);
+  irImage_->set(block_.irImage, spreadActive());
+  irImage_->setVisible(showsIrImage());
+  // The Out meter follows the glyph: two columns while the IR runs stereo.
+  const bool stereoOut = irRunsStereo();
+  outMeter_.setId(MeterStore::blockOutId(block_.blockId,
+                                         stereoOut ? MeterStore::Channel::left : MeterStore::Channel::both));
+  outMeterR_.setVisible(stereoOut && body() == Body::tone);
+
+  image_.setTone(block_.tone.artwork(), block_.tone.gear, block_.tone.local);
   const bool busy = modelBusy() || block_.loadFailed;
   image_.setAlpha(busy ? kImageBusyOpacity : 1.0f);
   loading_.setVisible(busy && !block_.loadFailed);
@@ -343,9 +418,9 @@ void BlockCard::syncHeader() {
   eqView_->select(eqViewMode_ == BlockEqView::View::sliders ? 0 : 1);
   for (auto* c : std::initializer_list<juce::Component*>{&eqPower_, &preGroup_, eqView_.get()}) c->setVisible(showEq_);
 
-  info_.setVisible(!isLocal());
+  info_.setVisible(inCatalog());
   info_.setOpen(showInfo_);
-  share_.setVisible(!isLocal());
+  share_.setVisible(inCatalog());
   layoutHeader(getLocalBounds().reduced(1).removeFromTop(kHeaderHeight));
 }
 
@@ -400,17 +475,39 @@ void BlockCard::sessionChanged() {
   syncModelSelect();
 }
 
+void BlockCard::toneIdentityChanged() {
+  if (const auto* block = services_.chain.state().findBlock(block_.blockId)) setBlock(*block, namDownstream_);
+}
+
 void BlockCard::prefChanged(const juce::String& key) {
   if (key == UiPrefs::kShowBlockSizeControl || key == UiPrefs::kShowBlockNormalizeControl) syncFromBlock();
 }
 
 // Derived state
+bool BlockCard::showsNormalize() const {
+  return body() == Body::tone && isNam() && services_.prefs.getBool(UiPrefs::kShowBlockNormalizeControl, false);
+}
+
 bool BlockCard::normalizeOverridden() const {
   // Mirrors the DSP's calibrated hand-off (Processor.cpp): calibration on,
   // sane output_level_dbu metadata, and another NAM downstream.
   const bool handOffSane = block_.outputLevelDbu && *block_.outputLevelDbu >= -60 && *block_.outputLevelDbu <= 60;
   return isNam() && calibrateInput_.boolValue() && namDownstream_ && handOffSane;
 }
+
+bool BlockCard::showsIrImage() const { return body() == Body::tone && block_.irImage != IrImage::none; }
+
+// Spread after the chain builds its image from the left channel, so the IR's
+// stereo is not heard under it. Before the chain it leaves the IR alone.
+// Spread is a mono-chain feature: with stereo chains it never runs, whatever
+// its parameter holds, so it takes no IR's stereo away there (an IR after a
+// chain merge images like one in a mono chain). Where it stays idle on a
+// mono chain (mono rig, dual mono) the IR already reports its own mono reason.
+bool BlockCard::spreadActive() const {
+  return outputImage(services_.chain.state(), spreadEnabled_.boolValue()) == OutputImage::spread;
+}
+
+bool BlockCard::irRunsStereo() const { return block_.irImage == IrImage::stereo && !spreadActive(); }
 
 bool BlockCard::favorited() const {
   if (favoriteOverride_) return favoriteOverride_->on;
@@ -443,6 +540,9 @@ void BlockCard::setShowEq(bool show) {
     body_.addAndMakeVisible(*eqEditor_);
   }
   setBodyView();
+  if (showEq_ && eq_.hasKeyboardFocus(false)) {
+    if (a11y::focusFirst(*eqEditor_) == nullptr) eqPower_.grabKeyboardFocus();
+  }
 }
 
 void BlockCard::setShowInfo(bool show) {
@@ -456,6 +556,7 @@ void BlockCard::setShowInfo(bool show) {
   }
   setBodyView();
   if (onInfoVisible) onInfoVisible(showInfo_);
+  if (showInfo_ && !infoLoading_ && info_.hasKeyboardFocus(false)) meta_.info().focusContent();
 }
 
 void BlockCard::setBodyView() {
@@ -463,8 +564,9 @@ void BlockCard::setBodyView() {
   if (eqEditor_) eqEditor_->setVisible(view == Body::eq);
   for (auto* c : std::initializer_list<juce::Component*>{&inMeter_, &outMeter_, &in_, &out_, &mix_, &selectWrap_})
     c->setVisible(view == Body::tone);
-  normalizeWrap_.setVisible(view == Body::tone && isNam() &&
-                            services_.prefs.getBool(UiPrefs::kShowBlockNormalizeControl, false));
+  normalizeWrap_.setVisible(showsNormalize());
+  irImage_->setVisible(showsIrImage());
+  outMeterR_.setVisible(view == Body::tone && irRunsStereo());
   imageFrame_.setVisible(view != Body::eq);
   meta_.setVisible(view != Body::eq);
   syncHeader();
@@ -553,19 +655,24 @@ void BlockCard::layoutToneBody(juce::Rectangle<int> body) {
   inMeter_.setCentrePosition(meterSlot.getCentre());
 
   // Out rail (right-aligned): the meter stays over the Out knob whether or
-  // not the normalize button widens the bottom row to its left.
+  // not a button (NAM normalize, or an IR's stereo/mono) widens the bottom
+  // row to its left.
   const bool normalize = normalizeWrap_.isVisible();
-  const int outRailW = knobW + (normalize ? theme::kIconBoxSize + kNormalizeGap : 0);
+  const bool irImage = irImage_->isVisible();
+  const int outRailW = knobW + (normalize || irImage ? theme::kIconBoxSize + kNormalizeGap : 0);
   const int outX = content.getRight() - outRailW;
   pinBottom(out_, content.getRight() - knobW, knobW, bottom);
   meterSlot = juce::Rectangle<int>(content.getRight() - knobW, content.getY(), knobW, out_.getY() - kRailGap - content.getY());
-  outMeter_.setCentrePosition(meterSlot.getCentre());
+  const int half = outMeterR_.isVisible() ? kStereoMeterPitch / 2 : 0;
+  outMeter_.setCentrePosition(meterSlot.getCentre().translated(-half, 0));
+  outMeterR_.setCentrePosition(meterSlot.getCentre().translated(half, 0));
+  // Bottom-aligned with the knob, nudged up to centre on the knob face.
+  const int buttonY = bottom - theme::kIconBoxSize - (knobW - theme::kIconBoxSize) / 2;
   if (normalize) {
-    // Bottom-aligned with the knob, nudged up to centre on the knob face.
-    const int nudge = (knobW - theme::kIconBoxSize) / 2;
-    normalizeWrap_.setTopLeftPosition(outX, bottom - theme::kIconBoxSize - nudge);
+    normalizeWrap_.setTopLeftPosition(outX, buttonY);
     normalize_.setTopLeftPosition(0, 0);
   }
+  if (irImage) irImage_->setTopLeftPosition(outX, buttonY);
 
   // Mix column.
   const int mixX = outX - kBodyGap - knobW;
@@ -641,8 +748,7 @@ void BlockCard::fetchInfo(bool background) {
           // A favorite toggle in flight owns the next metadata write.
           if (!favoriteBusy_) {
             infoTone_ = *result;
-            // Best-effort: native no-ops when nothing changed server-side.
-            services_.chain.refreshToneMetadata(juce::JSON::toString(infoTone_->raw, true));
+            keepFreshTone();
           }
         } else if (background) {
           // Silent by design (offline, API down, tone deleted): the cached
@@ -656,7 +762,17 @@ void BlockCard::fetchInfo(bool background) {
         syncMeta();
         setSize(kWidth, preferredHeight());
         resized();
+        if (showInfo_ && !infoLoading_ && info_.hasKeyboardFocus(false)) meta_.info().focusContent();
       }));
+}
+
+// The freshly fetched tone replaces the copies the block is shown from: the
+// metadata native stores for a catalog block (best-effort: it no-ops when
+// nothing changed server-side, and never touches a local block), and the
+// tone a local file is matched to.
+void BlockCard::keepFreshTone() {
+  services_.chain.refreshToneMetadata(juce::JSON::toString(infoTone_->raw, true));
+  services_.identity.refresh(*infoTone_);
 }
 
 void BlockCard::fetchModels() {
@@ -689,7 +805,7 @@ void BlockCard::toggleFavorite() {
     favoriteBusy_ = false;
     if (base) {
       infoTone_ = base->withFavorite(next, nextCount);
-      services_.chain.refreshToneMetadata(juce::JSON::toString(infoTone_->raw, true));
+      keepFreshTone();
     } else {
       juce::Logger::writeToLog("Failed to update favorite: " + base.error);
       favoriteOverride_.reset();

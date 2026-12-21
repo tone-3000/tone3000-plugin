@@ -94,15 +94,19 @@ jobs:
       - name: Read version
         run: echo "T3K_VERSION=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_ENV"
 
-      # The release train and the source should agree. The build number is a
-      # separate integer and is not checked here.
+      # The release tag and the source should agree. VERSION holds the full
+      # version, pre-release stage included, so the tag is v<VERSION> exactly:
+      # v0.0.14-beta builds VERSION 0.0.14-beta. App Store Connect takes only
+      # the numeric part (CMake strips the stage), so every stage of 0.0.14
+      # uploads to the one 0.0.14 train, told apart by the build number, a
+      # separate integer that is not checked here.
       - name: Check the release tag against VERSION
         if: github.event_name == 'release'
         run: |
           set -euo pipefail
           TAG="${{ github.event.release.tag_name }}"
           if [ "${TAG#v}" != "$T3K_VERSION" ]; then
-            echo "::error::Release tag ${TAG#v} does not match VERSION ($T3K_VERSION)."
+            echo "::error::Release tag $TAG does not match VERSION ($T3K_VERSION)."
             exit 1
           fi
 
@@ -155,6 +159,15 @@ jobs:
       # where the app-store-connect method and the API key re-sign the
       # archive. The build number is the run number: App Store Connect
       # refuses one it has already seen for a marketing version.
+      #
+      # The app embeds the AUv3 extension (docs/ios.md, AUv3), so there are
+      # two bundle ids to sign, <id> and <id>.TONE3000AUv3, both carrying the
+      # App Group entitlement. The API key only fetches the managed profiles:
+      # the portal refuses its writes ("Authentication failed: ... bearer
+      # token", then "No profiles for ..."), so the App IDs, the group and
+      # the capability are registered once from a developer's Xcode signed in
+      # with an Apple ID (docs/ios.md, "The group has to exist on the App
+      # ID"), and again whenever an App ID's capabilities change.
       - name: Configure CMake
         run: |
           cmake --preset ios-device \

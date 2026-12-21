@@ -11,15 +11,14 @@
 # on GNOME) re-add the frame border to those hints, overflow int, and clamp
 # the window to the 1px PMinSize floor instead: the app maps as a full-width,
 # 1-pixel-high strip under a bare title bar and the editor never becomes
-# visible. Fixed by the T3K_X11_HINT_OVERFLOW patch in CMakeLists.txt
+# visible. Fixed upstream in JUCE 9.0.6
 # (plus the editor's maxStartScale fit clamp for restored window scales).
 #
 # This script emulates the failing desktop on a virtual X server - Xvfb +
 # xsettingsd advertising Gdk/WindowScalingFactor 2 + mutter - launches the
 # standalone, and asserts that the mapped TONE3000 window has a sane height
-# and that the screen actually painted. Run it against a stock-JUCE build to
-# reproduce the bug (window collapses to <WIDTH>x1, test fails); against a
-# patched build it passes.
+# and that the screen actually painted. A stock JUCE 9.0.1 - 9.0.3 build
+# reproduces the bug (window collapses to <WIDTH>x1, test fails).
 #
 # Linux only. Requires: Xvfb, xsettingsd, mutter, dbus-x11 (dbus-launch),
 # x11-utils (xwininfo), imagemagick (import/identify).

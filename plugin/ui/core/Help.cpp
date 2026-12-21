@@ -87,6 +87,8 @@ std::map<Key, String> buildTable() {
       knobDesktop("Tonality", "highs above this stay put, 1-20 kHz. Keeps pick attack bright; Off: pure shift.");
   t[Key::pitchWindow] = knobDesktop(
       "Buffer", "shifter delay buffer, 20-60 ms. Short: less latency · long: cleaner, more latency.");
+  t[Key::pitchMix] =
+      knobDesktop("Mix", "dry/shifted blend. 100%: pure shift · lower: mix the dry back in.");
   t[Key::toneBass] = knobDesktop("Bass", "tone stack lows, 0-10: ±20 dB shelf at 150 Hz.");
   t[Key::toneMiddle] = knobDesktop("Middle", "tone stack mids, 0-10: ±15 dB bell at 425 Hz.");
   t[Key::toneTreble] = knobDesktop("Treble", "tone stack highs, 0-10: ±10 dB shelf at 1.8 kHz.");
@@ -100,6 +102,8 @@ std::map<Key, String> buildTable() {
   t[Key::spreadCrossoverPower] =
       U("Crossover Power: off doubles the full band (lows lose mono safety).");
   t[Key::spreadDiffuse] = U("Diffuse Power: phase-decorrelates the lagged side. Off: a pure delay.");
+  t[Key::spreadPre] =
+      U("PRE: Spread before the chain, each side plays the amp on its own (2x amp CPU). Off: after the chain.");
   t[Key::spreadAdvert] = U("Spread: mono-to-stereo double via a wobbling short lag. Click: enable.");
   // On touch the advanced deck answers a hold on the Offset knob only, so the
   // power rows drop the tail touchify would turn into a false promise.
@@ -131,7 +135,7 @@ std::map<Key, String> buildTable() {
   t[Key::settings] = U("Settings: plugin and audio options.");
   t[Key::account] = U("Account: settings and TONE3000 sign-out.");
   t[Key::monoMode] = U("Mono: one chain, both outputs.");
-  t[Key::stereoMode] = U("Stereo: independent Left/Right chains.");
+  t[Key::stereoMode] = U("Stereo: Left and Right chains, side by side.");
 
   // Presets
   t[Key::presetPrev] = U("Previous Preset: step back through the list.");
@@ -174,11 +178,17 @@ std::map<Key, String> buildTable() {
   t[Key::browserMakes] = U("Makes: only tones of the chosen makes and models.");
   t[Key::browserCreators] = U("Creators: only tones by the chosen creators.");
   t[Key::browserCalibrated] = U("Calibrated: only tones with a calibrated model.");
+  t[Key::browserAudio] = U("Audio: find the captures that sound closest to a recording.");
+  t[Key::browserAudioRemove] = U("Remove: leave the search by audio.");
+  t[Key::browserAudioRetry] = U("Try again: run the search by audio again.");
+  t[Key::browserAudioChoose] = U("Choose a recording: a 2 to 30 second audio file. Or drop one here.");
   t[Key::browserClearFilter] = U("Click the name: change this filter · ×: clear it.");
   t[Key::browserProfileLocked] =
       U("Unavailable while a profile filter is set: your own tones list by title and gear only. Clear the profile to use it.");
   t[Key::browserCalibratedIr] = U("Not for impulse responses: cabinets and spaces carry no calibration data.");
   t[Key::browserBackToTrending] = U("Back: to the trending tones.");
+  t[Key::browserAudition] = U("Audition: hear this tone in your chain before you choose it.");
+  t[Key::browserAuditionStop] = U("Stop: your chain goes back to how it was. Click the card to keep the tone.");
 
   // Sign-in screen
   t[Key::signInBack] = U("Back: stop signing in and return.");
@@ -217,8 +227,18 @@ std::map<Key, String> buildTable() {
   t[Key::invertRight] =
       U("Invert R: flip the Right chain polarity. Fixes chains that hollow out or cancel.");
   t[Key::swapChains] = U("Swap Chains: exchange Left/Right chains.");
-  t[Key::branchGap] = U("Branch: feed the other chain from this point in this chain.");
-  t[Key::branchJunction] = U("Branch Point: the other chain starts here. Click: make chains independent.");
+  t[Key::routingGap] = U("Routing: split the chain into two here, or join the two chains into one here.");
+  t[Key::branchJunction] = U("Branch Point: the blocks before it feed both chains. Click: remove the branch.");
+  t[Key::mergeJunction] = U("Merge Point: both chains join here and share the blocks after it. Click: remove the merge.");
+  t[Key::branchHere] = U("Branch: split here. The blocks up to this point become shared and feed both chains.");
+  t[Key::mergeHere] =
+      U("Merge: join both chains here. The blocks after this point become shared; an amp among them sums the chains to mono.");
+  t[Key::mergedSum] =
+      U("Merged: an amp follows the merge, so the chains are summed to mono for it. Bal/S/Ø still shape the blend; pans are off.");
+  t[Key::alignDeckMerged] =
+      U("Wobble, Crossover, Diffuse: off while the chains are merged. Only the Align delay acts at the merge.");
+  t[Key::panMerged] =
+      U("Pan: unavailable, the amp after the merge sums the chains to mono (see MONO).");
 
   // Block card
   t[Key::blockIn] = knobDesktop("In", "block input gain, ±24 dB.");
@@ -227,13 +247,21 @@ std::map<Key, String> buildTable() {
   t[Key::blockMix] = knobDesktop("Mix", "dry/wet blend.");
   t[Key::blockNormalize] = U("Normalize: level this block’s loudness. Off: raw capture level.");
   t[Key::blockNormalizeOverridden] =
-      U("Normalize: overridden — calibration hands this model’s true output level to the next NAM block.");
+      U("Normalize: overridden. Calibration hands this model’s true output level to the next NAM block.");
+  t[Key::irStereo] = U("Stereo IR: left and right use their own channels. Click: mono.");
+  t[Key::irMonoUser] = U("Stereo IR in mono: the left channel on both sides. Click: stereo.");
+  t[Key::irMonoFile] = U("Mono IR.");
+  t[Key::irMonoNamAfter] = U("Stereo IR in mono: a NAM after it makes the signal mono.");
+  t[Key::irMonoStereoChains] = U("Stereo IR in mono: each chain is mono in Stereo mode.");
+  t[Key::irMonoDualMono] = U("Stereo IR in mono: Dual Mono runs each side on its own.");
+  t[Key::irMonoOutput] = U("Stereo IR in mono: the output is mono.");
+  t[Key::irMonoSpread] = U("Stereo IR in mono: Spread builds its image from the left channel.");
   t[Key::blockSize] = U("NAM Size: LITE saves CPU · FULL is highest quality. Sets this block only.");
   t[Key::blockSizeChip] =
       U("NAM Size: this block’s size differs from your default. To choose per block, enable it in Settings.");
   t[Key::blockCalibrated] =
-      U("Calibration: active — levels set from this model’s calibration data.");
-  t[Key::blockUncalibrated] = U("Calibration: inactive — this model has no calibration data.");
+      U("Calibration: active. Levels set from this model’s calibration data.");
+  t[Key::blockUncalibrated] = U("Calibration: inactive. This model has no calibration data.");
   t[Key::eqToggle] = U("EQ: 6-band EQ editor. Outline: EQ shaping the sound.");
   t[Key::toneInfo] = U("Info: tone description, makes, and tags from TONE3000.");
   t[Key::toneInfoLogin] = U("Log In: sign in to TONE3000 to see tone details.");
@@ -254,7 +282,7 @@ std::map<Key, String> buildTable() {
                            : U("Band Fader: gain, ±15 dB. ") + shift("drag") +
                                  U(": fine · double-click / ") + alt("click") + ": reset.";
   t[Key::eqFaderPass] = U("Pass Band: no gain. Shape it in Curve view.");
-  t[Key::eqDot] = kTouch ? U("Band Dot: drag: freq + gain · double tap: reset. Q: use the Q chip.")
+  t[Key::eqDot] = kTouch ? U("Band Dot: drag: freq + gain · double tap: reset. Q: two fingers, spread to widen the band, pinch to narrow it.")
                          : U("Band Dot: drag: freq + gain · scroll: Q · ") + shift("drag") +
                                U(": fine · ") + alt("click") + ": reset.";
   t[Key::eqFreqChip] = U("Freq: click to type (“800”, “1.2k”). Enter: commit · Esc: cancel.");
@@ -301,9 +329,32 @@ String lead(const String& hint) {
   return (colon > 0 ? hint.substring(0, colon) : hint).trim();
 }
 
-void announce(const String& text) {
-  if (text.isNotEmpty())
-    juce::AccessibilityHandler::postAnnouncement(text, juce::AccessibilityHandler::AnnouncementPriority::medium);
+namespace {
+std::function<void(const String&)>& announcementObserver() {
+  static std::function<void(const String&)> observer;
+  return observer;
 }
+}  // namespace
+
+String spokenHelp(const String& name, const String& hint) {
+  auto text = hint.trim();
+  const auto n = name.trim();
+  // Spoken only: the keyboard way to the same advanced panel.
+  if (!kTouch) text = text.replace("Right-click: advanced.", "Right-click or Shift+F10: advanced.");
+  if (n.isEmpty() || !text.startsWithIgnoreCase(n)) return text;
+  const auto rest = text.substring(n.length());
+  if (rest.isEmpty()) return {};
+  if (rest[0] != ':' && rest[0] != '.') return text;  // the name runs on ("Undo all")
+  text = rest.substring(1).trim();
+  return text.isEmpty() ? text : text.substring(0, 1).toUpperCase() + text.substring(1);
+}
+
+void announce(const String& text) {
+  if (text.isEmpty()) return;
+  if (auto& observer = announcementObserver()) observer(text);
+  juce::AccessibilityHandler::postAnnouncement(text, juce::AccessibilityHandler::AnnouncementPriority::medium);
+}
+
+void observeAnnouncements(std::function<void(const String&)> observer) { announcementObserver() = std::move(observer); }
 
 }  // namespace t3k::ui::help

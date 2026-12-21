@@ -59,6 +59,7 @@ public:
       : Clickable(label), label_(label), inward_(arrowsInward) {
     setSize(kWidth, kAdvertHeight);
     setHelpText(help::text(help));
+    setToggleable(true);
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
   }
 
@@ -118,6 +119,7 @@ StereoImageGroup::StereoImageGroup(Services& services, ImageFeature feature)
       offset_(services.backend, imageFeaturePrefix(feature) + "Offset", offsetKnob(copyFor(feature))),
       power_(Icon::Power, ChromeIconButton::Tone::power, copyFor(feature).power),
       deck_(services, feature) {
+  a11y::makeGroup(*this, copyFor(feature).label);
   advert_->onClick = [this] {
     enabled_.set(true);
     syncEnabled();
@@ -165,11 +167,25 @@ void StereoImageGroup::autoMeasureChanged() {
 
 void StereoImageGroup::syncEnabled() {
   const bool on = enabled_.boolValue();
+  power_.setOn(on);
+  advert_->setToggleState(on, juce::dontSendNotification);
   if (offset_.isVisible() == on && advert_->isVisible() == !on) return;
-  advert_->setVisible(!on);
-  offset_.setVisible(on);
-  power_.setVisible(on);
+  const bool retainFocus = hasKeyboardFocus(true);
+  // Focus the replacement before hiding the old face, so the host never
+  // sees an interval with no plugin control focused.
+  if (on) {
+    offset_.setVisible(true);
+    power_.setVisible(true);
+    if (retainFocus) power_.grabKeyboardFocus();
+    advert_->setVisible(false);
+  } else {
+    advert_->setVisible(true);
+    if (retainFocus) advert_->grabKeyboardFocus();
+    offset_.setVisible(false);
+    power_.setVisible(false);
+  }
   if (auto_ != nullptr) auto_->setVisible(on);
+  if (retainFocus) help::announce(juce::String(copyFor(feature_).label) + (on ? " on" : " off"));
   // The deck re-anchors to whichever face is showing.
   if (deck_.isOpen()) {
     deck_.close();
@@ -183,9 +199,12 @@ void StereoImageGroup::toggleDeck() {
     return;
   }
   // Anchored to the Offset knob its left edge tracks the knob; in the advert
-  // state it flush-rights to the group.
+  // state it flush-rights to the group. Spread's panel is wider by its PRE
+  // button and grows to the left, so both features' panels end at the same
+  // edge.
   if (enabled_.boolValue())
-    deck_.open(offset_, Popover::Align::left, ImageDeckPanel::kGap, 0, Popover::Placement::above);
+    deck_.open(offset_, Popover::Align::left, ImageDeckPanel::kGap,
+               ImageDeckPanel::kWidth - deck_.getWidth(), Popover::Placement::above);
   else
     deck_.open(*advert_, Popover::Align::right, ImageDeckPanel::kGap, 0, Popover::Placement::above);
 }

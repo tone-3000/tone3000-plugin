@@ -1,5 +1,7 @@
 #pragma once
 
+#include "StageProfiler.h"
+
 #include <array>
 #include <cassert>
 #include <vector>
@@ -25,7 +27,7 @@
 // is a minimum-phase design: zero reported latency (group delay is a fraction
 // of a sample across the audible band), very cheap (24 mul/adds per branch
 // pair), and >90 dB stopband rejection. The phase warp near the base Nyquist
-// is inaudible, so I keep the filter fixed rather than user-selectable; a
+// is inaudible, so the filter is fixed rather than user-selectable; a
 // quality knob here would change nothing anyone can hear.
 //
 // Coefficients adapted from DLC86/NAM-Oversampler's AudioDSPTools fork (MIT),
@@ -96,8 +98,12 @@ public:
     assert(static_cast<size_t>(numFrames) * static_cast<size_t>(factor) <= osCapacityPerChannel);
 
     float** osPointers = workBuffers[0].pointers.data();
-    runUpCascade(inputs, osPointers, kChannels, numFrames);
+    {
+      T3K_PROFILE_STAGE("OversampleUp");
+      runUpCascade(inputs, osPointers, kChannels, numFrames);
+    }
     chainFn(osPointers, osPointers, numFrames * factor);
+    T3K_PROFILE_STAGE("OversampleDown");
     runDownCascade(osPointers, outputs, kChannels, numFrames * factor);
   }
 

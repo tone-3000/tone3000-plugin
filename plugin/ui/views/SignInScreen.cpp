@@ -1,4 +1,5 @@
 #include "SignInScreen.h"
+#include "widgets/Accessible.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,14 @@ constexpr const char* kOr = "OR";
 constexpr const char* kGettingCode = "Getting a code for your phone";
 // After AuthFlow::Device::error's sentence.
 constexpr const char* kDeviceHelp = "Get a new one, or finish on your browser.";
+// No authorize URL (the redirect listener did not start): the code is the
+// only way in.
+constexpr const char* kDeviceHelpCode = "Get a new one.";
+// AuthFlow::deviceOnly (the iOS AUv3): no browser to finish on, but the
+// TONE3000 app's sign-in is the plugin's too.
+constexpr const char* kDeviceHelpApp = "Get a new one, or sign in with the TONE3000 app.";
+constexpr const char* kAppCopy =
+    "Or sign in with the TONE3000 app on this iPad. The plugin picks that up on its own.";
 constexpr const char* kReturning = "Finishing sign-in";
 constexpr const char* kCopyLink = "Copy Link", *kCopied = "Copied";
 constexpr const char* kLinkCopied = "Sign-in link copied";
@@ -70,12 +79,34 @@ void SignInScreen::IconTitle::paint(juce::Graphics& g) {
                  static_cast<float>(getWidth() - kTitleIcon - kTightGap), Fonts::sans(kTitlePx, true), theme::kWhite);
 }
 
+// DeviceCards::SpokenText
+SignInScreen::DeviceCards::SpokenText::SpokenText(bool focusable) {
+  setInterceptsMouseClicks(false, false);
+  setWantsKeyboardFocus(focusable);
+  setMouseClickGrabsKeyboardFocus(false);
+}
+
+void SignInScreen::DeviceCards::SpokenText::set(const juce::String& title, const juce::String& value) {
+  value_ = value;
+  setTitle(title);
+  a11y::valueChanged(*this);
+}
+
+std::unique_ptr<juce::AccessibilityHandler> SignInScreen::DeviceCards::SpokenText::createAccessibilityHandler() {
+  a11y::Spec spec;
+  spec.role = juce::AccessibilityRole::staticText;
+  spec.value = [this] { return value_; };
+  return a11y::handler(*this, std::move(spec));
+}
+
 // DeviceCards
 SignInScreen::DeviceCards::DeviceCards() {
   setInterceptsMouseClicks(false, false);
-  setAccessible(false);  // announced with the page
   qr_.setSize(kQrSize, kQrSize);
   addAndMakeVisible(qr_);
+  // Over the cards, painting nothing: the copy for screen readers.
+  addAndMakeVisible(instructions_);
+  addAndMakeVisible(codeText_);
   const int orW = static_cast<int>(std::ceil(Fonts::width(Fonts::sans(kTitlePx, true), kOr)));
   setSize(2 * kCardWidth + 2 * kCardGap + orW, kCardHeight);
 }
@@ -89,11 +120,36 @@ void SignInScreen::DeviceCards::setDevice(const ToneSession::AuthFlow::Device& d
   visit_ = std::make_unique<RichFlow>(RichText{TextRun::plain(kVisit), uri, TextRun::plain(kEnterCode)}, kCopyPx,
                                       lineHeight(kCopyPx), textW);
   code_ = device.userCode;
-  spoken_ = juce::String(kScan) + " Or visit " + uri.text + kEnterCode + " " + code_;
+  spoken_ = juce::String(kScan) + " Or visit " + uri.text + kEnterCode + " " + spelled(code_);
+  instructions_.set(juce::String(kScan) + " Or visit " + uri.text + kEnterCode, {});
+  codeText_.set("Code", spelled(code_));
+  codeText_.setDescription("Enter it at " + uri.text);
   repaint();
 }
 
-void SignInScreen::DeviceCards::resized() { qr_.setTopLeftPosition(kCardPad, kCardPad); }
+juce::String SignInScreen::DeviceCards::spelled(const juce::String& code) {
+  juce::String out;
+  for (auto c : code) {
+    if (juce::CharacterFunctions::isLetterOrDigit(c)) {
+      if (out.isNotEmpty() && !out.endsWithChar(' ')) out << ' ';
+      out << juce::String::charToString(c);
+    } else if (out.isNotEmpty() && !out.endsWithChar(',')) {
+      out << ',';  // a separator ("-") as a pause, not a symbol
+    }
+  }
+  return out.trimCharactersAtEnd(",");
+}
+
+void SignInScreen::DeviceCards::resized() {
+  qr_.setTopLeftPosition(kCardPad, kCardPad);
+  instructions_.setBounds(0, 0, kCardWidth, kCardHeight);
+  codeText_.setBounds(getWidth() - kCardWidth, 0, kCardWidth, kCardHeight);
+}
+
+std::unique_ptr<juce::AccessibilityHandler> SignInScreen::DeviceCards::createAccessibilityHandler() {
+  // A layout box: its texts are read, not the box.
+  return std::make_unique<juce::AccessibilityHandler>(*this, juce::AccessibilityRole::ignored);
+}
 
 void SignInScreen::DeviceCards::paint(juce::Graphics& g) {
   const auto left = juce::Rectangle<float>(0, 0, kCardWidth, kCardHeight);
@@ -238,15 +294,22 @@ void SignInScreen::rebuild() {
     addComponent(dots_, 0).height = kDotsRow;
     addText(headline, kCopyPx, theme::kWhite, kCopyMaxWidth, kGap);
   } else if (flow.device && flow.device->state == DeviceState::waiting) {
-    // The device page (mockup 13342:46055).
+    // The device page (mockup 13342:46055); with no browser path under it,
+    // the app is the other way in.
     deviceCards_.setDevice(*flow.device);
     headline = juce::String(kPhoneTitle) + ". " + deviceCards_.spoken();
     addComponent(phoneTitle_, 0);
     addComponent(deviceCards_, kSectionGap);
+    if (flow.deviceOnly) {
+      headline << " " << kAppCopy;
+      addText(kAppCopy, kCopyPx, theme::kGray, kWideMaxWidth, kSectionGap);
+    }
   } else if (flow.device && flow.device->state == DeviceState::failed) {
-    headline = flow.device->error + " " + kDeviceHelp;
+    const bool browser = flow.authorizeUrl.isNotEmpty();
+    headline = flow.device->error + " " + (flow.deviceOnly ? kDeviceHelpApp : browser ? kDeviceHelp : kDeviceHelpCode);
     addText(headline, kCopyPx, theme::kWhite, kWideMaxWidth, 0);
-    addButtons({&newCode_, &copyLink_}, kGap);
+    if (browser) addButtons({&newCode_, &copyLink_}, kGap);
+    else addButtons({&newCode_}, kGap);  // no authorize URL to copy
   } else {
     // Waiting on the browser (mockup 13342:46017), the fallbacks under it.
     const juce::String copy = flow.browserProblem.isNotEmpty() ? flow.browserProblem + " " + kProblemHelp
@@ -262,6 +325,8 @@ void SignInScreen::rebuild() {
   columnHeight_ = 0;
   for (const auto& row : rows_) columnHeight_ += row.gapBefore + row.height;
   layoutColumn();
+  setTitle("Sign in to TONE3000");
+  setDescription(headline);
   if (headline != announced_) {
     announced_ = headline;
     help::announce(headline);

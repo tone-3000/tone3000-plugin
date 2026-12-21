@@ -3,8 +3,8 @@
 // VST3 hosts never deliver program changes as MIDI: the only route is the
 // wrapper's program parameter, which JUCE creates only when
 // getNumPrograms() > 1, landing host selections in setCurrentProgram. These
-// tests pin the contract the wrappers consume (the regression behind
-// "program changes work standalone but not in the DAW", GitHub issue #38):
+// tests pin the contract the wrappers consume (GitHub issue #38: program
+// changes working standalone but not in the DAW):
 //
 //   - the program count is a constant above 1, no matter how the preset
 //     list changes (a live count would disable the VST3 mechanism outright
@@ -24,7 +24,8 @@
 //   - program names follow the list (and its renames); slots past the end
 //     read "(empty)",
 //   - preset changes raise audioProcessorChanged with programChanged, the
-//     hook host wrappers use to sync their program parameter/menus.
+//     hook host wrappers use to sync their program parameter/menus,
+//   - a state restore raises it too, except under the AU wrapper.
 //
 // The processor's preset store is re-rooted into a temp dir per test
 // (setPresetStoreForTesting), so nothing touches the user's preset folder.
@@ -80,7 +81,7 @@ TEST(HostProgramTest, ProgramCountIsConstantAndAboveOne) {
 
   // > 1 is the exact gate JUCE's VST3 wrapper applies before creating the
   // program parameter hosts map MIDI program changes onto; returning 1 here
-  // is what made PC dead in every VST3 host. 128 covers the MIDI PC range.
+  // leaves PC dead in every VST3 host. 128 covers the MIDI PC range.
   EXPECT_EQ(proc.getNumPrograms(), 128);
   ASSERT_GT(proc.getNumPrograms(), 1);
 
@@ -274,6 +275,42 @@ TEST(HostProgramTest, PresetChangesRaiseProgramChangedForHosts) {
   EXPECT_EQ(recorder.programChanges, 4);
 
   proc.removeListener(&recorder);
+}
+
+TEST(HostProgramTest, StateRestoreTellsEveryHostButAnAudioUnitOne) {
+  // A restored state raises programChanged so hosts re-read every value
+  // (CLAP has no other way to learn of it). The AU wrapper is the exception:
+  // its host is the one restoring, and the notification would reach it as
+  // property changes from inside its own ClassInfo set, which Logic can
+  // crash on while a project loads (issue #278).
+  struct Recorder final : juce::AudioProcessorListener {
+    int programChanges = 0;
+    void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged(juce::AudioProcessor*,
+                               const juce::AudioProcessorListener::ChangeDetails& details) override {
+      if (details.programChanged)
+        ++programChanges;
+    }
+  };
+
+  const auto changesOnRestore = [](juce::AudioProcessor::WrapperType wrapper) {
+    juce::AudioProcessor::setTypeOfNextNewPlugin(wrapper);
+    TONE3000Processor proc;
+    juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Undefined);
+
+    juce::MemoryBlock state;
+    proc.getStateInformation(state);
+
+    Recorder recorder;
+    proc.addListener(&recorder);
+    proc.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    proc.removeListener(&recorder);
+    return recorder.programChanges;
+  };
+
+  EXPECT_EQ(changesOnRestore(juce::AudioProcessor::wrapperType_AudioUnit), 0);
+  EXPECT_EQ(changesOnRestore(juce::AudioProcessor::wrapperType_VST3), 1);
+  EXPECT_EQ(changesOnRestore(juce::AudioProcessor::wrapperType_Undefined), 1);  // CLAP
 }
 
 }  // namespace

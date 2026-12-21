@@ -18,22 +18,26 @@ install, load tones, and use it.
   right model or IR.
 - **Or load local files.** Drag a `.nam` file (A2 architecture), an IR
   `.wav`, or a folder of them onto a **+** slot, or right-click a tile and
-  pick **Load File / Load Folder**; no account needed. Design notes in
-  [`plugin/docs/local-models.md`](plugin/docs/local-models.md).
+  pick **Load File / Load Folder**; no account needed. A `folder` or `cover`
+  image (`.png`, `.jpg`) inside a folder becomes its tile artwork. Design
+  notes in [`plugin/docs/local-models.md`](plugin/docs/local-models.md).
 - **Build a signal chain.** Multiple NAM and IR blocks, per-block EQ and
-  gain/mix, drag to reorder, dual chains in stereo mode with branching,
-  undo/redo, and presets. Presets are plain files named after the preset
-  (Plugin Settings → Presets opens the folder), so they can be backed up or
-  copied between machines.
-- **Cross-platform.** One plugin on macOS, Windows, Linux, and iOS
-  (Standalone). The UI is JUCE/C++ (`plugin/ui/`), drawn natively on every
-  platform: no browser engine, no web runtime, nothing to install beside the
-  plugin (see [`plugin/ui/README.md`](plugin/ui/README.md) and the design
-  record in [`plugin/docs/native-ui.md`](plugin/docs/native-ui.md)).
+  gain/mix, drag to reorder, dual chains in stereo mode with branching and
+  merging, undo/redo, and presets. Presets are plain files named after the
+  preset (Plugin Settings → Presets opens the folder), so they can be backed
+  up or copied between machines.
+- **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
+  Standalone app, with the AUv3 plugin inside it for hosts; see
+  [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn
+  natively on every platform: no browser engine, no web runtime, nothing to
+  install beside the plugin (see [`plugin/ui/README.md`](plugin/ui/README.md)
+  and the design record in
+  [`plugin/docs/native-ui.md`](plugin/docs/native-ui.md)).
 
-NAM processing comes from **NeuralAmpModelerCore** (in-tree), resampling from
-**AudioDSPTools** (in-tree), and tone browsing/loading from the
-[TONE3000 API](https://www.tone3000.com/api).
+NAM processing comes from **NeuralAmpModelerCore** and **nam-a2-engine**,
+resampling from **AudioDSPTools** (all three are git submodules under
+`plugin/`), and tone browsing/loading from the [TONE3000
+API](https://www.tone3000.com/api).
 
 ## Prerequisites
 
@@ -81,7 +85,7 @@ reconfigure.
 
 ### 3. TONE3000 publishable key
 
-The plugin reads your TONE3000 publishable key at configure time from a
+The plugin reads a TONE3000 publishable key at configure time from a
 `.env` file at the repo root (`.env.local` overrides it and a variable in
 the configure environment overrides both; [`.env.example`](.env.example)
 documents every key). Set it before the first build, and reconfigure after
@@ -89,15 +93,26 @@ changing it:
 
 ```sh
 # .env
-T3K_PUBLISHABLE_KEY=t3k_pub_your_key_here
+T3K_PUBLISHABLE_KEY=t3k_pub_Ej7NYu-huVjA5TwLPTb_7xTblnD4ghQG
 # Optional: point at staging or self-hosted TONE3000
 # T3K_API_DOMAIN=https://staging.tone3000.com
 ```
 
-Sign-in opens in the system browser and returns to the plugin through a
-loopback redirect on an ephemeral port (`http://localhost:<port>/`).
-Localhost redirect URIs are auto-allowed for publishable keys, so nothing
-needs registering in TONE3000 > Settings > API Keys.
+That is the community key, for source builds and distro packages. It is the
+OAuth client ID, not a secret, so it is fine to ship in a binary. Official
+releases use their own key; to use yours, make one in TONE3000 > Settings >
+API Keys. A package build with no `.env` can pass it in the configure
+environment instead:
+
+```sh
+T3K_PUBLISHABLE_KEY=t3k_pub_Ej7NYu-huVjA5TwLPTb_7xTblnD4ghQG cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+```
+
+Sign-in opens in the system browser (an in-app sheet on iOS) and returns
+to the plugin through a loopback redirect on an ephemeral port
+(`http://localhost:<port>/`). Localhost redirect URIs are auto-allowed for
+publishable keys, so nothing needs registering in TONE3000 > Settings >
+API Keys.
 
 ### 4. Build the plugin
 
@@ -191,7 +206,7 @@ flowchart LR
     RS --> OS(("×N ↑ *"))
     subgraph CHAINS["Tone chains, 48 kHz × oversampling factor"]
         direction LR
-        CL["Left chain\n(NAM / IR blocks;\n2 voices in dual mono)"]
+        CL["Left chain\n(NAM / IR blocks;\n2 voices in dual mono\nor under Spread Pre)"]
         CR["Right chain\n(stereo mode only)"]
     end
     OS --> CL
@@ -199,7 +214,7 @@ flowchart LR
     CL --> OS2(("×N ↓ *"))
     CR --> OS2
     OS2 --> RS2(("⇅ 48k"))
-    RS2 --> IMAGE["Spread * (mono) /\nAlign * (stereo)"]
+    RS2 --> IMAGE["Spread * (mono; or\nbefore the chain, Pre) /\nAlign * (stereo)"]
     IMAGE --> PAN["Balance + Pan *\n(per-chain trim, then\nconstant-power blend)"]
     PAN --> DCB["DC Blocker\n(~5 Hz HPF)"]
     DCB --> TS["Tone Stack *"]
@@ -249,26 +264,30 @@ flowchart LR
   always shows, so a preset that uses it stays reachable). Right-clicking
   the group opens a deck with STEP (on by default: the knob snaps to whole
   semitones, a transpose; off, it sweeps smoothly with Shift-drag for fine
-  control), Tonality (1-20 kHz, the
-  frequency above which the input bypasses the shifter, which keeps pick
-  noise and string squeak natural; Off at the top) and Buffer (the engine's
-  delay buffer, 20 / 30 / 40 / 60 ms; the tap's delay sweeps between a 2 ms
-  floor and the buffer end, so the latency reported to the host is the
-  midpoint, 11 / 16 / 21 / 31 ms). Power, Buffer and Tonality changes blend over
-  25 ms like the stereo image's, never click. The engine is a time-domain
-  correlation-spliced delay line with onset re-sync, so pick attacks pass
-  in a few ms whatever the buffer; the buffer sets the lowest note it holds
-  a full period of (20 ms is guitar-only, 30 ms, the default, covers bass)
-  and how often it splices. Two octaves up is as clean as one; two octaves
-  down is on pitch but grainy, a sub-octave effect rather than a clean
-  shift. Each splice crossfades for as long as the
-  material needs (30 ms on a single note, up to 120 ms on a chord, where
-  no lag lines every string up), so chords sustain without a periodic
-  chuff. The research behind it (benchmarks against a phase vocoder,
-  candidates, chords, the two-octave range, listening results) is recorded in
+  control), Tonality (1-20 kHz, the frequency above which the input bypasses
+  the shifter, which keeps pick noise and string squeak natural; Off at the
+  top), Buffer (the engine's delay buffer, 20 / 30 / 40 / 60 ms; the tap's
+  delay sweeps between a 2 ms floor and the buffer end, so the latency
+  reported to the host is the midpoint, 11 / 16 / 21 / 31 ms) and Mix (the
+  dry/shifted blend, 100% by default; lower it to mix the dry signal back
+  in, held by the floor so it lands with the attacks). Power, Buffer,
+  Tonality and Mix changes blend over 25 ms like the stereo image's and
+  never click. The engine is a time-domain correlation-spliced delay line
+  with onset re-sync, so pick attacks pass in a few ms whatever the buffer;
+  the buffer sets the lowest note it holds a full period of (20 ms is
+  guitar-only; 30 ms, the default, covers bass) and how often it splices.
+  Two octaves up is as clean as one; two octaves down is on pitch but
+  grainy, a sub-octave effect rather than a clean shift. Each splice
+  crossfades for as long as the material needs (30 ms on a single note, up
+  to 120 ms on a chord, where no lag lines every string up), so chords
+  sustain without a periodic chuff. The research behind it (benchmarks
+  against a phase vocoder, candidates, chords, the two-octave range,
+  listening results) is recorded in
   [`plugin/docs/pitch-shift.md`](plugin/docs/pitch-shift.md).
 - **Mono mode**: only the Left chain runs and the pan stage is skipped. With
-  Spread on, the chain output becomes an ADT-style stereo double; see
+  Spread on, the chain output becomes an ADT-style stereo double, or, with
+  Spread placed Pre, the instrument is doubled ahead of the chain and each
+  side plays the amp on its own voice; see
   [`plugin/docs/stereo-image.md`](plugin/docs/stereo-image.md) for the design
   (it also covers the stereo-mode Align feature below, and what happens on a
   rig that can't reproduce stereo at all: Spread stays idle and greyed out,
@@ -289,15 +308,35 @@ flowchart LR
   the cross-correlation (`plugin/include/AutoOffset.h`; the same probe
   measured per model, with a dependency-free version for other
   integrators, is written up in
-  [`plugin/docs/model-latency.md`](plugin/docs/model-latency.md)). On a rig that can't
-  reproduce stereo (mono track, one-channel output device) both chains still
-  run and are summed to mono at the output (½(L+R), the host's own mono-fold
-  law), with balance/solo/Ø live inside the sum, pans inert, and a MONO chip
-  on the pan rail (see the stereo-image doc above).
+  [`plugin/docs/model-latency.md`](plugin/docs/model-latency.md)). On a rig
+  that can't reproduce stereo (mono track, one-channel output device) both
+  chains still run and are summed to mono at the output (½(L+R), the host's
+  own mono-fold law), with balance/solo/Ø live inside the sum, pans inert,
+  and a MONO chip on the pan rail (see the stereo-image doc above).
+- **Branch and merge** (stereo mode): the dot on the connector after any
+  block of either chain opens a routing menu. **Branch here** makes the
+  blocks up to that point a shared lane ahead of the two chains: they run
+  once and feed both. **Merge here** makes the blocks after that point a
+  shared lane behind the two chains: both run through them. Two amps into
+  one cab, one pedalboard into two amps, or a parallel path inside one
+  chain when both are set. A rig has one branch and one merge; the dot on a
+  branch or merge point removes it with a click. The shared lanes are drawn
+  centred before and after the chains, and blocks and empty slots drag
+  freely between all of them. A merge joins the chains, not the channels:
+  balance, pan, solo/Ø and the Align delay place the two chains on a stereo
+  bus at the merge point, and IRs after it process each side (a stereo IR
+  in true stereo). Only an amp (NAM) after the merge needs one signal, so
+  then the chains are summed, ½(L+R), the same law as the mono fold, and
+  the pans go inert behind the MONO chip. Mono mode plays the shared lanes
+  around the Left chain. Reference:
+  [`plugin/docs/chain-merge-spec.md`](plugin/docs/chain-merge-spec.md).
 - **Tone stack**: one global Bass/Middle/Treble EQ after the DC blocker,
   voiced to match the reference
   [NeuralAmpModelerPlugin](https://github.com/sdatkinson/NeuralAmpModelerPlugin)
-  tone stack (150 Hz / 425 Hz / 1.8 kHz, ±20 / ±15 / ±10 dB).
+  tone stack (150 Hz / 425 Hz / 1.8 kHz, ±20 / ±15 / ±10 dB). It is
+  neutral at 5/5/5 (or bypassed). Capture descriptions list the original
+  hardware settings already baked into the model: do not copy those values
+  onto the plugin EQ. Adjust this EQ only for additional tone shaping.
 - **Oversampling**: a Plugin Settings option runs the whole chain at 2x/4x/8x the
   48 kHz base rate: minimum-phase half-band filters (zero added latency),
   with NAM models phase-interleaved across N native-rate instances so
@@ -308,12 +347,13 @@ flowchart LR
   [`plugin/docs/oversampling.md`](plugin/docs/oversampling.md).
 - **Multi-core processing**: a Plugin Settings option (on by default,
   machine-wide) spreads independent chain work across a realtime worker
-  pool. The two stereo chains process concurrently (the Right chain, or the
-  branch lane when branched, on a worker while the audio thread processes
-  the other), and a NAM model's instances (oversampling phases × dual-mono
-  voices) fork across cores too. The forking thread can always steal jobs back and run them
-  inline, so the toggle is pure scheduling and the output is bit-identical
-  either way (pinned by `test/src/multicore_tests.cpp`). Design notes in
+  pool. The two stereo chains process concurrently (the Right chain on a
+  worker while the audio thread processes the Left; the shared lanes of a
+  branch or merge run on the audio thread around them), and a NAM model's
+  instances (oversampling phases × dual-mono voices) fork across cores too.
+  The forking thread can always steal jobs back and run them inline, so the
+  toggle is pure scheduling and the output is bit-identical either way
+  (pinned by `test/src/multicore_tests.cpp`). Design notes in
   [`plugin/docs/multicore.md`](plugin/docs/multicore.md).
 
 Inside every tone block:
@@ -403,8 +443,13 @@ IR assets in `test/files`:
   gain, a splice between unrelated taps holds the level, the tonality limit
   passes highs unshifted, a pick attack re-syncs the tap, stereo shares one
   tap, absent parameters in older state fall back to off).
-- `spread_tests.cpp`, `swap_fade_tests.cpp`, `branch_tests.cpp`, and friends
-  cover the doubler, engine-swap fades, and chain routing.
+- `spread_tests.cpp`, `swap_fade_tests.cpp`, `branch_tests.cpp`,
+  `merge_tests.cpp`, `merge_mixer_tests.cpp`, and friends cover the doubler,
+  engine-swap fades, and chain routing (a branched-and-merged rig built from
+  identical blocks is bit-identical to the mono chain).
+- `chain_snapshot_migration_tests.cpp`: chain snapshots from builds that
+  stored a branch as a tap on one chain restore into the current lanes, and
+  save back in the current shape.
 
 ```sh
 ./script/test-dsp.sh                        # build + run everything
@@ -431,11 +476,14 @@ Debug`.
 
 | Path            | Contents                                              |
 | --------------- | ----------------------------------------------------- |
-| `plugin/`       | C++ plugin: processor, DSP, presets, MIDI mapping; vendors NeuralAmpModelerCore and AudioDSPTools |
+| `plugin/`       | C++ plugin: processor, DSP, presets, MIDI mapping; NeuralAmpModelerCore, AudioDSPTools and nam-a2-engine as submodules |
 | `plugin/ui/`    | The JUCE UI: views, widgets, services, testbed (see [plugin/ui/README.md](plugin/ui/README.md)) |
-| `plugin/docs/`  | Design docs (UI, spread, oversampling, multi-core, local models, pitch shift, model latency) |
-| `test/`         | GoogleTest DSP suite + test assets                    |
+| `plugin/docs/`  | Design docs (UI, stereo image, branch and merge, oversampling, multi-core, local models, pitch shift, model latency) |
+| `docs/`         | Platform notes ([iOS / iPadOS](docs/ios.md))          |
+| `resources/`    | Factory presets shipped by the installers             |
+| `test/`         | GoogleTest DSP suite and test assets; `test/e2e` is the Ardour end-to-end run |
 | `script/`       | Build, packaging, and install helpers                 |
+| `cmake/`        | CPM bootstrap, the Linux toolchain file, dependency patches |
 | `tools/`        | Maintainer utilities, not built by default (`PresetTool` regenerates the shipped presets) |
 | `libs/`         | CPM-fetched dependencies (JUCE, GoogleTest, ...)      |
 | `design/`       | Figma exports and UI reference assets                 |
@@ -457,6 +505,9 @@ source). The CLAP build uses **clap-juce-extensions** and the **CLAP** SDK
   Steven Atkinson: the NAM ecosystem and
   [NeuralAmpModelerCore](https://github.com/sdatkinson/NeuralAmpModelerCore),
   which powers all amp modeling here.
+- A2 models run on the simd engine of
+  [nam-a2-engine](https://github.com/tone-3000/nam-a2-engine): NEON on ARM, and
+  SSE2, AVX or AVX2 on x86-64, chosen for the processor at run time.
 - [NeuralAmpModelerPlugin](https://github.com/sdatkinson/NeuralAmpModelerPlugin):
   the reference NAM plugin; the faceplate tone stack borrows its band voicing
   and the DC blocker matches its behavior.

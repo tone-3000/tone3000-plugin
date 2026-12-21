@@ -15,12 +15,16 @@
 
 namespace t3k::ui {
 
-class TextField : public juce::Component, private juce::TextEditor::Listener, private juce::FocusChangeListener {
+class TextField : public juce::Component,
+                  private juce::TextEditor::Listener,
+                  private juce::FocusChangeListener,
+                  private juce::KeyListener {
 public:
   TextField();
   ~TextField() override;
 
   void setPlaceholder(const juce::String& text);
+  void setAccessibleLabel(const juce::String& text) { editor_.setTitle(text); }
   void setText(const juce::String& text, bool notify = false);
   juce::String text() const { return editor_.getText(); }
   void setFontSize(float px);
@@ -51,6 +55,9 @@ public:
   std::function<void()> onBlur;
   std::function<void()> onFocus;
   std::function<void()> onClear;
+  // A key typed in the field, before the editor acts on it; true = used
+  // (a search field hands Up and Down to its list).
+  std::function<bool(const juce::KeyPress&)> onKey;
 
   void paint(juce::Graphics& g) override;
   void resized() override;
@@ -61,6 +68,7 @@ private:
   void textEditorEscapeKeyPressed(juce::TextEditor&) override;
   void textEditorFocusLost(juce::TextEditor&) override;
   void globalFocusChanged(juce::Component* focused) override;
+  bool keyPressed(const juce::KeyPress& key, juce::Component*) override;
 
   juce::TextEditor editor_;
   bool focused_ = false;

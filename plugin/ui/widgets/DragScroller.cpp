@@ -1,3 +1,4 @@
+#include "Popover.h"
 #include "DragScroller.h"
 
 #include <cmath>
@@ -24,6 +25,21 @@ bool DragScroller::panning(const juce::Component& c) {
        v = v->findParentComponentOfClass<juce::Viewport>())
     if (v->isCurrentlyScrollingOnDrag()) return true;
   return false;
+}
+
+// Wheel-burst ownership. Wall clock rather than eventTime: the claimant's own
+// handler refreshes the stamp, so both sides agree without sharing one.
+bool DragScroller::wheelBurstLive() const {
+  return burstOwner_ != nullptr && juce::Time::currentTimeMillis() - burstAtMs_ < kWheelBurstMs;
+}
+
+void DragScroller::claimWheelBurst(const juce::Component& owner) {
+  burstOwner_ = const_cast<juce::Component*>(&owner);
+  burstAtMs_ = juce::Time::currentTimeMillis();
+}
+
+bool DragScroller::wheelBurstOwnedByOther(const juce::Component& c) const {
+  return wheelBurstLive() && burstOwner_.getComponent() != &c;
 }
 
 DragScroller::Span DragScroller::span() const {
@@ -67,7 +83,11 @@ bool DragScroller::scrollByKey(const juce::KeyPress& key) {
   return true;
 }
 
-bool DragScroller::keyPressed(const juce::KeyPress& key) { return keys_ == Keys::scroll && scrollByKey(key); }
+bool DragScroller::keyPressed(const juce::KeyPress& key) {
+  if (key.isKeyCode(juce::KeyPress::upKey) || key.isKeyCode(juce::KeyPress::downKey))
+    if (auto* menu = findParentComponentOfClass<Popover>()) return menu->keyPressed(key);
+  return keys_ == Keys::scroll && scrollByKey(key);
+}
 
 void DragScroller::reveal(const juce::Component& target, int margin) {
   const auto* content = getViewedComponent();
@@ -102,6 +122,14 @@ void DragScroller::globalFocusChanged(juce::Component* focused) {
 }
 
 void DragScroller::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) {
+  // A knob inside claimed this burst, so leave the wheel alone until it ends:
+  // the pointer drifting off its face mid-gesture must not start a pan.
+  if (wheelBurstLive() && burstOwner_.getComponent() != this) return;
+
+  // About to pan (or hand the event to the parent Viewport), so this scroller
+  // owns the burst: a knob sliding under the stationary pointer must not edit.
+  claimWheelBurst(*this);
+
   if (axis_ != Axis::horizontal || e.mods.isAltDown() || e.mods.isCtrlDown() || e.mods.isCommandDown()) {
     juce::Viewport::mouseWheelMove(e, wheel);
     return;

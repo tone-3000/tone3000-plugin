@@ -20,6 +20,11 @@ void MenuRow::setLabelColour(juce::Colour colour) {
   repaint();
 }
 
+void MenuRow::setGlyph(const char* svg) {
+  glyph_ = svg;
+  repaint();
+}
+
 void MenuRow::setDisabledLook(bool disabled) {
   disabledLook_ = disabled;
   repaint();
@@ -36,6 +41,11 @@ void MenuRow::paintButton(juce::Graphics& g, bool highlighted, bool) {
     paint::fill(g, box.toFloat(), 8.0f, juce::Colours::white.withAlpha(0.08f));
 
   const float alpha = disabledLook_ ? theme::kDisabledOpacity : 1.0f;
+  if (glyph_ != nullptr) {
+    const int size = metrics_.icon + 4;
+    Icons::draw(g, glyph_, box.withSizeKeepingCentre(size, size).toFloat(), labelColour_.withMultipliedAlpha(alpha));
+    return;
+  }
   auto content = box.reduced(metrics_.padX, 0);
   if (icon_) {
     const auto iconBox =

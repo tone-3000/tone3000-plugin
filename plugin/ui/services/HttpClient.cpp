@@ -21,7 +21,8 @@ public:
     juce::String headers;
     for (const auto& key : request_.headers.getAllKeys())
       headers << key << ": " << request_.headers[key] << "\r\n";
-    if (request_.body.isNotEmpty()) url = url.withPOSTData(request_.body);
+    if (request_.data.getSize() > 0) url = url.withPOSTData(request_.data);
+    else if (request_.body.isNotEmpty()) url = url.withPOSTData(request_.body);
     if (request_.contentType.isNotEmpty()) headers << "Content-Type: " << request_.contentType << "\r\n";
     auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
                        .withExtraHeaders(headers)
@@ -29,7 +30,10 @@ public:
                        .withStatusCode(&response.status)
                        .withHttpRequestCmd(request_.method)
                        .withNumRedirectsToFollow(5)
-                       .withProgressCallback([this](int, int) { return !shouldExit(); });
+                       .withProgressCallback([this](int sent, int total) {
+                         reportProgress(sent, total);
+                         return !shouldExit();
+                       });
     if (auto stream = url.createInputStream(options)) {
       response.body = stream->readEntireStreamAsString();
     } else {
@@ -44,7 +48,19 @@ public:
   }
 
 private:
+  // Whole percents only, so a large body posts at most a hundred updates.
+  void reportProgress(int sent, int total) {
+    if (!request_.onSendProgress || total <= 0) return;
+    const int percent = juce::jlimit(0, 100, static_cast<int>(100.0 * sent / total));
+    if (percent == lastPercent_) return;
+    lastPercent_ = percent;
+    juce::MessageManager::callAsync([owner = owner_, report = request_.onSendProgress, percent] {
+      if (owner != nullptr) report(static_cast<float>(percent) / 100.0f);
+    });
+  }
+
   juce::WeakReference<HttpClient> owner_;
+  int lastPercent_ = -1;
   HttpRequest request_;
   std::function<void(HttpResponse)> onDone_;
 };

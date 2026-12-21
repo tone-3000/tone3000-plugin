@@ -8,8 +8,8 @@
 //   has one. Purely diagnostic: the triggering action already ran and
 //   failed on its own recovery paths.
 //
-// Stacks above the OAuth overlay and the update notice so the diagnosis
-// always shows.
+// Stacks above the update notice and the Search by Audio dialog so the
+// diagnosis always shows.
 #pragma once
 
 #include <functional>

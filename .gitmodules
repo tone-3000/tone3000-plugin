@@ -5,3 +5,7 @@
 [submodule "plugin/AudioDSPTools"]
 	path = plugin/AudioDSPTools
 	url = https://github.com/sdatkinson/AudioDSPTools.git
+[submodule "plugin/nam-a2-engine"]
+	path = plugin/nam-a2-engine
+	url = https://github.com/tone-3000/nam-a2-engine.git
+	branch = main

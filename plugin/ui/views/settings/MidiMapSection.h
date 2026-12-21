@@ -2,13 +2,14 @@
 // learned pairings (re-learn / remove per row, a listening row while a learn
 // is armed), the picker of still-unmapped controls, the presets caption and
 // the channel filter. The engine owns the armed state; this renders it and
-// gives up an armed learn after LEARN_TIMEOUT unless the user is typing a
+// gives up an armed learn after kLearnTimeoutMs unless the user is typing a
 // CC number into the listening row.
 //
 // Block-power targets are positional, so rows and the picker name each
 // chain slot after the tone currently in it (from the chain state).
 #pragma once
 
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -59,6 +60,13 @@ private:
   // is armed at a time, so one draft suffices.
   juce::String ccDraft_;
   DelayedCall learnTimeout_;
+
+  // What the last rebuild saw, so screen readers hear what changed: a learn
+  // starting, a control learned, a mapping removed.
+  void announceChanges(const MidiMapState& state);
+  bool seenState_ = false;
+  juce::String seenLearn_;
+  std::map<juce::String, juce::String> seenSources_;  // target id -> source label
 };
 
 }  // namespace t3k::ui

@@ -1,10 +1,9 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-# Minimum macOS version; see the comment in the root CMakeLists.txt. Repeated
-# here (before project()) so a standalone configure of this directory gets the
-# same floor instead of the build host's macOS version.
-# See the comment in the root CMakeLists.txt: iOS needs an iOS version here,
-# not the macOS floor. Repeated for a standalone configure of this directory.
+# Minimum OS version; see the comment in the root CMakeLists.txt (iOS needs
+# an iOS version here, not the macOS floor). Repeated here (before project())
+# so a standalone configure of this directory gets the same floor instead of
+# the build host's OS version.
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(T3K_IOS TRUE)
 endif()
@@ -17,14 +16,17 @@ elseif(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET ST
     set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
-# Required by JUCE (Change these to project specs)
+# Required by JUCE
 set(PLUGIN_NAME "TONE3000")            # Name of the plugin (used in the UI)
 set(PLUGIN_CODE T3K0)                # Unique 4-letter code for the plugin
 
 # Version comes from the repo-root VERSION file (single source of truth).
-# Read here too so this directory still configures standalone.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" T3K_VERSION)
-string(STRIP "${T3K_VERSION}" T3K_VERSION)
+# Read here too so this directory still configures standalone. The file may
+# carry a pre-release stage (0.0.14-beta): T3K_VERSION_FULL is the whole
+# string, T3K_VERSION its numeric part (see the root CMakeLists.txt).
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" T3K_VERSION_FULL)
+string(STRIP "${T3K_VERSION_FULL}" T3K_VERSION_FULL)
+string(REGEX REPLACE "-.*$" "" T3K_VERSION "${T3K_VERSION_FULL}")
 # Only when configured standalone. As a subdirectory the root CMakeLists
 # already registers VERSION as a configure dependency; registering it
 # again (via ../VERSION) makes Ninja reject the duplicate output path.
@@ -45,12 +47,15 @@ option(BUILD_LV2 "Build LV2 format (native Linux plugin standard)" ON)
 option(BUILD_CLAP "Build CLAP format (via clap-juce-extensions)" ON)
 set(_plugin_formats "VST3") # Default plugin format
 
-# iOS has no desktop plugin host, so none of the plugin formats apply: VST3,
-# AU (the desktop v2 wrapper), AAX, LV2 and CLAP are all macOS/Windows/Linux
-# only. The app that ships on an iPad is the Standalone. AUv3 would be the
-# in-host format there and is deliberately out of scope for this spike.
+# iOS has no desktop plugin host, so none of the desktop formats apply: VST3,
+# AU (the v2 wrapper), AAX, LV2 and CLAP are all macOS/Windows/Linux only.
+# What ships on an iPad is the Standalone app with an AUv3 app extension
+# inside it (TONE3000.app/PlugIns/TONE3000.appex): installing the app is what
+# registers the plugin with GarageBand, AUM, Logic and the other hosts. JUCE
+# makes the Standalone depend on the AUv3 and embeds it, so building the app
+# target builds both (see docs/ios.md).
 if (T3K_IOS)
-    set(_plugin_formats "")
+    set(_plugin_formats "AUv3")
     set(BUILD_AAX OFF)
     set(BUILD_LV2 OFF)
     set(BUILD_CLAP OFF)
@@ -78,35 +83,36 @@ else()
     add_compile_definitions(HEADLESS=1)
 endif()
 
-# NeuralAmpModelerCore's own CMakeLists only knows Darwin, Linux and Windows
-# and hard-fails with "Unrecognized Platform!" on anything else, iOS included.
-# Nothing in this build actually needs it: the NAM static library below is
-# compiled here from NAM_SRC precisely to keep the submodule pristine, and the
-# include paths and NAM_ENABLE_A2_FAST definition it would set are directory
-# scoped (they never reached this target anyway; both are set explicitly
-# below). The only things it contributes are the submodule's own dev tools,
-# which are excluded from the default build a few lines down. So skip it on
-# iOS and leave every other platform on the existing path.
-if (NOT T3K_IOS)
-    add_subdirectory(NeuralAmpModelerCore)
+# NeuralAmpModelerCore's own CMake project is deliberately not added here.
+# Nothing in this build needs it: the NAM static library below is compiled
+# from NAM_SRC to keep the submodule pristine, and the include paths and
+# NAM_ENABLE_A2_FAST definition that project sets are directory scoped, so
+# both are set explicitly below. Adding it would bring in only the
+# submodule's own dev tools (benchmarks, render, run_tests) and tie our
+# configure to a CMakeLists we don't control: it hard-fails with
+# "Unrecognized Platform!" on anything but Darwin, Linux and Windows, iOS
+# included.
+# To build those tools, configure the submodule on its own:
+#   cmake -S plugin/NeuralAmpModelerCore -B build-nam-tools
+
+# With no CMAKE_BUILD_TYPE on a single-config generator, default the cache to
+# Debug, so a bare `cmake -B build -S .` gives a debug build.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type (Release, Debug, RelWithDebInfo, MinSizeRel)" FORCE)
+    message(STATUS "No build type specified; defaulting to Debug")
 endif()
 
-# The NAM dev tools (benchmarks, render, run_tests) are only used by the
-# submodule's own CI; nothing in the plugin build needs them. They also don't
-# compile with MSVC (GCC/Clang-only flags, M_PI, POSIX dlfcn.h in run_tests),
-# and each one recompiles all NAM sources, wasting CI time. Keep them out of
-# the default build; build explicitly if needed: cmake --build build --target benchmodel
-foreach(_nam_tool tools loadmodel benchmodel render benchmodel_bufsize bench_a2_fast run_tests)
-    if(TARGET ${_nam_tool})
-        set_target_properties(${_nam_tool} PROPERTIES EXCLUDE_FROM_ALL TRUE)
-    endif()
-endforeach()
-
-# NAM static library - built here (not in submodule) to keep submodule pristine.
+# NAM static library, built here (not in the submodule) to keep the submodule
+# pristine.
 # Must be linked with -force_load/--whole-archive so the static
 # ConfigParserHelper registrations (WaveNet, LSTM, SlimmableContainer, ...)
 # are not stripped.
 set(NAM_SRC "${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore/NAM")
+# A2 models run on the simd engine of nam-a2-engine: its two C files, its
+# NeuralAmpModelerCore adapter, and NamA2Engine.cpp, which registers it with
+# core. They are part of this library so that everything that links NAM (the
+# plugin, the tests) gets the same A2 implementation.
+set(NAM_A2_ENGINE "${CMAKE_CURRENT_SOURCE_DIR}/nam-a2-engine")
 add_library(NAM STATIC
     ${NAM_SRC}/activations.cpp
     ${NAM_SRC}/conv1d.cpp
@@ -114,17 +120,30 @@ add_library(NAM STATIC
     ${NAM_SRC}/convnet.cpp
     ${NAM_SRC}/dsp.cpp
     ${NAM_SRC}/get_dsp.cpp
+    ${NAM_SRC}/linear.cpp
     ${NAM_SRC}/lstm.cpp
+    ${NAM_SRC}/nam_file.cpp
     ${NAM_SRC}/ring_buffer.cpp
+    ${NAM_SRC}/sequential.cpp
+    ${NAM_SRC}/standard/a2/model.cpp
     ${NAM_SRC}/util.cpp
-    ${NAM_SRC}/wavenet/a2_fast.cpp
+    ${NAM_SRC}/wav.cpp
     ${NAM_SRC}/wavenet/model.cpp
     ${NAM_SRC}/wavenet/slimmable.cpp
+    ${NAM_A2_ENGINE}/engines/simd/a2lite/nam_a2lite.c
+    ${NAM_A2_ENGINE}/engines/simd/a2full/nam_a2full.c
+    ${NAM_A2_ENGINE}/adapters/nam-core/a2_engine_dsp.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/NamA2Engine.cpp
 )
 target_include_directories(NAM PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore
     ${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore/Dependencies/eigen
     ${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore/Dependencies/nlohmann
+)
+target_include_directories(NAM PRIVATE
+    ${NAM_A2_ENGINE}/engines/simd/a2lite
+    ${NAM_A2_ENGINE}/engines/simd/a2full
+    ${NAM_A2_ENGINE}/adapters/nam-core
 )
 target_compile_options(NAM PRIVATE -fPIC)
 # Hidden visibility, matching what JUCE sets on the plugin targets (NAM is a
@@ -144,7 +163,7 @@ set_target_properties(NAM PROPERTIES
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(NAM PRIVATE -fno-gnu-unique)
 endif()
-# A2 full / A2 lite models use the hand-optimized path when config matches (see NeuralAmpModelerCore).
+# Core recognises A2-Lite and A2-Full models and hands them to the engine.
 target_compile_definitions(NAM PRIVATE NAM_ENABLE_A2_FAST)
 
 # macOS shows the icns verbatim (no system mask before Tahoe), so its artwork
@@ -187,6 +206,16 @@ endif()
 #   marketing version. App Store Connect refuses a build number it has already
 #   seen for that marketing version, so with the default every upload after the
 #   first bounces. T3K_IOS_BUILD_NUMBER is a plain integer for CI to override.
+# - APP_GROUPS_ENABLED / APP_GROUP_IDS: the AUv3 runs in its own process with
+#   its own sandbox, so without a shared container the plugin inside
+#   GarageBand would see none of the presets, downloaded models or the
+#   sign-in the app holds. One App Group (T3K_IOS_APP_GROUP, which defaults
+#   to group.<bundle id>) puts the TONE3000 data folder in the shared
+#   container for both (plugin/include/AppData.h). JUCE writes the
+#   entitlement into every iOS target; the group also has to exist on the
+#   App ID, which automatic signing registers. Set T3K_IOS_APP_GROUP to ""
+#   for a team without the capability: both still build and run, each on its
+#   own container.
 # The microphone and Bluetooth permission strings the plugin already declares
 # are the same keys iOS wants, so they are left in the shared block below.
 set(_t3k_ios_args "")
@@ -195,6 +224,8 @@ if (T3K_IOS)
         "Bundle identifier for the iOS app (override to sign under a personal team)")
     set(T3K_IOS_BUILD_NUMBER "1" CACHE STRING
         "CFBundleVersion for the iOS app: bump on every upload of one marketing version")
+    set(T3K_IOS_APP_GROUP "group.${T3K_IOS_BUNDLE_ID}" CACHE STRING
+        "App Group shared by the iOS app and its AUv3 (empty: no shared container)")
     set(_t3k_ios_args
         BUNDLE_ID "${T3K_IOS_BUNDLE_ID}"
         BUILD_VERSION "${T3K_IOS_BUILD_NUMBER}"
@@ -205,6 +236,11 @@ if (T3K_IOS)
         IPAD_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         REQUIRES_FULL_SCREEN TRUE
     )
+    if (T3K_IOS_APP_GROUP)
+        list(APPEND _t3k_ios_args
+            APP_GROUPS_ENABLED TRUE
+            APP_GROUP_IDS "${T3K_IOS_APP_GROUP}")
+    endif()
 endif()
 
 # LSMinimumSystemVersion is a macOS Launch Services key; on iOS the deployment
@@ -260,17 +296,27 @@ juce_add_plugin(${PROJECT_NAME}
 if (T3K_IOS)
     # Apple's privacy manifest. An upload whose binary calls a "required
     # reason" API the manifest does not declare is rejected with ITMS-91053.
-    # It belongs to the app target rather than the shared code, and iOS
-    # bundles are flat, so "Resources" is the bundle root.
+    # It belongs to the bundles rather than the shared code: the app and the
+    # AUv3 extension each carry a copy, since the extension is its own
+    # executable reaching the same APIs. iOS bundles are flat, so "Resources"
+    # is the bundle root.
     set(_t3k_privacy "${CMAKE_CURRENT_SOURCE_DIR}/PrivacyInfo.xcprivacy")
-    target_sources(${PROJECT_NAME}_Standalone PRIVATE "${_t3k_privacy}")
+    foreach(_t3k_bundle ${PROJECT_NAME}_Standalone ${PROJECT_NAME}_AUv3)
+        if (TARGET ${_t3k_bundle})
+            target_sources(${_t3k_bundle} PRIVATE "${_t3k_privacy}")
+        endif()
+    endforeach()
     set_source_files_properties("${_t3k_privacy}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+
+    # The shared data root (AppData.cpp) asks the OS for this group's
+    # container; an empty group means each process keeps its own.
+    target_compile_definitions(${PROJECT_NAME} PRIVATE T3K_IOS_APP_GROUP="${T3K_IOS_APP_GROUP}")
 
     # The 1024 App Store icon must carry no alpha channel: with one, App Store
     # Connect returns ITMS-90717 and the icon never appears in TestFlight.
-    # juceaide writes every icon RGBA no matter what the source is - its own
+    # juceaide writes every icon RGBA no matter what the source is (its own
     # opaque pass reallocates through the native image type, which is 32-bit
-    # ARGB on macOS - so the channel is dropped here, after juce_add_plugin
+    # ARGB on macOS), so the channel is dropped here, after juce_add_plugin
     # generated the icon set and before actool compiles it into Assets.car.
     # The pixels are already opaque; only the channel goes.
     #
@@ -317,11 +363,15 @@ endif()
 
 target_sources(${PROJECT_NAME}
     PRIVATE
+        include/AppData.h
+        src/AppData.cpp
         include/BlockEq.h
         src/BlockEq.cpp
         include/BlockSpectrum.h
         src/BlockSpectrum.cpp
         include/ChainBlock.h
+        include/ContentHash.h
+        src/ContentHash.cpp
         include/ChainHistory.h
         include/ImageDeck.h
         include/Spread.h
@@ -335,6 +385,7 @@ target_sources(${PROJECT_NAME}
         include/PresetFile.h
         src/PresetFile.cpp
         include/PresetManager.h
+        src/PresetBackup.cpp
         src/PresetManager.cpp
         include/Processor.h
         src/Processor.cpp
@@ -422,7 +473,9 @@ endif()
 # location on macOS and Windows (script/create-pkg.sh, the Inno Setup script),
 # the per-user Factory folder on Linux (script/installer/linux/install.sh).
 # iOS has no installer, so the app bundle carries them itself and
-# PresetManager::defaultSystemFactoryDir points at them there.
+# PresetManager::defaultSystemFactoryDir points at them there. One copy: the
+# AUv3 lives inside the app bundle and reads the app's set rather than
+# carrying the same files again.
 if (T3K_IOS AND TARGET ${PROJECT_NAME}_Standalone)
     file(GLOB _t3k_factory_presets "${CMAKE_CURRENT_SOURCE_DIR}/../resources/factory-presets/*.t3kpreset")
     if (_t3k_factory_presets)
@@ -486,6 +539,9 @@ target_link_libraries(${PROJECT_NAME}
 
 # Ensure NAM is built before plugin (force_load path requires lib to exist)
 add_dependencies(${PROJECT_NAME} NAM)
+# and relinked after it: an archive named in a flag isn't a link dependency,
+# so a change to NAM alone would leave the old binaries in place.
+set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS $<TARGET_FILE:NAM>)
 
 # No browser engine anywhere in the plugin: the UI is drawn by JUCE, so
 # juce_gui_extra's WebBrowserComponent (and its WebKitGTK / WebView2 runtime
@@ -497,6 +553,14 @@ target_compile_definitions(${PROJECT_NAME}
         JUCE_USE_WEBP=0
         JUCE_VST3_CAN_REPLACE_VST2=0
 )
+
+# Avoid slow iOS sample-rate scans during launch. The matching root CMake
+# patch synchronizes the actual rate before JUCE discovers buffer sizes.
+if (T3K_IOS)
+    target_compile_definitions(${PROJECT_NAME}
+        PUBLIC JUCE_IOS_AUDIO_EXPLICIT_SAMPLERATES=44100,48000,88200,96000,176400,192000
+    )
+endif()
 
 # Native networking (juce::URL / WebInputStream), used for model downloads
 # (ProcessorModelLoader). macOS/Windows use the OS HTTP stacks and ignore
@@ -523,7 +587,7 @@ endif()
 # than one backend exists). JUCE's ALSA backend opens the selected card
 # directly and exclusively: picking a USB interface's raw device steals the
 # whole card from PipeWire/PulseAudio, killing its other channels for every
-# other app until the audio server recovers (issue #125 - a Scarlett Solo's
+# other app until the audio server recovers (issue #125: a Scarlett Solo's
 # mic dying system-wide while the app holds the guitar channel). The JACK
 # backend connects as a client instead, so on any PipeWire system
 # (pipewire-jack) or real JACK server the interface stays shared. libjack is
@@ -597,5 +661,10 @@ if (NOT HEADLESS AND BUILD_CLAP)
         CLAP_FEATURES audio-effect distortion)
 endif()
 
-# Visual Studio Only
-source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/..) 
+# Visual Studio Only. This covers generated sources too, and those are only
+# under the repo when the build dir is.
+cmake_path(SET _repo NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+cmake_path(IS_PREFIX _repo "${CMAKE_BINARY_DIR}" _build_in_repo)
+if(_build_in_repo)
+    source_group(TREE ${_repo})
+endif()

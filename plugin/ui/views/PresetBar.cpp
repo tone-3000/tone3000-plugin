@@ -1,8 +1,10 @@
 #include "PresetBar.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/Fonts.h"
+#include "core/DelayedCall.h"
 #include "core/Help.h"
 #include "core/Icons.h"
 #include "core/Paint.h"
@@ -50,6 +52,7 @@ public:
   void set(const juce::String& text, bool active) {
     text_ = text;
     active_ = active;
+    setTitle(active ? "Presets: " + text : juce::String("Presets"));
     repaint();
   }
   void paintButton(juce::Graphics& g, bool, bool) override {
@@ -72,10 +75,13 @@ public:
   static constexpr int kButtonHeight = 35;
 
   explicit SavePanel(PresetBar& owner) : owner_(owner) {
+    setTitle("Save preset");
     setSize(kWidth, kBorder * 2 + kPad + kTitleHeight + 12 + kInputHeight + 12 + kButtonHeight + kPad);
     name_.setPlaceholder("Name");
+    name_.setAccessibleLabel("Preset name");
     name_.onChange = [this](const juce::String&) { repaint(); };
     name_.onEnter = [this] { save(); };
+    name_.onEscape = [this] { dismiss(); };
     addAndMakeVisible(name_);
     saveButton_.onClick = [this] { save(); };
     saveButton_.setMouseCursor(juce::MouseCursor::PointingHandCursor);
@@ -142,6 +148,7 @@ PresetBar::PresetBar(Services& services)
       browsePanel_(std::make_unique<PresetBrowsePanel>(
           services, *this, [this] { return active() ? active()->id : juce::String(); },
           [this](const juce::String& id) { loadAndClose(id); })) {
+  a11y::makeGroup(*this, "Presets");
   prev_->onClick = [this] { step(-1); };
   next_->onClick = [this] { step(1); };
   name_->onClick = [this] { openBrowsePanel(); };
@@ -211,9 +218,20 @@ void PresetBar::step(int direction) {
 }
 
 void PresetBar::loadAndClose(const juce::String& id) {
+  // The id can belong to a row destroyed when the panel rebuilds.
+  const juce::String presetId = id;
+  juce::String presetName = id;
+  for (const auto& preset : presets())
+    if (preset.id == presetId) presetName = preset.name;
   closePanels();
   if (beforeLoad) beforeLoad();
-  services_.presets.load(id);
+  const bool loaded = services_.presets.load(presetId);
+  help::announce((loaded ? "Preset selected: " : "Could not load preset: ") + presetName);
+}
+
+int PresetBar::pcLabelWidth(int pc) {
+  // Rounded up: a box narrower than the text draws as "PC...".
+  return static_cast<int>(std::ceil(Fonts::width(Fonts::mono(kPcLabelPx), "PC " + juce::String(pc))));
 }
 
 void PresetBar::openSavePanel() {

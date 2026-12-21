@@ -13,12 +13,14 @@ namespace t3k::ui::testbed::drive {
 juce::Component* find(juce::Component& root,
                       const std::function<bool(juce::Component&)>& pred);
 
-// `[data-help^="prefix"]`
+// The first shown component whose help text starts with `prefix`.
 juce::Component* byHelpPrefix(juce::Component& root, const juce::String& prefix);
-// `getByRole('button', { name })`
+// The first shown button with that name.
 juce::Button* buttonNamed(juce::Component& root, const juce::String& name);
-// `input[placeholder="…"]`
+// The first shown text field with that placeholder.
 juce::TextEditor* inputWithPlaceholder(juce::Component& root, const juce::String& placeholder);
+// A field with no placeholder, by its accessible name.
+juce::TextEditor* inputTitled(juce::Component& root, const juce::String& title);
 
 // A real click moves the pointer onto the target first, so the hint bar
 // shows the control's help in the shot; hover() reproduces that half.

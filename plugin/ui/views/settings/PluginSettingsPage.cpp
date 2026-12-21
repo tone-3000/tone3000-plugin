@@ -4,6 +4,7 @@
 #include "core/Fonts.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
+#include "widgets/AccessibleGroup.h"
 #include "widgets/TextField.h"
 
 namespace t3k::ui {
@@ -132,27 +133,33 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
             "Control the plugin from pedals and knobs. Mappings are saved with the plugin and work in your DAW too."),
       midiSection_(services),
       presets_("Presets",
-               "Your saved presets are files in a folder you can back up, share, or copy to another computer."),
+               "Export your presets, with their NAM and IR files, to a ZIP file as a backup or to move them to "
+               "another device. Import adds the presets in a ZIP, or preset files, to yours."),
       openPresets_("Open presets folder", FormButton::text(form::kBodyPx, false, theme::kLinkBlue)),
       openPresetsBox_(openPresets_, static_cast<float>(openPresets_.preferredHeight())),
+      exportPresets_("Export Presets", FormButton::cta()),
+      importPresets_("Import Presets", FormButton::cta()),
+      exportPresetsBox_(exportPresets_, static_cast<float>(exportPresets_.preferredHeight())),
+      importPresetsBox_(importPresets_, static_cast<float>(importPresets_.preferredHeight())),
       diagnostics_("Diagnostics", "Copy recent diagnostic logs to the clipboard and paste them into a bug report."),
       copyLogs_("Copy Logs", FormButton::cta()),
       revealLogs_("Reveal log file on disk", FormButton::text(form::kBodyPx, false, theme::kLinkBlue)),
       copyLogsBox_(copyLogs_, static_cast<float>(copyLogs_.preferredHeight())),
       revealLogsBox_(revealLogs_, static_cast<float>(revealLogs_.preferredHeight())),
       logStatus_(juce::String(), form::kSmallPx),
+      account_(services),
       update_({}, FormButton::cta()),
       updateBox_(update_, static_cast<float>(update_.preferredHeight())),
       version_(juce::String(), form::kSmallPx, theme::kSubtle) {
   // Info Bar.
   infoBar_.onChange = [this](bool on) { services_.hints.setEnabled(on); };
-  add(infoBar_);
+  add(display_, infoBar_);
 
   // Gate / pitch: view settings the faceplate reads from the same keys.
   showGate_.onChange = [this](bool on) { services_.prefs.setBool(UiPrefs::kShowGateControl, on); };
   showPitch_.onChange = [this](bool on) { services_.prefs.setBool(UiPrefs::kShowPitchControl, on); };
-  add(showGate_);
-  add(showPitch_);
+  add(display_, showGate_);
+  add(display_, showPitch_);
 
   // NAM A2 Size.
   namSize_.setInlineLabel();
@@ -161,15 +168,15 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   namSize_.content().add(full_);
   lite_.onSelect = [this] { services_.chain.setNamSlimSizeDefault(kSlimSizeLite); };
   full_.onSelect = [this] { services_.chain.setNamSlimSizeDefault(kSlimSizeFull); };
-  add(namSize_);
+  add(models_, namSize_);
 
   // Per-block controls.
   blockSize_.content().add(blockSizeTip_);
   blockSize_.onChange = [this](bool on) { services_.prefs.setBool(UiPrefs::kShowBlockSizeControl, on); };
-  add(blockSize_);
+  add(models_, blockSize_);
   normalize_.content().add(normalizeTip_);
   normalize_.onChange = [this](bool on) { services_.prefs.setBool(UiPrefs::kShowBlockNormalizeControl, on); };
-  add(normalize_);
+  add(models_, normalize_);
 
   // Calibration.
   calibration_.content().add(*dbu_);
@@ -178,7 +185,7 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   calibration_.content().add(calibrationHandoff_);
   calibrationHelp_.onLink = [](const juce::String& href) { juce::URL(href).launchInDefaultBrowser(); };
   calibration_.onChange = [this](bool on) { setAndRemember(calibrateParam_, on ? 1.0f : 0.0f); };
-  add(calibration_);
+  add(processing_, calibration_);
 
   // Oversampling.
   oversampling_.content().setGap(8);
@@ -190,25 +197,31 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
       setAndRemember(osFactorParam_, p->convertTo0to1(v.getFloatValue()));
   };
   oversampling_.onChange = [this](bool on) { setAndRemember(osEnabledParam_, on ? 1.0f : 0.0f); };
-  add(oversampling_);
+  add(processing_, oversampling_);
 
   // Multi-core.
   multiCore_.onChange = [this](bool on) { services_.chain.setMultiCore(on); };
-  add(multiCore_);
+  add(processing_, multiCore_);
 
   // MIDI Mapping.
   midi_.setInlineLabel();
   midi_.content().add(midiSection_);
+  a11y::makeGroup(midi_, "MIDI Mapping");
   add(midi_);
 
-  // Presets: a link to the folder the files live in. Hidden where there is
-  // no file browser to open (iOS).
+  // Native Files/document picker also exposes iCloud Drive on iPad.
+  presets_.setInlineLabel();
+  presets_.content().setGap(form::kControlGap);
+  presets_.content().add(exportPresetsBox_);
+  presets_.content().add(importPresetsBox_);
+  exportPresets_.onClick = [this] { exportPresets(); };
+  importPresets_.onClick = [this] { importPresets(); };
   if (services_.backend.canOpenPresetsFolder()) {
-    presets_.setInlineLabel();
     presets_.content().add(openPresetsBox_);
     openPresets_.onClick = [this] { services_.backend.openPresetsFolder(); };
-    add(presets_);
   }
+  a11y::makeGroup(presets_, "Presets");
+  add(presets_);
 
   // Diagnostics.
   diagnostics_.setInlineLabel();
@@ -223,7 +236,11 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   revealLogs_.onClick = [this] {
     showLogStatus(services_.backend.revealLogs().isNotEmpty() ? "Revealed log file" : "No log file found yet");
   };
+  a11y::makeGroup(diagnostics_, "Diagnostics");
   add(diagnostics_);
+
+  // Account: the links to tone3000.com, while signed in.
+  account_.addTo(*this);
 
   // Version / update footer.
   footer_.add(updateBox_);
@@ -231,6 +248,7 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   update_.onClick = [this] {
     if (const auto& u = services_.updates.update()) juce::URL(u->url).launchInDefaultBrowser();
   };
+  a11y::makeGroup(footer_, "Updates");
   add(footer_);
 
   for (auto* p : {&calibrateParam_, &dbuParam_, &osEnabledParam_, &osFactorParam_})
@@ -298,6 +316,101 @@ void PluginSettingsPage::chainChanged(const ChainState& state) {
   lite_.setSelected(!full);
   full_.setSelected(full);
   multiCore_.setValue(state.multiCore);
+}
+
+void PluginSettingsPage::setPresetTransferBusy(bool busy) {
+  presetTransferBusy_ = busy;
+  exportPresets_.setEnabled(!busy);
+  importPresets_.setEnabled(!busy);
+}
+
+// An AUv3 may not open a window of its own, so JUCE presents the file
+// pickers over a parent there (see LocalFiles::pick).
+juce::Component* PluginSettingsPage::chooserParent() {
+  return juce::SystemStats::isRunningInAppExtensionSandbox() ? getTopLevelComponent() : nullptr;
+}
+
+void PluginSettingsPage::exportPresets() {
+  if (presetTransferBusy_) return;
+  setPresetTransferBusy(true);
+  services_.toast.show("Exporting presets...");
+  juce::Component::SafePointer<PluginSettingsPage> self(this);
+  // Shared ownership holds the source ZIP through compression, the native
+  // export picker and its callback, even if Settings/the editor is closed.
+  const auto name = "TONE3000-presets-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + ".zip";
+  const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile(name, {});
+  const auto temp = std::make_shared<juce::TemporaryFile>(file, file);
+  services_.backend.exportPresetBackup(file, [self, temp](juce::Result result) {
+    if (self == nullptr) return;
+    if (result.failed()) {
+      self->setPresetTransferBusy(false);
+      self->services_.toast.show(result.getErrorMessage());
+      return;
+    }
+#if JUCE_IOS
+    const auto suggested = temp->getFile();  // the picker exports a copy of this file
+#else
+    const auto suggested = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                               .getChildFile(temp->getFile().getFileName());
+#endif
+    self->presetChooser_ = std::make_unique<juce::FileChooser>("Export Presets", suggested, "*.zip", true,
+                                                               false, self->chooserParent());
+    self->presetChooser_->launchAsync(juce::FileBrowserComponent::saveMode |
+                                     juce::FileBrowserComponent::canSelectFiles |
+                                     juce::FileBrowserComponent::warnAboutOverwriting,
+        [self, temp](const juce::FileChooser& chooser) {
+          if (self == nullptr) return;
+          const auto url = chooser.getURLResult();
+          if (!url.isEmpty()) {
+#if JUCE_IOS
+            // JUCE passes the existing ZIP to Apple's export-as-copy picker;
+            // Apple has already copied it to Files/iCloud before this callback.
+            self->services_.toast.show("Presets exported");
+#else
+            const auto target = chooser.getResult();
+            juce::TemporaryFile output(target);
+            const bool saved = temp->getFile().copyFileTo(output.getFile()) && output.overwriteTargetFileWithTemporary();
+            self->services_.toast.show(saved ? "Presets exported" : "Could not save the presets");
+#endif
+          }
+          // Never destroy the chooser inside its own callback.
+          juce::MessageManager::callAsync([self, temp] {
+            if (self != nullptr) {
+              self->presetChooser_.reset();
+              self->setPresetTransferBusy(false);
+            }
+          });
+        });
+  });
+}
+
+void PluginSettingsPage::importPresets() {
+  if (presetTransferBusy_) return;
+  setPresetTransferBusy(true);
+  juce::Component::SafePointer<PluginSettingsPage> self(this);
+  presetChooser_ = std::make_unique<juce::FileChooser>("Import Presets", juce::File{}, "*.zip;*.t3kpreset", true, false,
+                                                       chooserParent());
+  presetChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
+                                  juce::FileBrowserComponent::canSelectMultipleItems,
+      [self](const juce::FileChooser& chooser) {
+        if (self == nullptr) return;
+        const auto urls = chooser.getURLResults();
+        juce::MessageManager::callAsync([self, urls] {
+          if (self == nullptr) return;
+          self->presetChooser_.reset();
+          if (urls.isEmpty()) {
+            self->setPresetTransferBusy(false);
+            return;
+          }
+          self->services_.toast.show("Importing presets...");
+          self->services_.backend.importPresets(urls, [self](juce::Result result) {
+            if (self == nullptr) return;
+            self->setPresetTransferBusy(false);
+            self->services_.presets.refresh();
+            self->services_.toast.show(result.wasOk() ? "Presets imported" : result.getErrorMessage());
+          });
+        });
+      });
 }
 
 // Version / update sit last so diagnostics stay above the footer.

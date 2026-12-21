@@ -20,8 +20,8 @@ MockSession::MockSession(const juce::var& scenario, const juce::var& fixtures)
   } else if (query.contains("code=")) {
     flow_.phase = AuthFlow::Phase::returning;
   }
-  // The suite's browserLanding: a canceled browse-intent return opens the
-  // in-plugin browser on arrival. Posted: the root subscribes after we exist.
+  // A canceled browse-intent return opens the in-plugin browser on arrival.
+  // Posted: the root subscribes after we exist.
   const auto intent = scenario["sessionStorage"]["t3k.loginIntent"].toString();
   if (query.contains("canceled=true") && intent == "browse")
     juce::MessageManager::callAsync([self = juce::WeakReference<MockSession>(this)] {
@@ -76,6 +76,20 @@ void MockSession::getTone(int toneId, Reply<Tone> reply) {
   });
 }
 
+void MockSession::findToneByContent(const juce::String& contentHash, Reply<std::optional<Tone>> reply) {
+  answer<std::optional<Tone>>("lookup", std::move(reply), [this, contentHash] {
+    std::optional<Tone> found;
+    if (const auto* tones = apiTones_.getArray())
+      for (const auto& tone : *tones) {
+        const auto* models = tone["models"].getArray();
+        if (found || models == nullptr) continue;
+        for (const auto& model : *models)
+          if (model["content_hash"].toString() == contentHash) found = Tone::parse(tone);
+      }
+    return Result<std::optional<Tone>>::ok(std::move(found));
+  });
+}
+
 void MockSession::listToneModels(int toneId, const juce::String&, Reply<std::vector<Model>> reply) {
   answer<std::vector<Model>>("models", std::move(reply), [this, toneId] {
     std::vector<Model> models;
@@ -85,8 +99,7 @@ void MockSession::listToneModels(int toneId, const juce::String&, Reply<std::vec
         for (const auto& m : *rows) models.push_back(Model::parse(m));
       return Result<std::vector<Model>>::ok(std::move(models));
     }
-    // Pad the picker with the active tone's real sibling models, like the
-    // suite's /models handler.
+    // Pad the picker with the active tone's real sibling models.
     const auto tone = apiTone(toneId);
     const auto* own = tone["models"].getArray();
     if (own == nullptr || own->isEmpty()) return Result<std::vector<Model>>::ok(std::move(models));
@@ -136,7 +149,7 @@ std::vector<Tone> MockSession::matching(const ToneQuery& q) const {
 
 void MockSession::searchTones(const ToneQuery& query, int page, int pageSize, Reply<TonePage> reply) {
   if (query.profile != Profile::none) {
-    // The suite's fixed gated page, whatever the page asked for, narrowed
+    // The fixtures' gated page, whatever the page asked for, narrowed
     // by the title search and gear the stream endpoints take.
     answer<TonePage>("gated", std::move(reply), [this, query] {
       const auto spec = override("gated");
@@ -165,6 +178,46 @@ void MockSession::searchTones(const ToneQuery& query, int page, int pageSize, Re
     const auto last = std::min(all.size(), first + static_cast<size_t>(pageSize));
     out.data.assign(all.begin() + static_cast<std::ptrdiff_t>(first), all.begin() + static_cast<std::ptrdiff_t>(last));
     return Result<TonePage>::ok(std::move(out));
+  });
+}
+
+void MockSession::stageAudio(const juce::String&, const juce::MemoryBlock&, std::function<void(float)> progress,
+                             Reply<juce::String> reply) {
+  if (progress)
+    juce::MessageManager::callAsync([self = juce::WeakReference<MockSession>(this), progress] {
+      if (self != nullptr) progress(0.64f);
+    });
+  answer<juce::String>("upload", std::move(reply), [] { return Result<juce::String>::ok("up_mock"); });
+}
+
+void MockSession::embedAudio(const juce::String&, Reply<juce::var> reply) {
+  answer<juce::var>("embedding", std::move(reply), [] {
+    juce::Array<juce::var> vector;
+    for (int i = 0; i < 128; ++i) vector.add(i == 0 ? 1.0 : 0.0);
+    return Result<juce::var>::ok(juce::var(vector));
+  });
+}
+
+void MockSession::similarTones(const juce::var&, const ToneQuery& query, Reply<std::vector<Tone>> reply) {
+  answer<std::vector<Tone>>("similar", std::move(reply), [this, query] {
+    const auto spec = override("similar");
+    std::vector<Tone> out;
+    if (spec.isObject()) {
+      if (const auto* rows = spec["data"].getArray())
+        for (const auto& row : *rows) out.push_back(Tone::parse(row["tone"]));
+      return Result<std::vector<Tone>>::ok(std::move(out));
+    }
+    // What the endpoint narrows by, over the captures alone.
+    ToneQuery filters;
+    filters.gear = query.gear;
+    filters.tags = query.tags;
+    filters.makes = query.makes;
+    filters.creators = query.creators;
+    filters.verified = query.verified;
+    filters.format = "nam";
+    out = matching(filters);
+    if (out.size() > static_cast<size_t>(AudioSearch::kResults)) out.resize(static_cast<size_t>(AudioSearch::kResults));
+    return Result<std::vector<Tone>>::ok(std::move(out));
   });
 }
 
@@ -213,15 +266,6 @@ void MockSession::listTaxonomy(Taxonomy kind, const juce::String& text, Reply<st
   });
 }
 
-void MockSession::selectTone(int toneId, Done done) {
-  getTone(toneId, [self = juce::WeakReference<MockSession>(this), fin = std::move(done)](Result<Tone> tone) {
-    if (self == nullptr) return;
-    if (!tone) return fin(tone.error);
-    if (self->onToneSelected) self->onToneSelected(*tone);
-    fin({});
-  });
-}
-
 void MockSession::setToneFavorite(int, bool, Done done) {
   juce::MessageManager::callAsync([cb = std::move(done)] { cb({}); });
 }
@@ -233,6 +277,15 @@ void MockSession::ensureNativeAuth(Done done) {
 void MockSession::login(LoginIntent intent) {
   intent_ = intent;
   const auto authorize = override("authorize").toString();
+  if (authorize == "app") {
+    // The iOS AUv3: no browser, so the flow opens on the device page
+    // (`api.device` drives the code as below) with the app named as the
+    // other way in.
+    setFlow(AuthFlow::Phase::leaving);
+    flow_.deviceOnly = true;
+    startDeviceFlow();
+    return;
+  }
   if (authorize == "stall" || authorize == "browser-failed") {
     // The browser never comes back: the flow sits leaving with what the
     // screen needs from it.

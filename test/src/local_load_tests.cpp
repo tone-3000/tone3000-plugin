@@ -1,11 +1,12 @@
-// Local file loading (loadLocalTone for drops, loadLocalTonePath for the
-// tile menus' file pickers): load-time validation (NAM files must be A2),
-// and that accepted files ride the normal load pipeline as `local` blocks:
-// background load from the content-addressed stash (no network), IR mix
-// defaults by kernel length, folder loads as one multi-model tone whose
-// full model list survives switches.
+// Local file loading (loadLocalTonePath for the UI's drops and file pickers,
+// loadLocalToneUrls for the iOS document picker, loadLocalTone as the
+// byte-array form of the same pipeline): load-time validation (NAM files
+// must be A2), and that accepted files ride the normal load pipeline as
+// `local` blocks: background load from the content-addressed stash (no
+// network), IR mix defaults by kernel length, folder loads as one
+// multi-model tone whose full model list survives switches.
 //
-// Note: both entry points write their stash into the real app-data
+// The entry points write their stash into the real app-data
 // LocalModels folder. The names are content hashes, so repeated runs reuse
 // the same few small files (and the week-based GC clears them eventually).
 
@@ -20,8 +21,8 @@
 
 namespace {
 
-// fileEntry / testFileEntry / filesOf (the { name, data } entries the UI
-// ships) live in chain_test_helpers.h.
+// fileEntry / testFileEntry / filesOf (the { name, data } entries
+// loadLocalTone takes) live in chain_test_helpers.h.
 
 // First tone block of the (mono) chain, or void when none.
 juce::var firstToneBlock(TONE3000Processor& proc) {
@@ -129,9 +130,9 @@ TEST(LocalLoadTest, IrMixDefaultsFollowKernelLength) {
   }
 }
 
-// The tile's glyph: a local tone carries the catalog `gear` id when native
-// could infer one from the file, and no `gear` at all otherwise (the UI then
-// keeps its generic file icon). Folders take the first file's answer.
+// The tile's glyph: a local tone carries the catalog `gear` id when the
+// processor can infer one from the file, and no `gear` at all otherwise (the
+// UI then keeps its generic file icon). Folders take the first file's answer.
 TEST(LocalLoadTest, GearIsInferredFromNamMetadataAndIrLength) {
   const auto gearOf = [](const juce::String& title, const juce::Array<juce::var>& files) {
     TONE3000Processor proc;
@@ -197,10 +198,10 @@ TEST(LocalLoadTest, RejectsBadFilesAndSkipsThemInFolders) {
   EXPECT_EQ(firstToneBlock(proc)["tone"]["models"].size(), 1);
 }
 
-// loadLocalTonePath: the tile menus' Load File / Load Folder pickers. Same
-// pipeline as loadLocalTone but fed from disk paths (native FileChooser
-// results); the folder rules (majority extension, natural order, title from
-// the folder name) live natively here instead of in the web UI.
+// loadLocalTonePath: the UI's drops and the tile menus' Load File / Load
+// Folder pickers. Same pipeline as loadLocalTone but fed from disk paths; a
+// directory loads by the folder rules (majority extension, natural order,
+// title from the folder name).
 
 TEST(LocalLoadTest, PathLoadsSingleFileAndSwapsInPlace) {
   TONE3000Processor proc;
@@ -224,6 +225,116 @@ TEST(LocalLoadTest, PathLoadsSingleFileAndSwapsInPlace) {
   EXPECT_EQ(block["blockId"].toString(), blockId);
   EXPECT_EQ(block["tone"]["format"].toString(), juce::String("ir"));
   EXPECT_EQ(block["tone"]["title"].toString(), juce::String("cab-ir-test"));
+}
+
+namespace {
+
+// A solid-colour cover image file, in the format its extension names.
+void writeCover(const juce::File& file, int width, int height, juce::Colour colour) {
+  juce::Image cover(juce::Image::RGB, width, height, true);
+  cover.clear(cover.getBounds(), colour);
+  juce::FileOutputStream out(file);
+  auto* format = juce::ImageFileFormat::findImageFormatForFileExtension(file);
+  ASSERT_TRUE(out.openedOk() && format != nullptr && format->writeImageToStream(cover, out));
+}
+
+// The stash copy a tone summary's `local_image` names.
+juce::File artworkOf(const juce::var& tone) {
+  return juce::URL(tone["local_image"].toString()).getLocalFile();
+}
+
+}  // namespace
+
+TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
+  juce::TemporaryFile temp;
+  const auto folder = temp.getFile().getChildFile("My Pack");
+  const auto presets = temp.getFile().getChildFile("Presets");
+  for (const auto* model : {"a2-amp-test.nam", "cab-ir-test.wav"}) {
+    SCOPED_TRACE(model);
+    ASSERT_TRUE(folder.createDirectory());
+    ASSERT_TRUE(testFile(model).copyFileTo(folder.getChildFile(model)));
+    // `folder` outranks `cover`, and names match whatever their case.
+    writeCover(folder.getChildFile("cover.jpg"), 64, 64, juce::Colours::blue);
+    writeCover(folder.getChildFile("Folder.PNG"), 1200, 900, juce::Colours::orange);
+
+    juce::String presetId;
+    juce::File stash;
+    {
+      TONE3000Processor proc;
+      proc.setPresetStoreForTesting(presets);
+      ASSERT_TRUE(proc.loadLocalTonePath(folder)["error"].isVoid());
+      ASSERT_TRUE(waitForChainLoaded(proc));
+      const auto tone = firstToneBlock(proc)["tone"];
+      EXPECT_EQ(tone["images"].size(), 0);
+      stash = artworkOf(tone);
+      ASSERT_TRUE(stash.existsAsFile());
+      EXPECT_EQ(stash.getFileExtension(), juce::String(".jpg"));
+      const auto image = juce::ImageFileFormat::loadFrom(stash);
+      ASSERT_EQ(image.getBounds(), juce::Rectangle<int>(512, 512));
+      const auto centre = image.getPixelAt(256, 256);
+      EXPECT_GT(centre.getRed(), 200);
+      EXPECT_LT(centre.getBlue(), 60);
+      presetId = proc.savePreset("Folder cover")["id"].toString();
+      ASSERT_TRUE(presetId.isNotEmpty());
+    }
+
+    // Neither the source folder nor the stash copy is needed to reopen it.
+    ASSERT_TRUE(folder.deleteRecursively());
+    ASSERT_TRUE(stash.deleteFile());
+    TONE3000Processor reopened;
+    reopened.setPresetStoreForTesting(presets);
+    ASSERT_TRUE(reopened.loadPreset(presetId));
+    ASSERT_TRUE(waitForChainLoaded(reopened));
+    EXPECT_EQ(artworkOf(firstToneBlock(reopened)["tone"]), stash);
+    EXPECT_TRUE(stash.existsAsFile());
+  }
+}
+
+TEST(LocalLoadTest, OnlyArtworkAnImportWritesIsAccepted) {
+  const auto accepted = [](int side, const char* name) {
+    juce::TemporaryFile temp(name);
+    writeCover(temp.getFile(), side, side, juce::Colours::orange);
+    juce::MemoryBlock bytes;
+    EXPECT_TRUE(temp.getFile().loadFileAsData(bytes));
+    return TONE3000Processor::isLocalArtwork(bytes.getData(), bytes.getSize());
+  };
+  EXPECT_TRUE(accepted(512, "cover.jpg"));
+  EXPECT_FALSE(accepted(513, "cover.jpg"));
+  EXPECT_FALSE(accepted(512, "cover.png"));
+  EXPECT_FALSE(TONE3000Processor::isLocalArtwork(nullptr, 0));
+
+  // A stored URL only ever names a file inside the stash.
+  const juce::String outside = juce::URL(testFile("cab-ir-test.wav")).toString(false);
+  EXPECT_EQ(TONE3000Processor::localArtworkFile(outside), juce::File());
+}
+
+TEST(LocalLoadTest, MissingNestedOrBrokenFolderArtworkLeavesTheModelAvailableForMatching) {
+  juce::TemporaryFile temp;
+  const auto folder = temp.getFile();
+  const auto nested = folder.getChildFile("cab");
+  ASSERT_TRUE(nested.createDirectory());
+  const auto ir = nested.getChildFile("cab.wav");
+  ASSERT_TRUE(testFile("cab-ir-test.wav").copyFileTo(ir));
+  writeCover(nested.getChildFile("folder.png"), 2, 2, juce::Colours::orange);
+  TONE3000Processor proc;
+  std::string blockId;
+  const auto expectFallback = [&](const juce::File& source) {
+    const auto loaded = proc.loadLocalTonePath(source, blockId);
+    ASSERT_TRUE(loaded["error"].isVoid());
+    blockId = loaded["blockId"].toString().toStdString();
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    const auto tone = firstToneBlock(proc)["tone"];
+    EXPECT_EQ(tone["gear"].toString(), juce::String("cab"));
+    EXPECT_TRUE(tone["local_image"].isVoid());
+    EXPECT_TRUE(tone["models"][0]["content_hash"].toString().startsWith("ir-content-v1:"));
+  };
+  expectFallback(folder);
+  juce::MemoryBlock png;
+  ASSERT_TRUE(nested.getChildFile("folder.png").loadFileAsData(png));
+  ASSERT_GT(png.getSize(), 24u);
+  ASSERT_TRUE(folder.getChildFile("folder.png").replaceWithData(png.getData(), 24));
+  expectFallback(folder);
+  expectFallback(ir);  // Load File ignores the image beside the IR.
 }
 
 TEST(LocalLoadTest, PathLoadsFolderMajorityExtensionInNaturalOrder) {

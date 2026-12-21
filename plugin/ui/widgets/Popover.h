@@ -1,5 +1,5 @@
 // Anchored floating panel (the save popover, preset browser, account menu,
-// tile menus…). Lives in the root's overlay layer so it paints above
+// tile menus...). Lives in the root's overlay layer so it paints above
 // everything, is positioned relative to an anchor component, and dismisses
 // on a press outside itself/its anchor or on Escape (useDismissable.ts).
 // It stays with the anchor while that moves under it (the lane, list or
@@ -118,6 +118,7 @@ private:
 
   OutsidePressWatcher watcher_{*this};
   std::unique_ptr<TargetWatcher> target_;
+  juce::Component::SafePointer<juce::Component> contextReturnFocus_;
   juce::Time openingPress_;  // mouseDownTime of the press that opened the panel
   bool keyboardOpened_ = false;  // the anchor had focus at open(): focus returns to it
   juce::Component::SafePointer<juce::Component> anchor_;

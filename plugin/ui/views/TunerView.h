@@ -27,6 +27,8 @@ public:
   static constexpr int kTriangleW = 61, kTriangleH = 53;
   static constexpr float kNotePx = 110;
   static constexpr int kCloseTop = 16, kCloseRight = 20, kCloseBox = 28, kCloseGlyph = 20;
+  // Mute toggle sits just left of the ✕, same box.
+  static constexpr int kMuteGap = 8;
 
   explicit TunerView(Services& services);
   ~TunerView() override;
@@ -36,23 +38,35 @@ public:
 
   void paint(juce::Graphics& g) override;
   void resized() override;
+  bool keyPressed(const juce::KeyPress& key) override;
+  void focusGained(FocusChangeType) override;
+  std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
+  juce::String accessibleReading() const;
 
 private:
   class Triangle;
   enum class Side { left, right };
 
   void feedChanged();
+  void setMuted(bool muted);
   juce::Rectangle<int> readoutArea() const;
   void paintBars(juce::Graphics& g, Side side, juce::Rectangle<int> row, int litCount) const;
   void paintReadout(juce::Graphics& g, juce::Rectangle<int> box) const;
 
+  Backend& backend_;
+  UiPrefs& prefs_;
   TunerFeed feed_;
   IconButton close_{Icon::X, kCloseBox, kCloseGlyph};
+  // Silences the plugin output while the tuner is open. The backend clears the
+  // mute when the tuner closes; the choice is saved and applied on each open.
+  IconButton mute_{Icon::Volume2, kCloseBox, kCloseGlyph};
+  bool muted_ = false;
   std::unique_ptr<Triangle> up_, down_;
   juce::Rectangle<int> leftRow_, rightRow_, noteBox_;
   // What is on screen, so a feed change dirties only what it moved.
   int shownLeftLit_ = 0, shownRightLit_ = 0;
   juce::String shownReadout_;
+  bool announcedSignal_ = false;
 };
 
 }  // namespace t3k::ui

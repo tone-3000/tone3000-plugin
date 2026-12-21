@@ -1,9 +1,9 @@
 // Pins that POST-position block EQ only touches the wet path: at mix = 0
 // (pure dry), engaging a strongly shaped POST band must have zero audible
 // effect, since the EQ runs on the wet buffer before the dry/wet blend
-// (see Processor.cpp's per-block loop). Regression guard: if POST EQ ever
-// moves back onto the already-mixed buffer, even a pure-dry block (mix = 0)
-// gets colored by EQ, and DoesNotAffectDryPath below catches it.
+// (see Processor.cpp's per-block loop). If POST EQ ran on the already-mixed
+// buffer, even a pure-dry block (mix = 0) would be colored by EQ;
+// DoesNotAffectDryPath below catches that.
 #include "chain_test_helpers.h"
 
 #include <algorithm>

@@ -2,13 +2,35 @@
 
 #include "VarReader.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace t3k::ui {
 
 using namespace var_reader;
 
-juce::String toString(ChainSide side) { return side == ChainSide::left ? "left" : "right"; }
+juce::String toString(ChainSide side) {
+  switch (side) {
+    case ChainSide::head: return "head";
+    case ChainSide::right: return "right";
+    case ChainSide::tail: return "tail";
+    case ChainSide::left: break;
+  }
+  return "left";
+}
 ChainSide chainSideFromString(const juce::String& s) {
-  return s == "right" ? ChainSide::right : ChainSide::left;
+  for (const auto side : kChainSides)
+    if (s == toString(side)) return side;
+  return ChainSide::left;
+}
+juce::String laneName(ChainSide side, bool stereo) {
+  switch (side) {
+    case ChainSide::head: return "Shared chain before the branch";
+    case ChainSide::tail: return "Shared chain after the merge";
+    case ChainSide::right: return "Right chain";
+    case ChainSide::left: break;
+  }
+  return stereo ? "Left chain" : "Chain";
 }
 
 juce::String toString(InputMode mode) {
@@ -25,6 +47,17 @@ InputMode inputModeFromString(const juce::String& s) {
   if (s == "right") return InputMode::right;
   if (s == "dual") return InputMode::dualMono;
   return InputMode::stereo;
+}
+
+IrImage irImageFromString(const juce::String& s) {
+  if (s == "stereo") return IrImage::stereo;
+  if (s == "mono-user") return IrImage::monoUser;
+  if (s == "mono-file") return IrImage::monoFile;
+  if (s == "mono-nam-after") return IrImage::monoNamAfter;
+  if (s == "mono-stereo-chains") return IrImage::monoStereoChains;
+  if (s == "mono-dual-mono") return IrImage::monoDualMono;
+  if (s == "mono-output") return IrImage::monoOutput;
+  return IrImage::none;
 }
 
 juce::String toString(EqBandType type) {
@@ -107,11 +140,12 @@ ToneSummary parseTone(const juce::var& v) {
   t.local = boolean(v, "local", false);
   if (const auto* images = v["images"].getArray(); images != nullptr && !images->isEmpty())
     t.image = images->getFirst().toString();
+  t.localImage = str(v, "local_image");
   if (v["user"].isObject())
     t.user = ToneUserRef{str(v["user"], "username"), str(v["user"], "avatar_url")};
   t.publishedAt = str(v, "published_at");
   t.models = list<ToneModelRef>(v, "models", [](const juce::var& m) {
-    return ToneModelRef{integer(m, "id"), str(m, "name"), str(m, "model_url")};
+    return ToneModelRef{integer(m, "id"), str(m, "name"), str(m, "model_url"), str(m, "content_hash")};
   });
   t.modelsCount = integer(v, "models_count");
   t.a2ModelsCount = integer(v, "a2_models_count");
@@ -134,6 +168,7 @@ ChainItem parseItem(const juce::var& v) {
   item.loadFailed = boolean(v, "loadFailed", false);
   item.modelLoading = boolean(v, "modelLoading", false);
   item.irLong = boolean(v, "irLong", false);
+  item.irImage = irImageFromString(str(v, "irImage"));
   item.inputLevelDbu = optNum(v, "inputLevelDbu");
   item.outputLevelDbu = optNum(v, "outputLevelDbu");
   item.params = parseParams(v["params"]);
@@ -153,6 +188,7 @@ ChainState ChainState::parse(const juce::var& v) {
   s.canRedo = boolean(v, "canRedo");
   s.canPasteBlock = boolean(v, "canPasteBlock");
   s.atDefault = boolean(v, "atDefault");
+  s.auditionBlockId = str(v, "auditionBlockId").toStdString();
   if (v["preset"].isObject())
     s.preset = ActivePreset{str(v["preset"], "id"), str(v["preset"], "name")};
   s.stereoEnabled = boolean(v, "stereoEnabled");
@@ -162,15 +198,22 @@ ChainState ChainState::parse(const juce::var& v) {
   s.standalone = boolean(v, "standalone");
   s.inputMode = inputModeFromString(str(v, "inputMode", "stereo"));
   s.dualMonoActive = boolean(v, "dualMonoActive");
+  s.spreadPre = boolean(v, "spreadPre");
+  s.stereoIrActive = boolean(v, "stereoIrActive");
   s.namSlimSizeDefault = num(v, "namSlimSizeDefault", 0);
   s.multiCore = boolean(v, "multiCore", true);
   s.sampleRate = num(v, "sampleRate", 48000);
   s.chain = list<ChainItem>(v, "chain", parseItem);
   if (v["chainRight"].isArray())
     s.chainRight = list<ChainItem>(v, "chainRight", parseItem);
-  if (v["branch"].isObject())
-    s.branch = ChainBranch{chainSideFromString(str(v["branch"], "side", "left")),
-                           str(v["branch"], "afterBlockId").toStdString()};
+  if (v["branch"].isObject()) {
+    s.branch = ChainBranch{};
+    s.chainHead = list<ChainItem>(v, "chainHead", parseItem);
+  }
+  if (v["merge"].isObject()) {
+    s.merge = ChainMerge{boolean(v["merge"], "mono")};
+    s.chainTail = list<ChainItem>(v, "chainTail", parseItem);
+  }
   return s;
 }
 
@@ -181,33 +224,75 @@ const ChainItem* ChainState::findBlock(const std::string& blockId) const {
   return nullptr;
 }
 
+std::optional<ChainSide> ChainState::sideOf(const std::string& blockId) const {
+  for (const auto side : kChainSides)
+    for (const auto& item : lane(side))
+      if (item.blockId == blockId) return side;
+  return std::nullopt;
+}
+
+bool ChainState::live(ChainSide side) const {
+  switch (side) {
+    case ChainSide::head: return branch.has_value();
+    case ChainSide::tail: return merge.has_value();
+    case ChainSide::right: return chainRight.has_value();
+    case ChainSide::left: break;
+  }
+  return true;
+}
+
+bool ChainState::severalLanes() const {
+  return std::count_if(std::begin(kChainSides), std::end(kChainSides), [this](ChainSide side) { return live(side); }) > 1;
+}
+
+namespace {
+void appendTones(std::vector<const ChainItem*>& out, const std::vector<ChainItem>& lane) {
+  for (const auto& item : lane)
+    if (item.isTone()) out.push_back(&item);
+}
+}  // namespace
+
 std::vector<const ChainItem*> ChainState::toneBlocks() const {
   std::vector<const ChainItem*> out;
-  for (const auto& item : chain)
-    if (item.isTone())
-      out.push_back(&item);
-  if (chainRight)
-    for (const auto& item : *chainRight)
-      if (item.isTone())
-        out.push_back(&item);
+  for (const auto side : kChainSides) appendTones(out, lane(side));
   return out;
+}
+
+std::vector<const ChainItem*> ChainState::pathBlocks(ChainSide chain) const {
+  std::vector<const ChainItem*> out;
+  for (const auto side : {ChainSide::head, chain, ChainSide::tail}) appendTones(out, lane(side));
+  return out;
+}
+
+const std::vector<ChainItem>& ChainState::lane(ChainSide side) const {
+  static const std::vector<ChainItem> none;
+  switch (side) {
+    case ChainSide::head: return chainHead;
+    case ChainSide::tail: return chainTail;
+    case ChainSide::right: return chainRight ? *chainRight : none;
+    case ChainSide::left: break;
+  }
+  return chain;
 }
 
 MeterLevels MeterLevels::parse(const juce::var& v) {
   MeterLevels m;
-  auto pair = [&](const char* key, float* out) {
-    if (const auto* arr = v[key].getArray(); arr != nullptr && arr->size() >= 2) {
+  auto pair = [](const juce::var& from, const char* key, float* out) {
+    if (const auto* arr = from[key].getArray(); arr != nullptr && arr->size() >= 2) {
       out[0] = static_cast<float>(static_cast<double>((*arr)[0]));
       out[1] = static_cast<float>(static_cast<double>((*arr)[1]));
     }
   };
-  pair("input", m.input);
-  pair("output", m.output);
+  pair(v, "input", m.input);
+  pair(v, "output", m.output);
   if (auto* blocks = v["blocks"].getDynamicObject()) {
-    for (const auto& prop : blocks->getProperties())
-      m.blocks.push_back({prop.name.toString().toStdString(),
-                          static_cast<float>(num(prop.value, "in", -60)),
-                          static_cast<float>(num(prop.value, "out", -60))});
+    for (const auto& prop : blocks->getProperties()) {
+      Block b{prop.name.toString().toStdString(), static_cast<float>(num(prop.value, "in", -60)),
+              static_cast<float>(num(prop.value, "out", -60))};
+      b.outLR[0] = b.outLR[1] = b.out;  // a payload without the pair
+      pair(prop.value, "outLR", b.outLR);
+      m.blocks.push_back(std::move(b));
+    }
   }
   m.cpu = static_cast<float>(num(v, "cpu", 0));
   m.correlation = static_cast<float>(num(v, "correlation", 1));

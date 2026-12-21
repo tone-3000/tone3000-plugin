@@ -17,6 +17,7 @@ juce::String toFixed(double value, int decimals);
 struct GearFilter {
   const char* id;
   const char* label;
+  const char* description;
 };
 const std::vector<GearFilter>& gearFilters();
 
@@ -26,7 +27,8 @@ juce::String gear(const juce::String& gear);
 juce::String format(const juce::String& format);
 
 // Compact social-style counts: exact with grouping under 10,000 ("1,234"),
-// then K / M / B with at most 4 significant digits ("12.3K", "1.234M").
+// then K / M / B rounded half up: one decimal at most below 100 of the
+// unit ("12.3K", "2.2M"), none from 100 up ("100K").
 juce::String count(double value);
 
 // Compact relative time ("now", "45s", "13h", "3d", "2w", "5mo", "1y") for
