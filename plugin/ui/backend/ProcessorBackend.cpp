@@ -171,6 +171,9 @@ void ProcessorBackend::prepareLivePreset(const juce::String& id, std::function<v
 bool ProcessorBackend::playLivePreset(const juce::String& id) {
   return processor_.playLivePreset(id);
 }
+bool ProcessorBackend::liveUsesHostClock() const { return processor_.liveUsesHostClock(); }
+void ProcessorBackend::enableLiveClock(bool enabled) { processor_.enableLiveClock(enabled); }
+int ProcessorBackend::liveClockMs() const { return processor_.liveClockMs(); }
 void ProcessorBackend::setLiveStep(std::function<void(int)> step) {
   processor_.midiMapper.onLiveStep = std::move(step);
 }

@@ -446,6 +446,41 @@ A failed preparation leaves the current rig in place. Press **Next** again
 to move past an unavailable entry or use **Play** to retry it. Check the set
 again after changing files or devices.
 
+#### Time preset changes to a song
+
+In **Edit setlists**, choose a named list and a position. Enter a **Cue time**
+from the start of the song and press **Set time**. For example, put the rhythm
+sound at `00:00`, the clean sound at `00:18` and the lead at `00:32.500`.
+Each position can have its own time, even when two positions use the same
+preset. Times move with their positions. **Clear time** makes a position
+manual. Check the list offline before performing.
+
+Choose **Done** and use one of these methods.
+
+- **Follow DAW** reads the host's playhead during playback or recording. A
+  seek or loop selects the most recent cue at the new time. Before the first
+  cue, the current sound stays in place. If the host reports a stop or no
+  position, Live waits. A host that suspends callbacks without reporting a
+  stop leaves the clock at the last block.
+- **Start cues** in the standalone app counts from zero using audio frames.
+  Start it with the song. It pauses when audio processing stops. It does
+  not play a backing file or listen to external MIDI Clock.
+- **Export MIDI** in the desktop editor writes a single-track MIDI file.
+  Place the clip at the song start, preserve its 120 BPM timing or align
+  events to your tempo map, and route channel 1 to an instance receiving
+  Program Changes. Select **PC uses setlist** there and leave timed cues off.
+  Program 0 selects position 1. Export again if you reorder the list.
+  Use **Follow DAW** in VST3, where host programs address the library.
+
+Only the times are saved. Arming is temporary. **Stop cues**, a manual step
+or setlist Program Change, opening the tuner, editing or leaving Live returns
+control to you. If a cue fails, automation stops and the current rig stays
+audible. Live preloads one rig and checks the clock on a 10 ms UI timer.
+Audio buffers, the message loop, loading and the usual switch ramp affect
+when you hear the change. Allow time between cues and rehearse in your host.
+This is for real-time playback with Live open, not sample-accurate offline
+rendering.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what

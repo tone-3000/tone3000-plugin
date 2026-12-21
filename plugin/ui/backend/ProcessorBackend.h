@@ -73,6 +73,9 @@ public:
   bool loadPreset(const juce::String& presetId) override;
   void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) override;
   bool playLivePreset(const juce::String& id) override;
+  bool liveUsesHostClock() const override;
+  void enableLiveClock(bool enabled) override;
+  int liveClockMs() const override;
   void setLiveStep(std::function<void(int)> step) override;
   bool receivesMidiPrograms() const override;
   void setLiveProgram(std::function<bool(int)> program) override;

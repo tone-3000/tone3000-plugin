@@ -730,6 +730,7 @@ void PluginRoot::openLive() {
 
 void PluginRoot::closeLive() {
   if (!live_) return;
+  live_->stopCues();  // teardown is queued, a clock tick may already be pending
   juce::MessageManager::callAsync([safe = juce::Component::SafePointer<PluginRoot>(this)] {
     if (safe == nullptr || !safe->live_) return;
     safe->setTunerShown(false);

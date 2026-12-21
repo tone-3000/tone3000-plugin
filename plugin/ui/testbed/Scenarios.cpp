@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Drive.h"
+#include "MockBackend.h"
 #include "services/AudioClip.h"
 #include "views/PluginRoot.h"
 #include "views/browser/FilterChip.h"
@@ -88,7 +89,29 @@ void searchByClip(PluginRoot& root) {
 // initial state to reach the screen being captured.
 const std::map<juce::String, Drive>& drives() {
   using namespace drive;
+  const auto song = [](int ms) -> Drive {
+    return [ms](PluginRoot& root, MockBackend& backend) {
+      root.services().prefs.set("t3k.live.selected", "Friday night");
+      root.services().prefs.set("t3k.live.setlists", R"([{"name":"Friday night","slots":[
+        {"id":"factory-1","name":"Crunch Rhythm"},{"id":"factory-2","name":"Clean Platform"},
+        {"id":"user-1","name":"My Lead Tone"}],"cueTimesMs":[0,18000,32000]}])");
+      backend.hostClock = true;
+      root.openLive();
+      if (ms == -2) {
+        if (auto* edit = buttonNamed(root, "Edit setlists")) click(root, *edit);
+      } else if (ms >= 0) {
+        if (auto* follow = buttonNamed(root, "Follow DAW")) click(root, *follow);
+        backend.clockMs = ms;
+        wait(100);
+      }
+    };
+  };
   static const std::map<juce::String, Drive> table = {
+      {"live-cue-editor", song(-2)},
+      {"live-cue-ready", song(-1)},
+      {"live-cue-intro", song(17000)},
+      {"live-cue-verse", song(18000)},
+      {"live-cue-solo", song(32000)},
       {"chrome-account-signed-out",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Account:");

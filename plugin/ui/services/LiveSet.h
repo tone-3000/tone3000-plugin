@@ -15,6 +15,7 @@ public:
     juce::String name;
     std::vector<ActivePreset> slots;
     bool programByPosition = false;
+    std::vector<int> times;  // named lists only, one time per occurrence
   };
 
   LiveSet(Backend&, ChainStore&, PresetStore&, UiPrefs&);
@@ -41,6 +42,12 @@ public:
   juce::Result append(const juce::String& presetId);
   juce::Result remove(int index);
   juce::Result move(int index, int delta);
+  const auto& times() const { return lists_[selected_].times; }
+  bool hasTimes() const;
+  juce::Result setTime(int slot, int ms);
+  bool armed() const { return armed_; }
+  void setArmed(bool);
+  void followClock();
   void checkAll();
   void cancelCheck();
   void play(int index);
@@ -53,6 +60,7 @@ private:
   void load();
   juce::Result save(int occurrence = -1);
   void reset(int occurrence = -1);
+  void disarm();
   void cueNext();
   void prepare(int index, bool playOnReady);
   void commit();
@@ -61,9 +69,10 @@ private:
   Backend& backend_;
   ChainStore& chain_;
   UiPrefs& prefs_;
-  std::vector<List> lists_{{"All presets", {}}};
+  std::vector<List> lists_{{"All presets", {}, false, {}}};
   std::vector<juce::String> errors_;
   juce::String activeId_, snapshot_;
+  bool armed_ = false;
   bool writable_ = false;
   int selected_ = 0, current_ = -1, cue_ = -1, checked_ = 0;
   bool ready_ = false, switching_ = false, checking_ = false, missed_ = false;

@@ -1,4 +1,5 @@
 #include "LiveSet.h"
+#include "CueTimes.h"
 
 #include <algorithm>
 #include <map>
@@ -54,7 +55,7 @@ void LiveSet::load() {
         continue;
       }
       if (slots->size() > kMaxSlots) writable_ = false;
-      List list{name, {}};
+      List list{name, {}, false, {}};
       if (set.hasProperty("programByPosition")) {
         const auto mode = set["programByPosition"];
         if (mode.isBool()) list.programByPosition = static_cast<bool>(mode);
@@ -71,6 +72,24 @@ void LiveSet::load() {
         const auto it = names.find(id);
         list.slots.push_back({id, it == names.end() ? slot["name"].toString() : it->second});
       }
+      list.times.assign(list.slots.size(), cueTimes::manual);
+      if (set.hasProperty("cueTimesMs")) {
+        const auto* times = set["cueTimesMs"].getArray();
+        if (!times || times->size() != static_cast<int>(list.times.size())) {
+          writable_ = false;
+        } else {
+          for (int i = 0; i < times->size(); ++i) {
+            const auto& value = times->getReference(i);
+            const int ms = static_cast<int>(value);
+            if (!value.isInt() || ms < -1 || ms >= cueTimes::limit ||
+                (ms >= 0 && std::find(list.times.begin(), list.times.end(), ms) != list.times.end())) {
+              writable_ = false;
+              break;
+            }
+            list.times[i] = ms;
+          }
+        }
+      }
       if (name == selected) selected_ = static_cast<int>(lists_.size());
       lists_.push_back(std::move(list));
     }
@@ -78,6 +97,7 @@ void LiveSet::load() {
 }
 
 LiveSet::~LiveSet() {
+  disarm();
   chain_.removeListener(this);
   backend_.setLiveStep({});
   backend_.setLiveProgram({});
@@ -99,6 +119,11 @@ juce::Result LiveSet::save(int occurrence) {
     set->setProperty("name", list.name);
     set->setProperty("slots", slots);
     if (list.programByPosition) set->setProperty("programByPosition", true);
+    if (std::any_of(list.times.begin(), list.times.end(), [](int ms) { return ms >= 0; })) {
+      juce::Array<juce::var> times;
+      for (int ms : list.times) times.add(ms);
+      set->setProperty("cueTimesMs", times);
+    }
     sets.add(juce::var(set));
   }
   const auto next = juce::JSON::toString(juce::var(sets), true);
@@ -139,7 +164,7 @@ juce::Result LiveSet::create(const juce::String& name) {
   for (const auto& list : lists_)
     if (list.name.equalsIgnoreCase(title)) return juce::Result::fail("Choose a different name.");
   selected_ = static_cast<int>(lists_.size());
-  lists_.push_back({title, {}});
+  lists_.push_back({title, {}, false, {}});
   return save();
 }
 
@@ -156,6 +181,7 @@ juce::Result LiveSet::append(const juce::String& id) {
   for (const auto& p : lists_.front().slots)
     if (p.id == id) {
       lists_[selected_].slots.push_back(p);
+      lists_[selected_].times.push_back(cueTimes::manual);
       return save(current_);
     }
   return juce::Result::fail("Choose a saved preset to add.");
@@ -166,6 +192,8 @@ juce::Result LiveSet::remove(int index) {
     return juce::Result::fail("Choose a setlist position to remove.");
   auto& entries = lists_[selected_].slots;
   entries.erase(entries.begin() + index);
+  auto& times = lists_[selected_].times;
+  times.erase(times.begin() + index);
   return save(current_ == index ? -1 : current_ > index ? current_ - 1 : current_);
 }
 
@@ -175,10 +203,66 @@ juce::Result LiveSet::move(int index, int delta) {
     return juce::Result::fail("Choose a setlist position that can move.");
   auto& entries = lists_[selected_].slots;
   std::swap(entries[index], entries[index + delta]);
+  auto& times = lists_[selected_].times;
+  std::swap(times[index], times[index + delta]);
   return save(current_ == index ? index + delta : current_ == index + delta ? index : current_);
 }
 
+bool LiveSet::hasTimes() const {
+  // A malformed list can still be played manually. Never follow a partial track.
+  return writable_ && std::any_of(times().begin(), times().end(), [](int ms) { return ms >= 0; });
+}
+
+juce::Result LiveSet::setTime(int index, int ms) {
+  if (!selected_ || !juce::isPositiveAndBelow(index, size()) || ms < -1 || ms >= cueTimes::limit)
+    return juce::Result::fail("Choose a position and a valid time.");
+  if (times()[index] == ms) return juce::Result::ok();
+  if (ms >= 0 && std::find(times().begin(), times().end(), ms) != times().end())
+    return juce::Result::fail("Another position already uses this time.");
+  lists_[selected_].times[index] = ms;
+  return save(current_);
+}
+
+void LiveSet::disarm() {
+  if (!armed_) return;
+  armed_ = false;
+  backend_.enableLiveClock(false);
+}
+
+void LiveSet::setArmed(bool enabled) {
+  if (enabled == armed_) return;
+  if (!enabled) {
+    disarm();
+    return cueNext();
+  }
+  if (!hasTimes() || checking_ || switching_) return;
+  armed_ = true;
+  backend_.enableLiveClock(true);
+  cueNext();
+}
+
+// Called only on the message thread. Preparation never commits a timed cue
+// directly. A seek or stop can invalidate it while the worker is running.
+void LiveSet::followClock() {
+  if (!armed_) return;
+  const auto window = cueTimes::at(times(), backend_.liveClockMs());
+  const bool due = window.due >= 0 && window.due != current_;
+  const int wanted = due ? window.due : window.next;
+  if (wanted != cue_) {
+    if (wanted < 0) return cueNext();
+    return prepare(wanted, false);
+  }
+  if (!due) return;
+  if (error(cue_).isNotEmpty() && !ready_) {
+    disarm();
+    missed_ = true;
+    return notify();
+  }
+  if (ready_) commit();
+}
+
 void LiveSet::reset(int occurrence) {
+  disarm();
   errors_.assign(slots().size(), {});
   checked_ = 0;
   activeId_ = activeId(chain_);
@@ -210,6 +294,7 @@ void LiveSet::notify() {
 }
 
 void LiveSet::checkAll() {
+  disarm();
   if (!size()) return;
   errors_.assign(slots().size(), {});
   checked_ = 0;
@@ -223,8 +308,11 @@ void LiveSet::cancelCheck() {
 
 void LiveSet::cueNext() {
   checking_ = missed_ = false;
-  if (size() > 0) {
-    prepare((current_ + 1) % size(), false);
+  const int next = armed_ ? cueTimes::at(times(), backend_.liveClockMs()).next
+                          : size() ? (current_ + 1) % size() : -1;
+  if (next >= 0) {
+    if (armed_ && cue_ == next && ready_) return notify();
+    prepare(next, false);
   } else {
     cue_ = -1;
     ready_ = switching_ = false;
@@ -237,7 +325,8 @@ void LiveSet::prepare(int index, bool playOnReady) {
   cue_ = index;
   ready_ = missed_ = false;
   switching_ = playOnReady;
-  // Keep the last offline result until the retry actually completes.
+  // A timed retry must wait for this attempt before deciding to disarm.
+  if (armed_) errors_[index].clear();
   backend_.prepareLivePreset(slots()[index].id, [this, index](juce::Result result) {
     errors_[index] = result.getErrorMessage();
     ready_ = result.wasOk();
@@ -265,6 +354,7 @@ void LiveSet::step(int delta) {
 
 void LiveSet::play(int index) {
   if (!juce::isPositiveAndBelow(index, size())) return;
+  disarm();
   if (checking_ || index != cue_ || error(index).isNotEmpty()) {
     checking_ = false;
     prepare(index, true);
@@ -282,7 +372,7 @@ void LiveSet::commit() {
   if (!backend_.playLivePreset(id)) {
     // A program change can invalidate our staged engines while leaving
     // the same preset id selected. Honour this press at the original slot.
-    prepare(cue_, true);
+    prepare(cue_, !armed_);
     return;
   }
   current_ = cue_;

@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -220,6 +222,171 @@ TEST(GaplessPresetTest, NewerSwitchSupersedesOneStillBuilding) {
   ASSERT_TRUE(pumpUntilActive(proc, c));
   pumpMessages(200);  // a stale B hand-off would arrive in here
   EXPECT_EQ(activePresetId(proc), c);
+}
+
+struct LivePlayHead final : juce::AudioPlayHead {
+  PositionInfo position;
+  bool available = true;
+  mutable int reads = 0;
+  std::function<void()> onRead;
+
+  juce::Optional<PositionInfo> getPosition() const override {
+    ++reads;
+    if (onRead)
+      onRead();
+    if (!available)
+      return {};
+    return position;
+  }
+};
+
+int renderClockBlock(TONE3000Processor& proc, int samples = kBlock) {
+  juce::AudioBuffer<float> audio(2, samples);
+  audio.clear();
+  juce::MidiBuffer midi;
+  proc.processBlock(audio, midi);
+  return proc.liveClockMs();
+}
+
+TEST(GaplessPresetTest, LiveClockFollowsHostPlayStopSeekAndLoop) {
+  LivePlayHead host;
+  TONE3000Processor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  proc.setPlayHead(&host);
+  ASSERT_TRUE(proc.liveUsesHostClock());
+  EXPECT_EQ(renderClockBlock(proc), -1);
+  EXPECT_EQ(host.reads, 0);
+
+  proc.enableLiveClock(true);
+  host.position.setTimeInSeconds(12.375);
+  EXPECT_EQ(renderClockBlock(proc), -1);
+  host.position.setIsRecording(true);
+  EXPECT_EQ(renderClockBlock(proc), 12375);
+  host.position.setIsRecording(false);
+  host.position.setIsPlaying(true);
+  EXPECT_EQ(renderClockBlock(proc), 12375);
+  host.position.setTimeInSeconds(41.5);
+  EXPECT_EQ(renderClockBlock(proc), 41500);
+  host.position.setIsLooping(true);
+  host.position.setTimeInSeconds(0.0);
+  EXPECT_EQ(renderClockBlock(proc), 0);
+  host.position.setTimeInSeconds({});
+  host.position.setTimeInSamples(72000);
+  EXPECT_EQ(renderClockBlock(proc), 1500);
+  host.position.setIsPlaying(false);
+  EXPECT_EQ(renderClockBlock(proc), -1);
+
+  // Force a disarm and re-arm inside the read. The new run has the same
+  // initial time (-1), but must never receive the old callback's position.
+  host.position.setIsPlaying(true);
+  host.onRead = [&] {
+    proc.enableLiveClock(false);
+    proc.enableLiveClock(true);
+  };
+  EXPECT_EQ(renderClockBlock(proc), -1);
+  host.onRead = {};
+  EXPECT_EQ(renderClockBlock(proc), 1500);
+  proc.enableLiveClock(false);
+  EXPECT_EQ(proc.liveClockMs(), -1);
+  const int reads = host.reads;
+  EXPECT_EQ(renderClockBlock(proc), -1);
+  EXPECT_EQ(host.reads, reads);
+}
+
+TEST(GaplessPresetTest, LiveClockDistinguishesPrerollFromMissingOrInvalidTime) {
+  LivePlayHead host;
+  TONE3000Processor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  proc.enableLiveClock(true);
+  EXPECT_EQ(renderClockBlock(proc), -2);  // no playhead
+  proc.setPlayHead(&host);
+  host.available = false;
+  EXPECT_EQ(renderClockBlock(proc), -2);  // no transport report
+  host.available = true;
+  host.position.setIsPlaying(true);
+  EXPECT_EQ(renderClockBlock(proc), -2);  // playing without a timeline
+  host.position.setTimeInSamples(-1);
+  EXPECT_EQ(renderClockBlock(proc), -1);
+  host.position.setTimeInSamples({});
+  host.position.setTimeInSeconds(-0.0001);
+  EXPECT_EQ(renderClockBlock(proc), -1);
+  for (const double seconds : {std::numeric_limits<double>::quiet_NaN(),
+                               std::numeric_limits<double>::infinity(), 1.0e10}) {
+    host.position.setTimeInSeconds(seconds);
+    EXPECT_EQ(renderClockBlock(proc), -2);
+  }
+  host.position.setTimeInSamples(24000);
+  EXPECT_EQ(renderClockBlock(proc), 500);  // still a usable sample position
+  host.position.setTimeInSeconds(1.0);
+  EXPECT_EQ(renderClockBlock(proc), 1000);
+  proc.releaseResources();
+  EXPECT_EQ(proc.liveClockMs(), -1);
+}
+
+TEST(GaplessPresetTest, LiveClockStandaloneCountsRenderedSamplesAndRearmsBetweenBlocks) {
+  LivePlayHead host;
+  juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Standalone);
+  TONE3000Processor proc;
+  juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Undefined);
+  proc.setPlayHead(&host);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  ASSERT_FALSE(proc.liveUsesHostClock());
+  EXPECT_EQ(renderClockBlock(proc), -1);
+  proc.enableLiveClock(true);
+  EXPECT_EQ(proc.liveClockMs(), -1);
+  EXPECT_EQ(renderClockBlock(proc, 240), 0);
+  EXPECT_EQ(renderClockBlock(proc, 192), 5);
+  proc.enableLiveClock(true);
+  EXPECT_EQ(renderClockBlock(proc, 48), 9);
+  proc.releaseResources();
+  EXPECT_EQ(proc.liveClockMs(), -1);
+  proc.setPlayConfigDetails(2, 2, 96000.0, kBlock);
+  proc.prepareToPlay(96000.0, kBlock);
+  EXPECT_EQ(renderClockBlock(proc, 192), 10);
+  EXPECT_EQ(renderClockBlock(proc, 192), 12);
+  proc.enableLiveClock(false);
+  proc.enableLiveClock(true);
+  EXPECT_EQ(proc.liveClockMs(), -1);
+  EXPECT_EQ(renderClockBlock(proc, 192), 0);
+  EXPECT_EQ(renderClockBlock(proc, 192), 2);
+  EXPECT_EQ(host.reads, 0);
+}
+
+TEST(GaplessPresetTest, LiveClockLeavesAudioAndMidiUntouched) {
+  LivePlayHead host;
+  host.position.setIsPlaying(true);
+  host.position.setTimeInSeconds(4.0);
+  const auto sine = makeSine(kBlock, 250.0, 0.25f);
+  auto render = [&](bool armed) {
+    TONE3000Processor proc;
+    proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+    proc.prepareToPlay(kFs, kBlock);
+    proc.setPlayHead(&host);
+    proc.enableLiveClock(armed);
+    juce::AudioBuffer<float> audio(2, kBlock);
+    for (int c = 0; c < 2; ++c)
+      audio.copyFrom(c, 0, sine.data(), kBlock);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 99), 17);
+    proc.processBlock(audio, midi);
+    EXPECT_EQ(proc.liveClockMs(), armed ? 4000 : -1);
+    EXPECT_EQ(midi.getNumEvents(), 1);
+    for (const auto event : midi) {
+      EXPECT_EQ(event.samplePosition, 17);
+      EXPECT_TRUE(event.getMessage().isControllerOfType(11));
+      EXPECT_EQ(event.getMessage().getControllerValue(), 99);
+    }
+    return audio;
+  };
+  const auto baseline = render(false);
+  const auto armed = render(true);
+  ASSERT_GT(baseline.getMagnitude(0, kBlock), 0.0f);
+  for (int c = 0; c < 2; ++c)
+    EXPECT_TRUE(std::equal(baseline.getReadPointer(c), baseline.getReadPointer(c) + kBlock,
+                           armed.getReadPointer(c)));
 }
 
 juce::Result prepareLive(TONE3000Processor& proc, const juce::String& id) {

@@ -8,6 +8,7 @@
 #include "core/Help.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
+#include "services/CueTimes.h"
 #include "widgets/DotMeter.h"
 #include "widgets/form/FormStyle.h"
 
@@ -46,6 +47,33 @@ LiveView::LiveView(Services& services)
   for (auto* b : {&create_, &erase_, &add_, &remove_, &up_, &down_, &play_, &check_}) editor_.addAndMakeVisible(b);
   for (auto* select : {&lists_, &presets_, &slots_, &programs_}) editor_.addAndMakeVisible(select);
   editor_.addAndMakeVisible(name_);
+  editor_.addAndMakeVisible(time_);
+  for (auto* b : {&setTime_, &clearTime_, &midi_}) editor_.addAndMakeVisible(b);
+  addChildComponent(follow_);
+  time_.setAccessibleLabel("Time in the song, minutes and seconds");
+  time_.setPlaceholder("mm:ss.sss");
+  time_.setFont(Fonts::mono(form::kFieldPx));
+  time_.setCornerRadius(form::kFieldRadius);
+  time_.setBackground(theme::kBlack);
+  time_.setBorder(form::kFieldBorder);
+  time_.onEscape = [this] { finishEditing(); };
+  time_.onEnter = setTime_.onClick = [this] {
+    confirmDelete(false);
+    const auto ms = cueTimes::parse(time_.text());
+    if (!ms || *ms < 0) return message("Enter a time like 01:24 or 01:24.500.");
+    const auto result = set_.setTime(slot_, *ms);
+    message(result.failed() ? result.getErrorMessage() : "Press Done, then enable timed cues.");
+  };
+  clearTime_.onClick = [this] {
+    confirmDelete(false);
+    error_.clear();
+    const auto result = set_.setTime(slot_, cueTimes::manual);
+    if (result.failed()) message(result.getErrorMessage());
+  };
+  follow_.onClick = [this] { set_.setArmed(!set_.armed()); };
+  midi_.setLeadingIcon(Icon::Download, 16);
+  midi_.setDescription("Export timed positions as channel 1 Program Changes. Program zero selects position one.");
+  midi_.onClick = [this] { exportTrack(); };
   name_.setAccessibleLabel("New setlist name");
   name_.setPlaceholder("New setlist name");
   name_.setFontSize(form::kFieldPx);
@@ -158,8 +186,39 @@ LiveView::LiveView(Services& services)
 }
 
 LiveView::~LiveView() {
+  stopTimer();
   juce::Desktop::getInstance().removeFocusChangeListener(this);
   services_.meters.removeListener(this);
+}
+
+void LiveView::visibilityChanged() {
+  if (!isVisible()) set_.setArmed(false);
+}
+
+void LiveView::timerCallback() {
+  set_.followClock();
+  const auto ms = services_.backend.liveClockMs();
+  const int second = ms < 0 ? ms : ms / 1000;
+  if (std::exchange(second_, second) != second) repaint(0, 0, getWidth(), design::kHeaderHeight);
+}
+
+void LiveView::exportTrack() {
+  if (!set_.hasTimes()) return;
+  confirmDelete(false);
+  chooser_ = std::make_unique<juce::FileChooser>("Export Program Changes",
+      juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Live cues.mid"), "*.mid");
+  using Dialog = juce::FileBrowserComponent;
+  chooser_->launchAsync(Dialog::saveMode | Dialog::canSelectFiles | Dialog::warnAboutOverwriting,
+      [self = juce::Component::SafePointer<LiveView>(this), times = set_.times()](const juce::FileChooser& dialog) {
+        if (!self) return;
+        const auto dest = dialog.getResult();
+        if (dest == juce::File{}) return;
+        if (!dest.hasFileExtension("mid;midi")) return self->message("Choose a .mid filename.");
+        juce::MemoryOutputStream data;
+        const bool ok = cueTimes::writeMidi(times, data) && dest.replaceWithData(data.getData(), data.getDataSize());
+        self->message(ok ? "MIDI saved. Program 0 selects position 1 in setlist mode."
+                         : "Could not save this MIDI file.");
+      });
 }
 
 bool LiveView::handleShortcut(const juce::KeyPress& key) {
@@ -230,6 +289,8 @@ void LiveView::setEditing(bool edit) {
   programs_.close();
   confirmDelete(false);
   error_.clear();
+  set_.setArmed(false);
+  displayedSlot_ = -1;
   editing_ = edit;
   if (!editing_) set_.cancelCheck();
   label(edit_, editing_ ? "Done" : "Edit setlists");
@@ -260,8 +321,24 @@ void LiveView::updateEditor() {
     const auto status = set_.switching() && i == set_.cue() ? "Loading   "
                       : set_.error(i).isNotEmpty() ? "Unavailable   "
                       : i < set_.checked() ? "Offline OK   " : "";
-    slots.push_back({juce::String(i), position(i) + "   " + status + set_.slots()[i].name, {}});
+    const auto hint = custom ? cueTimes::display(set_.times()[i]) : juce::String{};
+    slots.push_back({juce::String(i), position(i) + "   " + status + set_.slots()[i].name, hint});
   }
+  const int ms = custom && entries ? set_.times()[slot_] : -1;
+  // A background preload can finish while the musician is typing.
+  if (displayedSlot_ != slot_ || displayedList_ != set_.selected() || displayedTime_ != ms) {
+    displayedSlot_ = slot_;
+    displayedList_ = set_.selected();
+    displayedTime_ = ms;
+    time_.setText(cueTimes::display(ms));
+  }
+  time_.setEnabled(custom && entries);
+  setTime_.setEnabled(custom && entries);
+  clearTime_.setEnabled(ms >= 0);
+#if JUCE_IOS || JUCE_ANDROID
+  midi_.setVisible(false);
+#endif
+  midi_.setEnabled(set_.hasTimes());
   slots_.setDisabled(set_.size() < 2);
   slots_.setOptions(std::move(slots));
   if (entries) slots_.setValue(juce::String(slot_));
@@ -299,6 +376,7 @@ juce::String LiveView::cueStatus() const {
 
 juce::String LiveView::cueLabel() const {
   const auto i = set_.cue();
+  if (i < 0 && set_.armed()) return "Last timed cue. Manual controls stay available.";
   if (i < 0) return set_.selected() ? "Edit setlists to add presets" : "Save a preset to get started";
   auto prompt = cueAction() + "   " + position(i) + "   " + set_.slots()[i].name;
   if (const auto status = cueStatus(); status.isNotEmpty()) prompt += "   /   " + status;
@@ -320,6 +398,18 @@ juce::String LiveView::checkLabel() const {
 
 void LiveView::sync() {
   if (editing_) updateEditor();
+  follow_.setVisible(!editing_ && set_.hasTimes());
+  follow_.setEnabled(!set_.switching());
+  const bool host = services_.backend.liveUsesHostClock();
+  label(follow_, set_.armed() ? "Stop cues" : host ? "Follow DAW" : "Start cues");
+  follow_.setDescription(set_.armed() ? "Return to manual switching."
+      : host ? "Switch at song times during playback and recording." : "Start from zero on the audio device clock.");
+  if (set_.armed()) {
+    if (!isTimerRunning()) startTimer(10);
+  } else {
+    stopTimer();
+    second_ = -3;
+  }
   previous_.setHelpText(editing_ ? juce::String{} : help::text(help::Key::livePrevious));
   next_.setHelpText(editing_ ? juce::String{} : help::text(help::Key::liveNext));
   tuner_.setHelpText(editing_ ? juce::String{} : help::text(help::Key::liveTuner));
@@ -368,6 +458,8 @@ void LiveView::resized() {
   exit_.setBounds(top.removeFromRight(112));
   top.removeFromRight(12);
   edit_.setBounds(top.removeFromRight(144));
+  top.removeFromRight(12);
+  follow_.setBounds(top.removeFromRight(136));
 
   auto footer = area.removeFromBottom(kMonitorHeight);
   clear_.setBounds(footer.removeFromRight(112).withSizeKeepingCentre(112, 38));
@@ -383,9 +475,9 @@ void LiveView::resized() {
   // and controls together on a tall display.
   const auto panel = readout_.withSizeKeepingCentre(readout_.getWidth(), juce::jmin(346, readout_.getHeight()));
   editor_.setBounds(panel.withTrimmedTop(40));
-  auto fields = editor_.getLocalBounds().reduced(kFormInset, 16);
+  auto fields = editor_.getLocalBounds().reduced(kFormInset, 10);
   const int height = form::fieldHeight();
-  const int gap = (fields.getHeight() - 4 * height) / 3;
+  const int gap = (fields.getHeight() - 5 * height) / 4;
   auto first = fields.removeFromTop(height).withTrimmedLeft(kLabelWidth);
   lists_.setBounds(first.removeFromLeft(280));
   first.removeFromLeft(12);
@@ -406,6 +498,14 @@ void LiveView::resized() {
     third.removeFromRight(b == &play_ ? 32 : 12);
   }
   slots_.setBounds(third);
+  fields.removeFromTop(gap);
+  auto timing = fields.removeFromTop(height).withTrimmedLeft(kLabelWidth);
+  time_.setBounds(timing.removeFromLeft(148));
+  timing.removeFromLeft(12);
+  setTime_.setBounds(timing.removeFromLeft(112));
+  timing.removeFromLeft(12);
+  clearTime_.setBounds(timing.removeFromLeft(112));
+  midi_.setBounds(timing.removeFromRight(144));
   auto actions = fields.removeFromBottom(height);
   check_.setBounds(actions.removeFromRight(144));
   actions.removeFromRight(form::kControlGap);
@@ -456,7 +556,7 @@ void LiveView::paintEditor(juce::Graphics& g, const juce::String& title) const {
   paint::text(g, title, heading, Fonts::sans(22, true), theme::kWhite);
   paint::fill(g, box.toFloat(), theme::kPanelCorner, theme::kSurface);
   paint::border(g, box.toFloat(), theme::kPanelCorner, theme::kBorder);
-  const auto caption = [&](const char* text, const SelectField& field) {
+  const auto caption = [&](const char* text, const juce::Component& field) {
     const auto line = field.getBounds().translated(box.getX(), box.getY());
     paint::text(g, text, line.withWidth(kLabelWidth).translated(-kLabelWidth, 0),
                 Fonts::sans(form::kLabelPx, true), theme::kWhite);
@@ -464,9 +564,13 @@ void LiveView::paintEditor(juce::Graphics& g, const juce::String& title) const {
   caption("Setlist", lists_);
   caption("Preset", presets_);
   caption("Position", slots_);
+  caption("Cue time", time_);
+  const auto hint = clearTime_.getBounds().withRight(midi_.getX() - 12)
+      .withLeft(clearTime_.getRight() + 16).translated(box.getX(), box.getY());
+  paint::text(g, "Optional, from song start", hint, Fonts::sans(form::kBodyPx), theme::kMuted);
 
   auto status = box.reduced(kFormInset, 0).withY(box.getY() + check_.getY()).withHeight(check_.getHeight());
-  const int divider = box.getY() + (slots_.getBottom() + check_.getY()) / 2;
+  const int divider = box.getY() + (time_.getBottom() + check_.getY()) / 2;
   paint::hairlineH(g, status.toFloat().getX(), status.toFloat().getRight(), static_cast<float>(divider),
                    theme::kBorder);
   status.removeFromRight(check_.getWidth() + programs_.getWidth() + 2 * form::kControlGap);
@@ -488,7 +592,7 @@ void LiveView::paintCue(juce::Graphics& g, juce::Rectangle<int> box) const {
   }
   // Reserve the status first so a long name cannot hide a failed load.
   const bool failed = !set_.switching() && set_.error(cue).isNotEmpty();
-  const auto action = cueAction() + "  " + position(cue);
+  const auto action = set_.armed() ? cueTimes::display(set_.times()[cue]) : cueAction() + "  " + position(cue);
   paint::text(g, action, row.removeFromLeft(138), Fonts::mono(17, true),
               failed ? theme::kBrandYellow : theme::kMuted);
   const auto status = cueStatus();
@@ -522,7 +626,14 @@ void LiveView::paint(juce::Graphics& g) {
   Brand::drawLogo(g, header.removeFromLeft(160).toFloat().withSizeKeepingCentre(160, 24));
   header.removeFromLeft(24);
   paint::text(g, "LIVE", header.removeFromLeft(72), Fonts::mono(18, true), theme::kBrandYellow);
-  paint::text(g, set_.lists()[set_.selected()].name, header.withRight(edit_.getX() - 20),
+  header = header.withRight((follow_.isVisible() ? follow_.getX() : edit_.getX()) - 20);
+  if (set_.armed()) {
+    auto clock = second_ >= 0 ? cueTimes::display(second_ * 1000)
+               : second_ == -2 ? juce::String("No position") : juce::String("Waiting");
+    paint::text(g, clock, header.removeFromRight(132), Fonts::mono(17, true),
+                theme::kBrandYellow, juce::Justification::centredRight);
+  }
+  paint::text(g, set_.lists()[set_.selected()].name, header,
               Fonts::sans(20, true), theme::kWhite);
   paint::hairlineH(g, 0, static_cast<float>(getWidth()), design::kHeaderHeight - 1, theme::kBorder);
 

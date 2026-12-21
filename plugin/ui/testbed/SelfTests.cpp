@@ -34,6 +34,7 @@
 #include "services/AudioClip.h"
 #include "services/BrowserState.h"
 #include "services/ChainStore.h"
+#include "services/CueTimes.h"
 #include "services/ConnectionGate.h"
 #include "services/LoopbackServer.h"
 #include "services/OAuth.h"
@@ -3368,6 +3369,119 @@ struct LivePerformanceTests : juce::UnitTest {
   void runTest() override {
     LiveScenario live(*this, "live-performance");
     if (!live.scenario) return;
+    beginTest("Song times round trip and export a sorted MIDI track with zero-based programs");
+    for (int ms : {0, 15, 500, 1010, 66005, cueTimes::limit - 1})
+      expect(cueTimes::parse(cueTimes::display(ms)) == ms);
+    for (const auto* bad : {"-1:00", "1:60", "1:20.", "2:03.4567", "1:2:3", "1440:00", "foo", "12"})
+      expect(!cueTimes::parse(bad), bad);
+    juce::MemoryOutputStream data;
+    expect(!cueTimes::writeMidi({-1}, data));
+    expect(cueTimes::writeMidi({12345, -1, 0, 3210}, data));
+    juce::MemoryInputStream input(data.getData(), data.getDataSize(), false);
+    juce::MidiFile file;
+    int type = -1;
+    expect(file.readFrom(input, false, &type));
+    expectEquals(type, 0);
+    expectEquals(file.getNumTracks(), 1);
+    file.convertTimestampTicksToSeconds();
+    std::vector<int> programsInFile, timesInFile;
+    if (const auto* track = file.getTrack(0))
+      for (const auto* event : *track) {
+        const auto& m = event->message;
+        if (m.isProgramChange()) {
+          expectEquals(m.getChannel(), 1);
+          programsInFile.push_back(m.getProgramChangeNumber());
+          timesInFile.push_back(juce::roundToInt(m.getTimeStamp() * 1000));
+        }
+      }
+    expect(programsInFile == std::vector<int>{2, 3, 0});
+    expect(timesInFile == std::vector<int>{0, 3210, 12345});
+
+    beginTest("Only a current cue may switch rigs after a stop, seek, loop or MIDI override");
+    {
+      juce::TemporaryFile xml(".xml");
+      juce::InterProcessLock lock("TONE3000.live-clock.test");
+      UiPrefsTests::Host prefs(xml.getFile(), lock);
+      MockBackend a(live.scenario->data.clone());
+      UiClock clock;
+      ChainStore chain(a, clock);
+      PresetStore bank(a, chain);
+      {
+        LiveSet timed(a, chain, bank, prefs.prefs);
+        expect(timed.create("Friday").wasOk());
+        for (auto id : {"factory-1", "factory-2", "user-1", "factory-1"})
+          expect(timed.append(id).wasOk());
+        expect(timed.setTime(1, 1000).wasOk());
+        expect(timed.setTime(2, 2000).wasOk());
+        expect(timed.setTime(3, 3000).wasOk());
+        expect(timed.setTime(0, 1000).failed());
+        expect(timed.move(3, -1).wasOk());
+        expect(timed.times() == std::vector<int>{-1, 1000, 3000, 2000});
+        expect(timed.move(2, 1).wasOk());
+        expect(timed.setProgramByPosition(true).wasOk());
+      }
+      {
+        LiveSet timed(a, chain, bank, prefs.prefs);
+        expect(timed.times() == std::vector<int>{-1, 1000, 2000, 3000});
+        expect(!a.clockEnabled && !timed.armed());
+        timed.setArmed(true);
+        const auto tick = [&](int ms) { a.clockMs = ms; timed.followClock(); };
+        expect(LiveScenario::until([&] { return timed.ready(); }));
+        tick(-2);
+        tick(999);
+        expectEquals(timed.current(), 0);
+        tick(1000);
+        expectEquals(timed.current(), 1);
+        tick(2100);
+        tick(-1);
+        expect(LiveScenario::until([&] { return timed.ready(); }));
+        expectEquals(timed.current(), 1);
+        tick(3100);
+        expect(LiveScenario::until([&] { tick(3100); return timed.current() == 3; }));
+        expectEquals(timed.cue(), -1);
+        tick(500);
+        expectEquals(timed.cue(), 1);
+        expect(LiveScenario::until([&] { return timed.ready(); }));
+        tick(1500);
+        expectEquals(timed.current(), 1);
+        expect(a.liveProgram(2));
+        expect(!a.clockEnabled && !timed.armed());
+        expect(LiveScenario::until([&] { return timed.current() == 2; }));
+        tick(3900);
+        expectEquals(timed.current(), 2);
+        expect(timed.remove(1).wasOk());
+        expect(timed.times() == std::vector<int>{-1, 2000, 3000});
+        timed.setArmed(true);
+      }
+      expect(!a.clockEnabled);
+      const auto bad = R"([{"name":"Friday","slots":[{"id":"user-1","name":"A"}],"cueTimesMs":[1,2]}])";
+      prefs.prefs.set("t3k.live.setlists", bad);
+      LiveSet invalid(a, chain, bank, prefs.prefs);
+      invalid.setArmed(true);
+      expect(!invalid.armed());
+      expect(invalid.setTime(0, 100).failed());
+      expectEquals(prefs.prefs.get("t3k.live.setlists"), juce::String(bad));
+    }
+
+    beginTest("An unavailable timed cue leaves the last rig playing and stops the clock");
+    {
+      juce::TemporaryFile xml(".xml");
+      juce::InterProcessLock lock("TONE3000.live-missing.test");
+      UiPrefsTests::Host prefs(xml.getFile(), lock);
+      prefs.prefs.set("t3k.live.selected", "Friday");
+      prefs.prefs.set("t3k.live.setlists",
+          R"([{"name":"Friday","slots":[{"id":"gone","name":"Lost"}],"cueTimesMs":[100]}])");
+      MockBackend a(live.scenario->data.clone());
+      UiClock clock;
+      ChainStore chain(a, clock);
+      PresetStore bank(a, chain);
+      LiveSet timed(a, chain, bank, prefs.prefs);
+      timed.setArmed(true);
+      a.clockMs = 100;
+      expect(LiveScenario::until([&] { timed.followClock(); return timed.missed(); }));
+      expect(!a.clockEnabled && !timed.armed());
+      expect(chain.state().preset && chain.state().preset->id == "factory-1");
+    }
     beginTest("Two hosts editing setlists see a conflict and can retry without losing either list");
     {
       juce::TemporaryFile file(".xml");
@@ -3580,6 +3694,30 @@ struct LivePerformanceTests : juce::UnitTest {
     } else {
       expect(false, "Move up available");
     }
+    beginTest("Clock controls require an explicit time and a separate start");
+    drive::submit(root, "mm:ss.sss", "00:60");
+    expect(LiveScenario::until([&] { return root.live()->getDescription().contains("Enter a time"); }));
+    drive::submit(root, "mm:ss.sss", "00:12.500");
+    expect(LiveScenario::until([&] { return root.live()->getDescription().contains("Press Done"); }));
+    press("Clear time");
+    drive::fill(root, "mm:ss.sss", "00:12.500");
+    press("Set time");
+    expect(!live.backend->clockEnabled);
+    press("Done");
+    press("Start cues");
+    expect(live.backend->clockEnabled);
+    root.setTunerShown(true);
+    expect(!live.backend->clockEnabled);
+    root.setTunerShown(false);
+    live.backend->hostClock = true;
+    press("Edit setlists");
+    press("Done");
+    press("Follow DAW");
+    expect(live.backend->clockEnabled);
+    press("Stop cues");
+    expect(!live.backend->clockEnabled);
+    press("Edit setlists");
+    live.backend->hostClock = false;
     beginTest("Program Change selects a position only when opted in for a named setlist");
     auto* programs = dynamic_cast<SelectField*>(drive::find(root, [](juce::Component& c) {
       return c.getName() == "MIDI Program Change";

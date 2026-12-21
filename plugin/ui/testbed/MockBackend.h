@@ -94,6 +94,16 @@ public:
   bool loadPreset(const juce::String& presetId) override;
   void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) override;
   bool playLivePreset(const juce::String& id) override;
+  bool hostClock = false;
+  bool clockEnabled = false;
+  int clockMs = -1;
+  bool liveUsesHostClock() const override { return hostClock; }
+  void enableLiveClock(bool enabled) override {
+    clockEnabled = enabled;
+    if (!enabled)
+      clockMs = -1;
+  }
+  int liveClockMs() const override { return clockEnabled ? clockMs : -1; }
   void setLiveStep(std::function<void(int)> step) override { liveStep = std::move(step); }
   std::function<void(int)> liveStep;
   bool forwardsMidiPrograms = true;

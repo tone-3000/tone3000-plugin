@@ -34679,6 +34679,106 @@
    "hasDrive": true
   },
   {
+   "id": "live-cue-editor",
+   "section": "chrome",
+   "title": "Song cues, editor",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-ready",
+   "section": "chrome",
+   "title": "Song cues, ready",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-intro",
+   "section": "chrome",
+   "title": "Song cues, intro",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-verse",
+   "section": "chrome",
+   "title": "Song cues, verse",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-solo",
+   "section": "chrome",
+   "title": "Song cues, solo",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
    "id": "live-setlists",
    "section": "chrome",
    "title": "Edit setlists",

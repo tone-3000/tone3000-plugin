@@ -13,13 +13,14 @@
 
 namespace t3k::ui {
 
-class LiveView : public juce::Component, private MeterStore::Listener, private juce::FocusChangeListener {
+class LiveView : public juce::Component, private MeterStore::Listener, private juce::FocusChangeListener, private juce::Timer {
 public:
   explicit LiveView(Services&);
   ~LiveView() override;
 
   std::function<void()> onTuner, onClose;
   bool finishEditing();
+  void stopCues() { set_.setArmed(false); }
   bool handleShortcut(const juce::KeyPress&);
   void releaseStepKeys();
   void focusTuner() { tuner_.grabKeyboardFocus(); }
@@ -30,6 +31,9 @@ public:
   }
 
 private:
+  void timerCallback() override;
+  void visibilityChanged() override;
+  void exportTrack();
   void globalFocusChanged(juce::Component*) override;
   void meterChanged(const juce::String& id) override;
   void cpuChanged() override { updateMonitors(); }
@@ -58,7 +62,11 @@ private:
   a11y::AccessibleGroup editor_{"Edit setlists"};
   SelectField lists_{"Setlist"}, slots_{"Setlist position"}, presets_{"Preset to add"};
   SelectField programs_{"MIDI Program Change"};
-  TextField name_;
+  TextField name_, time_;
+  PillButton setTime_{"Set time", Style::outline}, clearTime_{"Clear time", Style::outline};
+  PillButton midi_{"Export MIDI", Style::outline}, follow_{"Start cues", Style::outline};
+  std::unique_ptr<juce::FileChooser> chooser_;
+  int displayedSlot_ = -1, displayedList_ = -1, displayedTime_ = -1, second_ = -3;
   PillButton create_{"Create", Style::outline}, erase_{"Delete list", Style::outline};
   PillButton add_{"Add preset", Style::outline}, remove_{"Remove", Style::outline};
   PillButton up_{"Move up", Style::outline}, down_{"Move down", Style::outline};

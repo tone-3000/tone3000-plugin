@@ -537,6 +537,11 @@ public:
   // Both calls and the completion are on the message thread.
   void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done);
   bool playLivePreset(const juce::String& id);
+  // Arm on the message thread. Poll for block-start song time in ms,
+  // -1 when stopped / awaiting audio, or -2 for unavailable host time.
+  bool liveUsesHostClock() const noexcept { return !isStandalone(); }
+  void enableLiveClock(bool enabled) noexcept;
+  int liveClockMs() const noexcept { return liveClock.load(std::memory_order_relaxed).ms; }
   bool renamePreset(const juce::String& presetId, const juce::String& newName);
   bool deletePreset(const juce::String& presetId);
   // Move a preset by `delta` steps within its browser section (negative =
@@ -1281,6 +1286,20 @@ private:
   // The engines the restore in progress may install; set by applyPreset for
   // the span of its restore, under chainMutex.
   std::map<std::string, StagedEngine>* stagedEngines = nullptr;
+
+  // The message thread advances the generation on every arm/disarm. Keep it
+  // in the same word as the reading so an in-flight block can't publish into
+  // a new run, even if both toggles happened during one callback.
+  struct LiveClock {
+    juce::uint32 generation = 0;
+    int ms = -1;
+    bool enabled() const noexcept { return (generation & 1u) != 0; }
+  };
+  static_assert(std::atomic<LiveClock>::is_always_lock_free);
+  std::atomic<LiveClock> liveClock{LiveClock{}};
+  juce::uint32 standaloneClockGeneration = 0;  // audio thread only
+  double standaloneClockSamples = 0.0;
+  void updateLiveClock(LiveClock clock, int numSamples) noexcept;
 
   // Milliseconds timestamp of the last processBlock, for isAudioActive().
   std::atomic<juce::int64> lastAudioCallbackMs{0};
