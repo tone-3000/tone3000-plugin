@@ -1,4 +1,5 @@
 #include "LiveSet.h"
+#include <limits>
 #include "CueTimes.h"
 
 #include <algorithm>
@@ -80,8 +81,8 @@ void LiveSet::load() {
         } else {
           for (int i = 0; i < times->size(); ++i) {
             const auto& value = times->getReference(i);
-            const int ms = static_cast<int>(value);
-            if (!value.isInt() || ms < -1 || ms >= cueTimes::limit ||
+            const int ms = value.isInt() ? static_cast<int>(value) : cueTimes::limit;
+            if (ms < -1 || ms >= cueTimes::limit ||
                 (ms >= 0 && std::find(list.times.begin(), list.times.end(), ms) != list.times.end())) {
               writable_ = false;
               list.times.assign(list.slots.size(), cueTimes::manual);
@@ -246,7 +247,9 @@ void LiveSet::setArmed(bool enabled) {
 // directly. A seek or stop can invalidate it while the worker is running.
 void LiveSet::followClock() {
   if (!armed_) return;
-  const auto window = cueTimes::at(times(), backend_.liveClockMs());
+  const int ms = backend_.liveClockMs();
+  if (ms < 0) return;  // Preserve the staged cue across a pause or missing host block.
+  const auto window = cueTimes::at(times(), ms);
   const bool due = window.due >= 0 && window.due != current_;
   const int wanted = due ? window.due : window.next;
   if (wanted != cue_) {
@@ -259,7 +262,8 @@ void LiveSet::followClock() {
     missed_ = true;
     return notify();
   }
-  if (ready_) commit();
+  if (ready_) commit({times()[window.due], window.next < 0 ? std::numeric_limits<int>::max()
+                                                         : times()[window.next]});
 }
 
 void LiveSet::reset(int occurrence) {
@@ -367,10 +371,10 @@ void LiveSet::play(int index) {
   }
 }
 
-void LiveSet::commit() {
+void LiveSet::commit(juce::Range<int> cueWindow) {
   switching_ = ready_ = false;
   const auto id = slots()[cue_].id;
-  if (!backend_.playLivePreset(id)) {
+  if (!backend_.playLivePreset(id, cueWindow)) {
     // A program change can invalidate our staged engines while leaving
     // the same preset id selected. Honour this press at the original slot.
     prepare(cue_, !armed_);

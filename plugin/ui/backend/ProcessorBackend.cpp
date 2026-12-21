@@ -168,8 +168,8 @@ bool ProcessorBackend::loadPreset(const juce::String& presetId) {
 void ProcessorBackend::prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) {
   processor_.prepareLivePreset(id, std::move(done));
 }
-bool ProcessorBackend::playLivePreset(const juce::String& id) {
-  return processor_.playLivePreset(id);
+bool ProcessorBackend::playLivePreset(const juce::String& id, juce::Range<int> cueWindow) {
+  return processor_.playLivePreset(id, cueWindow);
 }
 bool ProcessorBackend::liveUsesHostClock() const { return processor_.liveUsesHostClock(); }
 void ProcessorBackend::enableLiveClock(bool enabled) { processor_.enableLiveClock(enabled); }

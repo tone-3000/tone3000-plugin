@@ -394,7 +394,7 @@ void TONE3000Processor::deliverLivePreset() {
   if (auto done = std::move(liveDone)) done(result);
 }
 
-bool TONE3000Processor::playLivePreset(const juce::String& id) {
+bool TONE3000Processor::playLivePreset(const juce::String& id, juce::Range<int> cueWindow) {
   if (!preparedLive || preparedLive->presetId != id || preparedLive->liveOwner != presetStageGeneration.load())
     return false;
   // A device or input change can invalidate a cue after preflight. Let
@@ -413,10 +413,9 @@ bool TONE3000Processor::playLivePreset(const juce::String& id) {
       return false;
   }
 
+  if (!cueWindow.isEmpty() && !cueWindow.contains(liveClockMs())) return false;
   auto staged = std::move(preparedLive);
-  supersedeStagedPreset();
-  applyPreset(id, staged->preset, staged.get());
-  return true;
+  return applyPreset(id, staged->preset, staged.get(), cueWindow);
 }
 
 bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
@@ -449,8 +448,8 @@ int TONE3000Processor::supersedeStagedPreset() {
   return presetStageGeneration.fetch_add(1) + 1;
 }
 
-void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
-                                    StagedPreset* staged) {
+bool TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                                    StagedPreset* staged, juce::Range<int> cueWindow) {
   // The whole chain is replaced and the faceplate parameters jump with it,
   // so the output is muted across the splice.
   ChainEditFade editFade(*this, kSwitchFadeSeconds);
@@ -458,6 +457,13 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
+    // A DAW can stop, seek or loop while ChainEditFade waits for audio.
+    // Recheck before changing either the playing rig or pending requests.
+    if (!cueWindow.isEmpty() && !cueWindow.contains(liveClockMs())) return false;
+    if (staged && staged->liveOwner) {
+      if (*staged->liveOwner != presetStageGeneration.load()) return false;
+      supersedeStagedPreset();
+    }
     pushChainHistory();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"),
@@ -488,6 +494,7 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   // hold the mute until they land (bounded), so the chain never comes back
   // up on unloaded pass-through blocks.
   editFade.releaseWhenChainLoadsSettle();
+  return true;
 }
 
 void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {

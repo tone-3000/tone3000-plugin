@@ -63,7 +63,7 @@ private:
   void disarm();
   void cueNext();
   void prepare(int index, bool playOnReady);
-  void commit();
+  void commit(juce::Range<int> cueWindow = {});
   void notify();
 
   Backend& backend_;

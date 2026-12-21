@@ -74,7 +74,7 @@ LiveView::LiveView(Services& services)
   };
   follow_.onClick = [this] { set_.setArmed(!set_.armed()); };
   midi_.setLeadingIcon(Icon::Download, 16);
-  midi_.setDescription("Export timed positions as channel 1 Program Changes. Program zero selects position one.");
+  midi_.setDescription("Export channel 1 Program Changes. On the receiving device select PC uses setlist.");
   midi_.onClick = [this] { exportTrack(); };
   name_.setAccessibleLabel("New setlist name");
   name_.setPlaceholder("New setlist name");
@@ -149,6 +149,7 @@ LiveView::LiveView(Services& services)
   remove_.onClick = [this] {
     confirmDelete(false);
     feedback_.clear();
+    displayedSlot_ = -1;  // The next occurrence can have the same index and saved time.
     const auto result = set_.remove(slot_);
     if (result.failed()) message(result.getErrorMessage());
   };
@@ -226,8 +227,10 @@ void LiveView::exportTrack() {
         if (!dest.hasFileExtension("mid;midi")) return self->message("Choose a .mid filename.");
         juce::MemoryOutputStream data;
         const bool ok = cueTimes::writeMidi(times, data) && dest.replaceWithData(data.getData(), data.getDataSize());
-        self->message(ok ? "MIDI saved. Program 0 selects position 1 in setlist mode."
-                         : "Could not save this MIDI file.", !ok);
+        if (!ok) return self->message("Could not save this MIDI file.");
+        if (!self->services_.backend.receivesMidiPrograms())
+          return self->message("MIDI saved. Use Follow DAW here. VST3 programs select library presets.");
+        self->message("MIDI saved. Select PC uses setlist on the receiving instance.", false);
       });
 }
 

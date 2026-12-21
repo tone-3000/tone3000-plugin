@@ -408,7 +408,8 @@ void MockBackend::prepareLivePreset(const juce::String& id, std::function<void(j
   });
 }
 
-bool MockBackend::playLivePreset(const juce::String& id) {
+bool MockBackend::playLivePreset(const juce::String& id, juce::Range<int> cueWindow) {
+  if (!cueWindow.isEmpty() && !cueWindow.contains(liveClockMs())) return false;
   if (!liveCue_ || *liveCue_ != id) return false;
   liveCue_.reset();
   return loadPreset(id);

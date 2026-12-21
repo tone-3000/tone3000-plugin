@@ -536,7 +536,7 @@ public:
   // playing chain. A new request replaces the last, an empty id cancels.
   // Both calls and the completion are on the message thread.
   void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done);
-  bool playLivePreset(const juce::String& id);
+  bool playLivePreset(const juce::String& id, juce::Range<int> cueWindow = {});
   // Arm on the message thread. Poll for block-start song time in ms,
   // -1 when stopped / awaiting audio, or -2 for unavailable host time.
   bool liveUsesHostClock() const noexcept { return !isStandalone(); }
@@ -1249,8 +1249,8 @@ private:
   /** The splice: mute over the switch ramp, restore the chain (installing
       `staged`'s engines where it has them), set the faceplate parameters,
       release. Message thread. */
-  void applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
-                   StagedPreset* staged = nullptr);
+  bool applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                   StagedPreset* staged = nullptr, juce::Range<int> cueWindow = {});
   /** Restore hook (reconcileChainFromTree): install the engine staged for
       `block`. False when none fits, and the block loads in the background. */
   bool installStagedEngine(ChainBlock& block);

@@ -410,6 +410,45 @@ juce::Result prepareLive(TONE3000Processor& proc, const juce::String& id) {
   return result;
 }
 
+TEST(GaplessPresetTest, TimedLiveCueRechecksTransportAfterWaitingForAudio) {
+  TempPresetDir tmp;
+  LivePlayHead host;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  proc.setPlayHead(&host);
+  const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
+  ASSERT_TRUE(pumpUntilActive(proc, b));
+  proc.enableLiveClock(true);
+  for (int target : {-1, 999, 2000, 1500}) {
+    ASSERT_TRUE(prepareLive(proc, a).wasOk());
+    host.position.setIsPlaying(true);
+    host.position.setTimeInSeconds(1.0);
+    ASSERT_EQ(renderClockBlock(proc), 1000);
+
+    // Advance the transport only after the switch has requested a fade.
+    bool observed = false;
+    std::thread audio([&] {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (!proc.isChainEditFadeHeld())
+        if (std::chrono::steady_clock::now() >= deadline) return;
+      observed = true;
+      host.position.setIsPlaying(target >= 0);
+      host.position.setTimeInSeconds(target / 1000.0);
+      renderClockBlock(proc, 0);
+      for (int i = 0; i < 4; ++i) renderClockBlock(proc);
+    });
+    const bool played = proc.playLivePreset(a, {1000, 2000});
+    audio.join();
+    ASSERT_TRUE(observed);
+    const bool valid = target == 1500;
+    EXPECT_EQ(played, valid) << target;
+    EXPECT_EQ(activePresetId(proc), valid ? a : b) << target;
+  }
+}
+
 TEST(GaplessPresetTest, LivePreflightIsSilentCancellableAndConsumedOnce) {
   TempPresetDir tmp;
   ChainTestProcessor proc;

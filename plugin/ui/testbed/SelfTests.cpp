@@ -3433,7 +3433,9 @@ struct LivePerformanceTests : juce::UnitTest {
         tick(1000);
         expectEquals(timed.current(), 1);
         tick(2100);
+        const int staged = timed.cue();
         tick(-1);
+        expectEquals(timed.cue(), staged, "Pausing must not evict the next rig");
         expect(LiveScenario::until([&] { return timed.ready(); }));
         expectEquals(timed.current(), 1);
         tick(3100);
@@ -3697,6 +3699,11 @@ struct LivePerformanceTests : juce::UnitTest {
     beginTest("Clock controls require an explicit time and a separate start");
     auto* cueTime = drive::inputWithPlaceholder(root, "mm:ss.sss");
     expect(cueTime && cueTime->getTitle().contains("from song start"));
+    drive::fill(root, "mm:ss.sss", "02:22");
+    press("Remove");
+    expect(cueTime && cueTime->getText().isEmpty(), "A replacement slot cannot inherit an unsaved time");
+    press("Add preset");
+    press("Move up");
     drive::submit(root, "mm:ss.sss", "00:60");
     expect(LiveScenario::until([&] { return root.live()->getDescription().contains("Enter a time"); }));
     drive::submit(root, "mm:ss.sss", "00:12.500");

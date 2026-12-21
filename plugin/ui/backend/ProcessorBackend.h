@@ -72,7 +72,7 @@ public:
   juce::var savePreset(const juce::String& name) override;
   bool loadPreset(const juce::String& presetId) override;
   void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) override;
-  bool playLivePreset(const juce::String& id) override;
+  bool playLivePreset(const juce::String& id, juce::Range<int> cueWindow) override;
   bool liveUsesHostClock() const override;
   void enableLiveClock(bool enabled) override;
   int liveClockMs() const override;

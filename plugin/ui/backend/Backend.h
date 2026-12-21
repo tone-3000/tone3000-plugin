@@ -102,7 +102,7 @@ public:
   // Performance view. A new preparation supersedes the last, including
   // its callback. An empty id releases the slot on close.
   virtual void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) = 0;
-  virtual bool playLivePreset(const juce::String& id) = 0;
+  virtual bool playLivePreset(const juce::String& id, juce::Range<int> cueWindow) = 0;
   // The host supplies song time in plugins. Standalone counts audio rendered
   // since arming. A reading of -1 means stopped or waiting for the first
   // block, -2 means the host can't provide a usable position.
