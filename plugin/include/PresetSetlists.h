@@ -19,6 +19,7 @@ struct List {
   juce::String name;
   bool programByPosition = false;
   std::vector<Slot> slots;
+  juce::var cueTimesMs;  // Optional. Times belong to occurrences, not preset IDs.
 };
 
 inline juce::Result read(const juce::var& data, std::vector<List>& lists,
@@ -33,7 +34,21 @@ inline juce::Result read(const juce::var& data, std::vector<List>& lists,
         !slots || slots->size() > kMaxSlots ||
         (item.hasProperty("programByPosition") && !item["programByPosition"].isBool()))
       return juce::Result::fail("Invalid setlist. Check the backup and app version.");
-    List list{name, static_cast<bool>(item["programByPosition"]), {}};
+    List list{name, static_cast<bool>(item["programByPosition"]), {}, {}};
+    if (item.hasProperty("cueTimesMs")) {
+      const auto* times = item["cueTimesMs"].getArray();
+      if (!times || times->size() != slots->size())
+        return juce::Result::fail("Invalid cue times. Each setlist position needs one entry.");
+      std::set<int> used;
+      for (const auto& value : *times) {
+        if (!value.isInt()) return juce::Result::fail("Invalid cue time. Expected whole milliseconds.");
+        const int ms = static_cast<int>(value);
+        // -1 marks a manual slot. Timed positions share a single 24-hour timeline.
+        if (ms < -1 || ms >= 86400000 || (ms >= 0 && !used.insert(ms).second))
+          return juce::Result::fail("Invalid or duplicate cue time.");
+      }
+      list.cueTimesMs = item["cueTimesMs"];
+    }
     for (const auto& slot : *slots) {
       if (importedIds != nullptr) {
         // Preserve a deleted position without ever binding it to a local
@@ -57,11 +72,12 @@ inline juce::Result read(const juce::var& data, std::vector<List>& lists,
   return juce::Result::ok();
 }
 
-inline juce::var makeList(const juce::String& name, const juce::Array<juce::var>& slots, bool byPosition) {
+inline juce::var makeList(const juce::String& name, const juce::Array<juce::var>& slots, const List& list) {
   auto* item = new juce::DynamicObject();
   item->setProperty("name", name);
   item->setProperty("slots", slots);
-  if (byPosition) item->setProperty("programByPosition", true);
+  if (list.programByPosition) item->setProperty("programByPosition", true);
+  if (list.cueTimesMs.isArray()) item->setProperty("cueTimesMs", list.cueTimesMs);
   return juce::var(item);
 }
 
@@ -80,7 +96,7 @@ inline juce::var encode(const std::vector<List>& lists, const std::map<juce::Str
         slots.add(juce::var(missing));
       }
     }
-    out.add(makeList(list.name, slots, list.programByPosition));
+    out.add(makeList(list.name, slots, list));
   }
   return out;
 }
@@ -111,7 +127,7 @@ inline juce::Result append(juce::var& current, const std::vector<List>& added,
       slot->setProperty("name", it == names.end() ? position.name : it->second);
       slots.add(juce::var(slot));
     }
-    current.append(makeList(title, slots, list.programByPosition));
+    current.append(makeList(title, slots, list));
   }
   return juce::Result::ok();
 }

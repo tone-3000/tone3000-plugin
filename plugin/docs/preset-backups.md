@@ -20,6 +20,12 @@ The checklist is only a reminder. It never authorizes or installs a plug-in. It 
 3. On the other machine, choose **Plugin Settings** → **Import Presets** and pick the ZIP. A standalone `.t3kpreset` works too if you need only one sound.
 4. Disconnect the network and load the imported presets. In a build with Live, reopen Live and select the imported setlist. Check its first sound, repeated positions and last sound. In a build with Scenes, recall each saved scene.
 
+Timed changes travel with each position in a setlist. If the verse plays twice,
+the two occurrences keep their own times. Untimed positions stay manual.
+In a build with timed Live cues, select the imported list and enable the clock
+when you are ready. Import never starts playback. Older readers can ignore
+the optional times and may lose them if you edit or re-export the list there.
+
 For example, importing a set that plays Verse, Chorus, Verse into a library that already has Verse creates Verse (2). Both verse positions point at that same new copy. The old Verse stays untouched. A second Festival setlist becomes Festival (2).
 
 ## What travels
@@ -30,7 +36,7 @@ For example, importing a set that plays Verse, Chorus, Verse into a library that
 | Built-in effect order, settings, block EQ, routing and bypass state | Running delay and reverb tails, A/B scratch copies and MIDI assignments |
 | Plug-in format, slot identity and the state each plug-in saved | Plug-in software, licenses, local approval records and external sample libraries |
 | Saved scenes inside a preset, if present | Audio device, calibration profiles and MIDI mappings |
-| Custom setlists, repeated positions, program-by-position mode and the factory presets they use | The selected setlist, account session and other app preferences |
+| Custom setlists, repeated positions, optional cue times, program-by-position mode and the factory presets they use | The selected setlist, account session and other app preferences |
 
 Factory sounds used in a set become user copies on import. Unused factory sounds stay out of the archive. For a folder with multiple models, only the variants embedded when you saved the preset travel with it. Keep the original folder if you need every variant.
 

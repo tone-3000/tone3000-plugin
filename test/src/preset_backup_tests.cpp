@@ -204,7 +204,7 @@ TEST(PresetBackupTest, RejectsAFileThatIsNeitherAPresetNorABackup) {
 }
 
 juce::String concert(const juce::String& verse, const juce::String& chorus) {
-  return R"([{"name":"Festival","programByPosition":true,"slots":[{"id":")" + verse +
+  return R"([{"name":"Festival","programByPosition":true,"cueTimesMs":[0,-1,32500],"slots":[{"id":")" + verse +
          R"(","name":"Old name"},{"id":")" + chorus + R"(","name":"Chorus"},{"id":")" +
          verse + R"(","name":"Old name"}]}])";
 }
@@ -406,6 +406,11 @@ TEST(PresetBackupTest, RestoresEachArchiveWithItsOwnIdsRepeatedPositionsAndScene
   EXPECT_NE(lists[1]["slots"][0]["id"].toString(), lists[2]["slots"][0]["id"].toString());
   for (int i = 1; i <= 2; ++i) {
     EXPECT_TRUE(static_cast<bool>(lists[i]["programByPosition"]));
+    const auto& times = lists[i]["cueTimesMs"];
+    ASSERT_EQ(times.size(), 3);
+    EXPECT_EQ(static_cast<int>(times[0]), 0);
+    EXPECT_EQ(static_cast<int>(times[1]), -1);
+    EXPECT_EQ(static_cast<int>(times[2]), 32500);
     const auto& slots = lists[i]["slots"];
     ASSERT_EQ(slots.size(), 3);
     const auto verse = slots[0]["id"].toString();
@@ -750,6 +755,17 @@ TEST(PresetBackupTest, LegacyArchiveWorksButChangedPayloadAndBadPositionsFailBef
   ASSERT_TRUE(original.replaceWithData(data.getData(), data.getSize()));
   writeZip(bad, juce::JSON::toString(index), {{filename, original}});
   EXPECT_TRUE(store.importPresets({old, bad}).getErrorMessage().contains("missing preset"));
+
+  // Malformed timing must abort both archives before writing any presets.
+  index["setlists"][0]["slots"].getArray()->set(0, 0);
+  int caseIndex = 0;
+  for (const auto* invalid : {"[0]", "[0,1,1]", "[-2,-1,-1]", "[0,-1,86400000]", "[0,1.5,2]"}) {
+    index["setlists"][0].getDynamicObject()->setProperty("cueTimesMs", juce::JSON::parse(invalid));
+    const auto invalidTimes = tmp.dir.getChildFile("bad-time-" + juce::String(++caseIndex) + ".zip");
+    writeZip(invalidTimes, juce::JSON::toString(index), {{filename, original}});
+    EXPECT_TRUE(store.importPresets({old, invalidTimes}).getErrorMessage().contains("cue time")) << invalid;
+    EXPECT_EQ(store.list().size(), 1u);
+  }
   EXPECT_EQ(store.list().size(), 1u);
 }
 
