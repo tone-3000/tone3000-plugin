@@ -146,12 +146,22 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     const int activeModelId = blockState.getProperty("activeModelId", 0);
     const bool modelChanged = block->activeModelId != activeModelId;
     const juce::String toneJson = blockState.getProperty("toneJson").toString();
-    // Re-parse the cached tone var/summary only when the tone actually
-    // changed (reused blocks keep theirs; fresh blocks always parse).
-    if (!block->toneVar.isObject() || block->toneJson != toneJson)
+    if (liveCue) {
+      // Reuse the preflight result. Even resolving an existing image URL
+      // can hit a slow volume while the output is muted.
+      const auto it = stagedEngines->find(blockId);
+      jassert(it != stagedEngines->end());
+      if (it != stagedEngines->end()) {
+        block->toneId = toneId;
+        block->toneJson = toneJson;
+        block->toneVar = it->second.tone;
+        block->toneSummary = it->second.summary;
+      }
+    } else if (!block->toneVar.isObject() || block->toneJson != toneJson) {
       setToneOnBlock(*block, toneId, toneJson, juce::JSON::parse(toneJson));
-    else
+    } else {
       block->toneId = toneId;
+    }
     block->activeModelId = activeModelId;
 
     // Live has already restored the stash on its staging worker.

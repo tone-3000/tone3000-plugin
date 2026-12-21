@@ -288,7 +288,21 @@ TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
       TONE3000Processor live;
       live.setPresetStoreForTesting(presets);
       live.prepareToPlay(48000, 256);
-      live.prepareLivePreset(presetId, [&](juce::Result ready) {
+      // Simulate a preset copied from a different machine. Its former
+      // absolute path is missing, so preflight resolves the local copy.
+      const auto foreign = temp.getFile().getChildFile(stash.getFileName());
+      const auto store = live.presetStoreForTransfer();
+      auto saved = store.load(presetId);
+      auto block = saved.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks")
+                       .getChildWithProperty("type", juce::String(model).endsWith(".nam") ? "nam" : "ir");
+      ASSERT_TRUE(block.isValid());
+      auto tone = juce::JSON::parse(block["toneJson"].toString());
+      ASSERT_NE(tone.getDynamicObject(), nullptr);
+      tone.getDynamicObject()->setProperty("local_image", juce::URL(foreign).toString(false));
+      block.setProperty("toneJson", juce::JSON::toString(tone), nullptr);
+      const auto imported = store.save("Imported", saved).id;
+      ASSERT_TRUE(imported.isNotEmpty());
+      live.prepareLivePreset(imported, [&](juce::Result ready) {
         EXPECT_TRUE(ready.wasOk()) << ready.getErrorMessage();
         delivered = true;
       });
@@ -297,7 +311,10 @@ TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
         juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
       ASSERT_TRUE(delivered);
       EXPECT_TRUE(stash.existsAsFile());
-      ASSERT_TRUE(live.playLivePreset(presetId));
+      // A late change at the foreign path would make a fresh lookup
+      // reject the URL as outside the stash. Use the prepared summary.
+      ASSERT_TRUE(foreign.create());
+      ASSERT_TRUE(live.playLivePreset(imported));
       EXPECT_EQ(artworkOf(firstToneBlock(live)["tone"]), stash);
     }
     ASSERT_TRUE(stash.deleteFile());

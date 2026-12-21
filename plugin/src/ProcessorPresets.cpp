@@ -367,8 +367,13 @@ void TONE3000Processor::buildLivePreset() {
       for (const auto side : kChainSides)
         for (const auto& block : snapshot.getChildWithName(chainSideTreeName(side))) {
           if (staged->generation != liveGeneration.load()) return;
-          if (block.hasType("ChainBlock") && block["type"].toString() != "insert")
-            restoreBlockArtwork(block);
+          if (!block.hasType("ChainBlock")) continue;
+          auto it = staged->engines.find(block["id"].toString().toStdString());
+          if (it == staged->engines.end()) continue;  // Empty insert.
+          restoreBlockArtwork(block);
+          auto& engine = it->second;
+          engine.tone = juce::JSON::parse(block["toneJson"].toString());
+          engine.summary = makeToneSummary(engine.tone);
         }
     }
     if (!prepareStagedEngines(*staged, liveGeneration)) return;
@@ -404,16 +409,14 @@ void TONE3000Processor::deliverLivePreset() {
   if (auto done = std::move(liveDone)) done(result);
 }
 
-bool TONE3000Processor::playLivePreset(const juce::String& id, juce::Range<int> cueWindow) {
-  if (!preparedLive || preparedLive->presetId != id || preparedLive->liveOwner != presetStageGeneration.load())
-    return false;
+bool TONE3000Processor::liveSetupMatches(const StagedPreset& staged) const {
   // A device or input change can invalidate a cue after preflight. Let
   // LiveSet prepare it again while the old rig is still playing.
-  const int voices = livePresetVoices(preparedLive->preset);
+  const int voices = livePresetVoices(staged.preset);
   const int factor = chainOversampleFactor.load();
   const int domainSize = chainDomainBlockSize();
   const int irSize = irConvolverBlockSize();
-  for (const auto& entry : preparedLive->engines) {
+  for (const auto& entry : staged.engines) {
     const auto& model = entry.second.prepared;
     if (model.namEngine && (model.namEngine->getVoiceCount() != voices ||
                             model.namEngine->getOversampleFactor() != factor ||
@@ -422,7 +425,13 @@ bool TONE3000Processor::playLivePreset(const juce::String& id, juce::Range<int> 
     if (model.convolverMono && model.preparedIrBlockSize != irSize)
       return false;
   }
+  return true;
+}
 
+bool TONE3000Processor::playLivePreset(const juce::String& id, juce::Range<int> cueWindow) {
+  if (!preparedLive || preparedLive->presetId != id || preparedLive->liveOwner != presetStageGeneration.load())
+    return false;
+  if (!liveSetupMatches(*preparedLive)) return false;
   if (!cueWindow.isEmpty() && !cueWindow.contains(liveClockMs())) return false;
   auto staged = std::move(preparedLive);
   return applyPreset(id, staged->preset, staged.get(), cueWindow);
@@ -472,7 +481,10 @@ bool TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     // Recheck before changing either the playing rig or pending requests.
     if (!cueWindow.isEmpty() && !cueWindow.contains(liveClockMs())) return false;
     if (liveCue) {
-      if (*staged->liveOwner != presetStageGeneration.load()) return false;
+      // Preparation can become stale while waiting for the audio fade.
+      // Refuse the cue instead of rebuilding a convolver under the lock.
+      if (*staged->liveOwner != presetStageGeneration.load() || !liveSetupMatches(*staged))
+        return false;
       supersedeStagedPreset();
     }
     pushChainHistory();

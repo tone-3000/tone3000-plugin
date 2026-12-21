@@ -1227,6 +1227,8 @@ private:
     double slimSize = 0.0;
     std::vector<uint8_t> bytes;
     PreparedBlockModel prepared;
+    // A Live cue also resolves the local artwork URL before the fade.
+    juce::var tone, summary;
     // Keep an outgoing Live engine alive until the splice releases chainMutex.
     std::unique_ptr<NamEngine> retiredNam;
   };
@@ -1251,6 +1253,7 @@ private:
   bool prepareStagedEngines(StagedPreset& staged, const std::atomic<int>& generation);
   void buildLivePreset();
   void deliverLivePreset();
+  bool liveSetupMatches(const StagedPreset& staged) const;
   /** Stage job: build every planned engine, then hand the preset to the
       message thread (handleAsyncUpdate) for the splice. */
   void buildStagedPreset(const std::shared_ptr<StagedPreset>& staged);
