@@ -73,16 +73,17 @@ registers its self-tests with ctest; see
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release   # or Debug
 ```
 
-On Windows x64, the release workflow uses clang-cl for the A2 Lite and Full
-kernels and MSVC for the rest of the plugin. To match it locally, put
+On Windows x64, the release workflow uses clang-cl for A2 Lite. MSVC builds
+A2 Full and the rest of the plugin. To match the release build locally, put
 LLVM 19.1 or newer on `PATH` and run this in an x64 MSVC developer shell
 with a fresh build directory.
 
 ```sh
-cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DT3K_A2_CLANG_CL=ON
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DT3K_A2_CLANG_CL=LITE
 ```
 
 Set `-DT3K_CLANG_CL=<path-to-clang-cl.exe>` to select a specific compiler.
+For comparison, `-DT3K_A2_CLANG_CL=ON` uses clang-cl for both kernels.
 Reconfigure with `-DT3K_A2_CLANG_CL=OFF` to return to the default MSVC build.
 
 **Linux:** use the project's toolchain file:

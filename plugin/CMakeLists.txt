@@ -118,7 +118,11 @@ set(_a2_sources "${_a2_simd}/a2lite/nam_a2lite.c" "${_a2_simd}/a2full/nam_a2full
 
 # Keep the A2 objects compatible with the MSVC build (#448). Match the
 # release runtime (/MT) and leave ISA selection to the engine's CPU check.
-option(T3K_A2_CLANG_CL "Compile A2 with clang-cl (Windows x64 Ninja Release)" OFF)
+set(T3K_A2_CLANG_CL "OFF" CACHE STRING "A2 kernels to build with clang-cl (Windows x64 Ninja Release)")
+set_property(CACHE T3K_A2_CLANG_CL PROPERTY STRINGS OFF LITE ON)
+if(NOT T3K_A2_CLANG_CL MATCHES "^(OFF|LITE|ON)$")
+    message(FATAL_ERROR "T3K_A2_CLANG_CL must be OFF, LITE or ON")
+endif()
 if(T3K_A2_CLANG_CL)
     if(NOT (CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64"
             AND CMAKE_GENERATOR STREQUAL "Ninja" AND CMAKE_BUILD_TYPE STREQUAL "Release"))
@@ -131,12 +135,17 @@ if(T3K_A2_CLANG_CL)
     if(NOT _clang_version MATCHES "clang version ([0-9.]+)" OR CMAKE_MATCH_1 VERSION_LESS 19.1)
         message(FATAL_ERROR "T3K_A2_CLANG_CL requires clang-cl 19.1 or newer")
     endif()
-    message(STATUS "Building A2 with ${T3K_CLANG_CL} (${CMAKE_MATCH_1})")
+    message(STATUS "A2 clang-cl: ${T3K_A2_CLANG_CL} (${T3K_CLANG_CL} ${CMAKE_MATCH_1})")
     # Keep header dependencies even when sccache returns just the object.
     file(GLOB _a2_headers CONFIGURE_DEPENDS "${_a2_simd}/*/*.h")
     set(_a2_objects)
     foreach(_source IN LISTS _a2_sources)
         get_filename_component(_name "${_source}" NAME_WE)
+        # Keep the stock Full kernel. clang-cl slowed it down on Zen 2.
+        if(T3K_A2_CLANG_CL STREQUAL "LITE" AND _name STREQUAL "nam_a2full")
+            list(APPEND _a2_objects "${_source}")
+            continue()
+        endif()
         set(_obj "${CMAKE_CURRENT_BINARY_DIR}/${_name}.obj")
         # /O2 alone selects LLVM -O3, which slowed down Full on a Ryzen 5 3600.
         add_custom_command(OUTPUT "${_obj}"

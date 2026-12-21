@@ -183,7 +183,7 @@ jobs:
         run: |
           cmake -B build -S . -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
-            -DT3K_A2_CLANG_CL=ON \
+            -DT3K_A2_CLANG_CL=LITE \
             -DBUILD_AAX=ON \
             -DT3K_BUILD_UI_TESTBED=ON \
             -DASIO_SDK_PATH="$ASIO_SDK_PATH" \
