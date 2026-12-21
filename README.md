@@ -73,6 +73,15 @@ registers its self-tests with ctest; see
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release   # or Debug
 ```
 
+On Windows x64, the release workflow compiles the A2 Lite and Full kernels
+with clang-cl to reduce audio processing time. To match it locally, put
+LLVM 19.1 or newer on `PATH` and run the following in an x64 MSVC developer
+shell. Omit `-DT3K_A2_CLANG_CL=ON` to build entirely with MSVC.
+
+```sh
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DT3K_A2_CLANG_CL=ON
+```
+
 **Linux:** use the project's toolchain file:
 
 ```sh
