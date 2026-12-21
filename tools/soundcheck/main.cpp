@@ -6,6 +6,9 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#if JUCE_MAC
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 // Supply the desktop archive's app-data entry points here. Even preferences
 // and the processor's writable-directory check see only private storage.
@@ -269,7 +272,9 @@ struct Rehearsal final : private juce::Timer {
     if (position == cues.size()) {
       stopTimer();
       probe.reset();
+#if !JUCE_MAC
       juce::MessageManager::getInstance()->stopDispatchLoop();
+#endif
     }
   }
 
@@ -277,7 +282,17 @@ struct Rehearsal final : private juce::Timer {
     std::cout << "Offline rehearsal | 48 kHz | " << block << " frames | "
               << String(1000.0 * block / rate, 3) << " ms budget | no audio device\n";
     startTimer(10);
+#if JUCE_MAC
+    // A console host has no NSApplication running. Pump the main run loop
+    // directly so JUCE timers and asynchronous preset loads are delivered.
+    while (position < cues.size()) {
+      const auto status = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      if (status == kCFRunLoopRunFinished || status == kCFRunLoopRunStopped)
+        break;
+    }
+#else
     juce::MessageManager::getInstance()->runDispatchLoop();
+#endif
     require(position == cues.size(), "Rehearsal interrupted.");
     std::cout << transitions << " transitions, " << errors << " errors, " << warnings << " cues to check.\n";
     return errors ? 1 : warnings ? 2 : 0;
