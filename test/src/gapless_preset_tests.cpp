@@ -277,6 +277,12 @@ TEST(GaplessPresetTest, LiveClockFollowsHostPlayStopSeekAndLoop) {
   host.position.setIsPlaying(false);
   EXPECT_EQ(renderClockBlock(proc), -1);
 
+  // Hosts can deliver transport changes in a parameter-only callback.
+  host.position.setIsPlaying(true);
+  EXPECT_EQ(renderClockBlock(proc), 1500);
+  host.position.setIsPlaying(false);
+  EXPECT_EQ(renderClockBlock(proc, 0), -1);
+
   // Force a disarm and re-arm inside the read. The new run has the same
   // initial time (-1), but must never receive the old callback's position.
   host.position.setIsPlaying(true);

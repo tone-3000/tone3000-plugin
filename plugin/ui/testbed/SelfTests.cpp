@@ -3695,6 +3695,8 @@ struct LivePerformanceTests : juce::UnitTest {
       expect(false, "Move up available");
     }
     beginTest("Clock controls require an explicit time and a separate start");
+    auto* cueTime = drive::inputWithPlaceholder(root, "mm:ss.sss");
+    expect(cueTime && cueTime->getTitle().contains("from song start"));
     drive::submit(root, "mm:ss.sss", "00:60");
     expect(LiveScenario::until([&] { return root.live()->getDescription().contains("Enter a time"); }));
     drive::submit(root, "mm:ss.sss", "00:12.500");
@@ -3714,6 +3716,11 @@ struct LivePerformanceTests : juce::UnitTest {
     press("Done");
     press("Follow DAW");
     expect(live.backend->clockEnabled);
+    live.backend->clockMs = -2;
+    expect(LiveScenario::until([&] {
+      const auto* stop = drive::buttonNamed(root, "Stop cues");
+      return stop && stop->getDescription().contains("No position");
+    }));
     press("Stop cues");
     expect(!live.backend->clockEnabled);
     press("Edit setlists");

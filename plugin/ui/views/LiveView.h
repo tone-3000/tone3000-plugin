@@ -49,7 +49,8 @@ private:
   juce::String cueStatus() const;
   juce::String cueLabel() const;
   juce::String checkLabel() const;
-  void message(const juce::String&);
+  void message(const juce::String&, bool warning = true);
+  juce::String clockLabel() const;
   void confirmDelete(bool);
 
   Services& services_;
@@ -73,9 +74,9 @@ private:
   PillButton play_{"Play", Style::filled}, check_{"Check offline", Style::outline};
 
   juce::Rectangle<int> readout_, monitors_;
-  juce::String error_, spoken_;
+  juce::String feedback_, spoken_;
   int slot_ = 0;
-  bool editing_ = false, confirming_ = false;
+  bool editing_ = false, confirming_ = false, warning_ = false;
   std::array<int, 4> heldKeys_{};
   bool inputClipped_ = false, outputClipped_ = false;
 };

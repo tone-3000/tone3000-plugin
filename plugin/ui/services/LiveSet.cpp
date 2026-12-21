@@ -84,6 +84,7 @@ void LiveSet::load() {
             if (!value.isInt() || ms < -1 || ms >= cueTimes::limit ||
                 (ms >= 0 && std::find(list.times.begin(), list.times.end(), ms) != list.times.end())) {
               writable_ = false;
+              list.times.assign(list.slots.size(), cueTimes::manual);
               break;
             }
             list.times[i] = ms;

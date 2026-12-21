@@ -1967,6 +1967,12 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   const int numSamples = buffer.getNumSamples();
   const int numChannels = buffer.getNumChannels();
 
+  // A DAW can report a stop or seek in an empty MIDI/parameter callback.
+  // Standalone time advances only when the device actually renders audio.
+  if (const auto clock = liveClock.load(std::memory_order_relaxed);
+      clock.enabled() && (liveUsesHostClock() || (numSamples > 0 && numChannels > 0)))
+    updateLiveClock(clock, numSamples);
+
   if (numSamples <= 0 || numChannels <= 0) {
     DBG("Invalid buffer: samples=" << numSamples << ", channels=" << numChannels);
     buffer.clear();
@@ -1974,9 +1980,6 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     outputMeterLevelR.store(-60.0f);
     return;
   }
-
-  if (const auto clock = liveClock.load(std::memory_order_relaxed); clock.enabled())
-    updateLiveClock(clock, numSamples);
 
   updateCachedParameters();
 
