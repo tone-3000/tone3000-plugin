@@ -116,9 +116,8 @@ set(NAM_A2_ENGINE "${CMAKE_CURRENT_SOURCE_DIR}/nam-a2-engine")
 set(_a2_simd "${NAM_A2_ENGINE}/engines/simd")
 set(_a2_sources "${_a2_simd}/a2lite/nam_a2lite.c" "${_a2_simd}/a2full/nam_a2full.c")
 
-# clang-cl generates faster kernels on Windows x64 (#448). Keep MSVC for
-# JUCE, the C++ adapter and the link. Match the release runtime (/MT) and
-# leave ISA selection to the engine's runtime CPU check.
+# Keep the A2 objects compatible with the MSVC build (#448). Match the
+# release runtime (/MT) and leave ISA selection to the engine's CPU check.
 option(T3K_A2_CLANG_CL "Compile A2 with clang-cl (Windows x64 Ninja Release)" OFF)
 if(T3K_A2_CLANG_CL)
     if(NOT (CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64"
