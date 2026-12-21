@@ -168,7 +168,10 @@ PresetRow::PresetRow(RowHost& host, State state) : host_(host), state_(std::move
   }
 
   if (state_.draggable && !state_.renaming) {
-    grip_ = std::make_unique<GlyphButton>(Icon::GripVertical, 14, 3, help::Key::presetDrag);
+    grip_ = std::make_unique<DragGrip>(Icon::GripVertical, 14, 3, help::Key::presetDrag);
+    grip_->setTitle("Move " + preset.name);
+    grip_->setDescription("Space to move.");
+    grip_->onKey = [this](const juce::KeyPress& key) { return host_.rowGripKey(*this, key); };
     grip_->setColour(kMutedText);
     grip_->setMouseCursor(juce::MouseCursor::DraggingHandCursor);
     grip_->setViewportIgnoreDragFlag(true);  // a drag on the grip moves the row; the list does not pan
@@ -201,6 +204,8 @@ void PresetRow::commitRename() {
 
 void PresetRow::paint(juce::Graphics& g) {
   paintDropHighlight(g);
+  if (searchHi_)
+    paint::fill(g, getLocalBounds().toFloat(), kItemRadius, juce::Colours::white.withAlpha(0.12f));
   if (state_.selected && !dropHighlight())
     paint::fill(g, getLocalBounds().toFloat(), kItemRadius, juce::Colours::white.withAlpha(0.08f));
   if (state_.active && !state_.selectable)

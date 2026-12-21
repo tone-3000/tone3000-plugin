@@ -52,7 +52,17 @@ PresetBrowsePanel::PresetBrowsePanel(Services& services, juce::Component& anchor
   search_.setPlaceholder("Search presets");
   search_.setPadding(8, 32, 12);
   search_.setLeadingIcon(Icon::Search, 14, 12, kMutedText);
-  search_.onChange = [this](const juce::String&) { rebuild(); };
+  search_.onChange = [this](const juce::String&) {
+    highlightId_.clear();  // a new query re-picks its own first match
+    rebuild();
+  };
+  search_.onEscape = [this] { dismiss(); };
+  search_.onKey = [this](const juce::KeyPress& key) {
+    if (key == juce::KeyPress::downKey) return moveHighlight(+1), true;
+    if (key == juce::KeyPress::upKey) return moveHighlight(-1), true;
+    return false;
+  };
+  search_.onEnter = [this] { loadHighlighted(); };
   addAndMakeVisible(search_);
 
   pcToggle_.onClick = [this] { services_.prefs.setBool(UiPrefs::kShowPresetPcNumbers, !showPc()); };
@@ -101,9 +111,16 @@ void PresetBrowsePanel::show() {
   closeConfirm();
   dragging_ = false;
   highlighted_ = nullptr;
+  keyMoveId_.clear();
+  keyStartSlot_ = keyTargetSlot_ = -1;
+  refocusGripId_.clear();
+  highlightId_.clear();
   rebuild();
+  // A keyboard open puts the caret in the field straight away; a mouse one
+  // leaves nothing focused so the host's keys work again when it closes.
+  const bool byKeyboard = anchor_.hasKeyboardFocus(true);
   open(anchor_, Align::left, kPanelGap, kPanelInset);
-  search_.focus();
+  if (byKeyboard) search_.focus();
 }
 
 void PresetBrowsePanel::presetsChanged() {
@@ -112,8 +129,10 @@ void PresetBrowsePanel::presetsChanged() {
   for (const auto& id : selected_)
     if (std::any_of(list().begin(), list().end(), [&id](const PresetInfo& p) { return p.id == id; })) still.add(id);
   selected_ = still;
-  // Not mid-drag, and not under a rename in progress (a rebuild would put the old name back).
-  if (!dragging_ && renamingId_.isEmpty() && isOpen()) rebuild();
+  // Not mid-drag, not under a rename in progress (a rebuild would put the old name back),
+  // and not while apply() is writing the store itself: its own trailing rebuild
+  // lands once, keeping any keyboard-move refocus alive across it.
+  if (!dragging_ && !applyingStoreWrite_ && renamingId_.isEmpty() && isOpen()) rebuild();
 }
 
 void PresetBrowsePanel::paint(juce::Graphics& g) {
@@ -305,9 +324,23 @@ void PresetBrowsePanel::rebuild() {
   for (auto& item : items_) content_.addAndMakeVisible(*item);
   layoutRows();
   sizeToFit();
+  paintSearchHighlight();
   for (auto* row : rows_)
     if (row->preset().id == renamingId_) row->focusRename();
   if (createRow_ != nullptr) createRow_->focus();
+  // A keyboard move's drop rebuilt the rows: hand focus back to the moved
+  // row's grip, which still reads "Move <name>".
+  if (refocusGripId_.isNotEmpty()) {
+    const auto id = refocusGripId_;
+    refocusGripId_.clear();
+    if (isOpen())
+      for (auto* row : rows_)
+        if (row->preset().id == id)
+          if (auto* grip = row->grip()) {
+            grip->grabKeyboardFocus();
+            break;
+          }
+  }
 }
 
 void PresetBrowsePanel::layoutRows() {
@@ -357,11 +390,61 @@ void PresetBrowsePanel::rowCommitRename(const PresetInfo& preset, const juce::St
   renamingId_.clear();
   if (name.isNotEmpty() && name != preset.name) services_.presets.rename(preset.id, name);  // rebuilds via the store
   else rebuild();
+  dropFocusIfListHoldsIt();
 }
 
 void PresetBrowsePanel::rowCancelRename() {
   renamingId_.clear();
   rebuild();
+  dropFocusIfListHoldsIt();
+}
+
+// A rename that ended with Escape or Enter destroys the focused field while
+// JUCE hands its keyboard focus up through the containers - here possibly to
+// the list, possibly to this panel, which is its own focus container. Give it
+// away so nothing stays focused after a cancel.
+void PresetBrowsePanel::dropFocusIfListHoldsIt() {
+  if (hasKeyboardFocus(true)) giveAwayKeyboardFocus();
+}
+
+presetlist::PresetRow* PresetBrowsePanel::highlightedRow() const {
+  if (highlightId_.isEmpty()) return nullptr;
+  for (auto* row : rows_)
+    if (row->preset().id == highlightId_) return row;
+  return nullptr;
+}
+
+void PresetBrowsePanel::paintSearchHighlight() {
+  // First pick: the first match in display order while searching, otherwise
+  // the active preset's own row.
+  if (highlightedRow() == nullptr) {
+    highlightId_.clear();
+    for (auto* row : rows_)
+      if (searching() || row->isActive()) {
+        highlightId_ = row->preset().id;
+        break;
+      }
+  }
+  for (auto* row : rows_) row->setSearchHighlight(row->preset().id == highlightId_);
+}
+
+void PresetBrowsePanel::moveHighlight(int delta) {
+  if (rows_.empty()) return;
+  int index = -1;
+  for (int i = 0; i < static_cast<int>(rows_.size()); ++i)
+    if (rows_[i]->preset().id == highlightId_) {
+      index = i;
+      break;
+    }
+  index = juce::jlimit(0, static_cast<int>(rows_.size()) - 1, index + delta);
+  highlightId_ = rows_[index]->preset().id;
+  paintSearchHighlight();
+  viewport_.reveal(*rows_[index], 8);
+  help::announce(rows_[index]->preset().name);
+}
+
+void PresetBrowsePanel::loadHighlighted() {
+  if (auto* row = highlightedRow()) load_(row->preset().id);  // closes via the bar's callback
 }
 
 void PresetBrowsePanel::rowDelete(const juce::String& id) {
@@ -538,6 +621,7 @@ void PresetBrowsePanel::rowDragEnd(PresetRow& row, juce::Point<int> pointer) {
 void PresetBrowsePanel::apply(const DropOutcome& outcome) {
   auto& store = services_.presets;
   bool ok = false;
+  applyingStoreWrite_ = true;  // one rebuild at the end, not two
   switch (outcome.kind) {
     case DropOutcome::Kind::star: ok = store.setFavorites(outcome.ids, true); break;
     case DropOutcome::Kind::unstar: ok = store.setFavorites(outcome.ids, false); break;
@@ -547,14 +631,137 @@ void PresetBrowsePanel::apply(const DropOutcome& outcome) {
       break;
     case DropOutcome::Kind::move: ok = store.moveToCategory(outcome.ids, outcome.category); break;
     case DropOutcome::Kind::reorder: ok = store.move(outcome.reorderId, outcome.delta); break;
-    case DropOutcome::Kind::none: return;
+    case DropOutcome::Kind::none: applyingStoreWrite_ = false; return;
   }
+  applyingStoreWrite_ = false;
   if (outcome.kind != DropOutcome::Kind::reorder) {
     selected_.clear();
     if (ok) services_.toast.show(outcome.toast);
   }
   if (!ok) services_.toast.show("Couldn't move the preset");
   rebuild();  // whatever the store did, show it
+}
+
+// Keyboard move from a focused grip. Slots are positions in the user/factory
+// section order — the same grouping decideDrop reorders within and PresetManager's
+// move() clamps to — so one step down is exactly a drop on the next row of the
+// section. The held row dims while picked up; the target slot gets the list's
+// usual drop highlight.
+int PresetBrowsePanel::sectionSlotOf(const juce::String& id) const {
+  bool factory = false;
+  bool found = false;
+  for (const auto& p : list())
+    if (p.id == id) {
+      factory = p.factory;
+      found = true;
+      break;
+    }
+  if (!found) return -1;
+  int slot = -1;
+  for (const auto& p : list()) {
+    if (p.factory != factory) continue;
+    ++slot;
+    if (p.id == id) return slot;
+  }
+  return -1;
+}
+
+int PresetBrowsePanel::sectionSize(bool factory) const {
+  int n = 0;
+  for (const auto& p : list())
+    if (p.factory == factory) ++n;
+  return n;
+}
+
+juce::String PresetBrowsePanel::idInSectionSlot(const juce::String& id, int slot) const {
+  bool factory = false;
+  bool found = false;
+  for (const auto& p : list())
+    if (p.id == id) {
+      factory = p.factory;
+      found = true;
+      break;
+    }
+  if (!found || slot < 0) return {};
+  int seen = 0;
+  for (const auto& p : list()) {
+    if (p.factory != factory) continue;
+    if (seen == slot) return p.id;
+    ++seen;
+  }
+  return {};
+}
+
+presetlist::PresetRow* PresetBrowsePanel::rowForId(const juce::String& id) const {
+  for (auto* row : rows_)
+    if (row->preset().id == id) return row;
+  return nullptr;
+}
+
+void PresetBrowsePanel::clearKeyMove(presetlist::PresetRow& held) {
+  if (highlighted_ != nullptr) {
+    highlighted_->setDropHighlight(false);
+    highlighted_ = nullptr;
+  }
+  held.setDragging(false);
+  keyMoveId_.clear();
+  keyStartSlot_ = keyTargetSlot_ = -1;
+}
+
+bool PresetBrowsePanel::rowGripKey(presetlist::PresetRow& row, const juce::KeyPress& key) {
+  const bool pick = key == juce::KeyPress::spaceKey || key == juce::KeyPress::returnKey;
+  const bool moving = keyMoveId_.isNotEmpty();
+  if (moving && key == juce::KeyPress::escapeKey) {
+    clearKeyMove(row);
+    help::announce("Move cancelled");
+    return true;
+  }
+  if (!moving) {
+    if (!pick || dragging_ || !row.draggable()) return false;
+    keyMoveId_ = row.preset().id;
+    keyStartSlot_ = sectionSlotOf(keyMoveId_);
+    keyTargetSlot_ = keyStartSlot_;
+    row.setDragging(true);
+    help::announce(
+        "Moving " + row.preset().name + ". Use arrow keys to move, Space to drop, Escape to cancel.");
+    return true;
+  }
+  // A stale grip (the held row was rebuilt out from under it): not ours.
+  if (row.preset().id != keyMoveId_) return false;
+  if (pick) {
+    const juce::String name = row.preset().name, id = keyMoveId_;
+    const int delta = keyTargetSlot_ - keyStartSlot_;
+    refocusGripId_ = delta != 0 ? id : juce::String();  // apply()'s rebuild hands focus back
+    DropOutcome out;
+    out.kind = DropOutcome::Kind::reorder;
+    out.reorderId = id;
+    out.delta = delta;
+    clearKeyMove(row);
+    if (delta != 0)
+      apply(out);  // store.move, its own toast on failure, then the rebuild
+    else
+      layoutRows();
+    help::announce("Move complete");
+    return true;
+  }
+  int step = 0;
+  if (key == juce::KeyPress::upKey || key == juce::KeyPress::leftKey) step = -1;
+  else if (key == juce::KeyPress::downKey || key == juce::KeyPress::rightKey) step = 1;
+  else return false;
+  const int last = sectionSize(row.preset().factory) - 1;
+  keyTargetSlot_ = juce::jlimit(0, last, keyTargetSlot_ + step);
+  if (highlighted_ != nullptr) {
+    highlighted_->setDropHighlight(false);
+    highlighted_ = nullptr;
+  }
+  if (const auto destId = idInSectionSlot(keyMoveId_, keyTargetSlot_); destId.isNotEmpty())
+    if (auto* dest = rowForId(destId)) {
+      dest->setDropHighlight(true);
+      highlighted_ = dest;
+      viewport_.reveal(*dest, 8);
+    }
+  help::announce(row.preset().name + ", position " + juce::String(keyTargetSlot_ + 1));
+  return true;
 }
 
 }  // namespace t3k::ui

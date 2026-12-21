@@ -67,6 +67,7 @@ private:
   void rowDragBegin(presetlist::PresetRow& row, juce::Point<int> pointer) override;
   void rowDragMove(presetlist::PresetRow& row, juce::Point<int> pointer) override;
   void rowDragEnd(presetlist::PresetRow& row, juce::Point<int> pointer) override;
+  bool rowGripKey(presetlist::PresetRow& row, const juce::KeyPress& key) override;
   juce::Component& rowContentSpace() override { return content_; }
 
   bool showPc() const;
@@ -76,6 +77,14 @@ private:
   bool searching() const { return search_.text().trim().isNotEmpty(); }
 
   void rebuild();
+  // The search field's current match: arrows walk it, Enter loads it.
+  void moveHighlight(int delta);
+  void loadHighlighted();
+  presetlist::PresetRow* highlightedRow() const;
+  void paintSearchHighlight();
+  // A rename ending with a key destroys its focused field and JUCE hands the
+  // focus up to this list; give it away so nothing stays focused.
+  void dropFocusIfListHoldsIt();
   void buildFavourites(const PresetGroups& groups, const std::function<void(const PresetInfo&)>& addRow);
   void buildUserGroups(const PresetGroups& groups, const std::function<void(const PresetInfo&)>& addRow);
   void buildFactory(const PresetGroups& groups, const std::function<void(const PresetInfo&)>& addRow);
@@ -101,6 +110,17 @@ private:
   DropOutcome outcomeAt(juce::Point<int> pointer, const presetlist::PresetRow& dragged) const;
   void highlightDropAt(juce::Point<int> pointer, const presetlist::PresetRow& dragged);
   void apply(const DropOutcome& outcome);
+
+  // Keyboard move from a focused grip (as ChainView's tiles do): Space or
+  // Enter picks the row up, the arrows step it one slot within its
+  // user/factory section, Space/Enter drops it through the same store call as
+  // a mouse reorder, Escape cancels. The dropped row's grip keeps focus after
+  // the rebuild.
+  int sectionSlotOf(const juce::String& id) const;
+  int sectionSize(bool factory) const;
+  juce::String idInSectionSlot(const juce::String& id, int slot) const;
+  presetlist::PresetRow* rowForId(const juce::String& id) const;
+  void clearKeyMove(presetlist::PresetRow& held);
 
   Services& services_;
   juce::Component& anchor_;
@@ -130,6 +150,22 @@ private:
   bool dragging_ = false;
   int dragGrabDy_ = 0;
   presetlist::Item* highlighted_ = nullptr;
+
+  // True while apply() writes the store itself: the listener's rebuild would
+  // land twice otherwise, and the second one destroys the grip a keyboard
+  // move just refocused.
+  bool applyingStoreWrite_ = false;
+
+  // Keyboard move (grip): the held row, its start and current slot in the
+  // user/factory-section order, and the row to refocus once the drop's
+  // rebuild lands.
+  juce::String keyMoveId_;
+  int keyStartSlot_ = -1, keyTargetSlot_ = -1;
+  juce::String refocusGripId_;
+
+  // The search field's highlighted row id; cleared on every query change so
+  // a new query re-picks the first match.
+  juce::String highlightId_;
 };
 
 }  // namespace t3k::ui

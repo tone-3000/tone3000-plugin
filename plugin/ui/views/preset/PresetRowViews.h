@@ -49,6 +49,19 @@ private:
   bool filled_ = false;
 };
 
+// A row's reorder grip: a mouse drag sorts the row through the host; the keys
+// go to the panel first, for the keyboard move (RowHost::rowGripKey), which
+// may rebuild the rows out from under this button.
+class DragGrip : public GlyphButton {
+public:
+  using GlyphButton::GlyphButton;
+  std::function<bool(const juce::KeyPress&)> onKey;
+  bool keyPressed(const juce::KeyPress& key) override {
+    if (onKey && onKey(key)) return true;  // a drop rebuilds the rows: `this` may be gone
+    return GlyphButton::keyPressed(key);
+  }
+};
+
 // Something the list shows in a column and a drag can land on.
 class Item : public juce::Component {
 public:
@@ -138,6 +151,9 @@ public:
   virtual void rowDragBegin(class PresetRow& row, juce::Point<int> pointer) = 0;
   virtual void rowDragMove(class PresetRow& row, juce::Point<int> pointer) = 0;
   virtual void rowDragEnd(class PresetRow& row, juce::Point<int> pointer) = 0;
+  // A key on the row's focused reorder grip (reorder mode). Returns whether
+  // the panel used it.
+  virtual bool rowGripKey(class PresetRow& row, const juce::KeyPress&) { return false; }
   virtual juce::Component& rowContentSpace() = 0;
 };
 
@@ -158,8 +174,20 @@ public:
 
   const PresetInfo& preset() const { return state_.preset; }
   bool draggable() const { return state_.draggable; }
+  bool isActive() const { return state_.active; }
+  // The reorder grip when this row shows one, for putting focus back after a
+  // keyboard move rebuilds the rows.
+  GlyphButton* grip() const { return grip_.get(); }
   void focusRename();
   void setDragging(bool dragging) { setAlpha(dragging ? 0.75f : 1.0f); }
+  // The search field's current match: the list paints its slot like the
+  // model list's hovered row.
+  void setSearchHighlight(bool on) {
+    if (searchHi_ == on) return;
+    searchHi_ = on;
+    repaint();
+  }
+  bool searchHighlight() const { return searchHi_; }
 
   void paint(juce::Graphics& g) override;
   void resized() override;
@@ -176,8 +204,10 @@ private:
   State state_;
   std::unique_ptr<NameButton> name_;
   std::unique_ptr<TextField> rename_;
-  std::unique_ptr<GlyphButton> select_, star_, grip_, pencil_, trash_;
+  std::unique_ptr<GlyphButton> select_, star_, pencil_, trash_;
+  std::unique_ptr<DragGrip> grip_;
   juce::Rectangle<int> activeSlot_, pcArea_;
+  bool searchHi_ = false;
 };
 
 }  // namespace t3k::ui::presetlist
