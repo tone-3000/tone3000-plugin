@@ -125,20 +125,21 @@ if(T3K_A2_CLANG_CL)
             AND CMAKE_GENERATOR STREQUAL "Ninja" AND CMAKE_BUILD_TYPE STREQUAL "Release"))
         message(FATAL_ERROR "T3K_A2_CLANG_CL requires an MSVC x64 Ninja Release build")
     endif()
-    find_program(T3K_CLANG_CL clang-cl HINTS "$ENV{ProgramFiles}/LLVM/bin" REQUIRED)
+    find_program(T3K_CLANG_CL clang-cl PATHS "$ENV{ProgramFiles}/LLVM/bin" REQUIRED)
     # Older clang-cl headers hide AVX intrinsics unless AVX is enabled globally.
     execute_process(COMMAND "${T3K_CLANG_CL}" --version OUTPUT_VARIABLE _clang_version
                     COMMAND_ERROR_IS_FATAL ANY)
     if(NOT _clang_version MATCHES "clang version ([0-9.]+)" OR CMAKE_MATCH_1 VERSION_LESS 19.1)
         message(FATAL_ERROR "T3K_A2_CLANG_CL requires clang-cl 19.1 or newer")
     endif()
+    message(STATUS "Building A2 with ${T3K_CLANG_CL} (${CMAKE_MATCH_1})")
     # Keep header dependencies even when sccache returns just the object.
     file(GLOB _a2_headers CONFIGURE_DEPENDS "${_a2_simd}/*/*.h")
     set(_a2_objects)
     foreach(_source IN LISTS _a2_sources)
         get_filename_component(_name "${_source}" NAME_WE)
         set(_obj "${CMAKE_CURRENT_BINARY_DIR}/${_name}.obj")
-        # /O2 alone selects LLVM -O3, which slows down Full on Zen 2.
+        # /O2 alone selects LLVM -O3, which slowed down Full on a Ryzen 5 3600.
         add_custom_command(OUTPUT "${_obj}"
             COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${T3K_CLANG_CL}" --target=x86_64-pc-windows-msvc
                     /nologo /c /O2 /clang:-O2 /DNDEBUG /MT "/Fo${_obj}" "${_source}"

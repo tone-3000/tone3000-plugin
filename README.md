@@ -75,12 +75,15 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release   # or Debug
 
 On Windows x64, the release workflow compiles the A2 Lite and Full kernels
 with clang-cl to reduce audio processing time. To match it locally, put
-LLVM 19.1 or newer on `PATH` and run the following in an x64 MSVC developer
-shell. Omit `-DT3K_A2_CLANG_CL=ON` to build entirely with MSVC.
+LLVM 19.1 or newer on `PATH` and run this in an x64 MSVC developer shell
+with a fresh build directory.
 
 ```sh
-cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DT3K_A2_CLANG_CL=ON
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DT3K_A2_CLANG_CL=ON
 ```
+
+Set `-DT3K_CLANG_CL=<path-to-clang-cl.exe>` to select a specific compiler.
+Reconfigure with `-DT3K_A2_CLANG_CL=OFF` to return to the default MSVC build.
 
 **Linux:** use the project's toolchain file:
 
