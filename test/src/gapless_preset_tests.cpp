@@ -429,17 +429,30 @@ TEST(GaplessPresetTest, PreparedLiveChangeDoesNotLogOrWaitForAReleaseJob) {
   proc.setPresetStoreForTesting(tmp.dir);
   proc.setPlayConfigDetails(2, 2, kFs, kBlock);
   proc.prepareToPlay(kFs, kBlock);
-  const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  // Gear overrides length on this short IR. Classification must still
+  // happen, but its diagnostic must not block a prepared transition.
+  const auto original = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto store = proc.presetStoreForTransfer();
+  auto preset = store.load(original);
+  auto lane = preset.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks");
+  const auto cab = lane.getChildWithProperty("id", "cab-A");
+  ASSERT_TRUE(cab.isValid());
+  lane.removeChild(cab, nullptr);
+  lane.appendChild(makeIrBlockTree("cab-A", 2, 101, "cab-ir-test.wav", "space"), nullptr);
+  const auto a = store.save("Space", preset).id;
+  ASSERT_TRUE(a.isNotEmpty());
   const auto b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
   AudioRunner audio(proc);
   ASSERT_TRUE(pumpUntilActive(proc, b));
   ASSERT_TRUE(prepareLive(proc, a).wasOk());
+  const int jobs = proc.releaseJobsForTesting.load();
   log.watching = true;
   const bool played = proc.playLivePreset(a);
   const bool held = proc.isChainEditFadeHeld();
   log.watching = false;
   EXPECT_TRUE(played);
   EXPECT_FALSE(held);
+  EXPECT_EQ(proc.releaseJobsForTesting.load(), jobs);
   EXPECT_EQ(log.writes, 0);
   EXPECT_EQ(activePresetId(proc), a);
   EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);

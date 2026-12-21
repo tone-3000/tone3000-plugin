@@ -576,6 +576,7 @@ public:
 #if defined(T3K_TEST_FILES_DIR)
   // Hold a real worker between fetch/prepare and its first fade request.
   std::function<void()> beforeModelFadeForTesting;
+  std::atomic<int> releaseJobsForTesting{0};
   bool loadingPoolIdleForTesting() { return loadingThreadPool.getNumJobs() == 0; }
 #endif
 
@@ -653,6 +654,7 @@ private:
   // copy's URL; "" when the bytes are not artwork (isLocalArtwork) or the
   // stash can't be written.
   juce::String stashLocalArtwork(const std::vector<uint8_t>& jpeg);
+  void restoreBlockArtwork(const juce::ValueTree& blockState);
   // Shared tail of loadLocalTone / loadLocalTonePath: dedupe the stashed
   // models by content id, synthesize the local tone JSON, and route it
   // through swapTone (existing tone tile) or loadTone (insert slot). A
@@ -735,7 +737,7 @@ private:
       (NAM graphs, convolution state) are far too heavy to run while the audio
       thread may be blocked on chainMutex. */
   void applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,
-                                      PreparedBlockModel& prepared);
+                                      PreparedBlockModel& prepared, bool liveCue = false);
 
   /** Ask the audio thread to glide `blockId`'s wet path down to silence,
       then wait (bounded) for the fade, so the caller's change (engine swap,
@@ -1259,7 +1261,7 @@ private:
                    StagedPreset* staged = nullptr, juce::Range<int> cueWindow = {});
   /** Restore hook (reconcileChainFromTree): install the engine staged for
       `block`. False when none fits, and the block loads in the background. */
-  bool installStagedEngine(ChainBlock& block);
+  bool installStagedEngine(ChainBlock& block, bool liveCue);
   /** Set every preset-managed parameter from `params` (a preset's Params
       tree); ids it doesn't carry land on their defaults. */
   void applyPresetParameters(juce::ValueTree params);

@@ -864,6 +864,15 @@ juce::File TONE3000Processor::localArtworkFile(const juce::String& artworkUrl) {
   return stash.isAChildOf(localModelsDir()) ? stash : juce::File();
 }
 
+void TONE3000Processor::restoreBlockArtwork(const juce::ValueTree& blockState) {
+  const auto image = blockState.getChildWithName("LocalImage").getProperty("data");
+  if (const auto* jpeg = image.getBinaryData(); jpeg && jpeg->getSize() <= kMaxArtworkBytes) {
+    const auto* bytes = static_cast<const uint8_t*>(jpeg->getData());
+    if (jpeg->getSize() > 0)
+      stashLocalArtwork({bytes, bytes + jpeg->getSize()});
+  }
+}
+
 juce::String TONE3000Processor::stashLocalArtwork(const std::vector<uint8_t>& jpeg) {
   if (!isLocalArtwork(jpeg.data(), jpeg.size()))
     return {};
@@ -1455,11 +1464,14 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle(bool liveCue) {
     }
   };
 
+#if defined(T3K_TEST_FILES_DIR)
+  ++releaseJobsForTesting;
+#endif
   loadingThreadPool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
 }
 
 void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,
-                                                       PreparedBlockModel& prepared) {
+                                                       PreparedBlockModel& prepared, bool liveCue) {
   // Loaded state is part of what getChainState reports, so any outcome here
   // must wake up the UI's revision-gated poll.
   bumpChainRevision();
@@ -1578,7 +1590,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
     // tone this engine belongs to; a swap sets it before queueing the load.
     const juce::String gear = block.toneVar["gear"].toString();
     block.irIsLong = irIsLongFor(gear, prepared.irIsLongByLength);
-    if (block.irIsLong != prepared.irIsLongByLength)
+    if (!liveCue && block.irIsLong != prepared.irIsLongByLength)
       juce::Logger::writeToLog("[ModelLoader] IR classified " +
                                juce::String(block.irIsLong ? "long" : "short") + " by gear '" +
                                gear + "' (length said " +

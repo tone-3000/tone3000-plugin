@@ -281,6 +281,26 @@ TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
     // Neither the source folder nor the stash copy is needed to reopen it.
     ASSERT_TRUE(folder.deleteRecursively());
     ASSERT_TRUE(stash.deleteFile());
+    // Live restores missing artwork on the staging worker. It must be
+    // available before the player asks the app to change the sound.
+    {
+      bool delivered = false;
+      TONE3000Processor live;
+      live.setPresetStoreForTesting(presets);
+      live.prepareToPlay(48000, 256);
+      live.prepareLivePreset(presetId, [&](juce::Result ready) {
+        EXPECT_TRUE(ready.wasOk()) << ready.getErrorMessage();
+        delivered = true;
+      });
+      const auto start = juce::Time::getMillisecondCounter();
+      while (!delivered && juce::Time::getMillisecondCounter() - start < 20000)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+      ASSERT_TRUE(delivered);
+      EXPECT_TRUE(stash.existsAsFile());
+      ASSERT_TRUE(live.playLivePreset(presetId));
+      EXPECT_EQ(artworkOf(firstToneBlock(live)["tone"]), stash);
+    }
+    ASSERT_TRUE(stash.deleteFile());
     TONE3000Processor reopened;
     reopened.setPresetStoreForTesting(presets);
     ASSERT_TRUE(reopened.loadPreset(presetId));

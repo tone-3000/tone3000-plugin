@@ -154,12 +154,9 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       block->toneId = toneId;
     block->activeModelId = activeModelId;
 
-    // Embedded folder artwork (presets and project state): keep its stash
-    // copy, which is what the tone's `local_image` names, in place.
-    if (const auto* jpeg = blockState.getChildWithName("LocalImage")["data"].getBinaryData()) {
-      const auto* bytes = static_cast<const uint8_t*>(jpeg->getData());
-      stashLocalArtwork({bytes, bytes + jpeg->getSize()});
-    }
+    // Live has already restored the stash on its staging worker.
+    if (!liveCue)
+      restoreBlockArtwork(blockState);
 
     // Engines survive only when the loaded model is still the right one.
     // Everything else (fresh block, model switch, load still in flight)
@@ -192,7 +189,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
         if (const auto* raw = dataVar.getBinaryData()) {
           const auto* bytes = static_cast<const uint8_t*>(raw->getData());
           block->modelCache[modelId].assign(bytes, bytes + raw->getSize());
-        } else {
+        } else if (!liveCue) {
           juce::Logger::writeToLog("[Restore] Embedded model bytes for model " +
                                    juce::String(modelId) + " missing (block " +
                                    juce::String(block->id) + "); will refetch");
@@ -201,7 +198,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       // A staged preset switch has this engine ready (see loadPreset) and
       // it goes in right here; everything else loads in the background,
       // and the restore's fade waits for it.
-      const bool staged = installStagedEngine(*block);
+      const bool staged = installStagedEngine(*block, liveCue);
       // File logging may wait on storage. Keep cold-load diagnostics, but
       // never write a line per successfully staged block during a Live mute.
       if (!liveCue || !staged) {

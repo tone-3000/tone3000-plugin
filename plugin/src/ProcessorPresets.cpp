@@ -361,6 +361,16 @@ void TONE3000Processor::buildLivePreset() {
     result = juce::Result::fail("Preset unavailable. Check your presets folder.");
   } else {
     staged->engines = planStagedEngines(snapshot, &result);
+    // Stash artwork before reporting Ready. Even refreshing an existing
+    // file can wait for storage, and the playing chain must stay audible.
+    if (result.wasOk()) {
+      for (const auto side : kChainSides)
+        for (const auto& block : snapshot.getChildWithName(chainSideTreeName(side))) {
+          if (staged->generation != liveGeneration.load()) return;
+          if (block.hasType("ChainBlock") && block["type"].toString() != "insert")
+            restoreBlockArtwork(block);
+        }
+    }
     if (!prepareStagedEngines(*staged, liveGeneration)) return;
     for (const auto& entry : staged->engines)
       if (!entry.second.prepared.success) {
@@ -418,7 +428,7 @@ bool TONE3000Processor::playLivePreset(const juce::String& id, juce::Range<int> 
   return applyPreset(id, staged->preset, staged.get(), cueWindow);
 }
 
-bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
+bool TONE3000Processor::installStagedEngine(ChainBlock& block, bool liveCue) {
   if (stagedEngines == nullptr)
     return false;
   const auto it = stagedEngines->find(block.id);
@@ -432,7 +442,7 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
   // The block's outgoing engines land in `engine.prepared`, and die with the
   // staged preset once chainMutex is released. An engine the restore has
   // outdated is re-queued by the apply itself.
-  applyPreparedModelToChainBlock(block, engine.type, engine.prepared);
+  applyPreparedModelToChainBlock(block, engine.type, engine.prepared, liveCue);
 
   // The apply arms the block's own entry fade from dry, the right entry for
   // a block loading into a sounding chain. This chain is muted and comes
