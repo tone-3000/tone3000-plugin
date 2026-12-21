@@ -246,11 +246,12 @@ juce::File artworkOf(const juce::var& tone) {
 }  // namespace
 
 TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
-  juce::TemporaryFile temp;
-  const auto folder = temp.getFile().getChildFile("My Pack");
-  const auto presets = temp.getFile().getChildFile("Presets");
   for (const auto* model : {"a2-amp-test.nam", "cab-ir-test.wav"}) {
     SCOPED_TRACE(model);
+    // Both models share one cover hash. Give each a missing foreign path.
+    juce::TemporaryFile temp;
+    const auto folder = temp.getFile().getChildFile("My Pack");
+    const auto presets = temp.getFile().getChildFile("Presets");
     ASSERT_TRUE(folder.createDirectory());
     ASSERT_TRUE(testFile(model).copyFileTo(folder.getChildFile(model)));
     // `folder` outranks `cover`, and names match whatever their case.
