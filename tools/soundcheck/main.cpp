@@ -34,6 +34,16 @@ struct Meter {
   float previous[2]{}, peak = 0, jump = 0;
   double energy = 0, maxMs = 0;
 
+  Meter finish(bool continueCue) {
+    // Keep sample continuity for step detection. Count quiet frames only
+    // within the same cue, including a run across the settling boundary.
+    Meter fresh;
+    fresh.quiet = continueCue ? quiet : 0;
+    fresh.haveSample = haveSample;
+    std::copy_n(previous, 2, fresh.previous);
+    return std::exchange(*this, fresh);
+  }
+
   void measure(const Audio& audio, double ms) {
     maxMs = std::max(maxMs, ms);
     over += ms > 1000.0 * audio.getNumSamples() / rate;
@@ -83,16 +93,11 @@ struct Probe {
     audio.join();
   }
 
-  Meter read(bool reset = false) {
+  Meter read(bool reset = false, bool continueCue = false) {
     std::lock_guard lock(mutex);
     if (!reset)
       return meter;
-    // Retain the last sample to catch a step on the very first frame of a cue.
-    Meter fresh;
-    fresh.quiet = meter.quiet;
-    fresh.haveSample = meter.haveSample;
-    std::copy_n(meter.previous, 2, fresh.previous);
-    return std::exchange(meter, fresh);
+    return meter.finish(continueCue);
   }
 
   Probe(Processor& proc, int block)
@@ -204,7 +209,7 @@ struct Rehearsal final : private juce::Timer {
       if ((m.blocks - readyAt) * block < rate / 4)
         return;
       // The first cue has no outgoing audio. Exclude its startup fade.
-      transition = probe->read(true);
+      transition = probe->read(true, previous != 0);
       if (!previous)
         transition = {};
       phase = Phase::measuring;
@@ -332,6 +337,16 @@ void selfTest(const File& root) {
   require(m.longest == rate / 50 && m.over == 1 && m.clips == 1 && m.jump == 1 &&
               flags.contains("possible dropout") && flags.contains("sample jump") && flags.contains("clip risk") &&
               flags.contains("deadline risk") && flags.contains("level jump"), "Meter checks failed.");
+
+  Audio halfGap(2, rate / 100);
+  halfGap.clear();
+  m.finish(false);
+  m.measure(halfGap, 1);
+  require(m.longest == rate / 100 && m.warnings(0).isEmpty(), "Carried silence into a new cue.");
+  m.finish(true);
+  m.measure(halfGap, 1);
+  require(m.longest == rate / 50 && m.warnings(0).contains("possible dropout"),
+          "Lost a quiet run crossing the settling boundary.");
 
   const auto fixtures = root.getChildFile("resources/factory-presets");
   const auto first = fixtures.getChildFile("Ampeg Bass Drive.t3kpreset");
