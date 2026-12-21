@@ -208,6 +208,24 @@ void MockBackend::setNamSlimSizeDefault(double slimSize) {
   bumpChain();
 }
 
+bool MockBackend::switchModel(const std::string& blockId, int modelId, const juce::var& model) {
+  modelSwitches_.push_back({blockId, modelId});
+  for (const auto* lane : kLaneKeys) {
+    if (auto* blocks = chain_[lane].getArray()) {
+      for (auto& block : *blocks) {
+        if (block["blockId"].toString().toStdString() != blockId) continue;
+        block.getDynamicObject()->setProperty("activeModelId", modelId);
+        // As in the processor, only a local tone keeps its whole list.
+        if (!static_cast<bool>(block["tone"]["local"]))
+          block["tone"].getDynamicObject()->setProperty("models", juce::Array<juce::var>{model});
+        bumpChain();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Written through like the processor does it, so the store's synchronous
 // refresh after the call replays into the open block card.
 bool MockBackend::setBlockSlimSize(const std::string& blockId, double slimSize) {

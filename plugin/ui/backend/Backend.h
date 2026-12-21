@@ -28,6 +28,8 @@ public:
     virtual void midiMapChanged() {}
     // A MIDI control mapped to the tuner fired: open or close the screen.
     virtual void tunerToggleRequested() {}
+    // MIDI controls mapped to Previous / Next Model fired: the net step.
+    virtual void modelStepRequested(int /*delta*/) {}
   };
   void addListener(Listener* l) { listeners.add(l); }
   void removeListener(Listener* l) { listeners.remove(l); }

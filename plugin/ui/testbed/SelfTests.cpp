@@ -5090,6 +5090,153 @@ struct TunerMidiToggleTests : juce::UnitTest {
   }
 };
 
+// MIDI controls mapped to Previous / Next Model work the open card's model
+// arrows, and do nothing while those arrows are not on screen.
+struct ModelMidiStepTests : juce::UnitTest {
+  ModelMidiStepTests() : juce::UnitTest("Model MIDI step", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  // A scenario in a real window: a card only counts as on screen in one.
+  struct Rig {
+    Rig(juce::UnitTest& test, const juce::String& id)
+        : fixtures(Fixtures::load(fixturesDir().getChildFile("scenarios.json"))), scenario(fixtures.find(id)) {
+      if (scenario == nullptr) {
+        test.expect(false, id + " scenario missing");
+        return;
+      }
+      backend = std::make_unique<MockBackend>(scenario->data);
+      host = std::make_unique<ScaledHost>(*backend, *scenario, fixtures.root);
+      window.setContentNonOwned(host.get(), true);
+      window.setVisible(true);
+    }
+    ~Rig() { window.setVisible(false); }
+
+    PluginRoot& root() { return host->pluginRoot(); }
+    int active() {
+      const auto* block = root().services().chain.state().findBlock("blk-2");
+      return block != nullptr ? block->activeModelId : 0;
+    }
+    // Fires the control; how many models that loaded.
+    int step(int delta) {
+      const auto before = backend->modelSwitches().size();
+      backend->fireModelStep(delta);
+      pump(50);  // the mock session answers on a later message
+      return static_cast<int>(backend->modelSwitches().size() - before);
+    }
+
+    Fixtures fixtures;
+    const Scenario* scenario;
+    std::unique_ptr<MockBackend> backend;
+    juce::DocumentWindow window{"model midi step", juce::Colours::black, 0};
+    std::unique_ptr<ScaledHost> host;
+  };
+
+  void runTest() override {
+    beginTest("Previous / Next Model are mappable triggers");
+    for (const auto* id : {"modelPrevious", "modelNext"}) {
+      const auto* target = midi::targetById(id);
+      expect(target != nullptr && target->kind == midi::TargetKind::trigger, id);
+    }
+
+    beginTest("no open card: nothing loads");
+    {
+      Rig rig(*this, "main-mono");
+      if (rig.scenario == nullptr) return;
+      pump(300);
+      expectEquals(rig.step(+1), 0);
+    }
+
+    beginTest("a press before the catalog list lands does nothing");
+    Rig rig(*this, "main-detail");  // blk-2: 1101, then 1102..1105 from the catalog
+    if (rig.scenario == nullptr) return;
+    expectEquals(rig.active(), 1101);
+    rig.backend->fireModelStep(+1);
+    pump(300);
+    expect(rig.backend->modelSwitches().empty());
+
+    beginTest("each press loads the open block's next or previous model");
+    expectEquals(rig.step(+1), 1);
+    expectEquals(rig.active(), 1102);
+    expect(rig.backend->modelSwitches().back().blockId == "blk-2");
+    expectEquals(rig.step(-1), 1);
+    expectEquals(rig.active(), 1101);
+
+    beginTest("it stops at the ends; presses that arrive together load once");
+    expectEquals(rig.step(-1), 0);
+    expectEquals(rig.step(+2), 1);
+    expectEquals(rig.active(), 1103);
+    expectEquals(rig.step(+9), 1);
+    expectEquals(rig.active(), 1105);
+    expectEquals(rig.step(+1), 0);
+    expectEquals(rig.step(-2), 1);
+    expectEquals(rig.active(), 1103);
+
+    beginTest("the EQ and info views have no arrows to press");
+    for (const auto* view : {"EQ:", "Info:"}) {
+      drive::clickByHelp(rig.root(), view);
+      pump(50);
+      expectEquals(rig.step(+1), 0, view);
+      drive::clickByHelp(rig.root(), view);
+      pump(50);
+      expectEquals(rig.step(+1), 1, view);
+      expectEquals(rig.step(-1), 1, view);
+    }
+
+    beginTest("a screen over the card, or a hidden window, blocks it");
+    rig.root().openSettings();
+    expectEquals(rig.step(+1), 0, "Settings");
+    rig.root().closeSettings();
+    pump(50);
+    rig.root().setTunerShown(true);
+    expectEquals(rig.step(+1), 0, "tuner");
+    rig.root().setTunerShown(false);
+    rig.root().setBrowserShown(true);
+    expectEquals(rig.step(+1), 0, "tone browser");
+    rig.root().setBrowserShown(false);
+    rig.window.setVisible(false);
+    expectEquals(rig.step(+1), 0, "hidden window");
+    rig.window.setVisible(true);
+    expectEquals(rig.active(), 1103);
+    expectEquals(rig.step(+1), 1, "and none of those presses was kept");
+    expectEquals(rig.active(), 1104);
+
+    beginTest("signed out, a catalog tone's arrows are inert");
+    rig.root().services().session.logout();
+    expectEquals(rig.step(-1), 0);
+    expectEquals(rig.active(), 1104);
+
+    beginTest("a local folder steps signed out");
+    const auto edit = [&](const std::function<void(juce::DynamicObject&)>& change) {
+      auto chain = rig.backend->getChainState(-1).clone();
+      for (auto& block : *chain["chain"].getArray())
+        if (block["blockId"].toString() == "blk-2") change(*block.getDynamicObject());
+      rig.backend->setChain(chain);
+    };
+    edit([](juce::DynamicObject& block) {
+      block.setProperty("tone", juce::JSON::parse(R"({"id": 0, "title": "My Amp", "local": true, "gear": "amp",
+          "format": "nam", "models": [{"id": 7001, "name": "Clean", "model_url": "file:///a.nam"},
+          {"id": 7002, "name": "Crunch", "model_url": "file:///b.nam"},
+          {"id": 7003, "name": "Lead", "model_url": "file:///c.nam"}]})"));
+      block.setProperty("activeModelId", 7002);
+    });
+    // Before the next clock tick: the step reads the chain as it is now.
+    rig.backend->fireModelStep(+1);
+    expectEquals(rig.active(), 7003);
+    expectEquals(rig.step(-2), 1);
+    expectEquals(rig.active(), 7001);
+
+    beginTest("a block that is gone, or a card closed, takes no step");
+    auto chain = rig.backend->getChainState(-1).clone();
+    auto* blocks = chain["chain"].getArray();
+    blocks->removeIf([](const juce::var& block) { return block["blockId"].toString() == "blk-2"; });
+    rig.backend->setChain(chain);
+    expectEquals(rig.step(+1), 0);
+    expect(!rig.root().services().chain.state().findBlock("blk-2"));
+    expectEquals(rig.step(+1), 0);
+  }
+};
+
 // A readout wider than its knob ("-100 dB" under the 36px gate, whose dim
 // group is exactly the knob's width) shows whole: it floats in the overlay
 // layer, past the column and the parents that clip the knob.
@@ -5712,6 +5859,7 @@ IrImageTests irImageTests;
 MidiMapCommitTests midiMapCommitTests;
 TunerMuteTests tunerMuteTests;
 TunerMidiToggleTests tunerMidiToggleTests;
+ModelMidiStepTests modelMidiStepTests;
 PresetPcLabelTests presetPcLabelTests;
 KnobReadoutTests knobReadoutTests;
 FaceplateEffectsTests faceplateEffectsTests;

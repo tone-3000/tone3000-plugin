@@ -115,6 +115,11 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
         pendingPresetSteps.fetch_add(mapping.presetDelta);
         triggerAsyncUpdate();
         return;
+      case Kind::modelPrevious:
+      case Kind::modelNext:
+        pendingModelSteps.fetch_add(mapping.kind == Kind::modelNext ? 1 : -1);
+        triggerAsyncUpdate();
+        return;
       case Kind::parameter: {
         auto& param = *mapping.param;
         param.setValueNotifyingHost(param.getValue() < 0.5f ? 1.0f : 0.0f);
@@ -217,6 +222,8 @@ MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source
   const Kind kind = presetDelta != 0          ? Kind::presetStep
                     : targetId == kStereoTarget ? Kind::stereoMode
                     : targetId == kTunerTarget  ? Kind::tuner
+                    : targetId == kModelPrevTarget ? Kind::modelPrevious
+                    : targetId == kModelNextTarget ? Kind::modelNext
                     : block.index >= 0          ? Kind::blockPower
                                                 : Kind::parameter;
   auto* param = kind == Kind::parameter ? parameters.getParameter(targetId) : nullptr;
@@ -269,6 +276,10 @@ void MidiMapper::handleAsyncUpdate() {
 
   if (const int steps = pendingPresetSteps.exchange(0); steps != 0 && onPresetStep)
     onPresetStep(steps);
+
+  // Dropped, not kept for later, while no editor is open.
+  if (const int steps = pendingModelSteps.exchange(0); steps != 0 && onModelStep)
+    onModelStep(steps);
 
   // 3. Tell the UI, but only when the map/learn state actually moved;
   //    performance events alone shouldn't cause settings re-pulls.

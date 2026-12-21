@@ -21,9 +21,10 @@ constexpr int kCcFieldWidth = 54;
 
 const juce::String kEmptyCopy =
     "No mappings yet. Choose a control, then move it on your MIDI device or type its CC number.";
-const juce::String kPresetsCaption =
+const juce::String kStepsCaption =
     "Map Previous / Next Preset to step through presets from CC or note buttons. Program change messages also "
-    "switch presets directly; each preset shows its PC number in the preset browser.";
+    "switch presets directly; each preset shows its PC number in the preset browser. Previous / Next Model "
+    "work the arrows on the open block's card.";
 
 int lineHeight(float px) { return Fonts::normalLineHeight(px); }
 int monoLineHeight(float px) { return Fonts::normalLineHeight(Fonts::mono(px)); }
@@ -310,7 +311,7 @@ private:
 MidiMapSection::MidiMapSection(Services& services)
     : services_(services),
       list_(std::make_unique<ListCard>()),
-      caption_(kPresetsCaption),
+      caption_(kStepsCaption),
       channel_("MIDI Channel", "Omni listens on every channel.") {
   picker_.setPlaceholder("Choose a control");
   picker_.onChange = [this](const juce::String& targetId) { services_.midiMap.startLearn(targetId); };

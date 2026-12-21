@@ -29,6 +29,10 @@ public:
   void fireTunerToggle() {
     listeners.call([](Listener& l) { l.tunerToggleRequested(); });
   }
+  // As MIDI controls mapped to Previous / Next Model firing.
+  void fireModelStep(int delta) {
+    listeners.call([delta](Listener& l) { l.modelStepRequested(delta); });
+  }
 
   juce::RangedAudioParameter* parameter(const juce::String& id) override;
 
@@ -47,7 +51,13 @@ public:
   bool commitAudition() override { return false; }
   bool cancelAudition() override { return false; }
   bool refreshToneMetadata(const juce::String&) override { return true; }
-  bool switchModel(const std::string&, int, const juce::var&) override { return true; }
+  // Loads the model at once, and records the call for self-tests.
+  bool switchModel(const std::string& blockId, int modelId, const juce::var& model) override;
+  struct ModelSwitch {
+    std::string blockId;
+    int modelId{0};
+  };
+  const std::vector<ModelSwitch>& modelSwitches() const { return modelSwitches_; }
   bool retryModelLoad(const std::string&) override { return true; }
   bool removeChainBlock(const std::string&) override { return true; }
   bool reorderChainBlocks(const std::vector<std::string>&) override { return true; }
@@ -172,6 +182,7 @@ private:
   juce::var presets_;
   std::vector<Move> presetMoves_;
   std::vector<ChainMove> chainMoves_;
+  std::vector<ModelSwitch> modelSwitches_;
   std::vector<juce::String> machineDefaults_;
   juce::var meters_;
   juce::var tuner_;

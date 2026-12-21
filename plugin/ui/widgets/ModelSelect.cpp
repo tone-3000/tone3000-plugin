@@ -395,8 +395,10 @@ void ModelSelect::setDisabledLook(bool disabled) {
 }
 
 void ModelSelect::step(int delta) {
-  const int i = currentIndex() + delta;
-  if (i < 0 || i >= static_cast<int>(options_.size())) return;
+  const int from = currentIndex();
+  if (from < 0 || !trigger_->isEnabled()) return;
+  const int i = juce::jlimit(0, static_cast<int>(options_.size()) - 1, from + delta);
+  if (i == from) return;
   help::announce(spokenValue(i));  // the stepper keeps its own name; say where it went
   if (onChange) onChange(options_[static_cast<size_t>(i)].id);
 }
