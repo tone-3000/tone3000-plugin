@@ -113,6 +113,51 @@ set(NAM_SRC "${CMAKE_CURRENT_SOURCE_DIR}/NeuralAmpModelerCore/NAM")
 # core. They are part of this library so that everything that links NAM (the
 # plugin, the tests) gets the same A2 implementation.
 set(NAM_A2_ENGINE "${CMAKE_CURRENT_SOURCE_DIR}/nam-a2-engine")
+set(_a2_simd "${NAM_A2_ENGINE}/engines/simd")
+set(_a2_sources "${_a2_simd}/a2lite/nam_a2lite.c" "${_a2_simd}/a2full/nam_a2full.c")
+
+# Keep the A2 objects compatible with the MSVC build (#448). Match the
+# release runtime (/MT) and leave ISA selection to the engine's CPU check.
+set(T3K_A2_CLANG_CL "OFF" CACHE STRING "A2 kernels to build with clang-cl (Windows x64 Ninja Release)")
+set_property(CACHE T3K_A2_CLANG_CL PROPERTY STRINGS OFF LITE ON)
+if(NOT T3K_A2_CLANG_CL MATCHES "^(OFF|LITE|ON)$")
+    message(FATAL_ERROR "T3K_A2_CLANG_CL must be OFF, LITE or ON")
+endif()
+if(T3K_A2_CLANG_CL)
+    if(NOT (CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64"
+            AND CMAKE_GENERATOR STREQUAL "Ninja" AND CMAKE_BUILD_TYPE STREQUAL "Release"))
+        message(FATAL_ERROR "T3K_A2_CLANG_CL requires an MSVC x64 Ninja Release build")
+    endif()
+    find_program(T3K_CLANG_CL clang-cl PATHS "$ENV{ProgramFiles}/LLVM/bin" REQUIRED)
+    # Older clang-cl headers hide AVX intrinsics unless AVX is enabled globally.
+    execute_process(COMMAND "${T3K_CLANG_CL}" --version OUTPUT_VARIABLE _clang_version
+                    COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT _clang_version MATCHES "clang version ([0-9.]+)" OR CMAKE_MATCH_1 VERSION_LESS 19.1)
+        message(FATAL_ERROR "T3K_A2_CLANG_CL requires clang-cl 19.1 or newer")
+    endif()
+    message(STATUS "A2 clang-cl: ${T3K_A2_CLANG_CL} (${T3K_CLANG_CL} ${CMAKE_MATCH_1})")
+    # Keep header dependencies even when sccache returns just the object.
+    file(GLOB _a2_headers CONFIGURE_DEPENDS "${_a2_simd}/*/*.h")
+    set(_a2_objects)
+    foreach(_source IN LISTS _a2_sources)
+        get_filename_component(_name "${_source}" NAME_WE)
+        # Keep the stock Full kernel. clang-cl slowed it down on Zen 2.
+        if(T3K_A2_CLANG_CL STREQUAL "LITE" AND _name STREQUAL "nam_a2full")
+            list(APPEND _a2_objects "${_source}")
+            continue()
+        endif()
+        set(_obj "${CMAKE_CURRENT_BINARY_DIR}/${_name}.obj")
+        # /O2 alone selects LLVM -O3, which slowed down Full on a Ryzen 5 3600.
+        add_custom_command(OUTPUT "${_obj}"
+            COMMAND ${CMAKE_C_COMPILER_LAUNCHER} "${T3K_CLANG_CL}" --target=x86_64-pc-windows-msvc
+                    /nologo /c /O2 /clang:-O2 /DNDEBUG /MT "/Fo${_obj}" "${_source}"
+            DEPENDS "${_source}" ${_a2_headers} "${T3K_CLANG_CL}"
+            VERBATIM)
+        list(APPEND _a2_objects "${_obj}")
+    endforeach()
+    set(_a2_sources ${_a2_objects})
+endif()
+
 add_library(NAM STATIC
     ${NAM_SRC}/activations.cpp
     ${NAM_SRC}/conv1d.cpp
@@ -130,8 +175,7 @@ add_library(NAM STATIC
     ${NAM_SRC}/wav.cpp
     ${NAM_SRC}/wavenet/model.cpp
     ${NAM_SRC}/wavenet/slimmable.cpp
-    ${NAM_A2_ENGINE}/engines/simd/a2lite/nam_a2lite.c
-    ${NAM_A2_ENGINE}/engines/simd/a2full/nam_a2full.c
+    ${_a2_sources}
     ${NAM_A2_ENGINE}/adapters/nam-core/a2_engine_dsp.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/NamA2Engine.cpp
 )
