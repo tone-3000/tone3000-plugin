@@ -261,12 +261,32 @@ public:
                                              const juce::String& token,
                                              const juce::String& apiOrigin);
   
+  // One download of a model URL for one block. A later load of that block for
+  // the same URL waits for it instead of downloading again, until the load that
+  // downloads it has committed or dropped its result.
+  struct ModelFetch {
+    std::atomic<bool> claimed{false};  // the first load to need the bytes downloads them
+    juce::WaitableEvent done{true};    // signaled once nothing more will be handed over
+    std::vector<uint8_t> bytes;        // for followers, written before `done`
+    int followers{0};                  // loads that joined; under chainMutex
+    bool closed{false};                // no more joins; under chainMutex
+  };
+
+  // What a queued load carries: its turn on the block, the tone it was queued
+  // for (see beginBlockLoad) and the transfer its bytes come from.
+  struct BlockLoad {
+    uint64_t request;
+    int toneId;
+    std::shared_ptr<ModelFetch> fetch;  // null without a URL
+  };
+
   // Background loading (called by thread pool jobs)
   void loadToneInBackground(const std::string& blockId, int firstModelId,
                             const juce::String& modelUrl, const juce::String& modelName,
-                            ChainBlockType type);
-  void switchModelInBackground(const std::string& blockId, int modelId, 
-                               const juce::String& modelUrl, const juce::String& modelName);
+                            ChainBlockType type, BlockLoad load);
+  void switchModelInBackground(const std::string& blockId, int modelId,
+                               const juce::String& modelUrl, const juce::String& modelName,
+                               BlockLoad load);
 
   // Chain state for the UI. `knownRevision` is the last revision the caller
   // saw (-1 for "give me everything"); when the chain hasn't changed since,
@@ -629,7 +649,18 @@ private:
   juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
   
   // Tone loading helpers
-  std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl);
+  // `knownWhole` is set if the response's length settles whether the body is
+  // whole. A local file always is.
+  std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl,
+                                         std::optional<bool>& knownWhole);
+  // The bytes of `url` for `load`: downloaded here, or taken from the load that
+  // is already downloading them. Empty as soon as `load` is replaced while it
+  // waits. `downloading` tells the caller to call endFetch.
+  std::vector<uint8_t> fetchShared(const juce::String& url, const std::string& blockId,
+                                   const BlockLoad& load, bool& downloading,
+                                   std::optional<bool>& knownWhole);
+  // Ends joining and hands `bytes` to the loads that joined.
+  void endFetch(ModelFetch& fetch, std::vector<uint8_t>&& bytes);
   // Cache-hit loads bypass fetchModelFromUrl, so this keeps the stash
   // honest for local models: recreates a missing stash copy from the cached
   // bytes and re-stamps an existing one's mtime (the GC's liveness signal).
@@ -730,8 +761,11 @@ private:
       would blast the un-processed signal, e.g. a raw amp head with no cab).
       Returns immediately when the block isn't audibly processing or no
       audio callbacks are running (the change is inaudible then anyway).
+      A background load passes its `loadRequest`: once a newer load owns the
+      block, this neither arms a fade nor keeps waiting for one.
       Must be called WITHOUT holding chainMutex. */
-  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false);
+  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false,
+                              uint64_t loadRequest = 0);
 
   /** Same idea for structural edits that can't be expressed as one block's
       wet fade (reorder, cross-lane move): glide the whole chain output to
@@ -1288,6 +1322,17 @@ private:
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
   void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
 
+  // Hands `block` to a new load. Results of earlier loads are ignored from here
+  // on, and a fade one of them armed is released. Call under chainMutex.
+  BlockLoad beginBlockLoad(ChainBlock& block);
+  uint64_t lastLoadRequest{0};  // guarded by chainMutex
+
+  // The block's download of `url` that still takes followers, or a new one.
+  // Call under chainMutex.
+  std::shared_ptr<ModelFetch> joinFetch(const std::string& blockId, const juce::String& url);
+  std::map<std::pair<std::string, juce::String>, std::weak_ptr<ModelFetch>>
+      fetches;  // by block id and URL, guarded by chainMutex
+
   // Queue a background download+prepare of a tone's model for `blockId`.
   // Shared by loadTone (new block) and swapTone (existing block).
   void queueToneLoad(const std::string& blockId, int modelId, const juce::String& modelUrl,
@@ -1295,8 +1340,8 @@ private:
 
   // Flip a block's loadFailed flag (with a revision bump) after a background
   // download/prepare failure, so the UI can offer a retry instead of showing
-  // loading dots forever. No-op if the block is gone.
-  void markBlockLoadFailed(const std::string& blockId);
+  // loading dots forever. No-op if the block is gone or a newer load owns it.
+  void markBlockLoadFailed(const std::string& blockId, uint64_t loadRequest);
 
   // Chain-domain resampling boundary (see ChainDomain.h).
   // Engaged (non-null) only when the host rate differs from the chain base

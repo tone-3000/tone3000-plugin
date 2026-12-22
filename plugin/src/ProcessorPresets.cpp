@@ -301,6 +301,8 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
       block.activeModelId != engine.modelId)
     return false;
 
+  beginBlockLoad(block);  // a download still in flight is outdated too
+
   // The block's outgoing engines land in `engine.prepared`, and die with the
   // staged preset once chainMutex is released. An engine the restore has
   // outdated is re-queued by the apply itself.
