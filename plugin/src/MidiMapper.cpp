@@ -233,6 +233,11 @@ MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source
   return {targetId, kind, param, block.index, block.right, presetDelta, source, number, toggle};
 }
 
+void MidiMapper::setModelStepHandler(std::function<void(int delta)> handler) {
+  onModelStep = std::move(handler);
+  pendingModelSteps.store(0);
+}
+
 void MidiMapper::notifyChanged() {
   mapDirty.store(true);
   triggerAsyncUpdate();
@@ -268,6 +273,10 @@ void MidiMapper::handleAsyncUpdate() {
     if ((rightToggles & 1) != 0 && onBlockPowerToggle)
       onBlockPowerToggle(index, true);
 
+  // Dropped, not kept for later, while no editor is open.
+  if (const int steps = pendingModelSteps.exchange(0); steps != 0 && onModelStep)
+    onModelStep(steps);
+
   if (pendingStereoToggles.exchange(0) % 2 != 0 && onStereoToggle)
     onStereoToggle();
 
@@ -276,10 +285,6 @@ void MidiMapper::handleAsyncUpdate() {
 
   if (const int steps = pendingPresetSteps.exchange(0); steps != 0 && onPresetStep)
     onPresetStep(steps);
-
-  // Dropped, not kept for later, while no editor is open.
-  if (const int steps = pendingModelSteps.exchange(0); steps != 0 && onModelStep)
-    onModelStep(steps);
 
   // 3. Tell the UI, but only when the map/learn state actually moved;
   //    performance events alone shouldn't cause settings re-pulls.
@@ -327,6 +332,8 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     mappings = std::move(restored);
+    // Steps fire under this lock, so none from the old map can follow.
+    pendingModelSteps.store(0);
   }
   notifyChanged();
 }

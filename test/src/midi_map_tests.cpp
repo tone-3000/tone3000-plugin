@@ -190,7 +190,7 @@ TEST(MidiMapperTest, BlockPowerTargetsRouteToTheirLane) {
 TEST(MidiMapperTest, ModelStepTargetsDeliverOncePerStomp) {
   TONE3000Processor proc;
   std::vector<int> deltas;
-  proc.midiMapper.onModelStep = [&deltas](int delta) { deltas.push_back(delta); };
+  proc.midiMapper.setModelStepHandler([&deltas](int delta) { deltas.push_back(delta); });
 
   // Learning captures the press and steps nothing.
   learn(proc, "modelNext", ccEvent(26, 127));
@@ -230,7 +230,7 @@ TEST(MidiMapperTest, ModelStepTargetsDeliverOncePerStomp) {
 TEST(MidiMapperTest, ModelStepRespectsChannelRemovalAndState) {
   TONE3000Processor proc;
   int steps = 0;
-  proc.midiMapper.onModelStep = [&steps](int delta) { steps += delta; };
+  proc.midiMapper.setModelStepHandler([&steps](int delta) { steps += delta; });
   ASSERT_TRUE(proc.midiMapper.setCcMapping("modelNext", 26));
   ASSERT_TRUE(proc.midiMapper.setCcMapping("modelPrevious", 27));
 
@@ -245,7 +245,7 @@ TEST(MidiMapperTest, ModelStepRespectsChannelRemovalAndState) {
   // The mapping travels with the session.
   TONE3000Processor restored;
   int restoredSteps = 0;
-  restored.midiMapper.onModelStep = [&restoredSteps](int delta) { restoredSteps += delta; };
+  restored.midiMapper.setModelStepHandler([&restoredSteps](int delta) { restoredSteps += delta; });
   restored.midiMapper.restoreFromValueTree(proc.midiMapper.toValueTree());
   restored.midiMapper.processMidi(ccEvent(27, 127, /*channel=*/2));
   pumpMessages();
@@ -265,13 +265,59 @@ TEST(MidiMapperTest, ModelStepsWithoutAnEditorAreDropped) {
   proc.midiMapper.processMidi(ccEvent(26, 127));
   pumpMessages();
   std::vector<int> deltas;
-  proc.midiMapper.onModelStep = [&deltas](int delta) { deltas.push_back(delta); };
+  proc.midiMapper.setModelStepHandler([&deltas](int delta) { deltas.push_back(delta); });
   pumpMessages();
   EXPECT_TRUE(deltas.empty());
   proc.midiMapper.processMidi(ccEvent(26, 0));
   proc.midiMapper.processMidi(ccEvent(26, 127));
   pumpMessages();
   EXPECT_EQ(deltas, std::vector<int>({1}));
+}
+
+// A step waits for the message thread. These press without pumping, then
+// change what the step was for before it is delivered.
+TEST(MidiMapperTest, PendingModelStepDoesNotReachTheNextEditor) {
+  TONE3000Processor proc;
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("modelNext", 26));
+  pumpMessages();
+  int first = 0, second = 0;
+  proc.midiMapper.setModelStepHandler([&first](int delta) { first += delta; });
+
+  proc.midiMapper.processMidi(ccEvent(26, 127));
+  proc.midiMapper.setModelStepHandler(nullptr);
+  proc.midiMapper.setModelStepHandler([&second](int delta) { second += delta; });
+  pumpMessages();
+  EXPECT_EQ(first, 0);
+  EXPECT_EQ(second, 0) << "pressed for the editor that closed";
+
+  // Pressed with no editor open, delivered after one attaches.
+  proc.midiMapper.setModelStepHandler(nullptr);
+  proc.midiMapper.processMidi(ccEvent(26, 127));
+  proc.midiMapper.setModelStepHandler([&second](int delta) { second += delta; });
+  pumpMessages();
+  EXPECT_EQ(second, 0) << "pressed while no editor was open";
+
+  proc.midiMapper.processMidi(ccEvent(26, 127));
+  pumpMessages();
+  EXPECT_EQ(second, 1) << "its own presses still arrive";
+}
+
+TEST(MidiMapperTest, PendingModelStepDoesNotCrossAStateRestore) {
+  TONE3000Processor proc;
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("modelNext", 26));
+  pumpMessages();
+  int steps = 0;
+  proc.midiMapper.setModelStepHandler([&steps](int delta) { steps += delta; });
+
+  const auto state = proc.midiMapper.toValueTree();
+  proc.midiMapper.processMidi(ccEvent(26, 127));
+  proc.midiMapper.restoreFromValueTree(state);
+  pumpMessages();
+  EXPECT_EQ(steps, 0) << "pressed in the previous session";
+
+  proc.midiMapper.processMidi(ccEvent(26, 127));
+  pumpMessages();
+  EXPECT_EQ(steps, 1);
 }
 
 TEST(MidiMapperTest, PresetStepTargetsDeliverCoalescedDeltas) {

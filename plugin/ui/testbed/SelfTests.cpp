@@ -5090,6 +5090,8 @@ struct TunerMidiToggleTests : juce::UnitTest {
   }
 };
 
+juce::StringArray& announcementLog();
+
 // MIDI controls mapped to Previous / Next Model work the open card's model
 // arrows, and do nothing while those arrows are not on screen.
 struct ModelMidiStepTests : juce::UnitTest {
@@ -5099,12 +5101,13 @@ struct ModelMidiStepTests : juce::UnitTest {
 
   // A scenario in a real window: a card only counts as on screen in one.
   struct Rig {
-    Rig(juce::UnitTest& test, const juce::String& id)
+    Rig(juce::UnitTest& test, const juce::String& id, bool offline = false)
         : fixtures(Fixtures::load(fixturesDir().getChildFile("scenarios.json"))), scenario(fixtures.find(id)) {
       if (scenario == nullptr) {
         test.expect(false, id + " scenario missing");
         return;
       }
+      if (offline) scenario->data.getDynamicObject()->setProperty("offlineAfterLoad", true);
       backend = std::make_unique<MockBackend>(scenario->data);
       host = std::make_unique<ScaledHost>(*backend, *scenario, fixtures.root);
       window.setContentNonOwned(host.get(), true);
@@ -5116,6 +5119,13 @@ struct ModelMidiStepTests : juce::UnitTest {
     int active() {
       const auto* block = root().services().chain.state().findBlock("blk-2");
       return block != nullptr ? block->activeModelId : 0;
+    }
+    // Change blk-2 in the chain; the UI finds out on its next tick.
+    void edit(const std::function<void(juce::DynamicObject&)>& change) {
+      auto chain = backend->getChainState(-1).clone();
+      for (auto& block : *chain["chain"].getArray())
+        if (block["blockId"].toString() == "blk-2") change(*block.getDynamicObject());
+      backend->setChain(chain);
     }
     // Fires the control; how many models that loaded.
     int step(int delta) {
@@ -5201,19 +5211,68 @@ struct ModelMidiStepTests : juce::UnitTest {
     expectEquals(rig.step(+1), 1, "and none of those presses was kept");
     expectEquals(rig.active(), 1104);
 
+    beginTest("a bypassed block's arrows are inert");
+    const auto power = [&rig](bool on) {
+      rig.edit([on](juce::DynamicObject& block) {
+        block.getProperty("params").getDynamicObject()->setProperty("enabled", on);
+      });
+      pump(100);
+    };
+    power(false);
+    expectEquals(rig.step(-1), 0);
+    power(true);
+    expectEquals(rig.step(-1), 1);
+    expectEquals(rig.step(+1), 1);
+    expectEquals(rig.active(), 1104);
+
+    // The mock session answers on a later message, so until the next pump a
+    // step is still waiting for it.
+    beginTest("a press while the last step signs in loads and says nothing");
+    {
+      const auto before = rig.backend->modelSwitches().size();
+      const int spoken = announcementLog().size();
+      rig.backend->fireModelStep(-1);
+      const int said = announcementLog().size();
+      expect(said > spoken, "the first press says where it goes");
+      rig.backend->fireModelStep(-1);
+      expectEquals(announcementLog().size(), said, "the second is silent");
+      pump(50);
+      expectEquals(static_cast<int>(rig.backend->modelSwitches().size() - before), 1);
+      expectEquals(rig.active(), 1103);
+    }
+
+    beginTest("a step does not land on what replaced its model during sign-in");
+    {
+      const auto original = rig.backend->getChainState(-1).clone();
+      const auto before = rig.backend->modelSwitches().size();
+      rig.backend->fireModelStep(+1);
+      rig.edit([](juce::DynamicObject& block) { block.setProperty("activeModelId", 1101); });  // an undo, say
+      pump(100);
+      expectEquals(rig.active(), 1101, "another model");
+
+      rig.backend->fireModelStep(+1);
+      rig.edit([](juce::DynamicObject& block) {
+        block.setProperty("tone", juce::JSON::parse(R"({"id": 900, "title": "Other Amp", "gear": "amp",
+            "format": "nam", "models": [{"id": 9001, "name": "Only", "model_url": "https://example.com/o.nam"}]})"));
+        block.setProperty("activeModelId", 9001);
+      });
+      pump(100);
+      expectEquals(rig.active(), 9001, "another tone in the same block");
+      expectEquals(static_cast<int>(rig.backend->modelSwitches().size() - before), 0);
+
+      rig.backend->setChain(original);
+      pump(300);
+      expectEquals(rig.step(+1), 1, "and the card is free to step again");
+      expectEquals(rig.active(), 1104);
+    }
+
     beginTest("signed out, a catalog tone's arrows are inert");
     rig.root().services().session.logout();
     expectEquals(rig.step(-1), 0);
     expectEquals(rig.active(), 1104);
 
     beginTest("a local folder steps signed out");
-    const auto edit = [&](const std::function<void(juce::DynamicObject&)>& change) {
-      auto chain = rig.backend->getChainState(-1).clone();
-      for (auto& block : *chain["chain"].getArray())
-        if (block["blockId"].toString() == "blk-2") change(*block.getDynamicObject());
-      rig.backend->setChain(chain);
-    };
-    edit([](juce::DynamicObject& block) {
+    rig.edit([](juce::DynamicObject& block) {
       block.setProperty("tone", juce::JSON::parse(R"({"id": 0, "title": "My Amp", "local": true, "gear": "amp",
           "format": "nam", "models": [{"id": 7001, "name": "Clean", "model_url": "file:///a.nam"},
           {"id": 7002, "name": "Crunch", "model_url": "file:///b.nam"},
@@ -5234,6 +5293,19 @@ struct ModelMidiStepTests : juce::UnitTest {
     expectEquals(rig.step(+1), 0);
     expect(!rig.root().services().chain.state().findBlock("blk-2"));
     expectEquals(rig.step(+1), 0);
+
+    beginTest("a dialog over the card blocks it");
+    {
+      Rig offline(*this, "main-detail", /*offline=*/true);
+      pump(300);
+      auto& connection = offline.root().services().connection;
+      connection.requireConnection([] {});
+      pump(50);
+      expectEquals(offline.step(+1), 0);
+      connection.dismiss();
+      pump(50);
+      expectEquals(offline.step(+1), 1);
+    }
   }
 };
 

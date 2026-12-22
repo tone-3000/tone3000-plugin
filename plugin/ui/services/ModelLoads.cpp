@@ -1,5 +1,8 @@
 #include "ModelLoads.h"
 
+#include <optional>
+#include <utility>
+
 namespace t3k::ui {
 
 void ModelLoads::retry(const std::string& blockId) {
@@ -22,9 +25,21 @@ void ModelLoads::switchModel(const std::string& blockId, const Model& model, std
     go();
     return;
   }
-  session_.ensureNativeAuth([go, done](const juce::String& error) {
+  // The tone and model on the block, to tell whether it is still the one the
+  // switch was made on.
+  const auto held = [this, blockId]() -> std::optional<std::pair<int, int>> {
+    const auto* block = chain_.state().findBlock(blockId);
+    if (block == nullptr) return std::nullopt;
+    return std::pair(block->tone.id, block->activeModelId);
+  };
+  session_.ensureNativeAuth([this, go, done, held, before = held()](const juce::String& error) {
     if (error.isNotEmpty()) {
       juce::Logger::writeToLog("Cannot switch model: TONE3000 session expired: " + error);
+      if (done) done(false);
+      return;
+    }
+    chain_.refresh();
+    if (!before || held() != before) {
       if (done) done(false);
       return;
     }

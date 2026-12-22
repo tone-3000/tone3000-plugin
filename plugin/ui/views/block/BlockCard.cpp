@@ -860,7 +860,7 @@ void BlockCard::switchModel(const juce::String& idText) {
 }
 
 void BlockCard::stepModel(int delta) {
-  if (selectWrap_.isShowing()) select_.step(delta);
+  if (enabled_ && !switchingModel_ && selectWrap_.isShowing()) select_.step(delta);
 }
 
 void BlockCard::share() {

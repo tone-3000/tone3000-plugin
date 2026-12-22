@@ -428,13 +428,17 @@ Model** and press the switch (a CC or a note), or type its CC number. Then open
 a block. Each press does what the ‹ › arrows on its card do:
 
 - It loads the previous or next model of that tone and stops at either end.
-  Undo takes one step back. Presses that arrive together load only the model
-  they end on.
+  Undo takes one step back.
+- Presses that arrive before the plugin gets to them are added up and load one
+  model: two **Next** presses go two along, and a **Next** and a **Previous**
+  cancel out.
 - Local folders work signed out. TONE3000 tones need a sign-in and their model
   list, which loads when the card opens.
 - Nothing happens while the arrows are off screen: in the chain view, a card's
-  EQ or info view, the tuner, the tone browser or Settings, or with the plugin
-  window closed. Those presses are not kept for later.
+  EQ or info view, the tuner, the tone browser or Settings, behind a dialog, or
+  with the plugin window closed. The same goes for a bypassed block, whose
+  arrows are off, and while the last step waits for TONE3000 to renew the
+  sign-in. Those presses are not kept for later.
 - A preset change replaces the whole chain, so a step sent along with it, or
   while it is still loading, can be lost.
 

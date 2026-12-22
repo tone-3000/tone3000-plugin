@@ -16,7 +16,7 @@
  * in hosts (the DAW hands us the buffer). The map serializes with plugin
  * state (getStateInformation), so it travels with DAW sessions.
  *
- * Targets come in six kinds:
+ * Targets come in five kinds:
  *   - APVTS parameters ("gateThreshold").
  *   - Positional block powers ("block1Power" = the first tone block in the
  *     Left lane, "rightBlock1Power" = the first in the Right lane; stereo
@@ -30,9 +30,12 @@
  *     CC / note buttons instead of program changes.
  *   - Tuner ("tuner"): opens / closes the tuner screen. The screen is the
  *     editor's, so this does nothing while the editor is closed.
- *   - Model steps ("modelPrevious" / "modelNext"): fire-per-press triggers
- *     for the ‹ › arrows on the open block's card. The card is the editor's
- *     too, and it ignores a press while its arrows are off screen.
+ *
+ * A sixth kind, model steps ("modelPrevious" / "modelNext"), works the ‹ ›
+ * arrows on the open block's card. They fire and add up like preset steps,
+ * but the card is the editor's: it takes a step only while a click on the
+ * arrow would count, and a step never outlives the editor or the map it was
+ * pressed for (see setModelStepHandler).
  *
  * Model: one source per target (mapping identity == targetId); one physical
  * control may drive any number of targets. A global channel filter (omni by
@@ -40,7 +43,7 @@
  * from the pairing instead of configured:
  *   - CC on a continuous parameter → absolute (value/127 → normalized).
  *   - CC on any toggle/trigger target (boolean parameter, block power,
- *     stereo mode, preset / model step) → fires once per press. Detection
+ *     stereo mode, preset step) → fires once per press. Press detection
  *     (see applyEvent): value ≥ 64 fires; a value < 64 also fires unless it
  *     follows a ≥ 64 value from the same control (a momentary switch's
  *     release). Covers momentary pedals (127 then 0), latching values, and
@@ -58,10 +61,10 @@
  * Parameter writes go through setValueNotifyingHost, the standard MIDI-learn
  * path, which hosts accept from the processing callback. Everything else is
  * deferred to the message thread via AsyncUpdater: learn captures, program
- * changes, preset / model steps, block-power / stereo toggles (chain edits take
+ * changes, preset steps, and block-power / stereo toggles (chain edits take
  * the chain lock and are undoable, so they must never run on the audio
  * thread). Pending toggles are parity-coalesced (XOR per block, a flip
- * counter for stereo, a signed sum for steps), so two stomps before
+ * counter for stereo, a signed step sum for presets), so two stomps before
  * the async hop still net out to the right state.
  */
 class MidiMapper : private juce::AsyncUpdater {
@@ -114,9 +117,10 @@ public:
   /** A mapped tuner control fired (net of parity coalescing). Set by the
       editor, which owns the tuner screen. */
   std::function<void()> onTunerToggle;
-  /** Mapped model prev/next controls fired; delta is the net step count, as
-      for presets. Set by the editor, which owns the block card. */
-  std::function<void(int delta)> onModelStep;
+  /** The editor's hook for mapped model prev/next controls, null to detach;
+      delta is the net step count, as for presets. Drops steps still waiting
+      for the message thread: they were pressed for the previous editor. */
+  void setModelStepHandler(std::function<void(int delta)> handler);
 
 private:
   enum class Source : int { cc = 0, note = 1 };
@@ -193,6 +197,7 @@ private:
   void notifyChanged();
 
   juce::AudioProcessorValueTreeState& parameters;
+  std::function<void(int delta)> onModelStep;  // message thread only
 
   mutable juce::SpinLock mapLock;
   std::vector<Mapping> mappings;
