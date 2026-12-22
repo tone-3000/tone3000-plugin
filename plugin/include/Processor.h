@@ -261,14 +261,20 @@ public:
                                              const juce::String& token,
                                              const juce::String& apiOrigin);
   
-  // Background loading (called by thread pool jobs). `request` is what
-  // beginBlockLoad returned when the job was queued.
+  // What a queued load carries: its turn on the block, and the tone it was
+  // queued for (see beginBlockLoad).
+  struct BlockLoad {
+    uint64_t request;
+    int toneId;
+  };
+
+  // Background loading (called by thread pool jobs)
   void loadToneInBackground(const std::string& blockId, int firstModelId,
                             const juce::String& modelUrl, const juce::String& modelName,
-                            ChainBlockType type, uint64_t request);
+                            ChainBlockType type, BlockLoad load);
   void switchModelInBackground(const std::string& blockId, int modelId,
                                const juce::String& modelUrl, const juce::String& modelName,
-                               uint64_t request);
+                               BlockLoad load);
 
   // Chain state for the UI. `knownRevision` is the last revision the caller
   // saw (-1 for "give me everything"); when the chain hasn't changed since,
@@ -1293,10 +1299,9 @@ private:
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
   void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
 
-  // Hands `block` to a new load and returns its id. Results of earlier loads
-  // are ignored from here on, and a fade one of them armed is released. Call
-  // under chainMutex.
-  uint64_t beginBlockLoad(ChainBlock& block);
+  // Hands `block` to a new load. Results of earlier loads are ignored from here
+  // on, and a fade one of them armed is released. Call under chainMutex.
+  BlockLoad beginBlockLoad(ChainBlock& block);
   uint64_t lastLoadRequest{0};  // guarded by chainMutex
 
   // Queue a background download+prepare of a tone's model for `blockId`.

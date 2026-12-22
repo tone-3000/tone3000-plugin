@@ -53,9 +53,6 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
 }
 
 void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
-  // Outdates earlier loads even when one of the bails below queues nothing.
-  const uint64_t request = beginBlockLoad(block);
-
   // Every bail below leaves the block unloadable, so flag it so the UI shows
   // the retry affordance instead of a loader that can never resolve, and log
   // at release level (these paths are the needle for "stuck loading after
@@ -67,6 +64,9 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
     block.loadFailed = true;
     block.modelLoading = false;
   };
+
+  // Outdates earlier loads even when one of the bails below queues nothing.
+  const BlockLoad load = beginBlockLoad(block);
 
   juce::DynamicObject* toneObj = block.toneVar.getDynamicObject();
   if (toneObj == nullptr) {
@@ -89,8 +89,8 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
       // only hits the network when the bytes are gone: ideal for undo/redo.
       loadingThreadPool.addJob(std::function<void()>(
           [this, blockId = block.id, modelId = block.activeModelId, modelUrl, modelName,
-           request]() {
-            switchModelInBackground(blockId, modelId, modelUrl, modelName, request);
+           load]() {
+            switchModelInBackground(blockId, modelId, modelUrl, modelName, load);
           }));
       return;
     }
@@ -108,9 +108,9 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
                              " missing from stored tone JSON; loading from cached bytes (block " +
                              juce::String(block.id) + ")");
     loadingThreadPool.addJob(std::function<void()>(
-        [this, blockId = block.id, modelId = block.activeModelId, request]() {
+        [this, blockId = block.id, modelId = block.activeModelId, load]() {
           switchModelInBackground(blockId, modelId, juce::String(),
-                                  "model " + juce::String(modelId), request);
+                                  "model " + juce::String(modelId), load);
         }));
     return;
   }

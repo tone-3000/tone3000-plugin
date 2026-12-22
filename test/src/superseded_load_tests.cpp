@@ -80,8 +80,14 @@ public:
   // One loop of output, indexed by loop phase, taken after a second to settle.
   std::vector<float> settledLoop() {
     const size_t start = ((position() + kLoop) / kLoop + 1) * kLoop;
-    while (position() < start + kLoop)
+    const auto deadline = juce::Time::getMillisecondCounter() + 20000;
+    while (position() < start + kLoop) {
+      if (juce::Time::getMillisecondCounter() > deadline) {
+        ADD_FAILURE() << "audio stopped advancing";
+        return std::vector<float>(kLoop);
+      }
       juce::Thread::sleep(10);
+    }
     std::lock_guard<std::mutex> lock(mutex);
     const auto first = out.begin() + static_cast<std::ptrdiff_t>(start);
     return {first, first + kLoop};
@@ -140,17 +146,28 @@ private:
   std::thread thread;
 };
 
+#if JUCE_WINDOWS
+// WinINet queues connections past two per host, and these tests hold three
+// downloads open at once. The limit is process-wide, so it is put back.
+struct ConnectionLimit {
+  ConnectionLimit() {
+    DWORD size = sizeof(previous);
+    InternetQueryOption(nullptr, INTERNET_OPTION_MAX_CONNS_PER_SERVER, &previous, &size);
+    set(8);
+  }
+  ~ConnectionLimit() { set(previous); }
+  static void set(DWORD limit) {
+    InternetSetOption(nullptr, INTERNET_OPTION_MAX_CONNS_PER_SERVER, &limit, sizeof(limit));
+  }
+  DWORD previous = 2;
+};
+#endif
+
 // Serves GET /<name> on loopback. A request waits until respond() answers it.
 // Names starting with "probe" are refused at once unless holdProbes is set.
 class HeldServer {
 public:
   HeldServer() {
-#if JUCE_WINDOWS
-    // WinINet queues connections past two per host, and these tests hold
-    // three downloads open at once.
-    DWORD limit = 8;
-    InternetSetOption(nullptr, INTERNET_OPTION_MAX_CONNS_PER_SERVER, &limit, sizeof(limit));
-#endif
     EXPECT_TRUE(listener.createListener(0, "127.0.0.1"));
     thread = std::thread([this] { acceptRequests(); });
   }
@@ -255,6 +272,9 @@ constexpr const char* kAmpC = "a2-amp-cab-test.nam";
 // A tone block "amp" playing under live audio, plus three switched-off probe
 // blocks that only serve to show which load workers are free.
 struct Rig {
+#if JUCE_WINDOWS
+  ConnectionLimit connectionLimit;  // first, so it outlasts every download
+#endif
   ChainTestProcessor proc;
   HeldServer server;  // destroyed before proc, so no download outlives it
   std::unique_ptr<LiveAudio> audio;
@@ -357,11 +377,14 @@ struct Rig {
   }
 
   // What picking another tone for the block sends.
-  void swapTone(int toneId, int modelId, const juce::String& name) {
+  void pickTone(int toneId, int modelId, const juce::String& name) {
     ASSERT_TRUE(proc.swapTone(
         "amp", "{\"id\":" + juce::String(toneId) + ",\"title\":\"Tone\",\"format\":\"nam\"," +
                    "\"models\":[{\"id\":" + juce::String(modelId) + ",\"name\":\"" + name +
                    "\",\"model_url\":\"" + server.url(name) + "\"}]}"));
+  }
+  void swapTone(int toneId, int modelId, const juce::String& name) {
+    pickTone(toneId, modelId, name);
     ASSERT_TRUE(server.waiting(name)) << "no request for " << name;
   }
 
@@ -485,6 +508,73 @@ TEST(SupersededLoadTest, LateToneDownloadsCannotReplaceTheNewerTone) {
   EXPECT_LT(rig.audio->difference(mark, newest), kSame);
   EXPECT_TRUE(rig.playingNow(201));
   EXPECT_EQ(rig.savedBytes(201), bytesOf(kAmpB)) << "a late download replaced newer bytes";
+}
+
+// `late` arrives while `newest` is still downloading the same model id, then
+// `newest` fails. Nothing of `late` may be saved or replayed by the retry.
+void expectRetryToDownload(Rig& rig,
+                           int modelId,
+                           const juce::String& late,
+                           const juce::String& newest) {
+  rig.server.respond(late, 200, bytesOf(kAmpC));
+  rig.waitForIdleWorkers(2);
+  EXPECT_EQ(rig.savedBytes(modelId).getSize(), 0u);
+
+  rig.server.respond(newest, 500);
+  ASSERT_TRUE(rig.waitFor([&] { return rig.failed(); }));
+  ASSERT_TRUE(rig.proc.retryModelLoad("amp"));
+  ASSERT_TRUE(rig.server.waiting(newest)) << "Retry used the late download";
+  rig.server.respond(newest, 200, bytesOf(kAmpB));
+  ASSERT_TRUE(rig.waitUntilPlaying(modelId));
+  EXPECT_EQ(rig.savedBytes(modelId), bytesOf(kAmpB));
+}
+
+TEST(SupersededLoadTest, LateToneIsNotCachedForTheNewerTone) {
+  Rig rig;
+  rig.swapTone(2, 201, "t2");
+  rig.swapTone(3, 201, "t3");
+  expectRetryToDownload(rig, 201, "t2", "t3");
+}
+
+TEST(SupersededLoadTest, EarlierAttemptIsNotCachedForTheLaterOne) {
+  Rig rig;
+  rig.download(101, "a1");
+  rig.download(101, "a2");
+  expectRetryToDownload(rig, 101, "a1", "a2");
+}
+
+TEST(SupersededLoadTest, LateDownloadIsKeptForItsOwnToneOnly) {
+  Rig rig;
+  rig.download(102, "other");  // of the first tone
+  rig.swapTone(2, 201, "first");
+  rig.download(202, "second");
+  rig.server.respond("other", 200, bytesOf(kAmpC));
+  rig.server.respond("second", 200, bytesOf(kAmpB));
+  ASSERT_TRUE(rig.waitUntilPlaying(202));
+  rig.server.respond("first", 200, bytesOf(kAmpC));
+  rig.waitForIdleWorkers(3);
+
+  // The same tone's model is there without a download.
+  rig.pick(201, "kept");
+  EXPECT_TRUE(rig.waitUntilPlaying(201));
+  EXPECT_FALSE(rig.server.waiting("kept", 200));
+  // Another tone's is not, even under the same model id.
+  rig.pick(102, "own");
+  EXPECT_TRUE(rig.server.waiting("own", 2000)) << "used the other tone's file";
+}
+
+TEST(SupersededLoadTest, ToneReplacedBeforeItsJobStartsIsNeverDownloaded) {
+  Rig rig;
+  rig.download(101, "a");  // these three fill the load workers
+  rig.download(102, "b");
+  rig.download(103, "c");
+  rig.pickTone(2, 201, "replaced");
+  rig.pickTone(3, 301, "wanted");
+  rig.server.respond("a", 500);
+  rig.server.respond("b", 500);
+  rig.server.respond("c", 500);
+  ASSERT_TRUE(rig.server.waiting("wanted"));
+  EXPECT_FALSE(rig.server.waiting("replaced", 500));
 }
 
 TEST(SupersededLoadTest, UndoneDownloadCannotTakeDownTheRestoredModel) {
