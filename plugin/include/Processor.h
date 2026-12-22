@@ -268,7 +268,7 @@ public:
     std::atomic<bool> claimed{false};  // the first load to need the bytes downloads them
     juce::WaitableEvent done{true};    // signaled once nothing more will be handed over
     std::vector<uint8_t> bytes;        // for followers, written before `done`
-    bool whole{false};                 // downloader only: its length proves the body
+    bool whole{false};                 // downloader only: the body is provably complete
     int followers{0};                  // loads that joined; under chainMutex
     bool closed{false};                // no more joins; under chainMutex
   };

@@ -423,6 +423,14 @@ juce::var localToneError(const juce::String& title, const juce::String& message)
   return juce::var(err.get());
 }
 
+// A WAV states its own size, so a whole one shows it even when the response
+// announced no length. A cab cut in half still prepares, so this matters.
+bool isWholeRiffWave(const std::vector<uint8_t>& bytes) {
+  return bytes.size() >= 12 && std::memcmp(bytes.data(), "RIFF", 4) == 0 &&
+         std::memcmp(bytes.data() + 8, "WAVE", 4) == 0 &&
+         juce::ByteOrder::littleEndianInt(bytes.data() + 4) == bytes.size() - 8;
+}
+
 }  // namespace
 
 float TONE3000Processor::computeIrNormalizationGain(const juce::File& irFile,
@@ -905,8 +913,6 @@ std::shared_ptr<TONE3000Processor::ModelFetch> TONE3000Processor::joinFetch(
 void TONE3000Processor::endFetch(ModelFetch& fetch, std::vector<uint8_t>&& bytes) {
   {
     juce::ScopedLock lock(chainMutex);
-    if (fetch.closed)
-      return;  // already released, without bytes
     fetch.closed = true;
     if (fetch.followers > 0)
       fetch.bytes = std::move(bytes);
@@ -1007,13 +1013,11 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   }
 
   // The length can prove a body whole only if the platform does not decompress
-  // it. Without that proof, followers start their own download now.
+  // it. -1: the content has to prove it instead.
   const auto encoding = responseHeaders["Content-Encoding"];
   const juce::int64 length = encoding.isEmpty() || encoding.equalsIgnoreCase("identity")
                                  ? stream->getTotalLength()
                                  : -1;
-  if (fetch != nullptr && length < 0)
-    endFetch(*fetch, {});
 
   juce::MemoryBlock memoryBlock;
   const size_t blockSize = 8192;
@@ -1056,8 +1060,11 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   std::vector<uint8_t> result(memoryBlock.getSize());
   std::memcpy(result.data(), memoryBlock.getData(), memoryBlock.getSize());
 
+  // Without a length: a WAV states its size, and a cut-off .nam is invalid JSON,
+  // so it never prepares, and only prepared bytes are handed over.
   if (fetch != nullptr)
-    fetch->whole = static_cast<juce::int64>(result.size()) == length;
+    fetch->whole = length >= 0 ? static_cast<juce::int64>(result.size()) == length
+                               : result.front() == '{' || isWholeRiffWave(result);
 
   return result;
 }

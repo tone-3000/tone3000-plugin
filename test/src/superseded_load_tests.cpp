@@ -777,6 +777,43 @@ TEST(SupersededLoadTest, DownloadThatCannotProveItsLengthStillLoads) {
   }
 }
 
+TEST(SupersededLoadTest, PickedAgainSharesAWholeBodyThatProvesNoLength) {
+  // No length at all, or one that counts compressed bytes. A whole .nam or WAV
+  // still proves itself, so the second pick must not download it again.
+  for (const bool cab : {false, true}) {
+    const auto body = bytesOf(cab ? "cab-ir-test-2.wav" : kAmpC);
+    const juce::String encoded = "Content-Encoding: br\r\nContent-Length: " +
+                                 juce::String(static_cast<int>(body.getSize()) + 100) + "\r\n";
+    for (const auto& headers : {juce::String(), encoded}) {
+      SCOPED_TRACE(juce::String(cab ? "cab, " : "amp, ") +
+                   (headers.isEmpty() ? "no length" : "compressed length"));
+      Rig rig(cab ? makeIrBlockTree("amp", 1, 100) : makeNamBlockTree("amp", 1, 100));
+      rig.download(101, "a");
+      rig.download(102, "b");
+      rig.pick(101, "a");  // joins "a"
+      juce::Thread::sleep(300);
+      rig.server.sendAndClose("a", headers, body, body.getSize());
+      EXPECT_TRUE(rig.waitUntilPlaying(101)) << "the new pick did not get the first body";
+      EXPECT_EQ(rig.server.count("a"), 0u) << "downloaded again";
+      EXPECT_EQ(rig.savedBytes(101), body);
+    }
+  }
+}
+
+TEST(SupersededLoadTest, CutOffAmpWithoutALengthIsNotHandedToANewPick) {
+  // A .nam is trusted without a length only because a cut-off one never parses.
+  Rig rig;
+  rig.download(101, "a");
+  rig.download(102, "b");
+  rig.pick(101, "a");  // joins "a"
+  juce::Thread::sleep(300);
+  rig.server.cutOff("a", bytesOf(kAmpC), false);
+  ASSERT_TRUE(rig.server.waiting("a")) << "the new pick took the cut-off body";
+  rig.server.respond("a", 200, bytesOf(kAmpC));
+  ASSERT_TRUE(rig.waitUntilPlaying(101));
+  EXPECT_EQ(rig.savedBytes(101), bytesOf(kAmpC));
+}
+
 TEST(SupersededLoadTest, UndoneDownloadCannotTakeDownTheRestoredModel) {
   Rig rig;
   rig.download(101, "a");
