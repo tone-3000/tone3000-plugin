@@ -8,7 +8,8 @@
 //   - the current rig keeps sounding through the build, and the splice
 //     waits on no model under its mute,
 //   - the switch lands on the requested preset with every block loaded,
-//   - a newer switch supersedes one still building (the last request wins).
+//   - a newer switch supersedes one still building (the last request wins),
+//   - the rig generation and preset id tell a rig from one that looks alike.
 //
 // Presets carry their model bytes (cache-first, no network), and the preset
 // store is re-rooted into a temp dir per test.
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -194,6 +196,68 @@ TEST(GaplessPresetTest, LiveSwitchMutesOnlyForTheSplice) {
   // B is live and sounding.
   const auto tail = audio.peaksFrom(audio.blockCount() - 20);
   EXPECT_GT(*std::min_element(tail.begin(), tail.end()), 1e-4f);
+}
+
+// The editor holds a catalog model switch back while the sign-in renews, and
+// drops it if the rig was replaced (ModelLoads). Two presets with the same
+// amp block, tone and model must not pass for one rig.
+TEST(GaplessPresetTest, LookAlikeRigsAreToldApart) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+
+  const auto save = [&proc](const juce::String& name, int cabId, const char* irFile) {
+    juce::ValueTree state("ChainSnapshot"), lane("ChainBlocks");
+    lane.appendChild(makeNamBlockTree("amp", 1, 100, "a2-amp-test.nam"), nullptr);
+    lane.appendChild(makeIrBlockTree("cab", cabId, cabId * 100, irFile), nullptr);
+    state.appendChild(lane, nullptr);
+    proc.restoreFromTree(state);
+    EXPECT_TRUE(waitForChainLoaded(proc));
+    return proc.savePreset(name)["id"].toString();
+  };
+  const auto a = save("A", 2, "cab-ir-test.wav");
+  const auto b = save("B", 3, "cab-ir-test-2.wav");
+  const auto amp = [&proc] {
+    const auto blocks = proc.getChainState(-1)["chain"];
+    for (const auto& block : *blocks.getArray())
+      if (block["blockId"].toString() == "amp")
+        return block["tone"]["id"].toString() + "/" + block["activeModelId"].toString();
+    return juce::String();
+  };
+  ASSERT_TRUE(proc.loadPreset(a));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto ampInA = amp();
+  ASSERT_EQ(ampInA, "1/100");
+
+  {
+    AudioRunner audio(proc);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const int playing = proc.getRigGeneration();
+    ASSERT_TRUE(proc.loadPreset(b));
+    const int asked = proc.getRigGeneration();
+    EXPECT_NE(asked, playing) << "moves when asked for";
+    EXPECT_EQ(activePresetId(proc), a) << "B is still building";
+    ASSERT_TRUE(pumpUntilActive(proc, b));
+    EXPECT_EQ(amp(), ampInA) << "the block alone does not show the change";
+    EXPECT_EQ(proc.getRigGeneration(), asked) << "only the preset id marks the landing";
+  }
+
+  int last = proc.getRigGeneration();
+  const auto revision = proc.getCurrentChainRevision();
+  ASSERT_TRUE(proc.setBlockParam("amp", "enabled", 0.0));
+  EXPECT_NE(proc.getCurrentChainRevision(), revision);
+  EXPECT_EQ(proc.getRigGeneration(), last) << "an edit keeps the rig";
+
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_NE(std::exchange(last, proc.getRigGeneration()), proc.getRigGeneration()) << "undo";
+  juce::MemoryBlock session;
+  proc.getStateInformation(session);
+  proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+  EXPECT_NE(std::exchange(last, proc.getRigGeneration()), proc.getRigGeneration()) << "session restore";
+  ASSERT_TRUE(proc.resetToDefault());
+  EXPECT_NE(last, proc.getRigGeneration()) << "reset";
 }
 
 TEST(GaplessPresetTest, NewerSwitchSupersedesOneStillBuilding) {

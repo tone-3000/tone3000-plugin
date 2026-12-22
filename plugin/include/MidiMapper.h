@@ -34,8 +34,8 @@
  * A sixth kind, model steps ("modelPrevious" / "modelNext"), works the ‹ ›
  * arrows on the open block's card. They fire and add up like preset steps,
  * but the card is the editor's: it takes a step only while a click on the
- * arrow would count, and a step never outlives the editor or the map it was
- * pressed for (see setModelStepHandler).
+ * arrow would count, and a step not yet delivered is dropped when the editor
+ * changes (see setModelStepHandler) or the map is restored.
  *
  * Model: one source per target (mapping identity == targetId); one physical
  * control may drive any number of targets. A global channel filter (omni by

@@ -5266,6 +5266,36 @@ struct ModelMidiStepTests : juce::UnitTest {
       expectEquals(rig.active(), 1104);
     }
 
+    beginTest("a step waiting for sign-in is dropped when another rig takes over");
+    {
+      // Each rig holds the same block, tone and model as the one before.
+      const auto dropped = [&](const juce::String& what, const std::function<void()>& replace) {
+        const auto before = rig.backend->modelSwitches().size();
+        rig.backend->fireModelStep(-1);
+        replace();
+        pump(100);
+        expectEquals(static_cast<int>(rig.backend->modelSwitches().size() - before), 0, what);
+        expectEquals(rig.active(), 1104, what);
+      };
+      dropped("a preset asked for while it waits", [&] { rig.backend->loadPreset({}); });
+      dropped("a preset asked for before it, landing while it waits", [&] {
+        auto chain = rig.backend->getChainState(-1).clone();
+        chain.getDynamicObject()->setProperty("preset", juce::JSON::parse(R"({"id": "b", "name": "B"})"));
+        rig.backend->setChain(chain);
+      });
+
+      // An edit moves the chain revision as well, and is no reason to drop it.
+      const auto before = rig.backend->modelSwitches().size();
+      rig.backend->fireModelStep(-1);
+      rig.edit([](juce::DynamicObject& block) {
+        block.getProperty("params").getDynamicObject()->setProperty("mix", 0.3);
+      });
+      pump(100);
+      expectEquals(static_cast<int>(rig.backend->modelSwitches().size() - before), 1, "a knob moved");
+      expectEquals(rig.active(), 1103);
+      expectEquals(rig.step(+1), 1);
+    }
+
     beginTest("signed out, a catalog tone's arrows are inert");
     rig.root().services().session.logout();
     expectEquals(rig.step(-1), 0);

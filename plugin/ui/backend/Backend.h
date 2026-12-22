@@ -40,6 +40,8 @@ public:
   // Chain state / history
   virtual juce::var getChainState(int knownRevision) = 0;
   virtual juce::uint32 chainRevision() = 0;
+  // Moves when something else takes over the rig, not on edits.
+  virtual int rigGeneration() = 0;
   virtual bool undoChain() = 0;
   virtual bool redoChain() = 0;
   virtual bool resetToDefault() = 0;

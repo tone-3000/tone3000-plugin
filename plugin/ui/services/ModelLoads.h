@@ -23,9 +23,9 @@ public:
 
   // Switch to another model of the block's tone. Catalog models need a live
   // session (a rejected refresh clears the tokens and the picker disables
-  // itself); local `file:` models load straight from the stash. A switch
-  // whose block has moved to another tone or model by the time the session
-  // answers is dropped. `done` reports whether native accepted the switch.
+  // itself); local `file:` models load straight from the stash. The switch is
+  // dropped if the rig, or the block's tone or model, was replaced by the time
+  // the session answers. `done` reports whether native accepted the switch.
   void switchModel(const std::string& blockId, const Model& model, std::function<void(bool)> done);
 
 private:

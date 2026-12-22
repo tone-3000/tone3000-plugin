@@ -439,8 +439,8 @@ a block. Each press does what the ‹ › arrows on its card do:
   with the plugin window closed. The same goes for a bypassed block, whose
   arrows are off, and while the last step waits for TONE3000 to renew the
   sign-in. Those presses are not kept for later.
-- A preset change replaces the whole chain, so a step sent along with it, or
-  while it is still loading, can be lost.
+- A preset change replaces the whole chain, so a step sent along with it,
+  while it is still loading, or still waiting for the sign-in, can be lost.
 
 Set the switch to momentary. One that alternates between 127 and 0 on each
 press steps every other time, because 0 after a high value reads as a release.

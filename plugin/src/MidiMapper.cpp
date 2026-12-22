@@ -332,8 +332,7 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     mappings = std::move(restored);
-    // Steps fire under this lock, so none from the old map can follow.
-    pendingModelSteps.store(0);
   }
+  pendingModelSteps.store(0);  // the old map can fire no more
   notifyChanged();
 }

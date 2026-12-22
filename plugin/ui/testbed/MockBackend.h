@@ -38,6 +38,7 @@ public:
 
   juce::var getChainState(int knownRevision) override;
   juce::uint32 chainRevision() override;
+  int rigGeneration() override { return rigGeneration_; }
   bool undoChain() override { return true; }
   bool redoChain() override { return true; }
   bool resetToDefault() override { return true; }
@@ -183,6 +184,7 @@ private:
   std::vector<Move> presetMoves_;
   std::vector<ChainMove> chainMoves_;
   std::vector<ModelSwitch> modelSwitches_;
+  int rigGeneration_ = 0;
   std::vector<juce::String> machineDefaults_;
   juce::var meters_;
   juce::var tuner_;

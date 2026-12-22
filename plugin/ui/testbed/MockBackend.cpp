@@ -401,6 +401,7 @@ juce::var MockBackend::savePreset(const juce::String& name) {
 }
 
 bool MockBackend::loadPreset(const juce::String& presetId) {
+  ++rigGeneration_;
   for (const auto& p : *presets_.getArray()) {
     if (p["id"].toString() == presetId) {
       chain_.getDynamicObject()->setProperty("preset", obj({{"id", p["id"]}, {"name", p["name"]}}));

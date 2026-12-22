@@ -1,7 +1,6 @@
 #include "ModelLoads.h"
 
 #include <optional>
-#include <utility>
 
 namespace t3k::ui {
 
@@ -25,12 +24,21 @@ void ModelLoads::switchModel(const std::string& blockId, const Model& model, std
     go();
     return;
   }
-  // The tone and model on the block, to tell whether it is still the one the
-  // switch was made on.
-  const auto held = [this, blockId]() -> std::optional<std::pair<int, int>> {
-    const auto* block = chain_.state().findBlock(blockId);
+  // What the switch was made on. Two presets can hold the same block, tone and
+  // model, so the rig counts too: its generation moves when a preset is asked
+  // for, its preset id when one that was still building lands.
+  struct Target {
+    int generation;
+    juce::String preset;
+    int toneId, modelId;
+    bool operator==(const Target&) const = default;
+  };
+  const auto held = [this, blockId]() -> std::optional<Target> {
+    const auto& state = chain_.state();
+    const auto* block = state.findBlock(blockId);
     if (block == nullptr) return std::nullopt;
-    return std::pair(block->tone.id, block->activeModelId);
+    return Target{chain_.rigGeneration(), state.preset ? state.preset->id : juce::String(), block->tone.id,
+                  block->activeModelId};
   };
   session_.ensureNativeAuth([this, go, done, held, before = held()](const juce::String& error) {
     if (error.isNotEmpty()) {

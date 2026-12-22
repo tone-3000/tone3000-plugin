@@ -6,14 +6,14 @@ const std::vector<MappableTarget>& mappableTargets() {
   using K = TargetKind;
   static const std::vector<MappableTarget> table = [] {
     std::vector<MappableTarget> t = {
+        // Virtual: the model arrows on the open block's card.
+        {"modelPrevious", "Previous Model", "Open Block", K::trigger},
+        {"modelNext", "Next Model", "Open Block", K::trigger},
         // Virtual actions (native resolves the ids itself): step through the
         // preset list in browser order, wrapping at the ends, for footswitches
         // programmed with CC / note buttons instead of program changes.
         {"presetPrevious", "Previous Preset", "Presets", K::trigger},
         {"presetNext", "Next Preset", "Presets", K::trigger},
-        // Virtual: the model arrows on the open block's card.
-        {"modelPrevious", "Previous Model", "Open Block", K::trigger},
-        {"modelNext", "Next Model", "Open Block", K::trigger},
         // Virtual: opens / closes the tuner screen.
         {"tuner", "Tuner", "Global", K::toggle},
         {"inputLevel", "Input Gain", "Global", K::continuous},
