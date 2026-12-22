@@ -895,39 +895,46 @@ std::shared_ptr<TONE3000Processor::ModelFetch> TONE3000Processor::joinFetch(
   std::erase_if(fetches, [](const auto& entry) { return entry.second.expired(); });
   auto& slot = fetches[{blockId, url}];
   auto fetch = slot.lock();
-  // A finished transfer is history: only a running one is joined.
-  if (fetch != nullptr && !fetch->closed && !fetch->done.wait(0))
+  if (fetch != nullptr && !fetch->closed)
     ++fetch->followers;
   else
     slot = fetch = std::make_shared<ModelFetch>();
   return fetch;
 }
 
-bool TONE3000Processor::closeFetch(ModelFetch& fetch) {
-  juce::ScopedLock lock(chainMutex);
-  fetch.closed = true;
-  return fetch.followers > 0;
+void TONE3000Processor::endFetch(ModelFetch& fetch, std::vector<uint8_t>&& bytes) {
+  {
+    juce::ScopedLock lock(chainMutex);
+    if (fetch.closed)
+      return;  // already released, without bytes
+    fetch.closed = true;
+    if (fetch.followers > 0)
+      fetch.bytes = std::move(bytes);
+  }
+  fetch.done.signal();
 }
 
-std::vector<uint8_t> TONE3000Processor::fetchShared(const juce::String& url, ModelFetch* fetch) {
+std::vector<uint8_t> TONE3000Processor::fetchShared(const juce::String& url,
+                                                    const std::string& blockId,
+                                                    const BlockLoad& load, bool& downloading) {
+  ModelFetch* const fetch = load.fetch.get();
   if (fetch == nullptr)
     return fetchModelFromUrl(url);
+  downloading = !fetch->claimed.exchange(true);
+  if (downloading)
+    return fetchModelFromUrl(url, fetch);
 
-  juce::uint32 unclaimed = 0;
-  if (fetch->progressMs.compare_exchange_strong(
-          unclaimed, juce::jmax(1u, juce::Time::getMillisecondCounter()))) {
-    std::vector<uint8_t> bytes = fetchModelFromUrl(url, fetch);
-    fetch->done.signal();
-    return bytes;
-  }
-
-  // Wait only while it moves: a stalled transfer must not hold up a new pick.
-  constexpr juce::uint32 kStalledMs = 2000;
-  while (!fetch->done.wait(20)) {
-    const juce::uint32 progress = fetch->progressMs.load();  // read before the clock
-    if (juce::Time::getMillisecondCounter() - progress > kStalledMs)
-      return fetchModelFromUrl(url);
-  }
+  const auto superseded = [&] {
+    juce::ScopedLock lock(chainMutex);
+    const ChainBlock* block = findBlockById(blockId);
+    return block == nullptr || block->loadRequest != load.request;
+  };
+  bool done = false;
+  do {
+    done = fetch->done.wait(20);
+    if (superseded())
+      return {};  // a replaced load gives its worker back
+  } while (!done);
   // Nothing handed over (failed, or not provably whole): download it here.
   return fetch->bytes.empty() ? fetchModelFromUrl(url) : fetch->bytes;
 }
@@ -1005,10 +1012,8 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   const juce::int64 length = encoding.isEmpty() || encoding.equalsIgnoreCase("identity")
                                  ? stream->getTotalLength()
                                  : -1;
-  if (fetch != nullptr && length < 0) {
-    closeFetch(*fetch);
-    fetch->done.signal();
-  }
+  if (fetch != nullptr && length < 0)
+    endFetch(*fetch, {});
 
   juce::MemoryBlock memoryBlock;
   const size_t blockSize = 8192;
@@ -1027,8 +1032,6 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     int bytesRead = stream->read(buffer, blockSize);
     if (bytesRead > 0) {
       memoryBlock.append(buffer, bytesRead);
-      if (fetch != nullptr)
-        fetch->progressMs.store(juce::jmax(1u, juce::Time::getMillisecondCounter()));
     } else {
       break;
     }
@@ -1053,9 +1056,8 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   std::vector<uint8_t> result(memoryBlock.getSize());
   std::memcpy(result.data(), memoryBlock.getData(), memoryBlock.getSize());
 
-  // Copied only when a load is waiting for it.
-  if (fetch != nullptr && static_cast<juce::int64>(result.size()) == length && closeFetch(*fetch))
-    fetch->bytes = result;
+  if (fetch != nullptr)
+    fetch->whole = static_cast<juce::int64>(result.size()) == length;
 
   return result;
 }

@@ -670,32 +670,61 @@ TEST(SupersededLoadTest, QueuedPickOfARunningUrlDoesNotDownloadItAgain) {
   EXPECT_EQ(rig.server.count("a"), 0u) << "downloaded again after it had arrived";
 }
 
-TEST(SupersededLoadTest, StalledDownloadDoesNotHoldUpANewPick) {
+TEST(SupersededLoadTest, SlowFirstByteIsWaitedForNotDownloadedTwice) {
   Rig rig;
   rig.download(101, "a");
   rig.download(102, "b");
-  juce::Thread::sleep(2500);  // "a" has sent nothing all this time
+  juce::Thread::sleep(2500);  // "a" has sent nothing yet
   rig.pick(101, "a");
-  ASSERT_TRUE(rig.waitFor([&] { return rig.server.count("a") == 2; }, 1500))
-      << "the new pick waited for a stalled transfer";
-  rig.server.respond("a", 500);  // the stalled one
+  juce::Thread::sleep(500);
+  EXPECT_EQ(rig.server.count("a"), 1u) << "asked for a slow download again";
   rig.server.respond("a", 200, bytesOf(kAmpC));
   EXPECT_TRUE(rig.waitUntilPlaying(101));
 }
 
-TEST(SupersededLoadTest, FailedSharedDownloadStillGivesTheNewPickItsOwn) {
+TEST(SupersededLoadTest, PickedAgainWhilePreparingDoesNotDownloadAgain) {
+  Rig rig;
+  rig.download(101, "a");
+  rig.audio->crawl(true);  // the load now waits out its fade before it commits
+  rig.server.respond("a", 200, bytesOf(kAmpC));
+  juce::Thread::sleep(100);
+  rig.pick(101, "a");
+  rig.audio->crawl(false);
+  EXPECT_TRUE(rig.waitUntilPlaying(101));
+  EXPECT_EQ(rig.server.count("a"), 0u) << "downloaded again";
+}
+
+TEST(SupersededLoadTest, ReplacedPickStopsWaitingAtOnce) {
   Rig rig;
   rig.download(101, "a");
   rig.download(102, "b");
-  rig.pick(101, "a");
-  juce::Thread::sleep(500);  // let the new pick join
+  rig.pick(101, "a");  // the third worker waits for the running "a"
+  juce::Thread::sleep(200);
+  rig.pick(100, "amp");  // cached: all it needs is a worker
+  EXPECT_TRUE(rig.waitUntilPlaying(100)) << "the replaced pick kept its worker";
   rig.server.respond("a", 500);
-  ASSERT_TRUE(rig.server.waiting("a")) << "the new pick made no attempt of its own";
-  rig.server.respond("a", 500);
-  ASSERT_TRUE(rig.waitFor([&] { return rig.failed(); }));
-  ASSERT_TRUE(rig.proc.retryModelLoad("amp"));
-  rig.server.respond("a", 200, bytesOf(kAmpC));
-  EXPECT_TRUE(rig.waitUntilPlaying(101));
+  juce::Thread::sleep(300);
+  EXPECT_EQ(rig.server.count("a"), 0u) << "the replaced pick downloaded on its own";
+}
+
+TEST(SupersededLoadTest, FailedSharedDownloadStillGivesTheNewPickItsOwn) {
+  // An error, and a whole body that is not a model.
+  const juce::MemoryBlock junk("not a model", 11);
+  for (const int status : {500, 200}) {
+    SCOPED_TRACE(status);
+    Rig rig;
+    rig.download(101, "a");
+    rig.download(102, "b");
+    rig.pick(101, "a");
+    juce::Thread::sleep(300);  // let the new pick join
+    rig.server.respond("a", status, junk);
+    ASSERT_TRUE(rig.server.waiting("a")) << "the new pick made no attempt of its own";
+    rig.server.respond("a", 500);
+    ASSERT_TRUE(rig.waitFor([&] { return rig.failed(); }));
+    ASSERT_TRUE(rig.proc.retryModelLoad("amp"));
+    rig.server.respond("a", 200, bytesOf(kAmpC));
+    EXPECT_TRUE(rig.waitUntilPlaying(101));
+  }
 }
 
 TEST(SupersededLoadTest, CutOffDownloadIsNotHandedToANewPick) {

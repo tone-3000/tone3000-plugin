@@ -1024,7 +1024,15 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
     }
   }
 
-  std::vector<uint8_t> modelData = fetchShared(modelUrl, load.fetch.get());
+  // A newer load may be waiting for this download. Every way out ends it, with
+  // the bytes if this load prepared them and was replaced.
+  bool downloading = false;
+  std::vector<uint8_t> handOver;
+  const juce::ScopeGuard endDownload{[&] {
+    if (downloading)
+      endFetch(*load.fetch, std::move(handOver));
+  }};
+  std::vector<uint8_t> modelData = fetchShared(modelUrl, blockId, load, downloading);
   if (modelData.empty()) {
     DBG("[Background] Failed to fetch model from URL");
     markBlockLoadFailed(blockId, load.request);
@@ -1071,6 +1079,8 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
     if (block->loadRequest != load.request) {
       if (applied)
         keepSupersededModel(*block, load.toneId, firstModelId, std::move(modelData));
+      if (applied && downloading && load.fetch->whole)
+        handOver = std::move(modelData);  // empty if it was just cached
       return;
     }
 
@@ -1128,9 +1138,17 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     }
   }
 
+  // As in loadToneInBackground: this load may run a download others wait for.
+  bool downloading = false;
+  std::vector<uint8_t> handOver;
+  const juce::ScopeGuard endDownload{[&] {
+    if (downloading)
+      endFetch(*load.fetch, std::move(handOver));
+  }};
+
   if (needsFetch) {
     DBG("[Background] Fetching model from URL: " << modelUrl);
-    modelData = fetchShared(modelUrl, load.fetch.get());
+    modelData = fetchShared(modelUrl, blockId, load, downloading);
 
     if (modelData.empty()) {
       DBG("[Background] Failed to fetch model from URL");
@@ -1172,6 +1190,8 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     if (block->loadRequest != load.request) {
       if (applied && needsFetch)
         keepSupersededModel(*block, load.toneId, modelId, std::move(modelData));
+      if (applied && downloading && load.fetch->whole)
+        handOver = std::move(modelData);  // empty if it was just cached
       return;
     }
 
