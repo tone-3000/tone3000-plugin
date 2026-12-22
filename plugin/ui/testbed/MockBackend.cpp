@@ -228,8 +228,9 @@ bool MockBackend::setDynamicAmpChannel(const std::string& blockId, int index) {
   return true;
 }
 
-bool MockBackend::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value) {
+bool MockBackend::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value, int channel) {
   auto block = blockWithId(chain_, blockId);
+  if (static_cast<int>(block["dynamicAmp"]["channel"]) != channel) return false;
   if (auto* axes = block["dynamicAmp"]["axes"].getArray()) {
     for (const auto& control : *axes) {
       if (control["id"].toString() != axis) continue;

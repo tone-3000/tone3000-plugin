@@ -41,7 +41,7 @@ struct DynamicAmpSettings {
                                  int activeModelId, juce::String& error);
   static DynamicAmpSettings read(const juce::ValueTree& block, juce::String& error);
   // Continue from the bank this one replaces: the selected channel and every
-  // dial they share, matched by channel name.
+  // dial they share, matched first by capture set and then by name.
   void adopt(const DynamicAmpSettings& playing);
   void write(juce::ValueTree& block) const;
   bool matches(const juce::ValueTree& block) const;
@@ -109,7 +109,8 @@ public:
         }
         render(slice, engine ? *engine : anchor, engine ? levels[i] : anchorLevel);
         for (int n = 0; n < length; ++n) {
-          const float gain = weights[i].getNextValue() * polarity[i];
+          float gain = weights[i].getNextValue() * polarity[i];
+          if (channelled) gain *= channelMix[i].getNextValue();
           for (int ch = 0; ch < channels; ++ch)
             sum.addSample(ch, n, gain * slice.getSample(ch, n));
         }
@@ -142,6 +143,8 @@ private:
   std::array<int, capturegrid::maxCaptures> reference{};
   int anchorRow;
   bool channelled;
+  int selectedChannel = -1;
+  std::array<juce::LinearSmoothedValue<float>, capturegrid::maxCaptures> channelMix;
   BlendCheck worst;
   Engines engines;
   int count;

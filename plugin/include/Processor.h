@@ -282,7 +282,8 @@ public:
   // range, not necessarily the whole physical knob.
   bool setDynamicAmp(const std::string& blockId, const juce::var& models,
                      const juce::String& manualAxis);
-  bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double normalized);
+  bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double normalized,
+                         int expectedChannel = -1);
   // Play another channel of the loaded bank, with the dials it had last. The
   // engines are all warm, so this is a 30 ms crossfade and one undo step.
   bool setDynamicAmpChannel(const std::string& blockId, int index);

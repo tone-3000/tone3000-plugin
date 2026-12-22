@@ -118,8 +118,8 @@ bool ChainStore::setDynamicAmp(const std::string& blockId, const juce::var& mode
   return run([&] { return backend_.setDynamicAmp(blockId, models, manualAxis); });
 }
 
-bool ChainStore::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value) {
-  return backend_.setDynamicAmpAxis(blockId, axis, value);
+bool ChainStore::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value, int channel) {
+  return backend_.setDynamicAmpAxis(blockId, axis, value, channel);
 }
 
 bool ChainStore::setDynamicAmpChannel(const std::string& blockId, int index) {

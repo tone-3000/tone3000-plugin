@@ -349,7 +349,7 @@ inline float readDial(const std::string& s, std::size_t& pos) {
 // Names are scoped to one tone/pack. Strip just the explicit settings and
 // extension. Keep model numbers, channel, cabinet, mic and other qualifiers
 // in the identity. Single letters like M1 or B2 can equally well be mic IDs.
-inline Detected detect(const std::string& name, bool pedals = true) {
+inline Detected parseName(const std::string& name, bool pedals) {
   Detected result;
   std::string s = name;
   for (char& c : s)
@@ -367,8 +367,10 @@ inline Detected detect(const std::string& name, bool pedals = true) {
       ++i;
     const auto key = std::string_view(s).substr(start, i - start);
     const char* caption = nullptr;
-    const int axis = key == "tone" && s.compare(i, 4, "3000") == 0 ? -1
-                                                                   : detail::axisFor(key, caption, pedals);
+    // Keep a brand such as Tone3000 as part of the rig's identity.
+    const bool modelNumber = key == "tone" && s.size() >= i + 4 &&
+                             std::all_of(s.begin() + i, s.begin() + i + 4, detail::digit);
+    const int axis = modelNumber ? -1 : detail::axisFor(key, caption, pedals);
     if (axis >= 0) {
       std::size_t p = i;
       while (detail::space(s[p]))
@@ -417,6 +419,17 @@ inline Detected detect(const std::string& name, bool pedals = true) {
   return result;
 }
 
+inline Detected detect(const std::string& name, bool pedals = true) {
+  auto result = parseName(name, pedals);
+  if (pedals && result.ambiguous) {
+    // In older packs "Mix 57" or "Fuzz 5" can be part of the model name.
+    // Retain it in the identity when the amp-only reading yields a dial.
+    auto amp = parseName(name, false);
+    if (!amp.ambiguous && amp.values != unknown()) return amp;
+  }
+  return result;
+}
+
 inline bool compatibleLabels(const Detected& left, const Detected& right) {
   for (int a = 0; a < numAxes; ++a) {
     if (left.values[a] < 0 || right.values[a] < 0) continue;
@@ -449,7 +462,7 @@ inline Grid infer(const std::vector<std::string>& names, bool pedals = true) {
 
 // Start with the selected model. Prefer widely separated points over simply
 // taking the first six (often all low gain). Normalize distances per sweep.
-inline std::vector<int> select(const std::vector<std::string>& names, int current) {
+inline std::vector<int> select(const std::vector<std::string>& names, int current, bool sortRows = true) {
   if (current < 0 || static_cast<std::size_t>(current) >= names.size())
     return {};
   const auto anchor = detect(names[current]);
@@ -501,7 +514,7 @@ inline std::vector<int> select(const std::vector<std::string>& names, int curren
   }
   if (selected.size() < 2)
     return {};
-  std::sort(selected.begin(), selected.end());
+  if (sortRows) std::sort(selected.begin(), selected.end());
   return selected;
 }
 

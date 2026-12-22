@@ -31,7 +31,9 @@ void TONE3000Processor::applyDynamicMidi(int axis, int value) {
         if (!settings.grid().active[axis])
           return;
         auto& knob = settings.position()[axis];
-        knob = value < 0 ? (knob < 0.5f ? 1.0f : 0.0f) : static_cast<float>(value - 1) / 127.0f;
+          const float next = value < 0 ? (knob < 0.5f ? 1.0f : 0.0f) : static_cast<float>(value - 1) / 127.0f;
+          if (knob == next) return;
+          knob = next;
       }
       block->dynamicAmp->setPosition(settings);
       bumpChainRevision();
@@ -85,7 +87,7 @@ bool TONE3000Processor::setDynamicAmp(const std::string& blockId, const juce::va
 }
 
 bool TONE3000Processor::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis,
-                                          double normalized) {
+                                          double normalized, int expectedChannel) {
   if (!std::isfinite(normalized))
     return false;
   juce::ScopedLock lock(chainMutex);
@@ -93,13 +95,15 @@ bool TONE3000Processor::setDynamicAmpAxis(const std::string& blockId, const juce
   if (!block || !block->dynamicAmp || !block->dynamicSettings.layout || block->modelLoading)
     return false;
   auto& settings = block->dynamicSettings;
+  // MIDI may have switched channels since the editor painted this dial.
+  if (expectedChannel >= 0 && expectedChannel != settings.channel) return false;
   for (int a = 0; a < capturegrid::numAxes; ++a) {
     if (axis != capturegrid::ids[a] || !settings.grid().active[a])
       continue;
     const float value = static_cast<float>(std::clamp(normalized, 0.0, 1.0));
     if (settings.position()[a] == value)
       return true;
-    pushChainHistory("dynamic:" + juce::String(blockId) + ":" + axis);
+    pushChainHistory("dynamic:" + juce::String(blockId) + ":" + juce::String(settings.channel) + ":" + axis);
     settings.position()[a] = value;
     block->dynamicAmp->setPosition(settings);
     deferredRevisionBump();

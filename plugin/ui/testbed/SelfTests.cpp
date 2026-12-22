@@ -3326,6 +3326,35 @@ struct DynamicAmpTests : juce::UnitTest {
     auto* edit = drive::buttonNamed(root, "Edit captures");
     expect(edit && edit->getDescription() == "At model position");
 
+    beginTest("Existing amp maps still open when a pedal word is part of the model name");
+    for (bool manual : {false, true}) {
+      auto legacy = loaded;
+      legacy.axes.resize(1);
+      legacy.models.resize(2);
+      legacy.manualAxis = manual ? "custom" : "";
+      for (int i = 0; i < 2; ++i) {
+        auto& model = legacy.models[i];
+        model.raw = model.raw.clone();
+        model.name = juce::String(manual ? "Atlas Fuzz " : "Atlas Fuzz 5 Gain ") + (i ? "8" : "2");
+        model.raw.getDynamicObject()->setProperty("name", model.name);
+        if (manual) model.raw.getDynamicObject()->setProperty("dynamicValues",
+            juce::JSON::parse(i ? R"({"gain":0.8})" : R"({"gain":0.2})"));
+      }
+      legacy.models.front().raw.getDynamicObject()->setProperty("dynamicDrive", true);
+      DynamicAmpView view(root.services(), *chain.state().findBlock("blk-2"), legacy.models);
+      view.setSize(800, 268);
+      view.setVisible(true);
+      view.sync(legacy, true, legacy.models);
+      auto* open = drive::buttonNamed(view, "Edit captures");
+      expect(open != nullptr);
+      if (!open) return;
+      open->onClick();
+      auto* apply = drive::buttonNamed(view, "Apply");
+      auto* match = drive::buttonNamed(view, "MATCH DRIVE");
+      expect(apply && apply->isEnabled());
+      expect(match && match->getToggleState());
+    }
+
     beginTest("Cancel reveals the smaller bank restored during a catalog refresh");
     {
       auto block = *chain.state().findBlock("blk-2");

@@ -216,16 +216,13 @@ void DynamicAmpSettings::adopt(const DynamicAmpSettings& playing) {
   const auto& from = playing.layout->bank;
   const auto& to = layout->bank;
   const int home = to.groupFor(layout->anchor);
-  int selected = home;
-  for (int c = 0; c < to.groups; ++c) {
-    int source = -1;
-    for (int p = 0; p < from.groups; ++p)
-      if (capturegrid::detail::lower(from.channels[p].name) ==
-          capturegrid::detail::lower(to.channels[c].name))
-        source = p;
-    // Renaming a channel must not switch away from it or reset its dials.
-    // A regrouped set has no unique predecessor, except for the anchor.
-    if (source < 0 && from.groups > 1 && to.groups > 1) {
+  // Match intact capture sets before names. A renamed channel must not
+  // donate its dials a second time if another channel takes its old name.
+  std::array<int, capturegrid::maxCaptures> sources;
+  sources.fill(-1);
+  std::array<bool, capturegrid::maxCaptures> used{};
+  if (from.groups > 1 && to.groups > 1) {
+    for (int c = 0; c < to.groups; ++c) {
       const auto& group = to.channels[c];
       for (int p = 0; p < from.groups; ++p) {
         const auto& prior = from.channels[p];
@@ -234,11 +231,26 @@ void DynamicAmpSettings::adopt(const DynamicAmpSettings& playing) {
           return std::any_of(prior.rows.begin(), prior.rows.begin() + prior.grid.count,
                              [&](int old) { return layout->id(row) == playing.layout->id(old); });
         };
-        if (std::all_of(group.rows.begin(), group.rows.begin() + group.grid.count, sameCapture))
-          source = p;
+        if (std::all_of(group.rows.begin(), group.rows.begin() + group.grid.count, sameCapture)) {
+          sources[c] = p;
+          used[p] = true;
+          break;
+        }
       }
     }
-    if (source < 0 && c == home) source = from.groupFor(playing.layout->anchor);
+  }
+  for (int c = 0; c < to.groups; ++c)
+    for (int p = 0; sources[c] < 0 && p < from.groups; ++p)
+      if (!used[p] && capturegrid::detail::lower(from.channels[p].name) ==
+                      capturegrid::detail::lower(to.channels[c].name)) {
+        sources[c] = p;
+        used[p] = true;
+      }
+  const int oldHome = from.groupFor(playing.layout->anchor);
+  if (sources[home] < 0 && !used[oldHome]) sources[home] = oldHome;
+  int selected = home;
+  for (int c = 0; c < to.groups; ++c) {
+    const int source = sources[c];
     if (source < 0)
       continue;
     for (int a = 0; a < capturegrid::numAxes; ++a)
@@ -586,6 +598,7 @@ void DynamicAmp::prepare(int blockSize, double rate) {
       engines[i]->prepare(blockSize);
     drives[i].reset(rate, 0.03);
     weights[i].reset(rate, 0.03);
+    channelMix[i].reset(rate, 0.03);
     levels[i].reset(rate, 0.05);
     levels[i].setCurrentAndTargetValue(1.0f);
   }
@@ -598,7 +611,31 @@ void DynamicAmp::setSlimmableSize(double size) {
 }
 
 void DynamicAmp::setPosition(const DynamicAmpSettings& settings, bool snap) {
-  applyWeights(settings.layout->bank.weights(settings.channel, settings.position()), snap);
+  const auto& bank = settings.layout->bank;
+  const auto targets = bank.weights(settings.channel, settings.position());
+  if (!channelled) {
+    applyWeights(targets, snap);
+    return;
+  }
+  // Keep the channel crossfade independent of dial motion. A stream of
+  // expression CCs must not restart the fade of an outgoing channel.
+  const auto& group = bank.channels[settings.channel];
+  if (snap || selectedChannel != settings.channel) {
+    selectedChannel = settings.channel;
+    for (int i = 0; i < count; ++i) {
+      auto& mix = channelMix[i];
+      const float target = reference[i] == reference[group.rows[0]] ? 1.f : 0.f;
+      mix.setCurrentAndTargetValue(snap ? target : mix.getCurrentValue());
+      mix.setTargetValue(target);
+    }
+  }
+  for (int j = 0; j < group.grid.count; ++j) {
+    const int i = group.rows[j];
+    auto& w = weights[i];
+    const bool silent = channelMix[i].getCurrentValue() == 0.f;
+    w.setCurrentAndTargetValue(snap || silent ? targets[i] : w.getCurrentValue());
+    w.setTargetValue(targets[i]);
+  }
 }
 
 void DynamicAmp::applyWeights(const capturegrid::Weights& targets, bool snap) {

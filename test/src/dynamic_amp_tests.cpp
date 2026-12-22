@@ -207,6 +207,7 @@ TEST_F(DynamicAmpTest, DifferentRealAmpsPlayAsChannelsAndMixOnlyWhileSwitching) 
   DynamicAmp::Engines extras;
   extras[1] = captureEngine(scaledCapture(0.5));
   extras[2] = captureEngine(other);
+  const auto* leadEngine = extras[2].get();
   DynamicAmp amp(std::move(extras), settings);
   ASSERT_EQ(amp.validateAndPrepare(*anchor, 127), juce::String());
   EXPECT_LT(amp.blendCheck().setting, 0);
@@ -251,6 +252,21 @@ TEST_F(DynamicAmpTest, DifferentRealAmpsPlayAsChannelsAndMixOnlyWhileSwitching) 
   ASSERT_GT(peak, 1e-3);
   EXPECT_LT(worst / peak, 2e-4);
   EXPECT_EQ(leak, 0);
+
+  // Keep moving the incoming dial every callback. Isolate the outgoing
+  // channel by rendering a constant one for Lead and zero for Clean.
+  settings.channel = 0;
+  for (int block = 0; block < 24; ++block) {
+    settings.position()[0] = block / 24.0f;
+    amp.setPosition(settings);
+    juce::AudioBuffer<float> audio(1, 64);
+    audio.clear();
+    ASSERT_TRUE(amp.process(audio, *anchor, level, [&](auto& slice, auto& engine, auto&) {
+      std::fill_n(slice.getWritePointer(0), slice.getNumSamples(), &engine == leadEngine ? 1.f : 0.f);
+    }));
+    const auto remaining = std::max(0.f, 1.f - (block + 1) * 64 / 1440.f);
+    EXPECT_NEAR(audio.getSample(0, 63), remaining, 3e-5f);
+  }
 
   // The same recording is no substitute for a setting of the first amp.
   models[2].getDynamicObject()->setProperty("name", "Atlas Clean Gain 5");
@@ -496,6 +512,23 @@ TEST_F(DynamicAmpTest, EditingABankKeepsTheChannelAndItsDials) {
   ASSERT_TRUE(loaded(proc));
   EXPECT_EQ(bank(proc)["channels"][0].toString(), "Solo");
   expectDial(proc, 0, 0.25);
+  // Keep the renamed pair selected even if a different capture takes
+  // its old name. The new group must not inherit the pair's state.
+  auto reused = renamed.clone();
+  reused[0].getDynamicObject()->setProperty("dynamicChannel", "Lead");
+  reused[1].getDynamicObject()->setProperty("dynamicChannel", "Lead");
+  reused.append(models[4].clone());
+  reused[4].getDynamicObject()->setProperty("dynamicChannel", "Solo");
+  ASSERT_TRUE(proc.setDynamicAmp("amp", reused, ""));
+  ASSERT_TRUE(loaded(proc));
+  expectDial(proc, 0, 0.25);
+  ASSERT_TRUE(proc.setDynamicAmp("amp", renamed, ""));
+  ASSERT_TRUE(loaded(proc));
+  for (int i = 0; i < 4; ++i)
+    renamed[i].getDynamicObject()->setProperty("dynamicChannel", i < 2 ? "Clean" : "Solo");
+  ASSERT_TRUE(proc.setDynamicAmp("amp", renamed, ""));
+  ASSERT_TRUE(loaded(proc));
+  expectDial(proc, 0, 0.25);
 
   // Without channels the anchor's own dial position remains.
   juce::Array<juce::var> plain{models[0].clone(), models[1].clone()};
@@ -551,11 +584,18 @@ TEST_F(DynamicAmpTest, MidiSwitchesChannelsBeforeMovingTheirDials) {
   // Undo returns to the last edit, however many moves MIDI made after it.
   ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.5));
   EXPECT_EQ(send({cc(14, 38), cc(15, 64)}), 1);
+  // The old Clean knob can send one more drag before the editor catches up.
+  EXPECT_FALSE(proc.setDynamicAmpAxis("amp", "gain", 0.9, 0));
   expectDial(proc, 1, 38.0 / 127);
   EXPECT_EQ(send({cc(15, 0)}), 0);
   expectDial(proc, 0, 0.5);
   EXPECT_EQ(send({cc(15, 64)}), 1);
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.8, 1));
   letAudioGoIdle();
+  // Edits to the same knob on two channels are separate gestures.
+  ASSERT_TRUE(proc.undoChain());
+  ASSERT_TRUE(loaded(proc));
+  expectDial(proc, 1, 38.0 / 127);
   ASSERT_TRUE(proc.undoChain());
   ASSERT_TRUE(loaded(proc));
   expectDial(proc, 0, 0);

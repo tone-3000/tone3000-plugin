@@ -57,7 +57,11 @@ TEST(CaptureGridTest, PedalCaptionsFollowMeasuredControlsAndKeepExistingSlotIds)
   EXPECT_EQ(controlLabels({"Muff Sustain4 Tone7 Vol3"})[0], "Sustain");
   EXPECT_EQ(controlLabels({"RAT Dist5 Filter2 Volume3"})[2], "Filter");
   EXPECT_EQ(detect("Tone3000 Ch1 Gain4").family, "tone3000 ch1");
-  EXPECT_TRUE(detect("Bass4 Tone5").ambiguous);
+  EXPECT_EQ(detect("Bass4 Tone5").family, "tone5");
+  EXPECT_FALSE(infer({"Bass4 Tone5", "Bass6 Tone8"}).valid());
+  checkAnchors(infer({"Plexi Mix 57 Gain 2", "Plexi Mix 57 Gain 8"}));
+  checkAnchors(infer({"JCM800 Vol 5 Master 3", "JCM800 Vol 5 Master 7"}));
+  EXPECT_EQ(select({"Atlas Fuzz 5 Gain 2", "Atlas Fuzz 5 Gain 8"}, 0), (std::vector<int>{0, 1}));
   EXPECT_FALSE(infer({"RAT Gain2", "RAT Dist9"}).valid());
   EXPECT_FALSE(infer({"OD Bass2", "OD Tone9"}).valid());
   EXPECT_TRUE(infer({"OD Drive2", "OD Gain9"}).valid());
@@ -102,6 +106,9 @@ TEST(CaptureGridTest, ChannelSuggestionsKeepRigIdentityAndReserveRoomForOtherSou
   EXPECT_TRUE(channelName("Cleanser 800").empty());
   EXPECT_EQ(channelName("Atlas_Ch2_Gain5"), "Ch 2");
   EXPECT_EQ(channelName("Atlas Channel 1"), "Ch 1");
+  const std::vector<std::string> pair{"A Clean Gain1", "A Clean Gain2", "A Clean Gain3", "A Clean Gain9",
+                                      "A Lead Gain1", "A Lead Gain2", "A Lead Gain3", "A Lead Gain9"};
+  EXPECT_EQ(selectChannels(pair, 0), (std::vector<int>{0, 4, 3, 7, 2, 6}));
 }
 
 TEST(CaptureGridTest, ChannelSetupRejectsPartialOrAmbiguousGroups) {

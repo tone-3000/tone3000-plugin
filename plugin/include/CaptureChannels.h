@@ -182,27 +182,25 @@ inline std::vector<int> selectChannels(const std::vector<std::string>& names, in
   if (current.ambiguous || first.name.empty()) return {};
   std::vector<int> selected{anchor};
   std::vector<Detected> chosen{current};
-  for (bool fill : {false, true}) {
-    for (size_t i = 0; i < names.size() && selected.size() < maxCaptures; ++i) {
-      const auto d = detect(names[i]);
-      const auto tag = detail::channelTag(d.family);
-      if (d.ambiguous || tag.rig != first.rig || tag.name.empty()) continue;
-      bool known = false, usable = true;
-      for (const auto& other : chosen) {
-        if (!compatibleLabels(other, d)) usable = false;
-        if (detail::channelTag(other.family).name != tag.name) continue;
-        known = true;
-        if (other.family != d.family || other.values == d.values) usable = false;
-        for (int a = 0; a < numAxes; ++a)
-          if ((other.values[a] < 0) != (d.values[a] < 0)) usable = false;
-      }
-      if (usable && known == fill) {
-        selected.push_back(static_cast<int>(i));
-        chosen.push_back(d);
-      }
-    }
-    if (selected.size() < 2) return {};
+  for (size_t i = 0; i < names.size() && selected.size() < maxCaptures; ++i) {
+    const auto d = detect(names[i]);
+    const auto tag = detail::channelTag(d.family);
+    if (d.ambiguous || tag.rig != first.rig || tag.name.empty()) continue;
+    if (std::any_of(chosen.begin(), chosen.end(), [&](const Detected& other) {
+          return detail::channelTag(other.family).name == tag.name || !compatibleLabels(other, d);
+        })) continue;
+    selected.push_back(static_cast<int>(i));
+    chosen.push_back(d);
   }
+  if (selected.size() < 2) return {};
+  if (selected.size() == maxCaptures) return selected;
+  // Give every channel a second setting before adding a third to any.
+  // Reuse the ordinary sweep's farthest-first order for wide dial ranges.
+  std::vector<std::vector<int>> sweeps;
+  for (int i : selected) sweeps.push_back(select(names, i, false));
+  for (size_t row = 1; row < maxCaptures; ++row)
+    for (const auto& sweep : sweeps)
+      if (selected.size() < maxCaptures && row < sweep.size()) selected.push_back(sweep[row]);
   return selected;
 }
 

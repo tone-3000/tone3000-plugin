@@ -77,8 +77,14 @@ public:
         modeChosen_ = true;
         validate();
       };
-      if (state.enabled && !state.models.empty())
+      if (state.enabled && !state.models.empty()) {
         label.setText(state.models.front().raw["dynamicLabels"][capturegrid::ids[a]].toString());
+        // A saved manual bank may predate pedal aliases. Preserve its real
+        // dial names (and Match Drive eligibility) on an unchanged Apply.
+        if (state.manualAxis.isNotEmpty() && label.text().isEmpty())
+          for (const auto& axis : state.axes)
+            if (axis.id == capturegrid::ids[a]) label.setText(axis.label);
+      }
       addChildComponent(label);
     }
     for (int i = 0; i < kCaptures; ++i) {
@@ -555,9 +561,9 @@ void DynamicAmpView::syncDials() {
     const auto& axis = axes[i];
     if (rebuild) {
       auto dial = std::make_unique<Dial>(axis);
-      dial->knob->onChange = [this, id = axis.id](float v) {
+      dial->knob->onChange = [this, id = axis.id, channel = state_.channel](float v) {
         if (state_.unavailable || state_.loading) return;
-        services_.chain.setDynamicAmpAxis(blockId_, id, v);
+        services_.chain.setDynamicAmpAxis(blockId_, id, v, channel);
         updateFeedback();
         repaint();
       };
