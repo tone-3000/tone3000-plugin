@@ -890,7 +890,50 @@ juce::String TONE3000Processor::authorizationHeaderFor(const juce::String& model
   return onOrigin ? "Authorization: Bearer " + token : juce::String();
 }
 
-std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl) {
+std::shared_ptr<TONE3000Processor::ModelFetch> TONE3000Processor::joinFetch(
+    const std::string& blockId, const juce::String& url) {
+  std::erase_if(fetches, [](const auto& entry) { return entry.second.expired(); });
+  auto& slot = fetches[{blockId, url}];
+  auto fetch = slot.lock();
+  // A finished transfer is history: only a running one is joined.
+  if (fetch != nullptr && !fetch->closed && !fetch->done.wait(0))
+    ++fetch->followers;
+  else
+    slot = fetch = std::make_shared<ModelFetch>();
+  return fetch;
+}
+
+bool TONE3000Processor::closeFetch(ModelFetch& fetch) {
+  juce::ScopedLock lock(chainMutex);
+  fetch.closed = true;
+  return fetch.followers > 0;
+}
+
+std::vector<uint8_t> TONE3000Processor::fetchShared(const juce::String& url, ModelFetch* fetch) {
+  if (fetch == nullptr)
+    return fetchModelFromUrl(url);
+
+  juce::uint32 unclaimed = 0;
+  if (fetch->progressMs.compare_exchange_strong(
+          unclaimed, juce::jmax(1u, juce::Time::getMillisecondCounter()))) {
+    std::vector<uint8_t> bytes = fetchModelFromUrl(url, fetch);
+    fetch->done.signal();
+    return bytes;
+  }
+
+  // Wait only while it moves: a stalled transfer must not hold up a new pick.
+  constexpr juce::uint32 kStalledMs = 2000;
+  while (!fetch->done.wait(20)) {
+    const juce::uint32 progress = fetch->progressMs.load();  // read before the clock
+    if (juce::Time::getMillisecondCounter() - progress > kStalledMs)
+      return fetchModelFromUrl(url);
+  }
+  // Nothing handed over (failed, or not provably whole): download it here.
+  return fetch->bytes.empty() ? fetchModelFromUrl(url) : fetch->bytes;
+}
+
+std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl,
+                                                          ModelFetch* fetch) {
   juce::URL url(modelUrl);
 
   // Local-file models (drag-and-drop loads) resolve to their stash copy:
@@ -933,11 +976,13 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   }
 
   int statusCode = 0;
+  juce::StringPairArray responseHeaders;
   auto options =
       juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
           .withConnectionTimeoutMs(30000)
           .withExtraHeaders(extraHeaders)
-          .withStatusCode(&statusCode);
+          .withStatusCode(&statusCode)
+          .withResponseHeaders(&responseHeaders);
 
   std::unique_ptr<juce::InputStream> stream(url.createInputStream(options));
 
@@ -952,6 +997,17 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     juce::Logger::writeToLog("[ModelLoader] Model URL returned HTTP " + juce::String(statusCode) +
                              ": " + modelUrl);
     return {};
+  }
+
+  // The length can prove a body whole only if the platform does not decompress
+  // it. Without that proof, followers start their own download now.
+  const auto encoding = responseHeaders["Content-Encoding"];
+  const juce::int64 length = encoding.isEmpty() || encoding.equalsIgnoreCase("identity")
+                                 ? stream->getTotalLength()
+                                 : -1;
+  if (fetch != nullptr && length < 0) {
+    closeFetch(*fetch);
+    fetch->done.signal();
   }
 
   juce::MemoryBlock memoryBlock;
@@ -971,6 +1027,8 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     int bytesRead = stream->read(buffer, blockSize);
     if (bytesRead > 0) {
       memoryBlock.append(buffer, bytesRead);
+      if (fetch != nullptr)
+        fetch->progressMs.store(juce::jmax(1u, juce::Time::getMillisecondCounter()));
     } else {
       break;
     }
@@ -981,10 +1039,23 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     return {};
   }
 
+  // A dropped connection ends the stream like a finished one, and a cab cut in
+  // half still prepares. Refuse it here, before anything can use or cache it.
+  if (static_cast<juce::int64>(memoryBlock.getSize()) < length) {
+    juce::Logger::writeToLog("[ModelLoader] Model download cut short at " +
+                             juce::String(static_cast<juce::int64>(memoryBlock.getSize())) +
+                             " of " + juce::String(length) + " bytes: " + modelUrl);
+    return {};
+  }
+
   DBG("Successfully downloaded " << memoryBlock.getSize() << " bytes");
 
   std::vector<uint8_t> result(memoryBlock.getSize());
   std::memcpy(result.data(), memoryBlock.getData(), memoryBlock.getSize());
+
+  // Copied only when a load is waiting for it.
+  if (fetch != nullptr && static_cast<juce::int64>(result.size()) == length && closeFetch(*fetch))
+    fetch->bytes = result;
 
   return result;
 }

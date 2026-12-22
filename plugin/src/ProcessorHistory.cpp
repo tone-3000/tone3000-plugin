@@ -66,7 +66,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
   };
 
   // Outdates earlier loads even when one of the bails below queues nothing.
-  const BlockLoad load = beginBlockLoad(block);
+  BlockLoad load = beginBlockLoad(block);
 
   juce::DynamicObject* toneObj = block.toneVar.getDynamicObject();
   if (toneObj == nullptr) {
@@ -87,6 +87,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
 
       // switchModelInBackground prefers the block's in-memory model cache and
       // only hits the network when the bytes are gone: ideal for undo/redo.
+      load.fetch = joinFetch(block.id, modelUrl);
       loadingThreadPool.addJob(std::function<void()>(
           [this, blockId = block.id, modelId = block.activeModelId, modelUrl, modelName,
            load]() {
@@ -156,6 +157,8 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     const int activeModelId = blockState.getProperty("activeModelId", 0);
     const bool modelChanged = block->activeModelId != activeModelId;
     const juce::String toneJson = blockState.getProperty("toneJson").toString();
+    // A load already running for this very tone and model. Read before both change.
+    const bool sameLoadRunning = !modelChanged && block->modelLoading && block->toneJson == toneJson;
     // Re-parse the cached tone var/summary only when the tone actually
     // changed (reused blocks keep theirs; fresh blocks always parse).
     if (!block->toneVar.isObject() || block->toneJson != toneJson)
@@ -211,16 +214,21 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       // it goes in right here; everything else loads in the background,
       // and the restore's fade waits for it.
       const bool staged = installStagedEngine(*block);
+      // Queueing the running load again would only start its download over.
+      // Bytes that came with this restore still load at once.
+      const bool keepLoad =
+          !staged && sameLoadRunning && block->modelCache.count(activeModelId) == 0;
       // One release-level line per reloading block: enough to diagnose
       // "stuck loading after relaunch" reports from a user's log file.
       juce::Logger::writeToLog(
           "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
           " model " + juce::String(activeModelId) +
-          (staged ? " installed from staged build"
-                  : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
-                                                                             : " (needs fetch)") +
-                        " queued for load"));
-      if (!staged)
+          (staged     ? " installed from staged build"
+           : keepLoad ? " already loading"
+                      : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
+                                                                                 : " (needs fetch)") +
+                            " queued for load"));
+      if (!staged && !keepLoad)
         queueActiveModelLoad(*block);
     }
 

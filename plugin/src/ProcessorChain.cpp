@@ -274,7 +274,7 @@ TONE3000Processor::BlockLoad TONE3000Processor::beginBlockLoad(ChainBlock& block
   // A superseded load never applies, so its fade has nothing left to splice.
   block.swapFadePending.store(false);
   block.loadRequest = ++lastLoadRequest;
-  return {block.loadRequest, block.toneId};
+  return {block.loadRequest, block.toneId, nullptr};
 }
 
 void TONE3000Processor::queueToneLoad(const std::string& blockId, int modelId,
@@ -303,8 +303,9 @@ void TONE3000Processor::queueToneLoad(const std::string& blockId, int modelId,
   ChainBlock* block = findBlockById(blockId);
   if (block == nullptr)
     return;
-  loadingThreadPool.addJob(new LoadToneJob(*this, blockId, modelId, modelUrl, modelName, type,
-                                           beginBlockLoad(*block)),
+  BlockLoad load = beginBlockLoad(*block);
+  load.fetch = joinFetch(blockId, modelUrl);
+  loadingThreadPool.addJob(new LoadToneJob(*this, blockId, modelId, modelUrl, modelName, type, load),
                            true);
 }
 
@@ -795,8 +796,9 @@ bool TONE3000Processor::switchModel(const std::string& blockId, int modelId,
     }
   };
 
-  loadingThreadPool.addJob(new SwitchModelJob(*this, blockId, modelId, modelUrl, modelName,
-                                              beginBlockLoad(*block)),
+  BlockLoad load = beginBlockLoad(*block);
+  load.fetch = joinFetch(blockId, modelUrl);
+  loadingThreadPool.addJob(new SwitchModelJob(*this, blockId, modelId, modelUrl, modelName, load),
                            true);
 
   return true;
@@ -987,6 +989,8 @@ bool TONE3000Processor::retryModelLoad(const std::string& blockId) {
   block->loadFailed = false;
   block->modelLoading = true;
   bumpChainRevision();  // back to the loading state in the UI
+  // A retry downloads for itself, never from an older load's transfer.
+  std::erase_if(fetches, [&](const auto& entry) { return entry.first.first == blockId; });
   queueActiveModelLoad(*block);
   return true;
 }
@@ -1020,7 +1024,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
     }
   }
 
-  std::vector<uint8_t> modelData = fetchModelFromUrl(modelUrl);
+  std::vector<uint8_t> modelData = fetchShared(modelUrl, load.fetch.get());
   if (modelData.empty()) {
     DBG("[Background] Failed to fetch model from URL");
     markBlockLoadFailed(blockId, load.request);
@@ -1126,7 +1130,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 
   if (needsFetch) {
     DBG("[Background] Fetching model from URL: " << modelUrl);
-    modelData = fetchModelFromUrl(modelUrl);
+    modelData = fetchShared(modelUrl, load.fetch.get());
 
     if (modelData.empty()) {
       DBG("[Background] Failed to fetch model from URL");

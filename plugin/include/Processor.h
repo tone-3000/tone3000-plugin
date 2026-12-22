@@ -261,11 +261,22 @@ public:
                                              const juce::String& token,
                                              const juce::String& apiOrigin);
   
-  // What a queued load carries: its turn on the block, and the tone it was
-  // queued for (see beginBlockLoad).
+  // One transfer of a model URL for one block. A later load of that block for
+  // the same URL waits for it instead of starting it over.
+  struct ModelFetch {
+    std::atomic<juce::uint32> progressMs{0};  // 0: no load has started it
+    juce::WaitableEvent done{true};
+    std::vector<uint8_t> bytes;  // only for followers, written before `done`
+    int followers{0};            // loads that joined; under chainMutex
+    bool closed{false};          // no more joins; under chainMutex
+  };
+
+  // What a queued load carries: its turn on the block, the tone it was queued
+  // for (see beginBlockLoad) and the transfer its bytes come from.
   struct BlockLoad {
     uint64_t request;
     int toneId;
+    std::shared_ptr<ModelFetch> fetch;  // null without a URL
   };
 
   // Background loading (called by thread pool jobs)
@@ -637,7 +648,10 @@ private:
   juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
   
   // Tone loading helpers
-  std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl);
+  // `fetch`, when given, sees the progress and hands a whole body to followers.
+  std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl, ModelFetch* fetch = nullptr);
+  // The bytes of `url`: from `fetch` when another load is bringing them.
+  std::vector<uint8_t> fetchShared(const juce::String& url, ModelFetch* fetch);
   // Cache-hit loads bypass fetchModelFromUrl, so this keeps the stash
   // honest for local models: recreates a missing stash copy from the cached
   // bytes and re-stamps an existing one's mtime (the GC's liveness signal).
@@ -1303,6 +1317,14 @@ private:
   // on, and a fade one of them armed is released. Call under chainMutex.
   BlockLoad beginBlockLoad(ChainBlock& block);
   uint64_t lastLoadRequest{0};  // guarded by chainMutex
+
+  // The block's transfer of `url` that is still running, or a new one. Call
+  // under chainMutex.
+  std::shared_ptr<ModelFetch> joinFetch(const std::string& blockId, const juce::String& url);
+  // Ends joining and says whether any load is waiting for the bytes.
+  bool closeFetch(ModelFetch& fetch);
+  std::map<std::pair<std::string, juce::String>, std::weak_ptr<ModelFetch>>
+      fetches;  // by block id and URL, guarded by chainMutex
 
   // Queue a background download+prepare of a tone's model for `blockId`.
   // Shared by loadTone (new block) and swapTone (existing block).

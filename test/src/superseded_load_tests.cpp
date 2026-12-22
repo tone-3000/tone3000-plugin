@@ -188,16 +188,38 @@ public:
                             [&] { return find(name) != held.end(); });
   }
 
+  // Requests for `name` still waiting for their answer.
+  size_t count(const juce::String& name) {
+    std::lock_guard<std::mutex> lock(mutex);
+    return static_cast<size_t>(
+        std::count_if(held.begin(), held.end(), [&](const Request& r) { return r.first == name; }));
+  }
+
   void respond(const juce::String& name, int status, const juce::MemoryBlock& body = {}) {
-    ASSERT_TRUE(waiting(name)) << "no request for " << name;
-    std::unique_ptr<juce::StreamingSocket> socket;
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      const auto it = find(name);
-      socket = std::move(it->second);
-      held.erase(it);
+    if (const auto socket = take(name))
+      answer(*socket, status, body);
+  }
+
+  // A 200 with these extra `headers` and the first `sent` bytes of `body`, after
+  // which the connection ends.
+  void sendAndClose(const juce::String& name,
+                    const juce::String& headers,
+                    const juce::MemoryBlock& body,
+                    size_t sent) {
+    if (const auto socket = take(name)) {
+      const juce::String head = "HTTP/1.1 200 Test\r\nConnection: close\r\n" + headers + "\r\n";
+      send(*socket, head.toRawUTF8(), head.getNumBytesAsUTF8());
+      send(*socket, body.getData(), sent);
+      socket->close();
     }
-    answer(*socket, status, body);
+  }
+
+  // Half of `body`, as a dropped connection leaves it, announced whole or not.
+  void cutOff(const juce::String& name, const juce::MemoryBlock& body, bool announceLength) {
+    juce::String headers;
+    if (announceLength)
+      headers << "Content-Length: " << static_cast<int>(body.getSize()) << "\r\n";
+    sendAndClose(name, headers, body, body.getSize() / 2);
   }
 
   std::atomic<bool> holdProbes{false};
@@ -208,6 +230,19 @@ private:
   std::vector<Request>::iterator find(const juce::String& name) {
     return std::find_if(held.begin(), held.end(),
                         [&](const Request& r) { return r.first == name; });
+  }
+
+  // The oldest waiting request for `name`, once there is one.
+  std::unique_ptr<juce::StreamingSocket> take(const juce::String& name) {
+    if (!waiting(name)) {
+      ADD_FAILURE() << "no request for " << name;
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto it = find(name);
+    auto socket = std::move(it->second);
+    held.erase(it);
+    return socket;
   }
 
   static void send(juce::StreamingSocket& socket, const void* data, size_t size) {
@@ -373,6 +408,16 @@ struct Rig {
   // its job starts never downloads at all.
   void download(int modelId, const juce::String& name) {
     pick(modelId, name);
+    ASSERT_TRUE(server.waiting(name)) << "no request for " << name;
+  }
+
+  // Picks a model whose download fails, then presses Retry: the block now has
+  // no engine and is loading `name`.
+  void retryAfterFailure(int modelId, const juce::String& name) {
+    download(modelId, name);
+    server.respond(name, 500);
+    ASSERT_TRUE(waitFor([&] { return failed(); }));
+    ASSERT_TRUE(proc.retryModelLoad("amp"));
     ASSERT_TRUE(server.waiting(name)) << "no request for " << name;
   }
 
@@ -575,6 +620,132 @@ TEST(SupersededLoadTest, ToneReplacedBeforeItsJobStartsIsNeverDownloaded) {
   rig.server.respond("c", 500);
   ASSERT_TRUE(rig.server.waiting("wanted"));
   EXPECT_FALSE(rig.server.waiting("replaced", 500));
+}
+
+TEST(SupersededLoadTest, UndoKeepsTheDownloadAlreadyRunning) {
+  Rig rig;
+  rig.retryAfterFailure(101, "a");
+  // An unrelated edit, undone while the model is still coming down.
+  ASSERT_TRUE(rig.proc.setBlockParam("amp", "inputGain", 0.6));
+  ASSERT_TRUE(rig.proc.undoChain());
+  juce::Thread::sleep(500);
+  EXPECT_EQ(rig.server.count("a"), 1u) << "Undo started the download again";
+
+  // The one running load still owns the block, so its failure shows.
+  rig.server.respond("a", 500);
+  EXPECT_TRUE(rig.waitFor([&] { return rig.failed(); }));
+  EXPECT_FALSE(rig.server.waiting("a", 500)) << "Undo queued a second load";
+}
+
+TEST(SupersededLoadTest, UndoToAnotherUrlForTheSameModelLoadsThatUrl) {
+  Rig rig;
+  rig.retryAfterFailure(101, "a1");
+  rig.download(101, "a2");
+  ASSERT_TRUE(rig.proc.undoChain());  // back to a1: same id, another source
+  rig.server.respond("a2", 200, bytesOf(kAmpC));
+  rig.server.respond("a1", 200, bytesOf(kAmpB));
+  ASSERT_TRUE(rig.waitUntilPlaying(101));
+  EXPECT_EQ(rig.savedBytes(101), bytesOf(kAmpB));
+}
+
+TEST(SupersededLoadTest, SameUrlPickedAgainJoinsItsDownload) {
+  Rig rig;
+  rig.download(101, "a");
+  rig.download(102, "b");
+  rig.pick(101, "a");  // back to A while A is still coming down
+  juce::Thread::sleep(500);
+  EXPECT_EQ(rig.server.count("a"), 1u) << "the same URL was requested twice";
+  rig.server.respond("a", 200, bytesOf(kAmpC));
+  EXPECT_TRUE(rig.waitUntilPlaying(101));
+}
+
+TEST(SupersededLoadTest, QueuedPickOfARunningUrlDoesNotDownloadItAgain) {
+  Rig rig;
+  rig.download(101, "a");  // these three fill the load workers
+  rig.download(102, "b");
+  rig.download(103, "c");
+  rig.pick(101, "a");  // waits for a worker until "a" has arrived
+  rig.server.respond("a", 200, bytesOf(kAmpC));
+  EXPECT_TRUE(rig.waitUntilPlaying(101));
+  EXPECT_EQ(rig.server.count("a"), 0u) << "downloaded again after it had arrived";
+}
+
+TEST(SupersededLoadTest, StalledDownloadDoesNotHoldUpANewPick) {
+  Rig rig;
+  rig.download(101, "a");
+  rig.download(102, "b");
+  juce::Thread::sleep(2500);  // "a" has sent nothing all this time
+  rig.pick(101, "a");
+  ASSERT_TRUE(rig.waitFor([&] { return rig.server.count("a") == 2; }, 1500))
+      << "the new pick waited for a stalled transfer";
+  rig.server.respond("a", 500);  // the stalled one
+  rig.server.respond("a", 200, bytesOf(kAmpC));
+  EXPECT_TRUE(rig.waitUntilPlaying(101));
+}
+
+TEST(SupersededLoadTest, FailedSharedDownloadStillGivesTheNewPickItsOwn) {
+  Rig rig;
+  rig.download(101, "a");
+  rig.download(102, "b");
+  rig.pick(101, "a");
+  juce::Thread::sleep(500);  // let the new pick join
+  rig.server.respond("a", 500);
+  ASSERT_TRUE(rig.server.waiting("a")) << "the new pick made no attempt of its own";
+  rig.server.respond("a", 500);
+  ASSERT_TRUE(rig.waitFor([&] { return rig.failed(); }));
+  ASSERT_TRUE(rig.proc.retryModelLoad("amp"));
+  rig.server.respond("a", 200, bytesOf(kAmpC));
+  EXPECT_TRUE(rig.waitUntilPlaying(101));
+}
+
+TEST(SupersededLoadTest, CutOffDownloadIsNotHandedToANewPick) {
+  // A cab that stops half way still loads, so only a proven whole body may be
+  // shared: not one short of its length, nor one that announced none.
+  for (const bool announceLength : {true, false}) {
+    SCOPED_TRACE(announceLength ? "length announced" : "no length");
+    Rig rig(makeIrBlockTree("amp", 1, 100));
+    rig.download(101, "a");
+    rig.download(102, "b");
+    rig.pick(101, "a");  // joins "a"
+    juce::Thread::sleep(300);
+    rig.server.cutOff("a", bytesOf("cab-ir-test-2.wav"), announceLength);
+    ASSERT_TRUE(rig.server.waiting("a")) << "the new pick took the cut-off body";
+    rig.server.respond("a", 200, bytesOf("cab-ir-test-2.wav"));
+    ASSERT_TRUE(rig.waitUntilPlaying(101));
+    EXPECT_EQ(rig.savedBytes(101), bytesOf("cab-ir-test-2.wav"));
+  }
+}
+
+TEST(SupersededLoadTest, CutOffDownloadIsNotKeptForALaterPick) {
+  // A cab that stops half way still prepares, so it has to be refused.
+  Rig rig(makeIrBlockTree("amp", 1, 100));
+  rig.download(101, "a");
+  rig.download(102, "b");
+  rig.server.cutOff("a", bytesOf("cab-ir-test-2.wav"), true);  // "b" is still coming
+  rig.waitForIdleWorkers(2);
+  rig.server.respond("b", 200, bytesOf("cab-ir-test.wav"));
+  ASSERT_TRUE(rig.waitUntilPlaying(102));
+
+  rig.pick(101, "again");
+  ASSERT_TRUE(rig.server.waiting("again")) << "the cut-off body was cached";
+  rig.server.respond("again", 200, bytesOf("cab-ir-test-2.wav"));
+  ASSERT_TRUE(rig.waitUntilPlaying(101));
+  EXPECT_EQ(rig.savedBytes(101), bytesOf("cab-ir-test-2.wav"));
+}
+
+TEST(SupersededLoadTest, DownloadThatCannotProveItsLengthStillLoads) {
+  // No length at all, or one that counts compressed bytes.
+  const auto cab = bytesOf("cab-ir-test-2.wav");
+  const juce::String compressed = "Content-Encoding: br\r\nContent-Length: " +
+                                  juce::String(static_cast<int>(cab.getSize()) + 100) + "\r\n";
+  for (const auto& headers : {juce::String(), compressed}) {
+    SCOPED_TRACE(headers.isEmpty() ? "no length" : "compressed length");
+    Rig rig(makeIrBlockTree("amp", 1, 100));
+    rig.download(101, "a");
+    rig.server.sendAndClose("a", headers, cab, cab.getSize());
+    ASSERT_TRUE(rig.waitUntilPlaying(101));
+    EXPECT_EQ(rig.savedBytes(101), cab);
+  }
 }
 
 TEST(SupersededLoadTest, UndoneDownloadCannotTakeDownTheRestoredModel) {
