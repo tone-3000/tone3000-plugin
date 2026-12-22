@@ -508,6 +508,14 @@ TEST_F(DynamicAmpTest, EditingABankKeepsTheChannelAndItsDials) {
   auto renamed = juce::var(reordered).clone();
   for (int i : {0, 1})
     renamed[i].getDynamicObject()->setProperty("dynamicChannel", "Solo");
+  auto extended = renamed.clone();
+  extended.append(models[4].clone());
+  extended[4].getDynamicObject()->setProperty("name", "Atlas Lead Gain 5");
+  extended[4].getDynamicObject()->setProperty("dynamicChannel", "Solo");
+  ASSERT_TRUE(proc.setDynamicAmp("amp", extended, ""));
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_EQ(bank(proc)["models"].size(), 5);
+  expectDial(proc, 0, 0.25);
   ASSERT_TRUE(proc.setDynamicAmp("amp", renamed, ""));
   ASSERT_TRUE(loaded(proc));
   EXPECT_EQ(bank(proc)["channels"][0].toString(), "Solo");

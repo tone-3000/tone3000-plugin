@@ -31,9 +31,9 @@ void TONE3000Processor::applyDynamicMidi(int axis, int value) {
         if (!settings.grid().active[axis])
           return;
         auto& knob = settings.position()[axis];
-          const float next = value < 0 ? (knob < 0.5f ? 1.0f : 0.0f) : static_cast<float>(value - 1) / 127.0f;
-          if (knob == next) return;
-          knob = next;
+        const float next = value < 0 ? (knob < 0.5f ? 1.0f : 0.0f) : static_cast<float>(value - 1) / 127.0f;
+        if (knob == next) return;
+        knob = next;
       }
       block->dynamicAmp->setPosition(settings);
       bumpChainRevision();

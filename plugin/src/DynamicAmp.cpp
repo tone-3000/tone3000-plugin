@@ -216,27 +216,30 @@ void DynamicAmpSettings::adopt(const DynamicAmpSettings& playing) {
   const auto& from = playing.layout->bank;
   const auto& to = layout->bank;
   const int home = to.groupFor(layout->anchor);
-  // Match intact capture sets before names. A renamed channel must not
-  // donate its dials a second time if another channel takes its old name.
+  // Match channels by shared captures before names. Adding a capture and
+  // renaming the channel together still identifies it unless it split or
+  // merged. Never donate the same dials twice if an old name is reused.
   std::array<int, capturegrid::maxCaptures> sources;
   sources.fill(-1);
   std::array<bool, capturegrid::maxCaptures> used{};
   if (from.groups > 1 && to.groups > 1) {
-    for (int c = 0; c < to.groups; ++c) {
-      const auto& group = to.channels[c];
-      for (int p = 0; p < from.groups; ++p) {
-        const auto& prior = from.channels[p];
-        if (group.grid.count != prior.grid.count) continue;
-        const auto sameCapture = [&](int row) {
-          return std::any_of(prior.rows.begin(), prior.rows.begin() + prior.grid.count,
-                             [&](int old) { return layout->id(row) == playing.layout->id(old); });
-        };
-        if (std::all_of(group.rows.begin(), group.rows.begin() + group.grid.count, sameCapture)) {
-          sources[c] = p;
-          used[p] = true;
-          break;
+    std::array<int, capturegrid::maxCaptures> destinations;
+    destinations.fill(-1);
+    auto remember = [](int& match, int group) {
+      if (match == -1) match = group;
+      else if (match != group) match = -2;  // ambiguous
+    };
+    for (int i = 0; i < to.count; ++i)
+      for (int j = 0; j < from.count; ++j)
+        if (layout->id(i) == playing.layout->id(j)) {
+          const int c = to.groupFor(i), p = from.groupFor(j);
+          remember(sources[c], p);
+          remember(destinations[p], c);
         }
-      }
+    for (int c = 0; c < to.groups; ++c) {
+      const int p = sources[c];
+      if (p >= 0 && destinations[p] == c) used[p] = true;
+      else sources[c] = -1;
     }
   }
   for (int c = 0; c < to.groups; ++c)
