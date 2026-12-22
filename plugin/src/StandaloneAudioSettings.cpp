@@ -349,8 +349,9 @@ juce::var StandaloneAudioSettings::setDevice(const juce::String& kind,
 // channel readback as the source of truth: AudioDeviceManager's own
 // updateCurrentSetup() unconditionally overwrites currentSetup.inputChannels/
 // outputChannels with the device's *active* (post-open) readback after every
-// successful open, and ALSA rounds a request below the hardware's
-// channel-count floor up to that floor (ensureMinimumNumBitsSet). So on a
+// successful open, and a driver may round a request below the hardware's
+// channel-count floor up to that floor (stock JUCE's ALSA driver does, in
+// ensureMinimumNumBitsSet; juce-linux-alsa-channels.patch stops it). So on a
 // device fixed at 2 channels, both of those always say "2 active" even when
 // we only ever asked for channel 0, from the moment the previous open
 // returned. explicitInputChannels/explicitOutputChannels are the only
@@ -855,7 +856,7 @@ void StandaloneAudioSettings::rememberCurrentSetup() {
   // calling updateCurrentSetup(), which unconditionally overwrites its own
   // currentSetup.inputChannels/outputChannels with the device's *active*
   // (post-open) readback. On hardware whose channel-count floor is above
-  // what we asked for (ALSA's ensureMinimumNumBitsSet), that readback is
+  // what we asked for (stock JUCE's ALSA driver), that readback is
   // always the padded value, never our request, by the time this function
   // (called right after setAudioDeviceSetup returns) reads it. Remembering
   // that readback silently converts a saved mono selection into stereo.

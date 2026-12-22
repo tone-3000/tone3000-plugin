@@ -1,0 +1,30 @@
+--- a/modules/juce_audio_devices/native/juce_ALSA_linux.cpp
++++ b/modules/juce_audio_devices/native/juce_ALSA_linux.cpp
+@@ -170,12 +170,4 @@
+ }
+ 
+-static void ensureMinimumNumBitsSet (BigInteger& chans, int minNumChans)
+-{
+-    int i = 0;
+-
+-    while (chans.countNumberOfSetBits() < minNumChans)
+-        chans.setBit (i++);
+-}
+-
+ static void silentErrorHandler (const char*, int, const char*, int, const char*,...) {}
+ 
+@@ -576,7 +568,4 @@
+         }
+ 
+-        if (inputChannels.getHighestBit() >= 0)
+-            ensureMinimumNumBitsSet (inputChannels, (int) minChansIn);
+-
+         int maxInputsRequested = inputChannels.getHighestBit() + 1;
+         maxInputsRequested = jmax ((int) minChansIn, jmin ((int) maxChansIn, maxInputsRequested));
+@@ -599,6 +588,4 @@
+         }
+ 
+-        ensureMinimumNumBitsSet (outputChannels, (int) minChansOut);
+-
+         int maxOutputsRequested = outputChannels.getHighestBit() + 1;
+         maxOutputsRequested = jmax ((int) minChansOut, jmin ((int) maxChansOut, maxOutputsRequested));
