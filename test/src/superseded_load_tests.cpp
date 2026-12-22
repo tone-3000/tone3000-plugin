@@ -245,9 +245,13 @@ private:
     return socket;
   }
 
+  // Reading the request left the socket non-blocking, so a write takes only what
+  // the send buffer has room for: less than a model on macOS.
   static void send(juce::StreamingSocket& socket, const void* data, size_t size) {
     const auto* bytes = static_cast<const char*>(data);
     for (size_t sent = 0; sent < size;) {
+      if (socket.waitUntilReady(false, 5000) != 1)
+        return;
       const int n = socket.write(bytes + sent, static_cast<int>(size - sent));
       if (n <= 0)
         return;
@@ -300,6 +304,29 @@ juce::MemoryBlock bytesOf(const char* file) {
   EXPECT_TRUE(testFile(file).loadFileAsData(bytes));
   return bytes;
 }
+
+// A response whose Content-Length counts compressed bytes, for a load that ends
+// up with `body`. macOS unpacks it on the way, so it has to be really packed
+// there. WinINet and curl hand over the bytes as sent.
+struct CompressedReply {
+  explicit CompressedReply(const juce::MemoryBlock& body) {
+#if JUCE_MAC
+    juce::MemoryOutputStream packed(sent, false);
+    juce::GZIPCompressorOutputStream(packed, -1,
+                                     juce::GZIPCompressorOutputStream::windowBitsGZIP)
+        .write(body.getData(), body.getSize());
+    packed.flush();
+    headers = "Content-Encoding: gzip\r\nContent-Length: " +
+              juce::String(static_cast<int>(sent.getSize())) + "\r\n";
+#else
+    sent = body;
+    headers = "Content-Encoding: br\r\nContent-Length: " +
+              juce::String(static_cast<int>(body.getSize()) + 100) + "\r\n";
+#endif
+  }
+  juce::String headers;
+  juce::MemoryBlock sent;
+};
 
 constexpr const char* kAmpB = "a2-am-test-2.nam";
 constexpr const char* kAmpC = "a2-amp-cab-test.nam";
@@ -793,13 +820,15 @@ TEST(SupersededLoadTest, CutOffDownloadIsNotKeptForALaterPick) {
 TEST(SupersededLoadTest, DownloadThatCannotProveItsLengthStillLoads) {
   // No length at all, or one that counts compressed bytes.
   const auto cab = bytesOf("cab-ir-test-2.wav");
-  const juce::String compressed = "Content-Encoding: br\r\nContent-Length: " +
-                                  juce::String(static_cast<int>(cab.getSize()) + 100) + "\r\n";
-  for (const auto& headers : {juce::String(), compressed}) {
-    SCOPED_TRACE(headers.isEmpty() ? "no length" : "compressed length");
+  const CompressedReply packed(cab);
+  for (const bool compressed : {false, true}) {
+    SCOPED_TRACE(compressed ? "compressed length" : "no length");
     Rig rig(makeIrBlockTree("amp", 1, 100));
     rig.download(101, "a");
-    rig.server.sendAndClose("a", headers, cab, cab.getSize());
+    if (compressed)
+      rig.server.sendAndClose("a", packed.headers, packed.sent, packed.sent.getSize());
+    else
+      rig.server.sendAndClose("a", {}, cab, cab.getSize());
     ASSERT_TRUE(rig.waitUntilPlaying(101));
     EXPECT_EQ(rig.savedBytes(101), cab);
   }
@@ -814,16 +843,18 @@ TEST(SupersededLoadTest, PickedAgainSharesAWholeBodyThatProvesNoLength) {
   for (const juce::String kind : {"amp", "amp behind a byte order mark", "cab"}) {
     const bool cab = kind == "cab";
     const auto body = cab ? bytesOf("cab-ir-test-2.wav") : kind == "amp" ? amp : marked;
-    const juce::String encoded = "Content-Encoding: br\r\nContent-Length: " +
-                                 juce::String(static_cast<int>(body.getSize()) + 100) + "\r\n";
-    for (const auto& headers : {juce::String(), encoded}) {
-      SCOPED_TRACE(kind + (headers.isEmpty() ? ", no length" : ", compressed length"));
+    const CompressedReply packed(body);
+    for (const bool compressed : {false, true}) {
+      SCOPED_TRACE(kind + (compressed ? ", compressed length" : ", no length"));
       Rig rig(cab ? makeIrBlockTree("amp", 1, 100) : makeNamBlockTree("amp", 1, 100));
       rig.download(101, "a");
       rig.download(102, "b");
       rig.pick(101, "a");  // joins "a"
       juce::Thread::sleep(300);
-      rig.server.sendAndClose("a", headers, body, body.getSize());
+      if (compressed)
+        rig.server.sendAndClose("a", packed.headers, packed.sent, packed.sent.getSize());
+      else
+        rig.server.sendAndClose("a", {}, body, body.getSize());
       EXPECT_TRUE(rig.waitUntilPlaying(101)) << "the new pick did not get the first body";
       EXPECT_EQ(rig.server.count("a"), 0u) << "downloaded again";
       EXPECT_EQ(rig.savedBytes(101), body);
