@@ -1,6 +1,7 @@
 #include "Processor.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 // ####################
 // CHAIN MANAGEMENT
@@ -997,6 +998,21 @@ bool TONE3000Processor::retryModelLoad(const std::string& blockId) {
 
 namespace {
 
+// A WAV states its own size, so a whole one shows it even without a length.
+bool isWholeRiffWave(const std::vector<uint8_t>& bytes) {
+  return bytes.size() >= 12 && std::memcmp(bytes.data(), "RIFF", 4) == 0 &&
+         std::memcmp(bytes.data() + 8, "WAVE", 4) == 0 &&
+         juce::ByteOrder::littleEndianInt(bytes.data() + 4) == bytes.size() - 8;
+}
+
+// Whether `bytes`, which have prepared, are the whole model. A replaced load
+// keeps or shares nothing else. Without a length the content has to tell: a
+// cut-off .nam is invalid JSON and never prepares, but a cut-off cab does.
+bool isWholeModel(std::optional<bool> knownWhole, ChainBlockType type,
+                  const std::vector<uint8_t>& bytes) {
+  return knownWhole.value_or(type == ChainBlockType::NAM || isWholeRiffWave(bytes));
+}
+
 // Keeps a superseded download for a later pick: only on the tone it was fetched
 // for, never under the model the newer load is after, and never over bytes
 // already there.
@@ -1014,25 +1030,28 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
                                              BlockLoad load) {
   DBG("[Background] Loading tone for block: " << blockId);
 
+  bool obsolete = false;
   {
     juce::ScopedLock lock(chainMutex);
     const ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr || block->loadRequest != load.request) {
-      juce::Logger::writeToLog("[Background] Tone load obsolete before it started (block " +
-                               juce::String(blockId) + ")");
-      return;
-    }
+    obsolete = block == nullptr || block->loadRequest != load.request;
+  }
+  if (obsolete) {
+    juce::Logger::writeToLog("[Background] Tone load obsolete before it started (block " +
+                             juce::String(blockId) + ")");
+    return;
   }
 
   // A newer load may be waiting for this download. Every way out ends it, with
   // the bytes if this load prepared them and was replaced.
   bool downloading = false;
+  std::optional<bool> knownWhole;
   std::vector<uint8_t> handOver;
   const juce::ScopeGuard endDownload{[&] {
     if (downloading)
       endFetch(*load.fetch, std::move(handOver));
   }};
-  std::vector<uint8_t> modelData = fetchShared(modelUrl, blockId, load, downloading);
+  std::vector<uint8_t> modelData = fetchShared(modelUrl, blockId, load, downloading, knownWhole);
   if (modelData.empty()) {
     DBG("[Background] Failed to fetch model from URL");
     markBlockLoadFailed(blockId, load.request);
@@ -1077,10 +1096,11 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
     // Superseded while this one loaded: the newer load owns the block's
     // loading state and fade.
     if (block->loadRequest != load.request) {
-      if (applied)
+      if (applied && isWholeModel(knownWhole, type, modelData)) {
         keepSupersededModel(*block, load.toneId, firstModelId, std::move(modelData));
-      if (applied && downloading && load.fetch->whole)
-        handOver = std::move(modelData);  // empty if it was just cached
+        if (downloading)
+          handOver = std::move(modelData);  // empty if it was just cached
+      }
       return;
     }
 
@@ -1140,6 +1160,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 
   // As in loadToneInBackground: this load may run a download others wait for.
   bool downloading = false;
+  std::optional<bool> knownWhole;
   std::vector<uint8_t> handOver;
   const juce::ScopeGuard endDownload{[&] {
     if (downloading)
@@ -1148,7 +1169,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 
   if (needsFetch) {
     DBG("[Background] Fetching model from URL: " << modelUrl);
-    modelData = fetchShared(modelUrl, blockId, load, downloading);
+    modelData = fetchShared(modelUrl, blockId, load, downloading, knownWhole);
 
     if (modelData.empty()) {
       DBG("[Background] Failed to fetch model from URL");
@@ -1188,10 +1209,11 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     // Superseded while this one downloaded: the newer load owns the block's
     // loading state and fade.
     if (block->loadRequest != load.request) {
-      if (applied && needsFetch)
+      if (applied && needsFetch && isWholeModel(knownWhole, blockTypeForPrepare, modelData)) {
         keepSupersededModel(*block, load.toneId, modelId, std::move(modelData));
-      if (applied && downloading && load.fetch->whole)
-        handOver = std::move(modelData);  // empty if it was just cached
+        if (downloading)
+          handOver = std::move(modelData);  // empty if it was just cached
+      }
       return;
     }
 

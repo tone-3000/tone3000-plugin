@@ -423,14 +423,6 @@ juce::var localToneError(const juce::String& title, const juce::String& message)
   return juce::var(err.get());
 }
 
-// A WAV states its own size, so a whole one shows it even when the response
-// announced no length. A cab cut in half still prepares, so this matters.
-bool isWholeRiffWave(const std::vector<uint8_t>& bytes) {
-  return bytes.size() >= 12 && std::memcmp(bytes.data(), "RIFF", 4) == 0 &&
-         std::memcmp(bytes.data() + 8, "WAVE", 4) == 0 &&
-         juce::ByteOrder::littleEndianInt(bytes.data() + 4) == bytes.size() - 8;
-}
-
 }  // namespace
 
 float TONE3000Processor::computeIrNormalizationGain(const juce::File& irFile,
@@ -922,13 +914,14 @@ void TONE3000Processor::endFetch(ModelFetch& fetch, std::vector<uint8_t>&& bytes
 
 std::vector<uint8_t> TONE3000Processor::fetchShared(const juce::String& url,
                                                     const std::string& blockId,
-                                                    const BlockLoad& load, bool& downloading) {
+                                                    const BlockLoad& load, bool& downloading,
+                                                    std::optional<bool>& knownWhole) {
   ModelFetch* const fetch = load.fetch.get();
   if (fetch == nullptr)
-    return fetchModelFromUrl(url);
+    return fetchModelFromUrl(url, knownWhole);
   downloading = !fetch->claimed.exchange(true);
   if (downloading)
-    return fetchModelFromUrl(url, fetch);
+    return fetchModelFromUrl(url, knownWhole);
 
   const auto superseded = [&] {
     juce::ScopedLock lock(chainMutex);
@@ -942,11 +935,14 @@ std::vector<uint8_t> TONE3000Processor::fetchShared(const juce::String& url,
       return {};  // a replaced load gives its worker back
   } while (!done);
   // Nothing handed over (failed, or not provably whole): download it here.
-  return fetch->bytes.empty() ? fetchModelFromUrl(url) : fetch->bytes;
+  if (fetch->bytes.empty())
+    return fetchModelFromUrl(url, knownWhole);
+  knownWhole = true;  // only whole bodies are handed over
+  return fetch->bytes;
 }
 
 std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl,
-                                                          ModelFetch* fetch) {
+                                                          std::optional<bool>& knownWhole) {
   juce::URL url(modelUrl);
 
   // Local-file models (drag-and-drop loads) resolve to their stash copy:
@@ -964,6 +960,7 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     // In use, so keep the GC away (mtime is its liveness signal, see
     // cleanLocalModelStash).
     stash.setLastModificationTime(juce::Time::getCurrentTime());
+    knownWhole = true;  // a copy on disk, not a transfer
     const auto* bytes = static_cast<const uint8_t*>(data.getData());
     return std::vector<uint8_t>(bytes, bytes + data.getSize());
   }
@@ -1013,7 +1010,7 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   }
 
   // The length can prove a body whole only if the platform does not decompress
-  // it. -1: the content has to prove it instead.
+  // it. -1: the content has to tell instead (see isWholeModel).
   const auto encoding = responseHeaders["Content-Encoding"];
   const juce::int64 length = encoding.isEmpty() || encoding.equalsIgnoreCase("identity")
                                  ? stream->getTotalLength()
@@ -1060,11 +1057,8 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   std::vector<uint8_t> result(memoryBlock.getSize());
   std::memcpy(result.data(), memoryBlock.getData(), memoryBlock.getSize());
 
-  // Without a length: a WAV states its size, and a cut-off .nam is invalid JSON,
-  // so it never prepares, and only prepared bytes are handed over.
-  if (fetch != nullptr)
-    fetch->whole = length >= 0 ? static_cast<juce::int64>(result.size()) == length
-                               : result.front() == '{' || isWholeRiffWave(result);
+  if (length >= 0)
+    knownWhole = static_cast<juce::int64>(result.size()) == length;
 
   return result;
 }

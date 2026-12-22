@@ -268,7 +268,6 @@ public:
     std::atomic<bool> claimed{false};  // the first load to need the bytes downloads them
     juce::WaitableEvent done{true};    // signaled once nothing more will be handed over
     std::vector<uint8_t> bytes;        // for followers, written before `done`
-    bool whole{false};                 // downloader only: the body is provably complete
     int followers{0};                  // loads that joined; under chainMutex
     bool closed{false};                // no more joins; under chainMutex
   };
@@ -650,13 +649,16 @@ private:
   juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
   
   // Tone loading helpers
-  // `fetch`, when given, learns whether the body is provably whole.
-  std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl, ModelFetch* fetch = nullptr);
+  // `knownWhole` is set if the response's length settles whether the body is
+  // whole. A local file always is.
+  std::vector<uint8_t> fetchModelFromUrl(const juce::String& modelUrl,
+                                         std::optional<bool>& knownWhole);
   // The bytes of `url` for `load`: downloaded here, or taken from the load that
   // is already downloading them. Empty as soon as `load` is replaced while it
   // waits. `downloading` tells the caller to call endFetch.
   std::vector<uint8_t> fetchShared(const juce::String& url, const std::string& blockId,
-                                   const BlockLoad& load, bool& downloading);
+                                   const BlockLoad& load, bool& downloading,
+                                   std::optional<bool>& knownWhole);
   // Ends joining and hands `bytes` to the loads that joined.
   void endFetch(ModelFetch& fetch, std::vector<uint8_t>&& bytes);
   // Cache-hit loads bypass fetchModelFromUrl, so this keeps the stash

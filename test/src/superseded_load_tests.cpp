@@ -422,14 +422,20 @@ struct Rig {
   }
 
   // What picking another tone for the block sends.
-  void pickTone(int toneId, int modelId, const juce::String& name) {
+  void pickTone(int toneId,
+                int modelId,
+                const juce::String& name,
+                const juce::String& format = "nam") {
     ASSERT_TRUE(proc.swapTone(
-        "amp", "{\"id\":" + juce::String(toneId) + ",\"title\":\"Tone\",\"format\":\"nam\"," +
-                   "\"models\":[{\"id\":" + juce::String(modelId) + ",\"name\":\"" + name +
+        "amp", "{\"id\":" + juce::String(toneId) + ",\"title\":\"Tone\",\"format\":\"" + format +
+                   "\",\"models\":[{\"id\":" + juce::String(modelId) + ",\"name\":\"" + name +
                    "\",\"model_url\":\"" + server.url(name) + "\"}]}"));
   }
-  void swapTone(int toneId, int modelId, const juce::String& name) {
-    pickTone(toneId, modelId, name);
+  void swapTone(int toneId,
+                int modelId,
+                const juce::String& name,
+                const juce::String& format = "nam") {
+    pickTone(toneId, modelId, name, format);
     ASSERT_TRUE(server.waiting(name)) << "no request for " << name;
   }
 
@@ -746,20 +752,42 @@ TEST(SupersededLoadTest, CutOffDownloadIsNotHandedToANewPick) {
 }
 
 TEST(SupersededLoadTest, CutOffDownloadIsNotKeptForALaterPick) {
-  // A cab that stops half way still prepares, so it has to be refused.
-  Rig rig(makeIrBlockTree("amp", 1, 100));
-  rig.download(101, "a");
-  rig.download(102, "b");
-  rig.server.cutOff("a", bytesOf("cab-ir-test-2.wav"), true);  // "b" is still coming
-  rig.waitForIdleWorkers(2);
-  rig.server.respond("b", 200, bytesOf("cab-ir-test.wav"));
-  ASSERT_TRUE(rig.waitUntilPlaying(102));
+  // A cab that stops half way still prepares. Announced length or not, and
+  // whatever asked for it, a replaced load must not keep it.
+  const auto cab = bytesOf("cab-ir-test-2.wav");
+  for (const juce::String route : {"model pick", "tone pick", "retry", "fallback"}) {
+    for (const bool announceLength : {true, false}) {
+      SCOPED_TRACE(route + (announceLength ? ", length announced" : ", no length"));
+      Rig rig(makeIrBlockTree("amp", 1, 100));
+      if (route == "tone pick")
+        rig.swapTone(2, 101, "a", "wav");
+      else if (route == "retry")
+        rig.retryAfterFailure(101, "a");
+      else
+        rig.download(101, "a");
+      rig.download(102, "b");
+      if (route == "fallback") {
+        rig.pick(101, "a");  // joins "a", then has to download on its own
+        juce::Thread::sleep(200);
+        rig.server.cutOff("a", cab, true);
+        ASSERT_TRUE(rig.server.waiting("a")) << "no download of its own";
+        rig.pick(102, "b");  // replaces it
+      }
+      rig.server.cutOff("a", cab, announceLength);  // "b" is still coming
+      rig.waitForIdleWorkers(route == "fallback" ? 1 : 2);
+      rig.server.respond("b", 200, bytesOf("cab-ir-test.wav"));
+      ASSERT_TRUE(rig.waitUntilPlaying(102));
 
-  rig.pick(101, "again");
-  ASSERT_TRUE(rig.server.waiting("again")) << "the cut-off body was cached";
-  rig.server.respond("again", 200, bytesOf("cab-ir-test-2.wav"));
-  ASSERT_TRUE(rig.waitUntilPlaying(101));
-  EXPECT_EQ(rig.savedBytes(101), bytesOf("cab-ir-test-2.wav"));
+      rig.pick(101, "again");
+      if (!rig.server.waiting("again", 3000)) {
+        ADD_FAILURE() << "the cut-off body was cached";
+        continue;
+      }
+      rig.server.respond("again", 200, cab);
+      ASSERT_TRUE(rig.waitUntilPlaying(101));
+      EXPECT_EQ(rig.savedBytes(101), cab);
+    }
+  }
 }
 
 TEST(SupersededLoadTest, DownloadThatCannotProveItsLengthStillLoads) {
@@ -780,13 +808,16 @@ TEST(SupersededLoadTest, DownloadThatCannotProveItsLengthStillLoads) {
 TEST(SupersededLoadTest, PickedAgainSharesAWholeBodyThatProvesNoLength) {
   // No length at all, or one that counts compressed bytes. A whole .nam or WAV
   // still proves itself, so the second pick must not download it again.
-  for (const bool cab : {false, true}) {
-    const auto body = bytesOf(cab ? "cab-ir-test-2.wav" : kAmpC);
+  const auto amp = bytesOf(kAmpC);
+  juce::MemoryBlock marked("\xEF\xBB\xBF\r\n ", 6);  // a byte order mark, then blank space
+  marked.append(amp.getData(), amp.getSize());
+  for (const juce::String kind : {"amp", "amp behind a byte order mark", "cab"}) {
+    const bool cab = kind == "cab";
+    const auto body = cab ? bytesOf("cab-ir-test-2.wav") : kind == "amp" ? amp : marked;
     const juce::String encoded = "Content-Encoding: br\r\nContent-Length: " +
                                  juce::String(static_cast<int>(body.getSize()) + 100) + "\r\n";
     for (const auto& headers : {juce::String(), encoded}) {
-      SCOPED_TRACE(juce::String(cab ? "cab, " : "amp, ") +
-                   (headers.isEmpty() ? "no length" : "compressed length"));
+      SCOPED_TRACE(kind + (headers.isEmpty() ? ", no length" : ", compressed length"));
       Rig rig(cab ? makeIrBlockTree("amp", 1, 100) : makeNamBlockTree("amp", 1, 100));
       rig.download(101, "a");
       rig.download(102, "b");
