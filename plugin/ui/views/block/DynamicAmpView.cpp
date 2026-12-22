@@ -135,12 +135,22 @@ public:
       int row = 1;
       if (state.enabled) {
         manual = state.manualAxis.isNotEmpty();
-        for (const auto& saved : state.models) {
+        for (size_t j = 0; j < state.models.size(); ++j) {
+          const auto& saved = state.models[j];
           auto found = std::find_if(models.begin(), models.end(), [&](const Model& m) { return m.id == saved.id; });
           if (found == models.end()) continue;
           const int index = static_cast<int>(found - models.begin());
           if (index != anchor && row >= kCaptures) continue;
-          select(index == anchor ? 0 : row++, index, saved.raw);
+          const int target = index == anchor ? 0 : row++;
+          select(target, index, saved.raw);
+          // Legacy single-axis sweeps have no per-file values. Their stops
+          // follow saved order, even when the editor moves the anchor first.
+          if (manual && state.manualAxis != "custom" && state.axes.size() == 1 &&
+              j < state.axes.front().stops.size()) {
+            for (int a = 0; a < kAxes; ++a)
+              rows_[target].fields[a].setText(state.manualAxis == capturegrid::ids[a]
+                  ? dialText(static_cast<float>(state.axes.front().stops[j])) : juce::String());
+          }
         }
       } else {
         suggestChannels_ = true;
