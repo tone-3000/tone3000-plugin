@@ -1269,17 +1269,22 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
+void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly,
+                                               uint64_t loadRequest) {
   // No callbacks running → nothing audible; the change can apply directly
   // (and a click gesture on the message thread shouldn't stall on the
   // timeout below).
   if (!isAudioActive())
     return;
 
+  const auto superseded = [loadRequest](const ChainBlock& block) {
+    return loadRequest != 0 && block.loadRequest != loadRequest;
+  };
+
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr)
+    if (block == nullptr || superseded(*block))
       return;
     // Nothing audible to fade: fresh block, failed/unloaded block, powered
     // off, or no engine yet. The change can splice in directly.
@@ -1301,7 +1306,7 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
     juce::Thread::sleep(2);
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr || block->swapFadeDone.load())
+    if (block == nullptr || block->swapFadeDone.load() || superseded(*block))
       return;
   }
 }

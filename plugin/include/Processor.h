@@ -261,12 +261,14 @@ public:
                                              const juce::String& token,
                                              const juce::String& apiOrigin);
   
-  // Background loading (called by thread pool jobs)
+  // Background loading (called by thread pool jobs). `request` is what
+  // beginBlockLoad returned when the job was queued.
   void loadToneInBackground(const std::string& blockId, int firstModelId,
                             const juce::String& modelUrl, const juce::String& modelName,
-                            ChainBlockType type);
-  void switchModelInBackground(const std::string& blockId, int modelId, 
-                               const juce::String& modelUrl, const juce::String& modelName);
+                            ChainBlockType type, uint64_t request);
+  void switchModelInBackground(const std::string& blockId, int modelId,
+                               const juce::String& modelUrl, const juce::String& modelName,
+                               uint64_t request);
 
   // Chain state for the UI. `knownRevision` is the last revision the caller
   // saw (-1 for "give me everything"); when the chain hasn't changed since,
@@ -730,8 +732,11 @@ private:
       would blast the un-processed signal, e.g. a raw amp head with no cab).
       Returns immediately when the block isn't audibly processing or no
       audio callbacks are running (the change is inaudible then anyway).
+      A background load passes its `loadRequest`: once a newer load owns the
+      block, this neither arms a fade nor keeps waiting for one.
       Must be called WITHOUT holding chainMutex. */
-  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false);
+  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false,
+                              uint64_t loadRequest = 0);
 
   /** Same idea for structural edits that can't be expressed as one block's
       wet fade (reorder, cross-lane move): glide the whole chain output to
@@ -1288,6 +1293,12 @@ private:
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
   void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
 
+  // Hands `block` to a new load and returns its id. Results of earlier loads
+  // are ignored from here on, and a fade one of them armed is released. Call
+  // under chainMutex.
+  uint64_t beginBlockLoad(ChainBlock& block);
+  uint64_t lastLoadRequest{0};  // guarded by chainMutex
+
   // Queue a background download+prepare of a tone's model for `blockId`.
   // Shared by loadTone (new block) and swapTone (existing block).
   void queueToneLoad(const std::string& blockId, int modelId, const juce::String& modelUrl,
@@ -1295,8 +1306,8 @@ private:
 
   // Flip a block's loadFailed flag (with a revision bump) after a background
   // download/prepare failure, so the UI can offer a retry instead of showing
-  // loading dots forever. No-op if the block is gone.
-  void markBlockLoadFailed(const std::string& blockId);
+  // loading dots forever. No-op if the block is gone or a newer load owns it.
+  void markBlockLoadFailed(const std::string& blockId, uint64_t loadRequest);
 
   // Chain-domain resampling boundary (see ChainDomain.h).
   // Engaged (non-null) only when the host rate differs from the chain base

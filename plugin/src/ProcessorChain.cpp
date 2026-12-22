@@ -270,6 +270,12 @@ void TONE3000Processor::setToneOnBlock(ChainBlock& block, int toneId, const juce
   block.toneSummary = makeToneSummary(parsedTone);
 }
 
+uint64_t TONE3000Processor::beginBlockLoad(ChainBlock& block) {
+  // A superseded load never applies, so its fade has nothing left to splice.
+  block.swapFadePending.store(false);
+  return block.loadRequest = ++lastLoadRequest;
+}
+
 void TONE3000Processor::queueToneLoad(const std::string& blockId, int modelId,
                                       const juce::String& modelUrl,
                                       const juce::String& modelName, ChainBlockType type) {
@@ -280,19 +286,24 @@ void TONE3000Processor::queueToneLoad(const std::string& blockId, int modelId,
     juce::String modelUrl;
     juce::String modelName;
     ChainBlockType type;
+    uint64_t request;
 
     LoadToneJob(TONE3000Processor& p, const std::string& bid, int mid, const juce::String& url,
-                const juce::String& name, ChainBlockType t)
+                const juce::String& name, ChainBlockType t, uint64_t r)
         : ThreadPoolJob("Load Tone"), processor(p), blockId(bid), modelId(mid), modelUrl(url),
-          modelName(name), type(t) {}
+          modelName(name), type(t), request(r) {}
 
     JobStatus runJob() override {
-      processor.loadToneInBackground(blockId, modelId, modelUrl, modelName, type);
+      processor.loadToneInBackground(blockId, modelId, modelUrl, modelName, type, request);
       return jobHasFinished;
     }
   };
 
-  loadingThreadPool.addJob(new LoadToneJob(*this, blockId, modelId, modelUrl, modelName, type),
+  ChainBlock* block = findBlockById(blockId);
+  if (block == nullptr)
+    return;
+  loadingThreadPool.addJob(new LoadToneJob(*this, blockId, modelId, modelUrl, modelName, type,
+                                           beginBlockLoad(*block)),
                            true);
 }
 
@@ -770,19 +781,22 @@ bool TONE3000Processor::switchModel(const std::string& blockId, int modelId,
     int modelId;
     juce::String modelUrl;
     juce::String modelName;
+    uint64_t request;
 
     SwitchModelJob(TONE3000Processor& p, const std::string& bid, int mid,
-                  const juce::String& url, const juce::String& name)
+                  const juce::String& url, const juce::String& name, uint64_t r)
         : ThreadPoolJob("Switch Model"), processor(p), blockId(bid), modelId(mid), modelUrl(url),
-          modelName(name) {}
+          modelName(name), request(r) {}
 
     JobStatus runJob() override {
-      processor.switchModelInBackground(blockId, modelId, modelUrl, modelName);
+      processor.switchModelInBackground(blockId, modelId, modelUrl, modelName, request);
       return jobHasFinished;
     }
   };
 
-  loadingThreadPool.addJob(new SwitchModelJob(*this, blockId, modelId, modelUrl, modelName), true);
+  loadingThreadPool.addJob(new SwitchModelJob(*this, blockId, modelId, modelUrl, modelName,
+                                              beginBlockLoad(*block)),
+                           true);
 
   return true;
 }
@@ -941,14 +955,15 @@ bool TONE3000Processor::moveBlockToChain(const std::string& blockId, const juce:
 // A background download/prepare failed: leave the block unloaded but flip
 // loadFailed (with a revision bump) so the UI swaps its loading dots for a
 // retry affordance instead of spinning forever.
-void TONE3000Processor::markBlockLoadFailed(const std::string& blockId) {
+void TONE3000Processor::markBlockLoadFailed(const std::string& blockId, uint64_t loadRequest) {
   // The previous engine kept playing during the download; the UI already
   // shows the new tone/model, so on failure the block drops out of
   // processing to match, glided to bypass first, never spliced.
-  requestSwapFadeAndWait(blockId);
+  requestSwapFadeAndWait(blockId, false, loadRequest);
 
   juce::ScopedLock lock(chainMutex);
-  if (ChainBlock* block = findBlockById(blockId)) {
+  ChainBlock* block = findBlockById(blockId);
+  if (block != nullptr && block->loadRequest == loadRequest) {
     juce::Logger::writeToLog("[ModelLoader] Load failed for block " + juce::String(blockId) +
                              ", showing retry");
     block->loaded = false;
@@ -975,15 +990,28 @@ bool TONE3000Processor::retryModelLoad(const std::string& blockId) {
   return true;
 }
 
+namespace {
+
+// Drops bytes that failed to prepare, but not other bytes a newer load has
+// cached under the same id since.
+void eraseFailedModel(ChainBlock& block, int modelId, const std::vector<uint8_t>& bytes) {
+  const auto cached = block.modelCache.find(modelId);
+  if (cached != block.modelCache.end() && cached->second == bytes)
+    block.modelCache.erase(cached);
+}
+
+}  // namespace
+
 void TONE3000Processor::loadToneInBackground(const std::string& blockId, int firstModelId,
                                              const juce::String& modelUrl,
-                                             const juce::String& modelName, ChainBlockType type) {
+                                             const juce::String& modelName, ChainBlockType type,
+                                             uint64_t request) {
   DBG("[Background] Loading tone for block: " << blockId);
 
   std::vector<uint8_t> modelData = fetchModelFromUrl(modelUrl);
   if (modelData.empty()) {
     DBG("[Background] Failed to fetch model from URL");
-    markBlockLoadFailed(blockId);
+    markBlockLoadFailed(blockId, request);
     return;
   }
 
@@ -1000,7 +1028,9 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
       return;
     }
 
-    block->modelCache[firstModelId] = modelData;
+    // A late download may fill a gap in the cache, never replace newer bytes.
+    if (block->loadRequest == request || block->modelCache.count(firstModelId) == 0)
+      block->modelCache[firstModelId] = modelData;
     namSlimSize = block->namSlimSize;
   }
 
@@ -1012,7 +1042,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
   // the wet path mutes in place (the dry input is never exposed, see
   // ChainBlock.h); on failure the block is dropped from processing, so it
   // glides to bypass, which is what plays afterwards.
-  requestSwapFadeAndWait(blockId, prepared.success);
+  requestSwapFadeAndWait(blockId, prepared.success, request);
 
   {
     juce::ScopedLock lock(chainMutex);
@@ -1024,15 +1054,12 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
     }
 
     if (!applied)
-      block->modelCache.erase(firstModelId);
+      eraseFailedModel(*block, firstModelId, modelData);
 
-    if (block->activeModelId != firstModelId) {
-      // Superseded by a newer switch/swap while this one loaded; that job
-      // owns the block's loading state now; just make sure the block isn't
-      // left faded out.
-      block->swapFadePending.store(false);
+    // Superseded while this one loaded: the newer load owns the block's
+    // loading state and fade.
+    if (block->loadRequest != request)
       return;
-    }
 
     applyPreparedModelToChainBlock(*block, type, prepared);
   }
@@ -1046,7 +1073,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
 
 void TONE3000Processor::switchModelInBackground(const std::string& blockId, int modelId,
                                                 const juce::String& modelUrl,
-                                                const juce::String& modelName) {
+                                                const juce::String& modelName, uint64_t request) {
   DBG("[Background] Switching model for block: " << blockId << " to model ID: " << modelId);
 
   std::vector<uint8_t> modelData;
@@ -1063,7 +1090,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
       return;
     }
 
-    if (block->activeModelId != modelId) {
+    if (block->loadRequest != request) {
       juce::Logger::writeToLog("[Background] Load for model " + juce::String(modelId) +
                                " superseded before it started (block " + juce::String(blockId) + ")");
       return;
@@ -1090,7 +1117,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 
     if (modelData.empty()) {
       DBG("[Background] Failed to fetch model from URL");
-      markBlockLoadFailed(blockId);
+      markBlockLoadFailed(blockId, request);
       return;
     }
   } else {
@@ -1112,7 +1139,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
   // at 100% mix that's a burst of the un-cabbed/un-ampped signal, see
   // ChainBlock.h); on a failed prepare the block is dropped, so it glides
   // to bypass instead.
-  requestSwapFadeAndWait(blockId, prepared.success);
+  requestSwapFadeAndWait(blockId, prepared.success, request);
 
   {
     juce::ScopedLock lock(chainMutex);
@@ -1125,16 +1152,15 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 
     // States saved before the HTTP status check carry cached error bodies.
     if (!applied)
-      block->modelCache.erase(modelId);
-    else if (needsFetch)
+      eraseFailedModel(*block, modelId, modelData);
+    else if (needsFetch &&
+             (block->loadRequest == request || block->modelCache.count(modelId) == 0))
       block->modelCache[modelId] = modelData;
 
-    if (block->activeModelId != modelId) {
-      // Superseded by a newer switch/swap while this one downloaded; that
-      // job owns the block's loading state now. The bytes stay cached above.
-      block->swapFadePending.store(false);
+    // Superseded while this one downloaded: the newer load owns the block's
+    // loading state and fade. The bytes stay cached above.
+    if (block->loadRequest != request)
       return;
-    }
 
     applyPreparedModelToChainBlock(*block, blockTypeForPrepare, prepared);
   }
