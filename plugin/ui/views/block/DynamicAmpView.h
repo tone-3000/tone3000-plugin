@@ -8,6 +8,7 @@
 #include "core/AsyncScope.h"
 #include "services/Services.h"
 #include "widgets/PillButton.h"
+#include "widgets/form/SelectField.h"
 
 namespace t3k::ui {
 
@@ -39,6 +40,7 @@ private:
   DynamicAmpState state_;
   bool available_ = false, editing_ = false, authorizing_ = false, applying_ = false, focusOnLoad_ = false;
   juce::String error_, positionLabel_, checkLabel_;
+  SelectField channel_{"Channel"};
   PillButton edit_{"Edit captures", PillButton::Style::outline};
   PillButton retry_{"Retry", PillButton::Style::filled};
   PillButton off_{"Turn off", PillButton::Style::outline};

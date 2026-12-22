@@ -10,10 +10,29 @@ void TONE3000Processor::applyDynamicMidi(int axis, int value) {
     for (const auto& block : lane(side)) {
       auto& settings = block->dynamicSettings;
       if (!block->enabled || !block->loaded || block->modelLoading || !block->dynamicAmp ||
-          !settings.layout || !settings.layout->grid.active[axis])
+          !settings.layout)
         continue;
-      auto& knob = settings.position[axis];
-      knob = value < 0 ? (knob < 0.5f ? 1.0f : 0.0f) : static_cast<float>(value - 1) / 127.0f;
+      if (axis == MidiMapper::dynamicChannel) {
+        const int groups = settings.layout->bank.groups;
+        if (groups < 2)
+          continue;
+        // A CC splits its range evenly between the channels. Notes arrive as
+        // a negative count, and each one steps to the next channel.
+        const int next = value > 0 ? (value - 1) * groups / 128
+                                   : (settings.channel - value % groups) % groups;
+        // Repeated CC values must not restart a crossfade.
+        if (next == settings.channel)
+          return;
+        settings.channel = next;
+      } else {
+        if (!settings.layout->exposes(axis))
+          continue;
+        // The pedal stays with this amp while its channel lacks the control.
+        if (!settings.grid().active[axis])
+          return;
+        auto& knob = settings.position()[axis];
+        knob = value < 0 ? (knob < 0.5f ? 1.0f : 0.0f) : static_cast<float>(value - 1) / 127.0f;
+      }
       block->dynamicAmp->setPosition(settings);
       bumpChainRevision();
       return;
@@ -75,18 +94,35 @@ bool TONE3000Processor::setDynamicAmpAxis(const std::string& blockId, const juce
     return false;
   auto& settings = block->dynamicSettings;
   for (int a = 0; a < capturegrid::numAxes; ++a) {
-    if (axis != capturegrid::ids[a] || !settings.layout->grid.active[a])
+    if (axis != capturegrid::ids[a] || !settings.grid().active[a])
       continue;
     const float value = static_cast<float>(std::clamp(normalized, 0.0, 1.0));
-    if (settings.position[a] == value)
+    if (settings.position()[a] == value)
       return true;
     pushChainHistory("dynamic:" + juce::String(blockId) + ":" + axis);
-    settings.position[a] = value;
+    settings.position()[a] = value;
     block->dynamicAmp->setPosition(settings);
     deferredRevisionBump();
     return true;
   }
   return false;
+}
+
+bool TONE3000Processor::setDynamicAmpChannel(const std::string& blockId, int index) {
+  juce::ScopedLock lock(chainMutex);
+  auto* block = findBlockById(blockId);
+  if (!block || !block->dynamicAmp || !block->dynamicSettings.layout || block->modelLoading)
+    return false;
+  auto& settings = block->dynamicSettings;
+  if (index < 0 || index >= settings.layout->bank.groups)
+    return false;
+  if (settings.channel == index)
+    return true;
+  pushChainHistory();
+  settings.channel = index;
+  block->dynamicAmp->setPosition(settings);
+  bumpChainRevision();
+  return true;
 }
 
 TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareDynamicAmp(
@@ -96,7 +132,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareDynamicAmp(
   DynamicAmp::Engines extras;
   try {
     int factor = 0, voices = 0;
-    for (int i = 0; i < layout.grid.count; ++i) {
+    for (int i = 0; i < layout.bank.count; ++i) {
       const auto& model = layout.models[i];
       auto built = prepareBlockModelOffThread(ChainBlockType::NAM, bytes.at(layout.id(i)),
                                                model["name"].toString() + ".nam", size, true);
@@ -146,7 +182,7 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
         CaptureBytes bytes;
         juce::String error;
         const auto& layout = *settings.layout;
-        for (int i = 0; i < layout.grid.count; ++i) {
+        for (int i = 0; i < layout.bank.count; ++i) {
           const int id = layout.id(i);
           const auto& model = layout.models[i];
           auto& data = bytes[id];
@@ -207,12 +243,8 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
         if (mode == BankLoad::Edit) {
           pushChainHistory();
           // Keep moves made on the playing bank while its replacement
-          // loaded, including MIDI. New axes start on the anchor.
-          const auto& playing = live->dynamicSettings;
-          if (playing.layout)
-            for (int a = 0; a < capturegrid::numAxes; ++a)
-              if (playing.layout->grid.active[a] && layout.grid.active[a])
-                settings.position[a] = playing.position[a];
+          // loaded, including MIDI. New axes start on a capture.
+          settings.adopt(live->dynamicSettings);
         }
         live->dynamicSettings = settings;
         live->modelCache.merge(bytes);

@@ -1,4 +1,4 @@
-#include "CaptureGrid.h"
+#include "CaptureChannels.h"
 
 #include <gtest/gtest.h>
 
@@ -43,6 +43,83 @@ TEST(CaptureGridTest, ExplicitSettingsPreservePanelValuesAndIdentity) {
   EXPECT_EQ(detect("Marshall JCM800 2203 Ch1 M1 B2 SM57 48k").values, unknown());
   EXPECT_EQ(detect("Ampeg SVT-3 Pro 8x10").values, unknown());
   checkAnchors(infer({"Ampeg SVT Gain 2 8x10", "Ampeg SVT Gain 6 8x10"}));
+}
+
+TEST(CaptureGridTest, PedalCaptionsFollowMeasuredControlsAndKeepExistingSlotIds) {
+  const std::vector<std::string> pedal{"OD Drive2 Tone5 Level50%", "OD Drive8 Tone2 Level7"};
+  const auto knobs = controlLabels(pedal);
+  EXPECT_EQ(knobs[0], "Drive");
+  EXPECT_EQ(knobs[1], "Tone");
+  EXPECT_EQ(knobs[6], "Level");
+  const auto grid = infer(pedal);
+  checkAnchors(grid);
+  EXPECT_EQ(grid.values[1], (Settings{0.8f, 0.2f, -1, -1, -1, -1, 0.7f}));
+  EXPECT_EQ(controlLabels({"Muff Sustain4 Tone7 Vol3"})[0], "Sustain");
+  EXPECT_EQ(controlLabels({"RAT Dist5 Filter2 Volume3"})[2], "Filter");
+  EXPECT_EQ(detect("Tone3000 Ch1 Gain4").family, "tone3000 ch1");
+  EXPECT_TRUE(detect("Bass4 Tone5").ambiguous);
+  EXPECT_FALSE(infer({"RAT Gain2", "RAT Dist9"}).valid());
+  EXPECT_FALSE(infer({"OD Bass2", "OD Tone9"}).valid());
+  EXPECT_TRUE(infer({"OD Drive2", "OD Gain9"}).valid());
+}
+
+TEST(CaptureGridTest, OptionalChannelsInterpolateOnlyWithinTheSelectedChannel) {
+  const std::vector<Capture> rows{{"Atlas Lead Gain2"}, {"Atlas Clean"}, {"Atlas Lead Gain6"},
+                                  {"Atlas Dirty Bass2"}, {"Atlas Dirty Bass8"}};
+  const auto bank = buildBank(rows, {"Lead", "Clean", "LEAD", "Dirty", "Dirty"}, false);
+  ASSERT_TRUE(bank.valid()) << bank.error;
+  EXPECT_EQ(bank.groups, 3);
+  EXPECT_EQ(bank.groupFor(2), 0);
+  EXPECT_EQ(bank.groupFor(4), 2);
+  EXPECT_EQ(bank.groupFor(5), -1);
+  EXPECT_EQ(bank.weights(0, {0.25f}), (Weights{0.75f, 0, 0.25f}));
+  EXPECT_EQ(bank.weights(1, {}), (Weights{0, 1}));
+  EXPECT_EQ(bank.weights(2, {1, 0.5f}), (Weights{0, 0, 0, 0.5f, 0.5f}));
+  EXPECT_EQ(bank.weights(-1, {}), Weights{});
+  EXPECT_EQ(bank.weights(3, {}), Weights{});
+  EXPECT_FALSE(buildBank(rows, {"", "", "", "", ""}, false).valid());
+}
+
+TEST(CaptureGridTest, ChannelSuggestionsKeepRigIdentityAndReserveRoomForOtherSounds) {
+  std::vector<std::string> names{"A Clean Gain1", "A Clean Gain2", "A Clean Gain3", "A Clean Gain4",
+                                "A Clean Gain5", "A Clean Gain6", "B Dirty", "A Dirty 4x12",
+                                "A Dirty", "A Crunch Gain9", "A Lead SM57", "A Lead"};
+  const auto picked = selectChannels(names, 4);
+  ASSERT_EQ(picked.size(), 6u);
+  EXPECT_EQ(picked.front(), 4);
+  std::vector<Capture> captures;
+  std::vector<std::string> channels;
+  for (int i : picked) {
+    captures.push_back({names[i]});
+    channels.push_back(channelName(names[i]));
+  }
+  const auto bank = buildBank(captures, channels, false);
+  ASSERT_TRUE(bank.valid()) << bank.error;
+  EXPECT_EQ(bank.groups, 4);
+  EXPECT_TRUE(selectChannels({"A Lead Gain1", "A Lead Gain7"}, 1).empty());
+  EXPECT_TRUE(selectChannels({"A Clean", "A Dirty SM57"}, 0).empty());
+  EXPECT_TRUE(channelName("Lead Clean 4x12").empty());
+  EXPECT_TRUE(channelName("Cleanser 800").empty());
+  EXPECT_EQ(channelName("Atlas_Ch2_Gain5"), "Ch 2");
+  EXPECT_EQ(channelName("Atlas Channel 1"), "Ch 1");
+}
+
+TEST(CaptureGridTest, ChannelSetupRejectsPartialOrAmbiguousGroups) {
+  const std::vector<Capture> rows{{"Stack A"}, {"Stack B"}};
+  EXPECT_FALSE(buildBank(rows, {"Clean"}, true).valid());
+  EXPECT_FALSE(buildBank(rows, {"", "B"}, true).valid());
+  EXPECT_FALSE(buildBank(rows, {"A", ""}, true).valid());
+  EXPECT_FALSE(buildBank(rows, {"Red", "red"}, true).valid());
+  EXPECT_FALSE(buildBank(rows, {"Red", "Blue"}, false).valid());
+  const auto custom = buildBank(rows, {"Red", "Blue"}, true);
+  ASSERT_TRUE(custom.valid()) << custom.error;
+  EXPECT_EQ(custom.weights(0, {}), (Weights{1}));
+  EXPECT_EQ(custom.weights(1, {}), (Weights{0, 1}));
+  EXPECT_FALSE(buildBank({{"A Clean"}, {"B Lead"}}, {"Clean", "Lead"}, false).valid());
+  EXPECT_FALSE(buildBank({{"A Clean"}, {"A Lead"}, {"A Lead"}}, {"A", "B", "B"}, false).valid());
+  auto bad = rows;
+  bad[1].values[1] = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_FALSE(buildBank(bad, {"Red", "Blue"}, true).valid());
 }
 
 TEST(CaptureGridTest, RejectsInconsistentOrAmbiguousMeasurements) {

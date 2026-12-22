@@ -170,6 +170,32 @@ const std::map<juce::String, Drive>& drives() {
          clickByHelp(root, "Dynamic Amp:");
          unhover(root);
        }},
+      {"main-detail-dynamic-channels",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         clickByHelp(root, "Channels:");
+         clickByHelp(root, "Manual:");
+         if (auto* field = inputTitled(root, "Knob 1 name")) field->setText("Sustain", true);
+         if (auto* field = inputTitled(root, "Knob 2 name")) field->setText("Filter", true);
+         if (auto* field = inputTitled(root, "Knob 7 name")) field->setText("Volume", true);
+         wait(100);
+         unhover(root);
+       }},
+      {"main-detail-dynamic-switch",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         clickByHelp(root, "Channels:");
+         if (auto* enable = buttonNamed(root, "Enable")) click(root, *enable);
+         wait(100);
+         for (auto name : {"Clean", "Dirty"}) {
+           clickByHelp(root, "Channel:");
+           if (auto* option = buttonNamed(root, name)) click(root, *option);
+         }
+         if (auto* knob = dynamic_cast<Knob*>(byHelpPrefix(root, "Amp Drive:")))
+           for (int i = 0; i < 13; ++i) knob->keyPressed(juce::KeyPress(juce::KeyPress::upKey));
+         wait(700);
+         unhover(root);
+       }},
       {"main-detail-dynamic-offline",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Dynamic Amp:");

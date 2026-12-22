@@ -7,6 +7,7 @@ MidiMapper::~MidiMapper() {
 }
 
 int MidiMapper::dynamicAxisFor(const juce::String& targetId) {
+  if (targetId == "dynamicChannel") return dynamicChannel;
   for (int a = 0; a < capturegrid::numAxes; ++a)
     if (targetId == juce::String("dynamic") + capturegrid::labels[a])
       return a;
@@ -99,6 +100,13 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
     }
     switch (mapping.kind) {
       case Kind::dynamicAmp:
+        if (mapping.blockIndex == dynamicChannel) {
+          // A burst of 60 steps wraps to the same channel for any bank size.
+          static_assert(capturegrid::maxCaptures == 6);
+          auto& steps = dynamicControls[dynamicChannel];
+          steps = (std::min(steps, 0) - 1) % 60;
+          return;
+        }
         // Every learned note flips the endpoint. Keep parity for a burst.
         dynamicControls[mapping.blockIndex] = dynamicControls[mapping.blockIndex] == -1 ? 0 : -1;
         return;

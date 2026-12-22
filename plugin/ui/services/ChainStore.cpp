@@ -122,6 +122,10 @@ bool ChainStore::setDynamicAmpAxis(const std::string& blockId, const juce::Strin
   return backend_.setDynamicAmpAxis(blockId, axis, value);
 }
 
+bool ChainStore::setDynamicAmpChannel(const std::string& blockId, int index) {
+  return run([&] { return backend_.setDynamicAmpChannel(blockId, index); });
+}
+
 bool ChainStore::retryModelLoad(const std::string& blockId) {
   return run([&] { return backend_.retryModelLoad(blockId); });
 }

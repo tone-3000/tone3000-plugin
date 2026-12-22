@@ -1,34 +1,65 @@
 #pragma once
-#include "CaptureGrid.h"
+#include "CaptureChannels.h"
 #include "NamEngine.h"
 #include <array>
 #include <cmath>
 #include <memory>
 
 // The layout is immutable and shared across UI snapshots and background loads.
-// Positions alone change when a control moves. A null layout is a single NAM.
+// Only the selected channel and the dial positions change while a bank plays.
+// A null layout is a single NAM. A bank without channels has one unnamed group.
 struct DynamicAmpSettings {
   struct Layout {
-    capturegrid::Grid grid;
+    capturegrid::Bank bank;
     juce::var models;
-    juce::String manualAxis, json;
+    // 'savedAxis' is the project form of 'manualAxis' (see write()).
+    juce::String manualAxis, savedAxis, json;
+    std::array<juce::String, capturegrid::numAxes> labels;
     int anchor = -1;
     int id(int i) const { return static_cast<int>(models[i]["id"]); }
+    juce::String channelName(int c) const {
+      return juce::String::fromUTF8(bank.channels[c].name.c_str());
+    }
+    bool exposes(int axis) const noexcept {
+      for (int c = 0; c < bank.groups; ++c)
+        if (bank.channels[c].grid.active[axis])
+          return true;
+      return false;
+    }
   };
   std::shared_ptr<const Layout> layout;
-  capturegrid::Settings position{};
+  int channel = 0;
+  // Every channel keeps its own dials while another one plays.
+  std::array<capturegrid::Settings, capturegrid::maxCaptures> positions{};
 
+  const capturegrid::Grid& grid() const { return layout->bank.channels[channel].grid; }
+  capturegrid::Settings& position() { return positions[channel]; }
+  const capturegrid::Settings& position() const { return positions[channel]; }
+
+  // A new bank. Captions found in the capture names are stored with it.
   static DynamicAmpSettings make(const juce::var& models, const juce::String& manualAxis,
                                  int activeModelId, juce::String& error);
   static DynamicAmpSettings read(const juce::ValueTree& block, juce::String& error);
+  // Continue from the bank this one replaces: the selected channel and every
+  // dial they share, matched by channel name.
+  void adopt(const DynamicAmpSettings& playing);
   void write(juce::ValueTree& block) const;
   bool matches(const juce::ValueTree& block) const;
   bool references(int modelId) const;
   juce::var toVar(bool loading, const juce::String& error) const;
+
+private:
+  static DynamicAmpSettings parse(const juce::var& models, const juce::String& manualAxis,
+                                  int activeModelId, juce::String& error);
 };
 
 // Each bank retains its own DSP while a replacement builds. The anchor stays
 // in ChainBlock::namEngine so disabling the bank resumes a warm single model.
+// Every engine runs on every block, so a channel switch is one more move of
+// the weights: two channels sound together only during that 30 ms ramp.
+//
+// Match Drive and the blend check describe a single sweep. They stay off for
+// a bank with channels, whose captures each serve just one of the channels.
 class DynamicAmp {
 public:
   using Engines = std::array<std::unique_ptr<NamEngine>, capturegrid::maxCaptures>;
@@ -106,6 +137,11 @@ private:
   std::array<int, capturegrid::maxCaptures> order{};
   bool measureDrive = false;
   std::array<float, capturegrid::maxCaptures> sweepValues{};
+  // The capture each engine is compared with: the anchor within the anchor's
+  // channel, and the first capture of any other channel.
+  std::array<int, capturegrid::maxCaptures> reference{};
+  int anchorRow;
+  bool channelled;
   BlendCheck worst;
   Engines engines;
   int count;

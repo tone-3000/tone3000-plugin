@@ -263,7 +263,7 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
               engine.dynamicBytes[id].assign(data, data + raw->getSize());
             }
         }
-        if (static_cast<int>(engine.dynamicBytes.size()) == engine.dynamicSettings.layout->grid.count)
+        if (static_cast<int>(engine.dynamicBytes.size()) == engine.dynamicSettings.layout->bank.count)
           engines[blockId] = std::move(engine);
         continue;
       }
@@ -303,7 +303,7 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
         // A later remove/undo has a settings-only snapshot and no live
         // cache. Heal local files here as on the ordinary background path.
         const auto& layout = *engine.dynamicSettings.layout;
-        for (int i = 0; i < layout.grid.count; ++i) {
+        for (int i = 0; i < layout.bank.count; ++i) {
           const auto url = layout.models[i]["model_url"].toString();
           if (url.isNotEmpty())
             refreshLocalStashCopy(url, engine.dynamicBytes.at(layout.id(i)));

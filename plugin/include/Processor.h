@@ -283,6 +283,9 @@ public:
   bool setDynamicAmp(const std::string& blockId, const juce::var& models,
                      const juce::String& manualAxis);
   bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double normalized);
+  // Play another channel of the loaded bank, with the dials it had last. The
+  // engines are all warm, so this is a 30 ms crossfade and one undo step.
+  bool setDynamicAmpChannel(const std::string& blockId, int index);
 
   // Per-block NAM A2 size, in NAM's slimmable-size domain (0..1, clamped;
   // 0.0 = lite, 1.0 = full; see ChainBlock::namSlimSize). Chain state like

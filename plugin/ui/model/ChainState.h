@@ -147,6 +147,8 @@ struct DynamicAmpState {
   // The saved set is intact, but only its original capture could be loaded.
   bool unavailable = false;
   juce::String error, manualAxis;
+  std::vector<juce::String> channels;
+  int channel = 0;
   double blendSetting = -1, blendError = 0;
   std::vector<Model> models;
   std::vector<Axis> axes;

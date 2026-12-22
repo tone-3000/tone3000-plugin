@@ -3,6 +3,12 @@
 #include <cmath>
 
 namespace {
+constexpr int maxChannelName = 16, maxControlName = 12;
+
+// Versions without channels reject this control name and play the original
+// capture. They would otherwise blend captures from different channels.
+constexpr const char* channelPrefix = "channels:";
+
 bool unitValue(const juce::var& value) {
   return (value.isDouble() || value.isInt() || value.isInt64()) &&
          static_cast<double>(value) >= 0.0 && static_cast<double>(value) <= 1.0;
@@ -11,6 +17,30 @@ bool unitValue(const juce::var& value) {
 
 DynamicAmpSettings DynamicAmpSettings::make(const juce::var& models, const juce::String& manualAxis,
                                             int activeModelId, juce::String& error) {
+  if (!models.isArray() || models.size() < 2 || models.size() > capturegrid::maxCaptures)
+    return parse(models, manualAxis, activeModelId, error);
+  auto named = models.clone();
+  if (auto* first = named[0].getDynamicObject()) {
+    std::vector<std::string> names;
+    for (const auto& model : *named.getArray())
+      names.push_back(model["name"].toString().toStdString());
+    const auto inferred = capturegrid::controlLabels(names);
+    auto captions = first->getProperty("dynamicLabels");
+    if (captions.isVoid())
+      captions = juce::var(new juce::DynamicObject());
+    if (auto* labels = captions.getDynamicObject()) {
+      for (int a = 0; a < capturegrid::numAxes; ++a)
+        if (!labels->hasProperty(capturegrid::ids[a]) && inferred[a] != capturegrid::labels[a])
+          labels->setProperty(capturegrid::ids[a], juce::String::fromUTF8(inferred[a].c_str()));
+      if (labels->getProperties().size() > 0)
+        first->setProperty("dynamicLabels", captions);
+    }
+  }
+  return parse(named, manualAxis, activeModelId, error);
+}
+
+DynamicAmpSettings DynamicAmpSettings::parse(const juce::var& models, const juce::String& manualAxis,
+                                             int activeModelId, juce::String& error) {
   using namespace capturegrid;
   error.clear();
   auto fail = [&](const juce::String& reason) {
@@ -21,10 +51,12 @@ DynamicAmpSettings DynamicAmpSettings::make(const juce::var& models, const juce:
     return fail("Choose two to six captures.");
 
   auto layout = std::make_shared<Layout>();
-  layout->models = models.clone();
+  // make() already detached the payload. read() owns its parsed JSON.
+  layout->models = models;
   layout->manualAxis = manualAxis;
-  std::vector<std::string> names;
+  std::vector<std::string> names, channels;
   std::vector<Capture> captures;
+  bool split = false, measured = manualAxis == "custom";
   for (int i = 0; i < models.size(); ++i) {
     const auto& model = models[i];
     const int id = layout->id(i);
@@ -37,9 +69,15 @@ DynamicAmpSettings DynamicAmpSettings::make(const juce::var& models, const juce:
     if (id == activeModelId)
       layout->anchor = i;
     names.push_back(model["name"].toString().toStdString());
-    if (manualAxis == "custom") {
-      Capture capture;
-      capture.name = names.back();
+    const auto& tag = model["dynamicChannel"];
+    const auto channelName = tag.toString().trim();
+    if (!(tag.isVoid() || tag.isString()) || channelName.length() > maxChannelName)
+      return fail("Use 1 to 16 characters for each channel name.");
+    split = split || channelName.isNotEmpty();
+    channels.push_back(channelName.toStdString());
+    Capture capture;
+    capture.name = names.back();
+    if (measured) {
       const auto& values = model["dynamicValues"];
       for (int a = 0; a < numAxes; ++a) {
         if (!values.hasProperty(ids[a]))
@@ -48,27 +86,72 @@ DynamicAmpSettings DynamicAmpSettings::make(const juce::var& models, const juce:
           return fail("Check the measured settings for each capture.");
         capture.values[a] = static_cast<float>(values[ids[a]]);
       }
-      captures.push_back(capture);
     }
+    captures.push_back(capture);
   }
   if (layout->anchor < 0)
     return fail("Include the current model in the selection.");
-  if (manualAxis.isEmpty())
-    layout->grid = infer(names);
-  else if (manualAxis == "custom")
-    layout->grid = build(captures);
-  else {
+
+  const auto measure = [&](const Grid& grid) {
+    if (!grid.valid())
+      return;
+    for (int i = 0; i < grid.count; ++i)
+      captures[i].values = grid.values[i];
+    measured = true;
+  };
+  if (!measured && manualAxis.isNotEmpty()) {
     int a = 0;
     while (a < numAxes && manualAxis != ids[a])
       ++a;
-    if (a == numAxes)
+    if (a == numAxes || split)
       return fail("Unknown control.");
-    layout->grid = manual(models.size(), a);
+    measure(manual(models.size(), a));
+  } else if (!measured && !split) {
+    // A name that needs no pedal controls keeps its original reading, so a
+    // saved "Fuzz 5 Gain 2" bank still restores as a Gain sweep.
+    measure(infer(names, false));
   }
-  if (!layout->grid.valid())
-    return fail(layout->grid.error);
+  auto& bank = layout->bank;
+  bank = buildBank(captures, channels, measured);
+  if (!bank.valid())
+    return fail(bank.error);
+
+  // Every bank shares one set of captions, kept on its first model.
+  const auto& custom = layout->models[0]["dynamicLabels"];
+  const auto* captions = custom.getDynamicObject();
+  if (!custom.isVoid() && !captions)
+    return fail("Check the knob names.");
+  if (captions)
+    for (const auto& entry : captions->getProperties())
+      if (!entry.value.isString() ||
+          std::none_of(ids.begin(), ids.end(), [&](const char* id) { return entry.name.toString() == id; }))
+        return fail("Check the knob names.");
+  for (int a = 0; a < numAxes; ++a) {
+    auto& label = layout->labels[a];
+    label = captions && captions->hasProperty(ids[a]) ? captions->getProperty(ids[a]).toString().trim()
+                                                      : juce::String(capturegrid::labels[a]);
+    if (label.isEmpty() || label.length() > maxControlName)
+      return fail("Use 1 to 12 characters for each knob name.");
+    for (int b = 0; b < a; ++b)
+      if (label.equalsIgnoreCase(layout->labels[b]))
+        return fail("Use a different name for each knob.");
+  }
+
+  layout->savedAxis = bank.groups > 1 ? channelPrefix + manualAxis : manualAxis;
   layout->json = juce::JSON::toString(layout->models, true);
-  return {layout, layout->grid.position(layout->anchor)};
+  DynamicAmpSettings settings;
+  settings.layout = layout;
+  settings.channel = bank.groupFor(layout->anchor);
+  // Each channel starts on a real capture: the current model or its first.
+  for (int c = 0; c < bank.groups; ++c) {
+    const auto& group = bank.channels[c];
+    int start = 0;
+    for (int i = 0; i < group.grid.count; ++i)
+      if (group.rows[i] == layout->anchor)
+        start = i;
+    settings.positions[c] = group.grid.position(start);
+  }
+  return settings;
 }
 
 void DynamicAmpSettings::write(juce::ValueTree& block) const {
@@ -76,10 +159,23 @@ void DynamicAmpSettings::write(juce::ValueTree& block) const {
     return;
   juce::ValueTree node("DynamicAmp");
   node.setProperty("models", layout->json, nullptr);
-  node.setProperty("manualAxis", layout->manualAxis, nullptr);
-  for (int a = 0; a < capturegrid::numAxes; ++a)
-    if (layout->grid.active[a])
-      node.setProperty(capturegrid::ids[a], position[a], nullptr);
+  node.setProperty("manualAxis", layout->savedAxis, nullptr);
+  // An ordinary bank keeps its dials on the node, where every version reads
+  // them. A bank with channels adds one child per channel.
+  const auto& bank = layout->bank;
+  const bool split = bank.groups > 1;
+  if (split)
+    node.setProperty("channel", layout->channelName(channel), nullptr);
+  for (int c = 0; c < bank.groups; ++c) {
+    juce::ValueTree dials = split ? juce::ValueTree("Channel") : node;
+    for (int a = 0; a < capturegrid::numAxes; ++a)
+      if (bank.channels[c].grid.active[a])
+        dials.setProperty(capturegrid::ids[a], positions[c][a], nullptr);
+    if (split) {
+      dials.setProperty("name", layout->channelName(c), nullptr);
+      node.appendChild(dials, nullptr);
+    }
+  }
   block.appendChild(node, nullptr);
 }
 
@@ -88,15 +184,70 @@ DynamicAmpSettings DynamicAmpSettings::read(const juce::ValueTree& block, juce::
   error.clear();
   if (!node.isValid() || block["type"].toString() != "nam")
     return {};
-  auto settings = make(juce::JSON::parse(node["models"].toString()), node["manualAxis"].toString(),
-                       static_cast<int>(block["activeModelId"]), error);
-  if (settings.layout)
+  const auto saved = node["manualAxis"].toString();
+  const bool split = saved.startsWith(channelPrefix);
+  auto settings = parse(juce::JSON::parse(node["models"].toString()),
+                        split ? saved.fromFirstOccurrenceOf(":", false, false) : saved,
+                        static_cast<int>(block["activeModelId"]), error);
+  if (!settings.layout)
+    return settings;
+  const auto& layout = *settings.layout;
+  if (layout.savedAxis != saved) {
+    error = "Check the channel name of each capture.";
+    return {};
+  }
+  for (int c = 0; c < layout.bank.groups; ++c) {
+    const auto name = layout.channelName(c);
+    const auto dials = split ? node.getChildWithProperty("name", name) : node;
     for (int a = 0; a < capturegrid::numAxes; ++a) {
-      const auto& value = node[capturegrid::ids[a]];
-      if (settings.layout->grid.active[a] && unitValue(value))
-        settings.position[a] = static_cast<float>(value);
+      const auto& value = dials[capturegrid::ids[a]];
+      if (layout.bank.channels[c].grid.active[a] && unitValue(value))
+        settings.positions[c][a] = static_cast<float>(value);
     }
+    if (split && node["channel"].toString() == name)
+      settings.channel = c;
+  }
   return settings;
+}
+
+void DynamicAmpSettings::adopt(const DynamicAmpSettings& playing) {
+  if (!playing.layout)
+    return;
+  const auto& from = playing.layout->bank;
+  const auto& to = layout->bank;
+  const int home = to.groupFor(layout->anchor);
+  int selected = home;
+  for (int c = 0; c < to.groups; ++c) {
+    int source = -1;
+    for (int p = 0; p < from.groups; ++p)
+      if (capturegrid::detail::lower(from.channels[p].name) ==
+          capturegrid::detail::lower(to.channels[c].name))
+        source = p;
+    // Renaming a channel must not switch away from it or reset its dials.
+    // A regrouped set has no unique predecessor, except for the anchor.
+    if (source < 0 && from.groups > 1 && to.groups > 1) {
+      const auto& group = to.channels[c];
+      for (int p = 0; p < from.groups; ++p) {
+        const auto& prior = from.channels[p];
+        if (group.grid.count != prior.grid.count) continue;
+        const auto sameCapture = [&](int row) {
+          return std::any_of(prior.rows.begin(), prior.rows.begin() + prior.grid.count,
+                             [&](int old) { return layout->id(row) == playing.layout->id(old); });
+        };
+        if (std::all_of(group.rows.begin(), group.rows.begin() + group.grid.count, sameCapture))
+          source = p;
+      }
+    }
+    if (source < 0 && c == home) source = from.groupFor(playing.layout->anchor);
+    if (source < 0)
+      continue;
+    for (int a = 0; a < capturegrid::numAxes; ++a)
+      if (from.channels[source].grid.active[a] && to.channels[c].grid.active[a])
+        positions[c][a] = playing.positions[source][a];
+    if (source == playing.channel)
+      selected = c;
+  }
+  channel = selected;
 }
 
 bool DynamicAmpSettings::matches(const juce::ValueTree& block) const {
@@ -104,12 +255,12 @@ bool DynamicAmpSettings::matches(const juce::ValueTree& block) const {
   if (!layout)
     return !node.isValid();
   return node["models"].toString() == layout->json &&
-         node["manualAxis"].toString() == layout->manualAxis;
+         node["manualAxis"].toString() == layout->savedAxis;
 }
 
 bool DynamicAmpSettings::references(int modelId) const {
   if (layout)
-    for (int i = 0; i < layout->grid.count; ++i)
+    for (int i = 0; i < layout->bank.count; ++i)
       if (layout->id(i) == modelId)
         return true;
   return false;
@@ -123,20 +274,27 @@ juce::var DynamicAmpSettings::toVar(bool loading, const juce::String& error) con
   if (layout) {
     state->setProperty("manualAxis", layout->manualAxis);
     state->setProperty("models", layout->models.clone());
-    state->setProperty("rectangular", layout->grid.rectangular);
+    juce::Array<juce::var> channels;
+    if (layout->bank.groups > 1)
+      for (int c = 0; c < layout->bank.groups; ++c)
+        channels.add(layout->channelName(c));
+    state->setProperty("channels", channels);
+    state->setProperty("channel", channel);
+    // The dials and their stops belong to the selected channel alone.
+    state->setProperty("rectangular", grid().rectangular);
     juce::Array<juce::var> axes;
     for (int a = 0; a < capturegrid::numAxes; ++a) {
-      if (!layout->grid.active[a])
+      if (!grid().active[a])
         continue;
       juce::DynamicObject::Ptr axis = new juce::DynamicObject();
       axis->setProperty("id", capturegrid::ids[a]);
-      axis->setProperty("label", capturegrid::labels[a]);
-      axis->setProperty("min", layout->grid.low[a]);
-      axis->setProperty("max", layout->grid.high[a]);
-      axis->setProperty("value", position[a]);
+      axis->setProperty("label", layout->labels[a]);
+      axis->setProperty("min", grid().low[a]);
+      axis->setProperty("max", grid().high[a]);
+      axis->setProperty("value", position()[a]);
       juce::Array<juce::var> stops;
-      for (int i = 0; i < layout->grid.count; ++i)
-        stops.add(layout->grid.position(i)[a]);
+      for (int i = 0; i < grid().count; ++i)
+        stops.add(grid().position(i)[a]);
       axis->setProperty("stops", stops);
       axes.add(juce::var(axis.get()));
     }
@@ -146,14 +304,27 @@ juce::var DynamicAmpSettings::toVar(bool loading, const juce::String& error) con
 }
 
 DynamicAmp::DynamicAmp(Engines extras, const DynamicAmpSettings& settings)
-    : engines(std::move(extras)), count(settings.layout->grid.count) {
+    : anchorRow(settings.layout->anchor), channelled(settings.layout->bank.groups > 1),
+      engines(std::move(extras)), count(settings.layout->bank.count) {
   polarity.fill(1.0f);
   for (auto& d : drives)
     d.setCurrentAndTargetValue(1.0f);
-  const auto& grid = settings.layout->grid;
-  measureDrive = grid.gainSweep() && settings.layout->models[0]["dynamicDrive"].isBool() &&
-                 static_cast<bool>(settings.layout->models[0]["dynamicDrive"]);
-  if (std::count(grid.active.begin(), grid.active.end(), true) == 1) {
+  const auto& layout = *settings.layout;
+  const auto& grid = layout.bank.channels[0].grid;
+  const int home = layout.bank.groupFor(anchorRow);
+  for (int i = 0; i < count; ++i) {
+    const int c = layout.bank.groupFor(i);
+    reference[i] = c == home ? anchorRow : layout.bank.channels[c].rows[0];
+  }
+  // Any control can use the Gain slot. A Fuzz or Sustain dial says nothing
+  // about input drive, so measure just the ones labelled as drive.
+  const auto& label = layout.labels[0];
+  measureDrive = !channelled && grid.gainSweep() &&
+                 (label.equalsIgnoreCase("Gain") || label.equalsIgnoreCase("Drive")) &&
+                 layout.models[0]["dynamicDrive"].isBool() &&
+                 static_cast<bool>(layout.models[0]["dynamicDrive"]);
+  // The order stays unset with channels, which also turns off the blend check.
+  if (!channelled && std::count(grid.active.begin(), grid.active.end(), true) == 1) {
     const auto axis = std::find(grid.active.begin(), grid.active.end(), true) - grid.active.begin();
     for (int i = 0; i < count; ++i) {
       sweepValues[i] = grid.values[i][axis];
@@ -279,10 +450,11 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
   // private to the loader, and require a consistent polarity correction.
   const double size = anchor.getSlimmableSize();
   worst = {};
+  polarity.fill(1.0f);
   // Each interior point on a one-dial sweep can serve as a held-out
   // measurement. The existing probes feed every model the same signal, so
   // compare raw Blend only when the input calibrations agree.
-  bool canCheck = count >= 3;
+  bool canCheck = !channelled && count >= 3;
   for (int i = 1; i < count; ++i)
     if (sweepValues[order[i]] <= sweepValues[order[i - 1]])
       canCheck = false;
@@ -292,26 +464,37 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
       canCheck = false;
   }
   std::vector<Response> responses(static_cast<size_t>(count));
+  std::array<bool, capturegrid::maxCaptures> upright{}, reversed{};
   const auto check = [&](float drive, bool first) -> juce::String {
-    const auto reference = probe(anchor, drive);
+    for (int i = 0; i < count; ++i)
+      responses[i] = probe(engines[i] ? *engines[i] : anchor, drive);
     for (int i = 0; i < count; ++i) {
-      if (!engines[i]) {
-        if (canCheck) responses[i] = reference;
+      auto& response = responses[i];
+      if (i == reference[i]) {
+        if (!channelled)
+          continue;
+        // Nothing else compares a channel's first capture, so test it here.
+        if (relativePolarity(response, response) == 0)
+          return "A channel has no usable signal. Choose another capture.";
+        // Clean and driven channels may barely correlate, and a dial never
+        // holds a mix of the two. A weak match is therefore no error.
+        const float sign = relativePolarity(responses[anchorRow], response);
+        upright[i] = upright[i] || sign > 0;
+        reversed[i] = reversed[i] || sign < 0;
         continue;
       }
-      auto& response = responses[i];
-      response = probe(*engines[i], drive);
-      const float sign = relativePolarity(reference, response);
+      const float sign = relativePolarity(responses[reference[i]], response);
       if (sign == 0 || (!first && sign != polarity[i]))
         return "Captures differ in timing or response. Choose aligned takes of the same amp.";
       polarity[i] = sign;
       if (sign < 0.0f)
         for (auto& sample : response)
           sample = -sample;
-      // The anchor can have zero weight between two other captures.
+      // The reference can have zero weight between two other captures.
       // Their corrected responses must agree without another sign flip.
       for (int j = 0; j < i; ++j)
-        if (engines[j] && relativePolarity(responses[j], response) != 1.0f)
+        if (j != reference[j] && reference[j] == reference[i] &&
+            relativePolarity(responses[j], response) != 1.0f)
           return "Two captures conflict when blended. Choose aligned takes of the same amp.";
     }
     if (!canCheck) return {};
@@ -345,6 +528,11 @@ juce::String DynamicAmp::validateAndPrepare(NamEngine& anchor, int blockSize) {
     if (auto error = check(0.8f, false); error.isNotEmpty())
       return error;
   }
+  // Turn a whole channel over when a probe shows it reversed and none shows
+  // the opposite. Without clear evidence it keeps its recorded polarity.
+  for (int i = 0; i < count; ++i)
+    if (reversed[reference[i]] && !upright[reference[i]])
+      polarity[i] = -polarity[i];
   if (measureDrive) {
     // Finish both polarity checks first. Changing tiers resets a container
     // but leaves the previous probe in the history of a fixed-size model.
@@ -410,7 +598,7 @@ void DynamicAmp::setSlimmableSize(double size) {
 }
 
 void DynamicAmp::setPosition(const DynamicAmpSettings& settings, bool snap) {
-  applyWeights(settings.layout->grid.weights(settings.position), snap);
+  applyWeights(settings.layout->bank.weights(settings.channel, settings.position()), snap);
 }
 
 void DynamicAmp::applyWeights(const capturegrid::Weights& targets, bool snap) {

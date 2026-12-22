@@ -184,6 +184,8 @@ ChainItem parseItem(const juce::var& v) {
     state.blendError = num(amp, "blendError");
     state.error = str(amp, "error");
     state.manualAxis = str(amp, "manualAxis");
+    state.channels = strings(amp, "channels");
+    state.channel = integer(amp, "channel");
     state.models = list<Model>(amp, "models", Model::parse);
     state.axes = list<DynamicAmpState::Axis>(amp, "axes", [](const juce::var& axis) {
       return DynamicAmpState::Axis{str(axis, "id"), str(axis, "label"),

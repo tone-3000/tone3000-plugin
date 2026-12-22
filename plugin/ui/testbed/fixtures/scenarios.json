@@ -1871,6 +1871,76 @@
    "hasDrive": true
   },
   {
+   "id": "main-detail-dynamic-channels",
+   "section": "main",
+   "title": "Dynamic Amp, Name channels and knobs on a four-mode drive pedal",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Mantis Drive  /  Four modes",
+       "format": "nam",
+       "gear": "pedal",
+       "models": [
+        {"id": 8201, "name": "Dirty Drive2 Tone3 Level4", "model_url": "file:///stash/8201.nam"},
+        {"id": 8202, "name": "Dirty Drive8 Tone7 Level8", "model_url": "file:///stash/8202.nam"},
+        {"id": 8203, "name": "Clean Drive2 Tone5 Level5", "model_url": "file:///stash/8203.nam"},
+        {"id": 8204, "name": "Crunch Drive6 Tone4 Level5", "model_url": "file:///stash/8204.nam"},
+        {"id": 8205, "name": "Lead Drive9 Tone6 Level6", "model_url": "file:///stash/8205.nam"}
+       ]
+      },
+      "activeModelId": 8201,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-switch",
+   "section": "main",
+   "title": "Dynamic Amp, Switch between Clean and Dirty and play the measured range",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Mantis Drive  /  Four modes",
+       "format": "nam",
+       "gear": "pedal",
+       "models": [
+        {"id": 8201, "name": "Dirty Drive2 Tone3 Level4", "model_url": "file:///stash/8201.nam"},
+        {"id": 8202, "name": "Dirty Drive8 Tone7 Level8", "model_url": "file:///stash/8202.nam"},
+        {"id": 8203, "name": "Clean Drive2 Tone5 Level5", "model_url": "file:///stash/8203.nam"},
+        {"id": 8204, "name": "Crunch Drive6 Tone4 Level5", "model_url": "file:///stash/8204.nam"},
+        {"id": 8205, "name": "Lead Drive9 Tone6 Level6", "model_url": "file:///stash/8205.nam"}
+       ]
+      },
+      "activeModelId": 8201,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
    "id": "main-detail-dynamic-offline",
    "section": "main",
    "title": "Dynamic Amp, recover a saved pack with missing captures",

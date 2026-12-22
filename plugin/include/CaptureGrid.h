@@ -36,6 +36,7 @@ struct Detected {
   std::string family;
   Settings values = unknown();
   bool ambiguous = false;
+  std::array<const char*, numAxes> captions = labels;
 };
 
 struct Grid {
@@ -247,9 +248,26 @@ inline Grid manual(int count, int axis) {
 
 namespace detail {
 
-inline int axisFor(std::string_view key) {
-  if (key == "drive")
-    key = "gain";
+// Panel names share the seven existing automation slots. A slot collision
+// (e.g. Bass AND Tone) is ambiguous, never a request to merge two controls.
+struct DialName {
+  std::string_view key;
+  int axis;
+  const char* label;
+};
+inline constexpr DialName panelNames[] = {
+    {"drive", 0, "Drive"}, {"fuzz", 0, "Fuzz"}, {"dist", 0, "Distortion"},
+    {"distortion", 0, "Distortion"}, {"sustain", 0, "Sustain"},
+    {"tone", 1, "Tone"}, {"filter", 2, "Filter"}, {"blend", 3, "Blend"},
+    {"mix", 3, "Mix"}, {"attack", 4, "Attack"}, {"bias", 5, "Bias"},
+    {"level", 6, "Level"}, {"vol", 6, "Volume"}, {"volume", 6, "Volume"}};
+
+inline int axisFor(std::string_view key, const char*& caption, bool pedals) {
+  for (const auto& dial : panelNames)
+    if (key == dial.key && (pedals || key == "drive")) {
+      caption = dial.label;
+      return dial.axis;
+    }
   if (key == "middle" || key == "mids" || key == "midrange")
     key = "mid";
   if (key == "pres")
@@ -331,7 +349,7 @@ inline float readDial(const std::string& s, std::size_t& pos) {
 // Names are scoped to one tone/pack. Strip just the explicit settings and
 // extension. Keep model numbers, channel, cabinet, mic and other qualifiers
 // in the identity. Single letters like M1 or B2 can equally well be mic IDs.
-inline Detected detect(const std::string& name) {
+inline Detected detect(const std::string& name, bool pedals = true) {
   Detected result;
   std::string s = name;
   for (char& c : s)
@@ -348,7 +366,9 @@ inline Detected detect(const std::string& name) {
     while (detail::letter(s[i]))
       ++i;
     const auto key = std::string_view(s).substr(start, i - start);
-    const int axis = detail::axisFor(key);
+    const char* caption = nullptr;
+    const int axis = key == "tone" && s.compare(i, 4, "3000") == 0 ? -1
+                                                                   : detail::axisFor(key, caption, pedals);
     if (axis >= 0) {
       std::size_t p = i;
       while (detail::space(s[p]))
@@ -371,6 +391,8 @@ inline Detected detect(const std::string& name) {
           return result;
         }
         result.values[axis] = value;
+        if (caption)
+          result.captions[axis] = caption;
         i = p;
         continue;
       }
@@ -395,19 +417,31 @@ inline Detected detect(const std::string& name) {
   return result;
 }
 
-inline Grid infer(const std::vector<std::string>& names) {
+inline bool compatibleLabels(const Detected& left, const Detected& right) {
+  for (int a = 0; a < numAxes; ++a) {
+    if (left.values[a] < 0 || right.values[a] < 0) continue;
+    const std::string_view x = left.captions[a], y = right.captions[a];
+    if (x != y && !(a == 0 && (x == "Gain" || x == "Drive") && (y == "Gain" || y == "Drive")))
+      return false;
+  }
+  return true;
+}
+
+inline Grid infer(const std::vector<std::string>& names, bool pedals = true) {
   if (names.size() < 2 || names.size() > maxCaptures)
     return {};
   std::vector<Capture> captures;
-  std::string family;
+  Detected first;
   for (const auto& name : names) {
-    const auto d = detect(name);
+    const auto d = detect(name, pedals);
     if (d.ambiguous)
       return invalid("Ambiguous label or scale. Enter the settings manually.");
     if (captures.empty())
-      family = d.family;
-    if (d.family != family)
+      first = d;
+    if (d.family != first.family)
       return invalid("Choose the same amp, channel and recording setup.");
+    if (!compatibleLabels(first, d))
+      return invalid("Use matching controls or enter the panel settings manually.");
     captures.push_back({name, d.values});
   }
   return build(captures);
@@ -432,7 +466,7 @@ inline std::vector<int> select(const std::vector<std::string>& names, int curren
     if (i == static_cast<std::size_t>(current))
       continue;
     const auto d = detect(names[i]);
-    if (d.ambiguous || d.family != anchor.family || d.values == anchor.values)
+    if (d.ambiguous || d.family != anchor.family || d.values == anchor.values || !compatibleLabels(anchor, d))
       continue;
     bool compatible = true;
     for (int a = 0; a < numAxes; ++a)

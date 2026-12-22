@@ -53,6 +53,7 @@ public:
   bool switchModel(const std::string& blockId, int modelId, const juce::var& model);
   bool setDynamicAmp(const std::string& blockId, const juce::var& models, const juce::String& manualAxis);
   bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value);
+  bool setDynamicAmpChannel(const std::string& blockId, int index);
   bool retryModelLoad(const std::string& blockId);
   void removeBlock(const std::string& blockId);
   void reorderBlocks(const std::vector<std::string>& orderedIds);

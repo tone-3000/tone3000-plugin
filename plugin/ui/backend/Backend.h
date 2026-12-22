@@ -60,6 +60,7 @@ public:
   virtual bool switchModel(const std::string& blockId, int modelId, const juce::var& model) = 0;
   virtual bool setDynamicAmp(const std::string& blockId, const juce::var& models, const juce::String& manualAxis) = 0;
   virtual bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value) = 0;
+  virtual bool setDynamicAmpChannel(const std::string& blockId, int index) = 0;
   virtual bool retryModelLoad(const std::string& blockId) = 0;
   virtual bool removeChainBlock(const std::string& blockId) = 0;
   virtual bool reorderChainBlocks(const std::vector<std::string>& newOrder) = 0;

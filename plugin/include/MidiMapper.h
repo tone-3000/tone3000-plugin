@@ -72,7 +72,8 @@ public:
   // Audio thread.
   void processMidi(const juce::MidiBuffer& midi);
   // Audio-thread only. Consume under the processor's existing lane lock.
-  // Zero means no event, -1 a note toggle, 1..128 an absolute CC plus one.
+  // Zero means no event, negative values count note presses, 1..128 is CC + 1.
+  static constexpr int dynamicChannel = capturegrid::numAxes;
   int takeDynamicControl(int axis) noexcept {
     const int value = dynamicControls[axis];
     dynamicControls[axis] = 0;
@@ -126,7 +127,7 @@ private:
   enum class Source : int { cc = 0, note = 1 };
   enum class Kind : int { parameter, blockPower, stereoMode, presetStep, tuner, dynamicAmp };
   static int dynamicAxisFor(const juce::String& targetId);
-  std::array<int, capturegrid::numAxes> dynamicControls{};
+  std::array<int, capturegrid::numAxes + 1> dynamicControls{};
 
   /** Virtual target id for the chain's stereo on/off (chain state, not an
       APVTS parameter; the UI catalog uses the same id). */

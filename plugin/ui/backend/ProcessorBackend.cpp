@@ -87,6 +87,10 @@ bool ProcessorBackend::setDynamicAmp(const std::string& blockId, const juce::var
 bool ProcessorBackend::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value) {
   return processor_.setDynamicAmpAxis(blockId, axis, value);
 }
+
+bool ProcessorBackend::setDynamicAmpChannel(const std::string& blockId, int index) {
+  return processor_.setDynamicAmpChannel(blockId, index);
+}
 bool ProcessorBackend::retryModelLoad(const std::string& blockId) {
   return processor_.retryModelLoad(blockId);
 }

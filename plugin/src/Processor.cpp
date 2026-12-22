@@ -2103,6 +2103,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.
     rtStereoChains = stereoEnabled.load();
+    // Apply this block's dial changes to the incoming channel.
+    if (const int value = midiMapper.takeDynamicControl(MidiMapper::dynamicChannel); value != 0)
+      applyDynamicMidi(MidiMapper::dynamicChannel, value);
     for (int a = 0; a < capturegrid::numAxes; ++a)
       if (const int value = midiMapper.takeDynamicControl(a); value != 0)
         applyDynamicMidi(a, value);

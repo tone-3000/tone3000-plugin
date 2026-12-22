@@ -2,12 +2,31 @@
 #include "AppData.h"
 #include "NAM/slimmable.h"
 #include "json.hpp"
+#include <initializer_list>
 #include <limits>
 
 namespace {
 
-// Both captures are the actual A2 fixture. Alter only the output scale in
-// each tier of the second, so the exact polarity-corrected mix is known.
+// The actual A2 fixture with another output scale in each tier.
+std::string scaledCapture(double scale) {
+  auto model = nlohmann::json::parse(testFile("a2-amp-test.nam").loadFileAsString().toStdString());
+  for (auto& tier : model["config"]["submodels"]) {
+    auto& output = tier["model"]["weights"].back();
+    output = output.get<double>() * scale;
+    tier["model"]["config"]["head_scale"] = output;
+  }
+  return model.dump();
+}
+
+void cacheCapture(juce::ValueTree& block, int id, const std::string& bytes) {
+  juce::ValueTree cached("CachedModel");
+  cached.setProperty("modelId", id, nullptr);
+  cached.setProperty("data", juce::MemoryBlock(bytes.data(), bytes.size()), nullptr);
+  block.getChildWithName("ModelCache").appendChild(cached, nullptr);
+}
+
+// Both captures are the actual A2 fixture. Alter only the output scale of
+// the second, so the exact polarity-corrected mix is known.
 juce::ValueTree fixture(double scale) {
   auto block = makeNamBlockTree("amp", 7, 100);
   auto tone = juce::JSON::parse(block["toneJson"].toString());
@@ -20,19 +39,48 @@ juce::ValueTree fixture(double scale) {
     m.getDynamicObject()->setProperty("model_url", url);
   tone.getDynamicObject()->setProperty("models", models);
   block.setProperty("toneJson", juce::JSON::toString(tone), nullptr);
-
-  auto model = nlohmann::json::parse(testFile("a2-amp-test.nam").loadFileAsString().toStdString());
-  for (auto& tier : model["config"]["submodels"]) {
-    auto& output = tier["model"]["weights"].back();
-    output = output.get<double>() * scale;
-    tier["model"]["config"]["head_scale"] = output;
-  }
-  const auto bytes = model.dump();
-  juce::ValueTree cached("CachedModel");
-  cached.setProperty("modelId", 101, nullptr);
-  cached.setProperty("data", juce::MemoryBlock(bytes.data(), bytes.size()), nullptr);
-  block.getChildWithName("ModelCache").appendChild(cached, nullptr);
+  cacheCapture(block, 101, scaledCapture(scale));
   return block;
+}
+
+// Three channels with a different output level for every capture. Lead is
+// recorded with reversed polarity. Crunch has a single capture and no dials.
+juce::ValueTree channelFixture() {
+  auto block = fixture(0.5);
+  auto tone = juce::JSON::parse(block["toneJson"].toString());
+  auto models = juce::JSON::parse(R"([
+    {"id":100,"name":"Atlas Clean Gain 2","dynamicChannel":"Clean"},
+    {"id":101,"name":"Atlas Clean Gain 8","dynamicChannel":"clean"},
+    {"id":102,"name":"Atlas Lead Gain 3","dynamicChannel":"Lead"},
+    {"id":103,"name":"Atlas Lead Gain 7","dynamicChannel":"Lead"},
+    {"id":104,"name":"Atlas Crunch","dynamicChannel":"Crunch"}
+  ])");
+  const auto url = juce::URL(testFile("a2-amp-test.nam")).toString(false);
+  for (auto& m : *models.getArray())
+    m.getDynamicObject()->setProperty("model_url", url);
+  tone.getDynamicObject()->setProperty("models", models);
+  block.setProperty("toneJson", juce::JSON::toString(tone), nullptr);
+  cacheCapture(block, 102, scaledCapture(-0.25));
+  cacheCapture(block, 103, scaledCapture(-0.125));
+  cacheCapture(block, 104, scaledCapture(0.4));
+  return block;
+}
+
+void restoreBlock(ChainTestProcessor& proc, const juce::ValueTree& block) {
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(block, nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  proc.restoreFromTree(snapshot);
+}
+
+std::unique_ptr<NamEngine> captureEngine(const std::string& json) {
+  std::vector<std::unique_ptr<nam::DSP>> instances;
+  instances.push_back(nam::get_dsp(nlohmann::json::parse(json)));
+  auto engine = std::make_unique<NamEngine>(std::move(instances), 1);
+  engine->prepare(127);
+  return engine;
 }
 
 // Simulate a preset copied from another machine whose stash is gone.
@@ -59,7 +107,7 @@ struct ImportedBank {
       block.getChildWithName("ModelCache").removeChild(1, nullptr);
     juce::String error;
     auto settings = DynamicAmpSettings::make(models, "", 100, error);
-    settings.position[0] = 0.625f;
+    settings.position()[0] = 0.625f;
     settings.write(block);
     juce::ValueTree lane("ChainBlocks");
     lane.appendChild(block, nullptr);
@@ -87,6 +135,12 @@ bool loaded(TONE3000Processor& proc) {
   return false;
 }
 
+struct TempFolder {
+  juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                       .getChildFile("t3k-amp-test-" + juce::Uuid().toString());
+  ~TempFolder() { dir.deleteRecursively(); }
+};
+
 class DynamicAmpTest : public ::testing::Test {
 protected:
   ChainTestProcessor proc;
@@ -103,12 +157,7 @@ protected:
   void load(double scale = -0.5) {
     auto block = fixture(scale);
     models = juce::JSON::parse(block["toneJson"].toString())["models"];
-    juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
-    lane.appendChild(block, nullptr);
-    snapshot.appendChild(lane, nullptr);
-    proc.setPlayConfigDetails(2, 2, kFs, 512);
-    proc.prepareToPlay(kFs, 512);
-    proc.restoreFromTree(snapshot);
+    restoreBlock(proc, block);
     ASSERT_TRUE(waitForChainLoaded(proc));
     // Collapse the catalog metadata to its active model, leaving both files
     // cached. The bank must independently retain the other file at save.
@@ -119,7 +168,507 @@ protected:
     ASSERT_TRUE(proc.setDynamicAmp("amp", models, ""));
     ASSERT_TRUE(loaded(proc));
   }
+
+  void loadChannels(ChainTestProcessor& target) {
+    const auto block = channelFixture();
+    models = juce::JSON::parse(block["toneJson"].toString())["models"];
+    restoreBlock(target, block);
+    ASSERT_TRUE(waitForChainLoaded(target));
+    ASSERT_TRUE(target.setDynamicAmp("amp", models, ""));
+    ASSERT_TRUE(loaded(target));
+    const auto state = bank(target);
+    ASSERT_TRUE(static_cast<bool>(state["enabled"])) << state["error"].toString();
+    ASSERT_EQ(state["channels"].size(), 3);
+  }
+
+  static void expectDial(TONE3000Processor& target, int channel, double value) {
+    const auto state = bank(target);
+    EXPECT_EQ(static_cast<int>(state["channel"]), channel);
+    ASSERT_EQ(state["axes"].size(), 1);
+    EXPECT_NEAR(static_cast<double>(state["axes"][0]["value"]), value, 1e-6);
+  }
 };
+
+TEST_F(DynamicAmpTest, DifferentRealAmpsPlayAsChannelsAndMixOnlyWhileSwitching) {
+  // Two recordings of unrelated amps, 17 samples apart. They must never blend
+  // on a dial, but they are valid channels. Run a separate engine for each
+  // capture. The bank only equals their mix if none of its engines ever pauses.
+  const auto other = testFile("a2-am-test-2.nam").loadFileAsString().toStdString();
+  models = juce::JSON::parse(R"([
+    {"id":100,"name":"Atlas Clean Gain 2","dynamicChannel":"Clean"},
+    {"id":101,"name":"Atlas Clean Gain 8","model_url":"file:///b.nam","dynamicChannel":"Clean"},
+    {"id":102,"name":"Atlas Lead","model_url":"file:///c.nam","dynamicChannel":"Lead"}
+  ])");
+  juce::String error;
+  auto settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr) << error;
+  settings.position()[0] = 0.5f;
+  auto anchor = captureEngine(scaledCapture(1));
+  DynamicAmp::Engines extras;
+  extras[1] = captureEngine(scaledCapture(0.5));
+  extras[2] = captureEngine(other);
+  DynamicAmp amp(std::move(extras), settings);
+  ASSERT_EQ(amp.validateAndPrepare(*anchor, 127), juce::String());
+  EXPECT_LT(amp.blendCheck().setting, 0);
+
+  auto clean = captureEngine(scaledCapture(1)), quiet = captureEngine(scaledCapture(0.5)),
+       lead = captureEngine(other);
+  juce::LinearSmoothedValue<float> level;
+  const auto render = [](auto& audio, NamEngine& model, auto&) { model.process(audio); };
+  const auto noise = makeNoise(24 * 512, 725, 0.25f);
+  double weight = 0, from = 0, target = 0, peak = 0, worst = 0, leak = 0;
+  int step = 1440;
+  const auto select = [&](int channel) {
+    settings.channel = channel;
+    amp.setPosition(settings);
+    from = weight;
+    target = channel;
+    step = 0;
+  };
+  for (int block = 0; block < 24; ++block) {
+    // Reverse the first switch after 512 of its 1440 samples.
+    if (block == 8) select(1);
+    if (block == 9) select(0);
+    if (block == 16) select(1);
+    juce::AudioBuffer<float> actual(1, 512);
+    actual.copyFrom(0, 0, noise.data() + block * 512, 512);
+    auto a = actual, b = actual, c = actual;
+    clean->process(a);
+    quiet->process(b);
+    lead->process(c);
+    ASSERT_TRUE(amp.process(actual, *anchor, level, render));
+    for (int n = 0; n < 512; ++n) {
+      weight = from + (target - from) * std::min(1.0, ++step / 1440.0);
+      const double dial = 0.5 * a.getSample(0, n) + 0.5 * b.getSample(0, n);
+      const double expected = (1 - weight) * dial + weight * c.getSample(0, n);
+      peak = std::max(peak, std::abs(expected));
+      worst = std::max(worst, std::abs(actual.getSample(0, n) - expected));
+      if (weight == 1)
+        leak = std::max(leak, std::abs(static_cast<double>(actual.getSample(0, n)) - c.getSample(0, n)));
+    }
+  }
+  ASSERT_EQ(weight, 1);
+  ASSERT_GT(peak, 1e-3);
+  EXPECT_LT(worst / peak, 2e-4);
+  EXPECT_EQ(leak, 0);
+
+  // The same recording is no substitute for a setting of the first amp.
+  models[2].getDynamicObject()->setProperty("name", "Atlas Clean Gain 5");
+  for (auto& model : *models.getArray())
+    model.getDynamicObject()->removeProperty("dynamicChannel");
+  settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr) << error;
+  DynamicAmp::Engines mixed;
+  mixed[1] = captureEngine(scaledCapture(0.5));
+  mixed[2] = captureEngine(other);
+  DynamicAmp blended(std::move(mixed), settings);
+  EXPECT_TRUE(blended.validateAndPrepare(*anchor, 127).isNotEmpty());
+}
+
+TEST_F(DynamicAmpTest, ChannelsAlignPolarityAndStillRejectUnsafeBlends) {
+  struct Path : nam::DSP {
+    Path(double g, size_t d) : nam::DSP(1, 1, kFs), gain(g), delay(d) {}
+    void process(NAM_SAMPLE** in, NAM_SAMPLE** out, int frames) override {
+      for (int n = 0; n < frames; ++n, ++at) {
+        history[at % history.size()] = in[0][n];
+        out[0][n] = gain * history[(at + history.size() - delay) % history.size()];
+      }
+    }
+    double gain;
+    size_t delay, at = 0;
+    std::array<double, 64> history{};
+  };
+  const auto engine = [](double gain, size_t delay = 0) {
+    std::vector<std::unique_ptr<nam::DSP>> instances;
+    instances.push_back(std::make_unique<Path>(gain, delay));
+    auto result = std::make_unique<NamEngine>(std::move(instances), 1);
+    result->prepare(127);
+    return result;
+  };
+  models = juce::JSON::parse(R"([
+    {"id":101,"name":"Atlas Lead Gain 2","model_url":"file:///b.nam","dynamicChannel":"Lead"},
+    {"id":102,"name":"Atlas Lead Gain 8","model_url":"file:///c.nam","dynamicChannel":"Lead"},
+    {"id":100,"name":"Atlas Clean","dynamicChannel":"Clean"}
+  ])");
+  juce::String error;
+  auto settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr) << error;
+  EXPECT_EQ(settings.channel, 1);
+  auto anchor = engine(1);
+  const auto check = [&](std::unique_ptr<NamEngine> low, std::unique_ptr<NamEngine> high) {
+    DynamicAmp::Engines extras;
+    extras[0] = std::move(low);
+    extras[1] = std::move(high);
+    return DynamicAmp(std::move(extras), settings).validateAndPrepare(*anchor, 127).isEmpty();
+  };
+  EXPECT_TRUE(check(engine(1, 5), engine(1, 5)));    // a channel as a whole may arrive later
+  EXPECT_FALSE(check(engine(1), engine(1, 5)));      // two settings on one dial may not
+  EXPECT_FALSE(check(engine(0), engine(0)));
+
+  DynamicAmp::Engines extras;
+  extras[0] = engine(-2);
+  extras[1] = engine(3);  // reversed against its own channel, not the anchor
+  DynamicAmp amp(std::move(extras), settings);
+  ASSERT_EQ(amp.validateAndPrepare(*anchor, 127), juce::String());
+  juce::LinearSmoothedValue<float> level;
+  const auto render = [](auto& audio, NamEngine& model, auto&) { model.process(audio); };
+  settings.channel = 0;
+  for (float position : {0.0f, 1.0f}) {
+    settings.position()[0] = position;
+    amp.setPosition(settings, true);
+    juce::AudioBuffer<float> audio(1, 16);
+    std::fill_n(audio.getWritePointer(0), 16, 0.1f);
+    ASSERT_TRUE(amp.process(audio, *anchor, level, render));
+    EXPECT_FLOAT_EQ(audio.getSample(0, 15), position == 0 ? 0.2f : 0.3f);
+  }
+}
+
+TEST_F(DynamicAmpTest, EachChannelPlaysAloneAndKeepsItsOwnDials) {
+  ASSERT_NO_FATAL_FAILURE(loadChannels(proc));
+  auto state = bank(proc);
+  EXPECT_EQ(state["channels"][0].toString(), "Clean");
+  EXPECT_EQ(state["channels"][1].toString(), "Lead");
+  EXPECT_EQ(state["channels"][2].toString(), "Crunch");
+  EXPECT_EQ(state["models"].size(), 5);
+  EXPECT_EQ(state["axes"][0]["stops"].size(), 2);
+  EXPECT_NEAR(static_cast<double>(state["axes"][0]["min"]), 0.2, 1e-6);
+  expectDial(proc, 0, 0);
+  const double reference = settledLevel();
+  ASSERT_GT(reference, 1.0e-5);
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.5));
+  EXPECT_NEAR(settledLevel() / reference, 0.75, 0.005);
+
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  state = bank(proc);
+  EXPECT_NEAR(static_cast<double>(state["axes"][0]["min"]), 0.3, 1e-6);
+  EXPECT_NEAR(static_cast<double>(state["axes"][0]["max"]), 0.7, 1e-6);
+  expectDial(proc, 1, 0);
+  EXPECT_NEAR(settledLevel() / reference, 0.25, 0.005);
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 1));
+  EXPECT_NEAR(settledLevel() / reference, 0.125, 0.005);
+
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 2));
+  EXPECT_EQ(bank(proc)["axes"].size(), 0);
+  EXPECT_FALSE(proc.setDynamicAmpAxis("amp", "gain", 0.5));
+  EXPECT_NEAR(settledLevel() / reference, 0.4, 0.005);
+
+  EXPECT_FALSE(proc.setDynamicAmpChannel("amp", 3));
+  EXPECT_FALSE(proc.setDynamicAmpChannel("amp", -1));
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 0));
+  expectDial(proc, 0, 0.5);
+  EXPECT_NEAR(settledLevel() / reference, 0.75, 0.005);
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  expectDial(proc, 1, 1);
+  EXPECT_NEAR(settledLevel() / reference, 0.125, 0.005);
+}
+
+TEST_F(DynamicAmpTest, SwitchingChannelsLeavesNoGapInTheRunningChain) {
+  // An identical rig that stays on Clean provides the signal to compare. The
+  // gain between the two must glide from 1 to the 0.25 of the Lead capture.
+  ChainTestProcessor steady;
+  ASSERT_NO_FATAL_FAILURE(loadChannels(steady));
+  ASSERT_NO_FATAL_FAILURE(loadChannels(proc));
+  const auto lead = makeNoise(65536, 149, 0.03f);
+  processStereo(steady, lead);
+  processStereo(proc, lead);
+  const auto run = [&](int frames, unsigned seed) {
+    constexpr int window = 256;
+    const auto in = makeNoise(frames, seed, 0.03f);
+    const auto a = processStereo(steady, in).first, b = processStereo(proc, in).first;
+    std::vector<double> gains;
+    for (int start = 0; start < frames; start += window) {
+      double meanA = 0, meanB = 0, aa = 0, ab = 0, bb = 0;
+      for (int n = start; n < start + window; ++n) {
+        meanA += a[n] / window;
+        meanB += b[n] / window;
+      }
+      for (int n = start; n < start + window; ++n) {
+        aa += (a[n] - meanA) * (a[n] - meanA);
+        ab += (a[n] - meanA) * (b[n] - meanB);
+        bb += (b[n] - meanB) * (b[n] - meanB);
+      }
+      EXPECT_GT(aa, 0);
+      EXPECT_GT(ab / std::sqrt(aa * bb), 0.98);
+      gains.push_back(ab / aa);
+    }
+    return gains;
+  };
+  for (const double gain : run(1024, 5))
+    EXPECT_NEAR(gain, 1, 1e-3);
+
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  EXPECT_FALSE(proc.isChainEditFadeHeld());
+  auto gains = run(4096, 6);
+  EXPECT_GT(gains[0], 0.85);
+  EXPECT_GT(gains[2], 0.35);
+  for (size_t i = 1; i < gains.size(); ++i)
+    EXPECT_LT(gains[i], gains[i - 1] + 0.02);
+  for (const double gain : gains)
+    EXPECT_GT(gain, 0.24);
+  EXPECT_NEAR(gains.back(), 0.25, 0.005);
+
+  // Switch back, then change direction before the ramp has finished.
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 0));
+  const auto rising = run(512, 7);
+  EXPECT_GT(rising.back(), rising.front());
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  gains = run(4096, 8);
+  EXPECT_NEAR(gains.front(), rising.back(), 0.15);
+  for (size_t i = 1; i < gains.size(); ++i)
+    EXPECT_LT(gains[i], gains[i - 1] + 0.02);
+  EXPECT_NEAR(gains.back(), 0.25, 0.005);
+}
+
+TEST_F(DynamicAmpTest, UndoPresetAndProjectRestoreTheChannelAndEveryDial) {
+  TempFolder temp;
+  proc.setPresetStoreForTesting(temp.dir);
+  ASSERT_NO_FATAL_FAILURE(loadChannels(proc));
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.625));
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.25));
+
+  ASSERT_TRUE(proc.undoChain());
+  // The bank stays loaded. Only the position moves.
+  EXPECT_FALSE(static_cast<bool>(bank(proc)["loading"]));
+  expectDial(proc, 1, 0);
+  ASSERT_TRUE(proc.undoChain());
+  expectDial(proc, 0, 0.625);
+  ASSERT_TRUE(proc.redoChain());
+  expectDial(proc, 1, 0);
+  ASSERT_TRUE(proc.redoChain());
+  expectDial(proc, 1, 0.25);
+  EXPECT_FALSE(static_cast<bool>(bank(proc)["loading"]));
+
+  juce::MemoryBlock data;
+  proc.getStateInformation(data);
+  ChainTestProcessor copy;
+  copy.setPlayConfigDetails(2, 2, kFs, 512);
+  copy.prepareToPlay(kFs, 512);
+  copy.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+  ASSERT_TRUE(loaded(copy));
+  EXPECT_FALSE(static_cast<bool>(bank(copy)["unavailable"])) << bank(copy)["error"].toString();
+  EXPECT_EQ(bank(copy)["manualAxis"].toString(), "");
+  expectDial(copy, 1, 0.25);
+  ASSERT_TRUE(copy.setDynamicAmpChannel("amp", 0));
+  expectDial(copy, 0, 0.625);
+
+  // A version without channels knows an empty name, "custom" and the seven
+  // axis ids. Any other name makes it play the original capture alone.
+  const auto state = juce::ValueTree::readFromData(static_cast<const char*>(data.getData()) + 4,
+                                                   data.getSize() - 4);
+  const auto saved = state.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks")
+                         .getChild(0).getChildWithName("DynamicAmp")["manualAxis"].toString();
+  EXPECT_NE(saved, "");
+  EXPECT_NE(saved, "custom");
+  for (const auto* id : capturegrid::ids)
+    EXPECT_NE(saved, id);
+
+  const auto preset = proc.savePreset("Channels");
+  ASSERT_TRUE(preset.isObject());
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 1));
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 2));
+  ASSERT_TRUE(proc.loadPreset(preset["id"].toString()));
+  ASSERT_TRUE(loaded(proc));
+  expectDial(proc, 1, 0.25);
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 0));
+  expectDial(proc, 0, 0.625);
+}
+
+TEST_F(DynamicAmpTest, EditingABankKeepsTheChannelAndItsDials) {
+  ASSERT_NO_FATAL_FAILURE(loadChannels(proc));
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.625));
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.25));
+  // Lead moves from index 1 to 0.
+  const juce::Array<juce::var> reordered{models[2], models[3], models[0], models[1]};
+  ASSERT_TRUE(proc.setDynamicAmp("amp", reordered, ""));
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_EQ(bank(proc)["channels"].size(), 2);
+  expectDial(proc, 0, 0.25);
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  expectDial(proc, 1, 0.625);
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 0));
+
+  auto renamed = juce::var(reordered).clone();
+  for (int i : {0, 1})
+    renamed[i].getDynamicObject()->setProperty("dynamicChannel", "Solo");
+  ASSERT_TRUE(proc.setDynamicAmp("amp", renamed, ""));
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_EQ(bank(proc)["channels"][0].toString(), "Solo");
+  expectDial(proc, 0, 0.25);
+
+  // Without channels the anchor's own dial position remains.
+  juce::Array<juce::var> plain{models[0].clone(), models[1].clone()};
+  for (auto& model : plain)
+    model.getDynamicObject()->removeProperty("dynamicChannel");
+  ASSERT_TRUE(proc.setDynamicAmp("amp", plain, ""));
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_EQ(bank(proc)["channels"].size(), 0);
+  expectDial(proc, 0, 0.625);
+}
+
+TEST_F(DynamicAmpTest, MidiMovesOnlyTheSelectedChannel) {
+  ASSERT_NO_FATAL_FAILURE(loadChannels(proc));
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("dynamicGain", 14));
+  const auto send = [&](int value) {
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 14, value), 0);
+    juce::AudioBuffer<float> buffer(2, 512);
+    buffer.clear();
+    proc.processBlock(buffer, midi);
+  };
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  send(38);
+  expectDial(proc, 1, 38.0 / 127);
+  // Crunch has no Gain dial. The pedal must not reach the hidden channels.
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 2));
+  send(100);
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 1));
+  expectDial(proc, 1, 38.0 / 127);
+  ASSERT_TRUE(proc.setDynamicAmpChannel("amp", 0));
+  expectDial(proc, 0, 0);
+}
+
+TEST_F(DynamicAmpTest, MidiSwitchesChannelsBeforeMovingTheirDials) {
+  ASSERT_NO_FATAL_FAILURE(loadChannels(proc));
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("dynamicChannel", 15));
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("dynamicGain", 14));
+  const auto send = [&](std::initializer_list<juce::MidiMessage> events) {
+    juce::MidiBuffer midi;
+    for (const auto& event : events)
+      midi.addEvent(event, 0);
+    juce::AudioBuffer<float> buffer(2, 512);
+    buffer.clear();
+    proc.processBlock(buffer, midi);
+    return static_cast<int>(bank(proc)["channel"]);
+  };
+  const auto cc = [](int number, int value) { return juce::MidiMessage::controllerEvent(1, number, value); };
+  // Three equal bands across the whole CC range.
+  constexpr std::pair<int, int> bands[] = {{127, 2}, {85, 1}, {86, 2}, {42, 0}, {43, 1}, {0, 0}};
+  for (const auto& [value, channel] : bands)
+    EXPECT_EQ(send({cc(15, value)}), channel) << value;
+
+  // Undo returns to the last edit, however many moves MIDI made after it.
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.5));
+  EXPECT_EQ(send({cc(14, 38), cc(15, 64)}), 1);
+  expectDial(proc, 1, 38.0 / 127);
+  EXPECT_EQ(send({cc(15, 0)}), 0);
+  expectDial(proc, 0, 0.5);
+  EXPECT_EQ(send({cc(15, 64)}), 1);
+  letAudioGoIdle();
+  ASSERT_TRUE(proc.undoChain());
+  ASSERT_TRUE(loaded(proc));
+  expectDial(proc, 0, 0);
+
+  auto* messages = juce::MessageManager::getInstance();
+  const auto note = juce::MidiMessage::noteOn(1, 40, static_cast<juce::uint8>(100));
+  proc.midiMapper.startLearn("dynamicChannel");
+  messages->runDispatchLoopUntil(20);
+  EXPECT_EQ(send({note}), 0);  // captured by Learn
+  messages->runDispatchLoopUntil(20);
+  EXPECT_EQ(send({note}), 1);
+  EXPECT_EQ(send({note, note}), 0);
+  EXPECT_EQ(send({note, note, note, note, note}), 2);
+}
+
+TEST_F(DynamicAmpTest, MidiChannelTargetSkipsAnOrdinaryBank) {
+  ASSERT_NO_FATAL_FAILURE(load());
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.5));
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("dynamicChannel", 15));
+  juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::controllerEvent(1, 15, 127), 0);
+  juce::AudioBuffer<float> buffer(2, 512);
+  buffer.clear();
+  proc.processBlock(buffer, midi);
+  expectDial(proc, 0, 0.5);
+}
+
+TEST_F(DynamicAmpTest, RejectsMalformedChannelsAndKnobNames) {
+  auto block = channelFixture();
+  const auto original = juce::JSON::parse(block["toneJson"].toString())["models"];
+  const auto accepts = [&](int row, const char* key, const juce::var& value, const char* axis = "") {
+    const auto changed = original.clone();
+    if (value.isUndefined())
+      changed[row].getDynamicObject()->removeProperty(key);
+    else
+      changed[row].getDynamicObject()->setProperty(key, value);
+    juce::String error;
+    const bool valid = DynamicAmpSettings::make(changed, axis, 100, error).layout != nullptr;
+    EXPECT_EQ(valid, error.isEmpty());
+    return valid;
+  };
+  const auto accented = [](int length) {
+    return juce::String::repeatedString(juce::String::fromUTF8("\xc3\xa9"), length);
+  };
+  EXPECT_TRUE(accepts(4, "dynamicChannel", " Crunch "));
+  EXPECT_TRUE(accepts(4, "dynamicChannel", accented(16)));
+  EXPECT_FALSE(accepts(4, "dynamicChannel", accented(17)));
+  EXPECT_FALSE(accepts(4, "dynamicChannel", juce::var::undefined()));
+  EXPECT_FALSE(accepts(4, "dynamicChannel", "  "));
+  EXPECT_FALSE(accepts(4, "dynamicChannel", 3));
+  EXPECT_FALSE(accepts(4, "dynamicChannel", "Crunch", "gain"));
+
+  EXPECT_TRUE(accepts(0, "dynamicLabels", juce::JSON::parse(R"({"gain":"Sustain","master":"Output"})")));
+  for (const char* labels : {R"({"gain":"Bass"})", R"({"gain":" bass "})", R"({"gain":""})", R"({"gain":3})",
+                             R"({"gain":"Thirteen long"})", R"({"other":"Sustain"})", R"(["Sustain"])"})
+    EXPECT_FALSE(accepts(0, "dynamicLabels", juce::JSON::parse(labels))) << labels;
+
+  auto single = original.clone();
+  for (auto& model : *single.getArray())
+    model.getDynamicObject()->setProperty("dynamicChannel", "Clean");
+  juce::String error;
+  EXPECT_EQ(DynamicAmpSettings::make(single, "", 100, error).layout, nullptr);
+
+  // Neither half of the saved form may stand alone.
+  DynamicAmpSettings::make(original, "", 100, error).write(block);
+  auto node = block.getChildWithName("DynamicAmp");
+  ASSERT_NE(DynamicAmpSettings::read(block, error).layout, nullptr) << error;
+  node.setProperty("manualAxis", "", nullptr);
+  EXPECT_EQ(DynamicAmpSettings::read(block, error).layout, nullptr);
+  EXPECT_TRUE(error.isNotEmpty());
+}
+
+TEST_F(DynamicAmpTest, BanksWithoutChannelsKeepTheirSavedFormAndMeaning) {
+  auto block = fixture(1.0);
+  models = juce::JSON::parse(block["toneJson"].toString())["models"];
+  juce::String error;
+  auto settings = DynamicAmpSettings::make(models, "", 100, error);
+  ASSERT_NE(settings.layout, nullptr) << error;
+  settings.position()[0] = 0.625f;
+  settings.write(block);
+  auto node = block.getChildWithName("DynamicAmp");
+  EXPECT_EQ(node.getNumProperties(), 3);
+  EXPECT_EQ(node.getNumChildren(), 0);
+  EXPECT_EQ(node["manualAxis"].toString(), "");
+  EXPECT_EQ(node["models"].toString(), juce::JSON::toString(models, true));
+  EXPECT_FLOAT_EQ(static_cast<float>(node["gain"]), 0.625f);
+  EXPECT_EQ(settings.toVar(false, {})["channels"].size(), 0);
+
+  // Older versions took "Fuzz 5" for a part of the amp's name, and showed
+  // Gain for a manual map whatever the captures were called.
+  const auto restore = [&](const char* low, const char* high, const char* axis) {
+    models[0].getDynamicObject()->setProperty("name", low);
+    models[1].getDynamicObject()->setProperty("name", high);
+    node.setProperty("models", juce::JSON::toString(models, true), nullptr);
+    node.setProperty("manualAxis", axis, nullptr);
+    const auto state = DynamicAmpSettings::read(block, error).toVar(false, error);
+    ASSERT_EQ(state["axes"].size(), 1) << error;
+    EXPECT_EQ(state["axes"][0]["id"].toString(), "gain");
+    EXPECT_EQ(state["axes"][0]["label"].toString(), "Gain");
+    EXPECT_FLOAT_EQ(static_cast<float>(state["axes"][0]["value"]), 0.625f);
+  };
+  restore("Atlas Fuzz 5 Gain 2", "Atlas Fuzz 5 Gain 8", "");
+  models[0].getDynamicObject()->setProperty("dynamicValues", juce::JSON::parse(R"({"gain":0.2})"));
+  models[1].getDynamicObject()->setProperty("dynamicValues", juce::JSON::parse(R"({"gain":0.8})"));
+  restore("Atlas Fuzz 2", "Atlas Fuzz 8", "custom");
+
+  // A new bank stores the caption it was set up with.
+  DynamicAmpSettings::make(models, "", 100, error).write(block);
+  block.removeChild(node, nullptr);
+  const auto state = DynamicAmpSettings::read(block, error).toVar(false, error);
+  ASSERT_EQ(state["axes"].size(), 1) << error;
+  EXPECT_EQ(state["axes"][0]["label"].toString(), "Fuzz");
+}
 
 TEST_F(DynamicAmpTest, ChecksEveryCorrectedPairEvenWhenBothCapturesMatchTheAnchor) {
   // The two nonlinear responses x +/- 2|x| both correlate with x (0.70
@@ -231,7 +780,7 @@ TEST_F(DynamicAmpTest, RestoreChecksRealA2AgainstTheSavedMiddleCapture) {
   juce::String error;
   auto settings = DynamicAmpSettings::make(models, "", 100, error);
   ASSERT_NE(settings.layout, nullptr);
-  settings.position[0] = 0.5f;
+  settings.position()[0] = 0.5f;
   settings.write(block);
   juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
   lane.appendChild(block, nullptr);
@@ -283,7 +832,7 @@ TEST_F(DynamicAmpTest, WeightRampRunsBothEnginesAcrossShortAndPartialSlices) {
   ASSERT_TRUE(amp.process(audio, *anchor, level, render));
   EXPECT_EQ(otherFrames, 2048);
   EXPECT_EQ(audio.getMagnitude(0, 0, 2048), 0.0f);
-  settings.position[0] = 1.0f;
+  settings.position()[0] = 1.0f;
   amp.setPosition(settings);
   ASSERT_TRUE(amp.process(audio, *anchor, level, render));
   EXPECT_EQ(anchorFrames, 4096);
@@ -414,7 +963,7 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
   ASSERT_NE(settings.layout, nullptr);
   juce::ValueTree tree("Block");
   tree.setProperty("type", "nam", nullptr).setProperty("activeModelId", 100, nullptr);
-  settings.position[0] = 0.5f;
+  settings.position()[0] = 0.5f;
   settings.write(tree);
   settings = DynamicAmpSettings::read(tree, error);
   ASSERT_NE(settings.layout, nullptr);
@@ -435,7 +984,7 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
       amp.setSlimmableSize(tier);
       anchor->prepare(127);
       amp.prepare(127, kFs);
-      settings.position[0] = position;
+      settings.position()[0] = position;
       if (tier != 0 || position != 0.5f)  // First render uses the saved position directly.
         amp.setPosition(settings, true);
       juce::AudioBuffer<float> actual(1, 12000);
@@ -475,13 +1024,45 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
   ASSERT_TRUE(clipped.validateAndPrepare(*beyond, 127).isEmpty());
   EXPECT_FALSE(clipped.matchesDrive());
 
+  // The pair above is measurable, so only the caption can decide here.
+  for (const char* control : {"Drive", "Fuzz"}) {
+    const auto renamed = models.clone();
+    renamed[0].getDynamicObject()->setProperty("name", "Atlas " + juce::String(control) + " 10");
+    renamed[1].getDynamicObject()->setProperty("name", "Atlas " + juce::String(control) + " 0");
+    const auto pedal = DynamicAmpSettings::make(renamed, "", 100, error);
+    ASSERT_NE(pedal.layout, nullptr) << error;
+    auto low = build(0.5f);
+    DynamicAmp::Engines high;
+    high[0] = build(2.0f);
+    DynamicAmp captioned(std::move(high), pedal);
+    ASSERT_TRUE(captioned.validateAndPrepare(*low, 127).isEmpty());
+    EXPECT_EQ(captioned.matchesDrive(), control == std::string("Drive"));
+  }
+
+  // A sweep inside a channel keeps the plain blend, even when it would match.
+  const auto split = juce::JSON::parse(R"([
+    {"id":101,"name":"Atlas Clean Gain 10","model_url":"https://test.invalid/b.nam","dynamicDrive":true,
+     "dynamicChannel":"Clean"},
+    {"id":100,"name":"Atlas Clean Gain 0","dynamicChannel":"Clean"},
+    {"id":102,"name":"Atlas Lead","model_url":"https://test.invalid/c.nam","dynamicChannel":"Lead"}
+  ])");
+  const auto channels = DynamicAmpSettings::make(split, "", 100, error);
+  ASSERT_NE(channels.layout, nullptr) << error;
+  auto low = build(0.5f);
+  DynamicAmp::Engines rest;
+  rest[0] = build(2.0f);
+  rest[2] = build(1.0f);
+  DynamicAmp channelled(std::move(rest), channels);
+  ASSERT_TRUE(channelled.validateAndPrepare(*low, 127).isEmpty());
+  EXPECT_FALSE(channelled.matchesDrive());
+
   // The actual preset loader must retain the option and publish the match.
   auto block = fixture(1.0);
   for (auto cached : block.getChildWithName("ModelCache")) {
     const auto bytes = scaled(static_cast<int>(cached["modelId"]) == 100 ? 0.5f : 2.0f).dump();
     cached.setProperty("data", juce::MemoryBlock(bytes.data(), bytes.size()), nullptr);
   }
-  settings.position[0] = 0.5f;
+  settings.position()[0] = 0.5f;
   settings.write(block);
   juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
   lane.appendChild(block, nullptr);
@@ -671,11 +1252,7 @@ TEST_F(DynamicAmpTest, FailedRestoreKeepsTheBankAndPositionThroughSaveAndRetry) 
 }
 
 TEST_F(DynamicAmpTest, PresetBackupCarriesCustomMapAndOnlyReferencedFiles) {
-  struct Temp {
-    juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                         .getChildFile("t3k-amp-test-" + juce::Uuid().toString());
-    ~Temp() { dir.deleteRecursively(); }
-  } temp;
+  TempFolder temp;
   proc.setPresetStoreForTesting(temp.dir.getChildFile("source"));
   ASSERT_NO_FATAL_FAILURE(load());
   for (int i = 0; i < 2; ++i) {
