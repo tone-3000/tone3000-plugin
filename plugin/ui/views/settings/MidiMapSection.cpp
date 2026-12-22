@@ -19,6 +19,7 @@ constexpr float kListenDimAlpha = 0.45f;
 constexpr int kListenDot = 7, kListenGap = 8;
 constexpr int kCcFieldWidth = 54;
 
+const juce::String kModelsCaption = "Previous / Next Model work the arrows on the open block's card.";
 const juce::String kEmptyCopy =
     "No mappings yet. Choose a control, then move it on your MIDI device or type its CC number.";
 const juce::String kPresetsCaption =
@@ -310,7 +311,7 @@ private:
 MidiMapSection::MidiMapSection(Services& services)
     : services_(services),
       list_(std::make_unique<ListCard>()),
-      caption_(kPresetsCaption),
+      caption_(kPresetsCaption + " " + kModelsCaption),
       channel_("MIDI Channel", "Omni listens on every channel.") {
   picker_.setPlaceholder("Choose a control");
   picker_.onChange = [this](const juce::String& targetId) { services_.midiMap.startLearn(targetId); };

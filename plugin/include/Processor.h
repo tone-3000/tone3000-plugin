@@ -277,6 +277,9 @@ public:
   // into a real bump first. The UI's ChainStore polls this (an atomic read)
   // and refetches getChainState only when it moved.
   juce::uint32 getCurrentChainRevision() const;
+  // Moves as soon as a preset switch, undo / redo, reset or project restore
+  // takes over the rig, and on no edit (see supersedeStagedPreset).
+  int getRigGeneration() const { return presetStageGeneration.load(); }
   // Single entry point for all per-block user params. Supported params:
   // "enabled" (0/1), "normalize" (0/1), "inputGain", "outputGain", "mix"
   // (normalized 0..1). Returns false for unknown blocks/params. Continuous

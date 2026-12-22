@@ -43,6 +43,9 @@ public:
   void setLoading(bool loading);
   // Signed out: DISABLED_OPACITY and inert (the owner carries the hint).
   void setDisabledLook(bool disabled);
+  // Move `delta` options along, stopping at the ends (the ‹ › steppers, or
+  // several MIDI presses at once). Inert whenever the steppers are.
+  void step(int delta);
 
   std::function<void(const juce::String& id)> onChange;
   // The list just opened (retry a failed catalog fetch).
@@ -57,7 +60,6 @@ private:
 
   int currentIndex() const;
   juce::String spokenValue(int index) const;
-  void step(int delta);
   void toggleList();
   void dismissAndSelect(const juce::String& id);
   void syncSteppers();

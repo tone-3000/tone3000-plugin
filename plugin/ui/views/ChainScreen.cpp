@@ -50,6 +50,10 @@ bool ChainScreen::back() {
   return true;
 }
 
+void ChainScreen::stepModel(int delta) {
+  if (detail_) detail_->stepModel(delta);
+}
+
 void ChainScreen::closeDetail() {
   services_.prefs.session.erase(UiPrefs::kDetailBlockId);
   if (!detail_) return;

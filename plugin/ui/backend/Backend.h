@@ -28,6 +28,8 @@ public:
     virtual void midiMapChanged() {}
     // A MIDI control mapped to the tuner fired: open or close the screen.
     virtual void tunerToggleRequested() {}
+    // MIDI controls mapped to Previous / Next Model fired: the net step.
+    virtual void modelStepRequested(int /*delta*/) {}
   };
   void addListener(Listener* l) { listeners.add(l); }
   void removeListener(Listener* l) { listeners.remove(l); }
@@ -38,6 +40,8 @@ public:
   // Chain state / history
   virtual juce::var getChainState(int knownRevision) = 0;
   virtual juce::uint32 chainRevision() = 0;
+  // Moves when something else takes over the rig, not on edits.
+  virtual int rigGeneration() = 0;
   virtual bool undoChain() = 0;
   virtual bool redoChain() = 0;
   virtual bool resetToDefault() = 0;

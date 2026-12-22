@@ -30,6 +30,8 @@ public:
 
   // Escape's Back: the open card's back arrow. False with no card open.
   bool back();
+  // The open card's model arrows, for a mapped MIDI control.
+  void stepModel(int delta);
   // Preset load / reset: close the detail view and rewind the gallery.
   void returnToGallery();
 

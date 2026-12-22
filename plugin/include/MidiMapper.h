@@ -31,6 +31,12 @@
  *   - Tuner ("tuner"): opens / closes the tuner screen. The screen is the
  *     editor's, so this does nothing while the editor is closed.
  *
+ * A sixth kind, model steps ("modelPrevious" / "modelNext"), works the ‹ ›
+ * arrows on the open block's card. They fire and add up like preset steps,
+ * but the card is the editor's: it takes a step only while a click on the
+ * arrow would count, and a step not yet delivered is dropped when the editor
+ * changes (see setModelStepHandler) or the map is restored.
+ *
  * Model: one source per target (mapping identity == targetId); one physical
  * control may drive any number of targets. A global channel filter (omni by
  * default) gates everything, program changes included. Behavior is derived
@@ -111,10 +117,22 @@ public:
   /** A mapped tuner control fired (net of parity coalescing). Set by the
       editor, which owns the tuner screen. */
   std::function<void()> onTunerToggle;
+  /** The editor's hook for mapped model prev/next controls, null to detach;
+      delta is the net step count, as for presets. Drops steps still waiting
+      for the message thread: they were pressed for the previous editor. */
+  void setModelStepHandler(std::function<void(int delta)> handler);
 
 private:
   enum class Source : int { cc = 0, note = 1 };
-  enum class Kind : int { parameter = 0, blockPower = 1, stereoMode = 2, presetStep = 3, tuner = 4 };
+  enum class Kind : int {
+    parameter = 0,
+    blockPower = 1,
+    stereoMode = 2,
+    presetStep = 3,
+    tuner = 4,
+    modelPrevious = 5,
+    modelNext = 6
+  };
 
   /** Virtual target id for the chain's stereo on/off (chain state, not an
       APVTS parameter; the UI catalog uses the same id). */
@@ -125,6 +143,10 @@ private:
   static constexpr const char* kPresetNextTarget = "presetNext";
   /** Virtual target id for the tuner screen (the UI catalog uses the same id). */
   static constexpr const char* kTunerTarget = "tuner";
+  /** Virtual target ids for the open block card's ‹ › model arrows (the UI
+      catalog uses the same ids). */
+  static constexpr const char* kModelPrevTarget = "modelPrevious";
+  static constexpr const char* kModelNextTarget = "modelNext";
 
   struct Mapping {
     juce::String targetId;
@@ -158,6 +180,7 @@ private:
 
   bool isValidTarget(const juce::String& targetId) const {
     return blockPowerTargetFor(targetId).index >= 0 || targetId == kStereoTarget ||
+           targetId == kModelPrevTarget || targetId == kModelNextTarget ||
            targetId == kPresetPrevTarget || targetId == kPresetNextTarget ||
            targetId == kTunerTarget || parameters.getParameter(targetId) != nullptr;
   }
@@ -174,6 +197,7 @@ private:
   void notifyChanged();
 
   juce::AudioProcessorValueTreeState& parameters;
+  std::function<void(int delta)> onModelStep;  // message thread only
 
   mutable juce::SpinLock mapLock;
   std::vector<Mapping> mappings;
@@ -196,6 +220,7 @@ private:
   std::atomic<int> pendingStereoToggles{0};  // flip count; parity applies
   std::atomic<int> pendingTunerToggles{0};   // flip count; parity applies
   std::atomic<int> pendingPresetSteps{0};    // signed sum of ±1 steps
+  std::atomic<int> pendingModelSteps{0};     // signed sum of ±1 steps
   std::atomic<bool> mapDirty{false};                 // gate for onChanged
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MidiMapper)

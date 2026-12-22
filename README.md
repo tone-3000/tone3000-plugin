@@ -421,6 +421,32 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   device, sample rate, buffer, channels, Hear Yourself, MIDI inputs, and the
   saved session state above.
 
+### Stepping models from a footswitch
+
+In **Plugin Settings > MIDI Mapping**, choose **Previous Model** or **Next
+Model** and press the switch (a CC or a note), or type its CC number. Then open
+a block. Each press does what the ‹ › arrows on its card do:
+
+- It loads the previous or next model of that tone and stops at either end.
+  Undo takes one step back.
+- Presses that arrive before the plugin gets to them are added up and load one
+  model: two **Next** presses go two along, and a **Next** and a **Previous**
+  cancel out.
+- Local folders work signed out. TONE3000 tones need a sign-in and their model
+  list, which loads when the card opens.
+- Nothing happens while the arrows are off screen: in the chain view, a card's
+  EQ or info view, the tuner, the tone browser or Settings, behind a dialog, or
+  with the plugin window closed. The same goes for a bypassed block, whose
+  arrows are off, and while the last step waits for TONE3000 to renew the
+  sign-in. Those presses are not kept for later.
+- A preset change replaces the whole chain, so a step sent along with it,
+  while it is still loading, or still waiting for the sign-in, can be lost.
+
+Set the switch to momentary. One that alternates between 127 and 0 on each
+press steps every other time, because 0 after a high value reads as a release.
+The mapping is saved with the session; versions without these controls ignore
+it and drop it when they save.
+
 ### DSP tests
 
 A GoogleTest suite pins the chain's DSP invariants against the real model and

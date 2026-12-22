@@ -115,6 +115,11 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
         pendingPresetSteps.fetch_add(mapping.presetDelta);
         triggerAsyncUpdate();
         return;
+      case Kind::modelPrevious:
+      case Kind::modelNext:
+        pendingModelSteps.fetch_add(mapping.kind == Kind::modelNext ? 1 : -1);
+        triggerAsyncUpdate();
+        return;
       case Kind::parameter: {
         auto& param = *mapping.param;
         param.setValueNotifyingHost(param.getValue() < 0.5f ? 1.0f : 0.0f);
@@ -217,6 +222,8 @@ MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source
   const Kind kind = presetDelta != 0          ? Kind::presetStep
                     : targetId == kStereoTarget ? Kind::stereoMode
                     : targetId == kTunerTarget  ? Kind::tuner
+                    : targetId == kModelPrevTarget ? Kind::modelPrevious
+                    : targetId == kModelNextTarget ? Kind::modelNext
                     : block.index >= 0          ? Kind::blockPower
                                                 : Kind::parameter;
   auto* param = kind == Kind::parameter ? parameters.getParameter(targetId) : nullptr;
@@ -224,6 +231,11 @@ MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source
   const bool toggle = kind != Kind::parameter || source == Source::note ||
                       (param != nullptr && param->isBoolean());
   return {targetId, kind, param, block.index, block.right, presetDelta, source, number, toggle};
+}
+
+void MidiMapper::setModelStepHandler(std::function<void(int delta)> handler) {
+  onModelStep = std::move(handler);
+  pendingModelSteps.store(0);
 }
 
 void MidiMapper::notifyChanged() {
@@ -260,6 +272,10 @@ void MidiMapper::handleAsyncUpdate() {
   for (int index = 0; rightToggles != 0; ++index, rightToggles >>= 1)
     if ((rightToggles & 1) != 0 && onBlockPowerToggle)
       onBlockPowerToggle(index, true);
+
+  // Dropped, not kept for later, while no editor is open.
+  if (const int steps = pendingModelSteps.exchange(0); steps != 0 && onModelStep)
+    onModelStep(steps);
 
   if (pendingStereoToggles.exchange(0) % 2 != 0 && onStereoToggle)
     onStereoToggle();
@@ -317,5 +333,6 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     mappings = std::move(restored);
   }
+  pendingModelSteps.store(0);  // the old map can fire no more
   notifyChanged();
 }
