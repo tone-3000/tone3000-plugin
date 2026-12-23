@@ -414,6 +414,135 @@ TEST_P(NamEngineTest, PhaseForkMatchesSerialBitExact) {
   }
 }
 
+// Resting (see the NamEngine.h header): between two takes of noise the input
+// is silent for longer than the model remembers. The engine must stop running
+// the model, and still put out what models that never stop put out, up to and
+// after the first note back.
+TEST_P(NamEngineTest, RestsOnSilenceAndWakesAsIfItHadRun) {
+  juce::MemoryBlock bytes;
+  ASSERT_TRUE(testFile(GetParam().file).loadFileAsData(bytes));
+  const auto* begin = static_cast<const char*>(bytes.getData());
+  const nlohmann::json config = nlohmann::json::parse(begin, begin + bytes.getSize());
+
+  for (const int factor : {1, 4}) {
+    SCOPED_TRACE("factor " + juce::String(factor));
+    const int perPhase = 64, block = perPhase * factor;
+    auto engine = makeNamEngine(testFile(GetParam().file), factor, factor);
+    engine->prepare(block);
+
+    std::vector<std::unique_ptr<nam::DSP>> models;
+    for (int p = 0; p < factor; ++p) {
+      models.push_back(nam::get_dsp(config));
+      models.back()->ResetAndPrewarm(kFs, perPhase + 1);
+    }
+
+    const int take = 20, memory = engine->getWarmupFrames() / block + 1, pause = memory + 20;
+    auto in = makeNoise((take + pause + take) * block, 90210 + factor, 0.5f);
+    std::fill_n(in.begin() + take * block, pause * block, 0.0f);
+
+    juce::AudioBuffer<float> buffer(2, block);
+    std::vector<double> phaseIn(perPhase), phaseOut(perPhase);
+    int restedBlocks = 0;
+    for (int b = 0; b < take + pause + take; ++b) {
+      SCOPED_TRACE("block " + juce::String(b));
+      const float* src = in.data() + b * block;
+      buffer.copyFrom(0, 0, src, block);
+      buffer.copyFrom(1, 0, src, block);
+      engine->process(buffer);
+
+      if (b < take + memory || b >= take + pause) {
+        ASSERT_FALSE(engine->isResting());
+      }
+      restedBlocks += engine->isResting() ? 1 : 0;
+
+      for (int p = 0; p < factor; ++p) {
+        for (int i = 0; i < perPhase; ++i)
+          phaseIn[static_cast<size_t>(i)] = src[i * factor + p];
+        NAM_SAMPLE* ins[] = {phaseIn.data()};
+        NAM_SAMPLE* outs[] = {phaseOut.data()};
+        models[static_cast<size_t>(p)]->process(ins, outs, perPhase);
+        for (int i = 0; i < perPhase; ++i) {
+          const auto expected = static_cast<float>(phaseOut[static_cast<size_t>(i)]);
+          ASSERT_NEAR(buffer.getSample(0, i * factor + p), expected, 1e-6f);
+          ASSERT_EQ(buffer.getSample(1, i * factor + p), buffer.getSample(0, i * factor + p));
+        }
+      }
+    }
+    EXPECT_GE(restedBlocks, 15);
+  }
+}
+
+// A second voice that joins during a rest must be warmed up by running, not by
+// resting along, and both must wake to their own channel. Then a new tier:
+// the engine runs it before it rests on it.
+TEST_P(NamEngineTest, RestDoesNotSkipAVoiceOrATier) {
+  const int block = 256;
+  auto engine = makeNamEngine(testFile(GetParam().file), 1, 1, /*voices=*/2);
+  engine->prepare(block);
+  auto left = makeNamEngine(testFile(GetParam().file), 1, 1);
+  auto right = makeNamEngine(testFile(GetParam().file), 1, 1);
+  left->prepare(block);
+  right->prepare(block);
+  const int memory = engine->getWarmupFrames() / block + 1;
+
+  juce::AudioBuffer<float> stereo(2, block), monoL(1, block), monoR(1, block);
+  unsigned seed = 700;
+  const auto run = [&](NamEngine::Voices mode, bool playing) {
+    for (int ch = 0; ch < 2; ++ch) {
+      const auto in = makeNoise(block, seed++, playing ? 0.5f : 0.0f);
+      stereo.copyFrom(ch, 0, in.data(), block);
+    }
+    monoL.copyFrom(0, 0, stereo, 0, 0, block);
+    monoR.copyFrom(0, 0, stereo, 1, 0, block);
+    engine->process(stereo, nullptr, mode);
+    left->process(monoL);
+    right->process(monoR);
+    for (int i = 0; i < block; ++i) {
+      ASSERT_NEAR(stereo.getSample(0, i), monoL.getSample(0, i), 1e-6f);
+      if (mode == NamEngine::Voices::Two) {
+        ASSERT_NEAR(stereo.getSample(1, i), monoR.getSample(0, i), 1e-6f);
+      }
+    }
+  };
+
+  for (int b = 0; b < 8; ++b)
+    run(NamEngine::Voices::One, true);
+  for (int b = 0; b < memory + 4; ++b)
+    run(NamEngine::Voices::One, false);
+  EXPECT_TRUE(engine->isResting());
+
+  for (int b = 0; b < memory; ++b) {
+    run(NamEngine::Voices::Warming, false);
+    ASSERT_FALSE(engine->isResting()) << "warm-up block " << b;
+  }
+  for (int b = 0; b < 8; ++b)
+    run(NamEngine::Voices::Two, true);
+  for (int b = 0; b < memory + 4; ++b)
+    run(NamEngine::Voices::Two, false);
+  EXPECT_TRUE(engine->isResting());
+
+  for (auto* e : {engine.get(), left.get(), right.get()})
+    e->setSlimmableSize(0.0);
+  run(NamEngine::Voices::Two, false);
+  EXPECT_FALSE(engine->isResting());
+  for (int b = 0; b < 8; ++b)
+    run(NamEngine::Voices::Two, true);
+}
+
+// Only silence to the bit counts: the faintest signal keeps the model running.
+TEST_P(NamEngineTest, DoesNotRestOnAQuietSignal) {
+  const int block = 256;
+  auto engine = makeNamEngine(testFile(GetParam().file), 1, 1);
+  engine->prepare(block);
+  const auto in = makeNoise(block, 4242, 1e-7f);
+  juce::AudioBuffer<float> buffer(1, block);
+  for (int b = 0; b < 2 * engine->getWarmupFrames() / block; ++b) {
+    buffer.copyFrom(0, 0, in.data(), block);
+    engine->process(buffer);
+    ASSERT_FALSE(engine->isResting()) << "block " << b;
+  }
+}
+
 // Dual mono voices (see the NamEngine.h header): a two-voice engine fed a
 // stereo buffer with `dualMono` set must compute, on each channel, exactly
 // what a fresh single-voice engine computes on that channel alone. This is
