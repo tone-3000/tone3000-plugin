@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -177,6 +178,61 @@ TEST(RtWorkerPoolTest, NestedForkJoinRunsEveryLeaf) {
 
   for (size_t i = 0; i < leaves.size(); ++i)
     EXPECT_EQ(leaves[i].load(), kIterations) << "leaf " << i;
+}
+
+// A lane that was just forked forks its phases while the worker it woke is
+// still on its way. That fork must wake another worker, or one of the three
+// jobs waits for the others although a worker is free. Each job waits for all
+// three to have started. Parked workers also look by themselves every
+// kParkTimeoutMs; the wait is a tenth of that, so this rescues few rounds.
+TEST(RtWorkerPoolTest, NestedForkWakesAnotherWorker) {
+  if (juce::SystemStats::getNumCpus() < 3)
+    GTEST_SKIP() << "needs two workers beside the calling thread";
+  RtWorkerPool pool;
+  pool.start(kRate, kBlock, 2);
+
+  constexpr int kRounds = 20;
+  int roundsTogether = 0;
+  for (int round = 0; round < kRounds; ++round) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));  // let the workers park
+
+    struct Ctx {
+      RtWorkerPool* pool;
+      std::atomic<int> started{0};
+      std::atomic<int> sawAll{0};
+
+      static void leaf(void* c) {
+        auto& ctx = *static_cast<Ctx*>(c);
+        ctx.started.fetch_add(1);
+        const auto giveUp =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(RtWorkerPool::kParkTimeoutMs / 10);
+        while (ctx.started.load() < 3 && std::chrono::steady_clock::now() < giveUp) {
+        }
+        if (ctx.started.load() == 3)
+          ctx.sawAll.fetch_add(1);
+      }
+    } ctx{&pool};
+
+    struct Lane {
+      Ctx* ctx;
+      bool forks;
+    } lanes[2] = {{&ctx, true}, {&ctx, false}};
+    void* laneCtxs[2] = {&lanes[0], &lanes[1]};
+    pool.forkJoin(
+        [](void* c) {
+          auto& lane = *static_cast<Lane*>(c);
+          void* leafCtxs[2] = {lane.ctx, lane.ctx};
+          if (lane.forks)
+            lane.ctx->pool->forkJoin(&Ctx::leaf, leafCtxs, 2);
+          else
+            Ctx::leaf(lane.ctx);
+        },
+        laneCtxs, 2);
+    roundsTogether += ctx.sawAll.load() == 3 ? 1 : 0;
+  }
+  // Not all of them: a busy machine can hold a woken worker back. Without a
+  // worker of its own for each fork, 0 to 9 of 20 make it.
+  EXPECT_GE(roundsTogether, 13) << "forked jobs waited although a worker was parked";
 }
 
 // Saturate the slot registry: kMaxJobs outer jobs each forking kMaxJobs
