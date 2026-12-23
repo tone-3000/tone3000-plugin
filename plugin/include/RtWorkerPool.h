@@ -313,13 +313,16 @@ private:
   /** Signal up to `maxWakes` currently-parked workers (see the parked-mask
       note in the header comment). Busy workers rescan after their current
       job anyway, and the joiner steals whatever nobody claims, so waking
-      fewer than `maxWakes` is a throughput hint gone soft, never a stall. */
+      fewer than `maxWakes` is a throughput hint gone soft, never a stall.
+      Whoever clears a worker's bit wakes it: a worker takes a while to get
+      going, and a fork that comes in the meantime (the phases of a lane
+      that was itself just forked) must find another one. */
   void wakeParkedWorkers(int maxWakes) {
     const juce::uint32 parked = parkedMask.load(std::memory_order_relaxed);
-    if (parked == 0)
-      return;
     for (size_t i = 0; i < workers.size() && maxWakes > 0; ++i) {
-      if ((parked & (1u << i)) != 0) {
+      const juce::uint32 bit = 1u << i;
+      if ((parked & bit) != 0 &&
+          (parkedMask.fetch_and(~bit, std::memory_order_relaxed) & bit) != 0) {
         workers[i]->wake.signal();
         --maxWakes;
       }
@@ -398,8 +401,9 @@ private:
   std::array<Slot, kMaxJobs> slots;
   std::vector<std::unique_ptr<Worker>> workers;
   std::atomic<int> aliveWorkers{0};
-  // Bit i set = worker i is parked on its wake event (kMaxJobs - 1 workers
-  // max, so 32 bits always suffice). See the wakeup note up top.
+  // Bit i set = worker i is parked on its wake event and nobody has woken it
+  // yet (kMaxJobs - 1 workers max, so 32 bits always suffice). See the wakeup
+  // note up top.
   std::atomic<juce::uint32> parkedMask{0};
 
   // The workgroup handed over by setAudioWorkgroup, consumed by the worker
