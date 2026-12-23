@@ -624,7 +624,7 @@ private:
   // Helper methods
   // Attenuation-only unit-energy gain for an IR file, matched to what the
   // convolver actually runs (rate-corrected, same length cap). `maxIrFileSamples`
-  // is in the file's own sample rate, like the cap passed to loadImpulseResponse.
+  // is in the file's own sample rate, like the loader's own cap.
   float computeIrNormalizationGain(const juce::File& irFile, size_t maxIrFileSamples);
   juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
   
@@ -658,12 +658,6 @@ private:
       block size times the current oversampling factor. */
   int chainDomainBlockSize() const noexcept;
 
-  /** The block size IR convolvers are prepared with right now: the base
-      block capped at kIrConvolverMaxBlockSize (see ChainBlock.h). */
-  int irConvolverBlockSize() const noexcept {
-    return irConvolverBlockSizeFor(chainBaseBlockSize());
-  }
-
   /** The effective chain rate: kChainBaseSampleRate × oversampling factor.
       Safe from any thread (the factor is atomic; it only changes inside the
       full re-prepare paths, never under the audio thread's feet). */
@@ -679,20 +673,14 @@ private:
     // apply step re-prepares when this is smaller than the live domain size.
     // (An oversampling *factor* change in flight is handled separately: NAM
     // engines carry their phase count and get re-queued by the apply step;
-    // IR convolvers are rate-independent and always built at the base rate.)
+    // IR convolvers depend on neither: they run at the base rate and take
+    // blocks of any size.)
     int preparedBlockSize = 0;
-
-    // The block size the convolvers were prepared with (irConvolverBlockSize
-    // at prepare time). The apply step re-prepares them when the live value
-    // differs: a restore-time load sees the 4096 default before prepareToPlay
-    // reports the real host block, and would otherwise sit at the cap on a
-    // host that really runs 64.
-    int preparedIrBlockSize = 0;
 
     std::unique_ptr<NamEngine> namEngine;
 
-    std::unique_ptr<juce::dsp::Convolution> convolverMono;
-    std::unique_ptr<juce::dsp::Convolution> convolverStereo;
+    std::unique_ptr<IrConvolver> convolverMono;
+    std::unique_ptr<IrConvolver> convolverStereo;
     std::unique_ptr<IrTail> irTailMono, irTailStereo;
     int irNumChannels = 1;
     int irLengthBaseSamples = 0;  // base-rate kernel length (tail reporting)

@@ -1,27 +1,17 @@
-// IR CPU vs the host's *promised* maximum block size (github issue #146).
+// IR CPU and sound vs the host's *promised* maximum block size (github issue
+// #146).
 //
-// juce::dsp::Convolution sizes its FFT partition from the maximumBlockSize
-// it is prepared with and runs a full FFT pair of that size on every
-// process() call. Ardour promises 8192 to every LV2 plugin while running
-// 64-sample cycles, so a convolver prepared from the host's promise makes
-// one IR block cost ~85% of a core. The processor caps the convolver's
-// prepared block at kIrConvolverMaxBlockSize and chunks larger blocks
-// (ChainBlock.h), so an oversized promise can't inflate what a callback
-// costs, while hosts at or below the cap get the partition of their own
-// block size.
+// Ardour promises 8192 to every LV2 plugin while running 64-sample cycles. A
+// convolver that sizes its FFT partition from the promise and runs a full FFT
+// pair on every call (juce::dsp::Convolution) makes one IR block cost ~85% of
+// a core there. IrConvolver has one partition size and takes blocks of any
+// size, so neither the promise nor the callback size should show.
 //
-// Three guards:
-//  - the sizing policy itself (irConvolverBlockSizeFor): identity up to the
-//    cap, so honest small-buffer hosts are prepared at their own size;
-//  - CPU: the partition size is invisible from outside the processor and
-//    CPU is its only symptom. The pinned gap is ~45x uncapped (promise 8192
-//    vs 64) against ~1.7x capped (a 256 partition fed 64 does a
-//    512-point FFT pair per call where a 64 partition does 256-point), so a
-//    3x bound leaves margin both ways, and taking the fastest of several
-//    runs keeps a busy machine from inflating either side;
-//  - sound: the whole processor (island, chunking, normalization) must
-//    render the same audio whatever block size the host promises or
-//    actually delivers.
+// Two guards, through the whole processor (island, tail, normalization):
+//  - CPU: 3x between an honest and an oversized promise leaves margin for a
+//    busy machine (it was ~45x), as does the fastest of several runs;
+//  - sound: the same audio whatever block size the host promises or delivers,
+//    and the same as juce::dsp::Convolution makes of the file.
 #include "chain_test_helpers.h"
 
 #include <gtest/gtest.h>
@@ -132,24 +122,12 @@ double fastestOf(int runs, const char* irFile, const juce::String& gear, int pro
 
 }  // namespace
 
-TEST(IrBlockSizeTest, ConvolverBlockSizeIsHostBlockCappedAtMax) {
-  // The promise for honest hosts: at or below the cap the convolver is
-  // prepared at exactly the host's base block. Only above the cap does the
-  // size change.
-  for (int hostBlock : {1, 32, 64, 70, 128, 255, 256})
-    EXPECT_EQ(irConvolverBlockSizeFor(hostBlock), hostBlock) << "host block " << hostBlock;
-  for (int hostBlock : {257, 512, 1000, 1024, 4096, 8192})
-    EXPECT_EQ(irConvolverBlockSizeFor(hostBlock), kIrConvolverMaxBlockSize)
-        << "host block " << hostBlock;
-  EXPECT_EQ(irConvolverBlockSizeFor(0), 1) << "never prepare(0)";
-}
-
 TEST(IrBlockSizeTest, IrCpuDoesNotScaleWithPromisedMaxBlockSize) {
   struct Ir {
     const char* file;
     const char* gear;
   };
-  // Both engines the loader builds: uniform (cab) and NonUniform (reverb).
+  // Without (cab) and with (reverb) a tail.
   for (const Ir ir : {Ir{"cab-ir-test.wav", "cab"}, Ir{"reverb-ir-mono-test.wav", "space"}}) {
     const double honest = fastestOf(3, ir.file, ir.gear, kRealBlock);
     const double ardour = fastestOf(3, ir.file, ir.gear, 8192);
@@ -160,22 +138,13 @@ TEST(IrBlockSizeTest, IrCpuDoesNotScaleWithPromisedMaxBlockSize) {
 }
 
 TEST(IrBlockSizeTest, IrSoundIsIndependentOfPromisedAndDeliveredBlockSize) {
-  // The sound-side half of the capped partition. Through the *whole*
-  // processor (the IR block's base-rate island, processConvolverInChunks,
-  // unit-energy normalization), the rendered audio must not depend on the
-  // block size the host promised at prepare, nor on how many frames each
-  // callback actually carries. Reference: a host that promises 64 and
-  // delivers 64 (Reaper-style). Against it: Ardour's 8192 promise with 64
-  // delivered; a 512 host (two 256 chunks per call); a 1000 host (chunks
-  // straddle the 256 partition, the awkward case); and an 8192 host that
-  // really delivers 8192 (32 chunks per call).
+  // Reference: a host that promises 64 and delivers 64 (Reaper-style).
+  // Against it: Ardour's 8192 promise with 64 delivered; hosts that deliver
+  // several partitions per call; and a 1000 host, whose blocks straddle them
+  // (the awkward case).
   //
-  // Bound: -80 dB relative to peak. A different partition or delivered block
-  // size changes the order float FFT convolution accumulates in, and that
-  // alone measures ~1.5e-5 relative here (the same spread uncapped
-  // convolvers show between hosts of different block sizes). A real bug (a
-  // dropped chunk, a wrong partition, a misaligned overlap) is at the 1e-1
-  // level.
+  // Bound: -80 dB relative to peak. A real bug (a dropped chunk, a wrong
+  // partition, a misaligned overlap) is at the 1e-1 level.
   struct Host {
     int promised;
     int delivered;
@@ -252,17 +221,20 @@ TEST(IrBlockSizeTest, ReverbIrTailDoesNotSpikeOneCallback) {
   EXPECT_EQ(renderLeft(*offline, in, kBlock), out) << "the tail thread lost or moved samples";
 }
 
-TEST(IrBlockSizeTest, ReverbRenderEqualsOneJuceConvolution) {
-  constexpr const char* kIr = "reverb-ir-stereo-test.wav";
+namespace {
+
+// The left channel a one-IR rig renders against what one
+// juce::dsp::Convolution makes of the same file.
+void expectRenderEqualsJuceConvolution(const char* irFile, const juce::String& gear) {
   auto in = makeNoise(2 * static_cast<int>(kFs), 2027, 0.25f);
   in.insert(in.begin(), static_cast<size_t>(kFs), 0.0f);
-  auto proc = makeIrProcessor(kIr, "space", kRealBlock);
+  auto proc = makeIrProcessor(irFile, gear, kRealBlock);
   proc->parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
   proc->setNonRealtime(true);
   const auto actual = renderLeft(*proc, in, kRealBlock);
 
   juce::dsp::Convolution convolver;
-  convolver.loadImpulseResponse(testFile(kIr), juce::dsp::Convolution::Stereo::yes,
+  convolver.loadImpulseResponse(testFile(irFile), juce::dsp::Convolution::Stereo::yes,
                                 juce::dsp::Convolution::Trim::yes, 0,
                                 juce::dsp::Convolution::Normalise::no);
   convolver.prepare({kFs, static_cast<juce::uint32>(kRealBlock), 2});
@@ -285,7 +257,26 @@ TEST(IrBlockSizeTest, ReverbRenderEqualsOneJuceConvolution) {
     maxDiff = std::max(maxDiff, std::abs(actual[i] - gain * expected[i]));
   }
   ASSERT_GT(peak, 1e-3f);
-  EXPECT_LT(maxDiff, peak * 1e-4f) << "the split IR renders differently from one convolution";
+  EXPECT_LT(maxDiff, peak * 1e-4f) << irFile << " renders differently from one convolution";
+}
+
+}  // namespace
+
+TEST(IrBlockSizeTest, IrRenderEqualsOneJuceConvolution) {
+  expectRenderEqualsJuceConvolution("reverb-ir-stereo-test.wav", "space");
+  expectRenderEqualsJuceConvolution("cab-ir-test.wav", "cab");
+
+  // The same cab labelled 44.1 kHz, so that it has to be resampled.
+  juce::MemoryBlock wav;
+  ASSERT_TRUE(testFile("cab-ir-test.wav").loadFileAsData(wav));
+  constexpr int kSampleRateField = 24;
+  ASSERT_EQ(juce::ByteOrder::littleEndianInt(static_cast<char*>(wav.getData()) + kSampleRateField),
+            48000u);
+  const auto rate = juce::ByteOrder::swapIfBigEndian(44100u);
+  wav.copyFrom(&rate, kSampleRateField, sizeof(rate));
+  const juce::TemporaryFile resampled("_44k.wav");
+  ASSERT_TRUE(resampled.getFile().replaceWithData(wav.getData(), wav.getSize()));
+  expectRenderEqualsJuceConvolution(resampled.getFile().getFullPathName().toRawUTF8(), "cab");
 }
 
 TEST(IrBlockSizeTest, ReverbTailSurvivesASplitDeviceBuffer) {
