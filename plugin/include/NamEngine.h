@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
 #include <memory>
 #include <vector>
 #include "NAM/dsp.h"
@@ -54,6 +55,14 @@
  * nothing downstream hears it. The model's memory is finite (its receptive
  * field), so after getWarmupFrames() of this voice 1 holds exactly voice
  * 0's history and Voices::Two starts from two matched voices.
+ *
+ * Resting:
+ * A model whose input has held one value for longer than its memory puts out
+ * one value too, and its history no longer changes. A track that plays
+ * nothing is exactly that, so process() then repeats the value instead of
+ * running the model, and the first sample that differs finds the model in
+ * the state it would have been in. Only an input that is constant to the bit
+ * counts: hiss, a noise floor or a fading tail always run.
  *
  * Multi-core:
  * Every (voice, phase) instance is fully independent (separate model,
@@ -125,6 +134,9 @@ public:
   void process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool = nullptr,
                Voices voiceMode = Voices::One);
 
+  /** The last process() call ran no model (see Resting above). */
+  bool isResting() const noexcept { return resting; }
+
   /** Chain-domain frames of Voices::Warming after which a voice that sat
       out matches voice 0: the model's receptive field, across its phases. */
   int getWarmupFrames() const { return primary().GetPrewarmSamples() * phases; }
@@ -172,6 +184,12 @@ private:
       one model config, so levels/loudness/rate are identical). */
   nam::DSP& primary() const { return *instances.front(); }
 
+  /** Whether every active voice's input has held one value for longer than
+      the model remembers, and its output with it. Audio thread, once per
+      process() call. */
+  bool canRest(const juce::AudioBuffer<float>& buffer, int activeVoices, int outputVoices) noexcept;
+  void wake() noexcept;
+
   /** Flat index of (voice, phase) in `instances` and the I/O slot arrays. */
   int slotIndex(int voice, int phase) const noexcept { return voice * phases + phase; }
 
@@ -201,6 +219,17 @@ private:
   // but tracking the offset keeps every instance's sample stream continuous
   // even if a defensive slice path hands over a partial block.
   int phaseOffset = 0;
+
+  // Resting (see the header comment), per voice.
+  struct HeldInput {
+    float value = 0.0f;
+    int frames = 0;
+  };
+  std::array<HeldInput, kMaxVoices> heldInput;
+  std::array<float, kMaxVoices> lastOutput{};
+  int flatOutputVoices = 0;  // voices whose last output was one value; 0 = not all of them
+  int memoryFrames = 0;      // getWarmupFrames(), cached for the audio thread
+  bool resting = false;
 
   bool isPrepared = false;
   int maxBlockSize = 0;
