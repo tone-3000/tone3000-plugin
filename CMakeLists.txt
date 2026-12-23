@@ -182,6 +182,27 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMMAND_ERROR_IS_FATAL ANY
         )
     endif()
+
+    # JUCE's ALSA driver lists devices from ALSA's name hints, which leave out
+    # any card alsa-lib has no config for: Focusrite Red, Thunderbolt Clarett
+    # and more (#451). List every card directly as a hw: device instead, next to
+    # the hints that don't belong to a card ("default", "pulse"), and say so when
+    # one is busy (hw: devices can't be shared with PipeWire or other apps).
+    set(_juce_alsa_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/juce-linux-alsa-cards.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_juce_alsa_patch}")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --reverse --check "${_juce_alsa_patch}"
+        WORKING_DIRECTORY "${LIB_DIR}/juce"
+        RESULT_VARIABLE _juce_alsa_already_applied
+        ERROR_QUIET
+    )
+    if (NOT _juce_alsa_already_applied STREQUAL "0")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change "${_juce_alsa_patch}"
+            WORKING_DIRECTORY "${LIB_DIR}/juce"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+    endif()
 endif()
 
 # iOS: the explicit-rate shortcut skips the normal scan's final rate

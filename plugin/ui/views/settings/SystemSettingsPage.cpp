@@ -310,7 +310,10 @@ void SystemSettingsPage::sync() {
       error_.isNotEmpty() ? error_ : deviceFailed ? juce::String::fromUTF8("The audio device couldn\xe2\x80\x99t be opened.") : juce::String();
   setShown(micDenied_, s.micPermission == MicPermission::denied);
   if (inlineError.isNotEmpty())
-    inlineError_.setContent(boldThen(inlineError, " Plug the interface back in, hit Retry, or choose another device."));
+    inlineError_.setContent(boldThen(
+        inlineError, s.currentType == "ALSA"
+                         ? " If something else is using it, stop that and select it again, or choose another device."
+                         : " Plug the interface back in, hit Retry, or choose another device."));
   setShown(inlineError_, inlineError.isNotEmpty());
   const auto& warning = services_.audioDevice.warning();
   inlineWarning_.setContent(boldThen(warning, {}));
