@@ -374,6 +374,8 @@ target_sources(${PROJECT_NAME}
         src/ContentHash.cpp
         include/ChainHistory.h
         include/ImageDeck.h
+        include/IrConvolver.h
+        src/IrConvolver.cpp
         include/Spread.h
         src/Spread.cpp
         include/StereoOffset.h

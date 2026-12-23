@@ -78,8 +78,7 @@ public:
       of every layer's history on each call, however few frames the call
       carries, so preparing from the host's promised maximum makes small
       callbacks expensive: an AUv3 host promises 4096 and runs 64, where one
-      model costs 2-3x (github issue #328). Same idea as
-      kIrConvolverMaxBlockSize. */
+      model costs 2-3x (github issue #328). */
   static constexpr int kMaxInstanceBlockSize = 256;
 
   /** Takes ownership of the model instances, all built from the same model

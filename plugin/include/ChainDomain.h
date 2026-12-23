@@ -3,8 +3,8 @@
 // The chain domain: everything between the input stage and the post-chain
 // stereo stages runs at kChainBaseSampleRate × oversampling factor.
 //
-// NAM A2 models are trained at 48 kHz and IRs are loaded at whatever rate the
-// convolver is prepared with, so instead of resampling per block (and paying
+// NAM A2 models are trained at 48 kHz and IRs are resampled to it when they
+// load, so instead of resampling per block (and paying
 // the round trip between every NAM at a non-48k host), the whole chain stage
 // is wrapped in ONE stereo resampling boundary, with an optional power-of-two
 // oversampler (see ChainOversampler.h) nested inside it:

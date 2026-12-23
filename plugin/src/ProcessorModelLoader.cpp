@@ -22,8 +22,8 @@
 // milliseconds) and convolution-reverb IRs (whole seconds). ONE length
 // cutoff (kShortIrMaxSeconds) splits every IR into short or long, and that
 // split drives everything downstream:
-//   short: uniform zero-latency engine, -18 dB output pad, 100% default mix
-//   long:  head + threaded tail,         no output pad,     50% default mix
+//   short: one zero-latency convolver, -18 dB output pad, 100% default mix
+//   long:  head + threaded tail,       no output pad,     50% default mix
 // The engine choice is always by length (a CPU decision, inaudible). The
 // audible pair (pad, default mix) is by length only when the tone's catalog
 // gear doesn't already say what the IR is; see irIsLongFor.
@@ -1103,14 +1103,13 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
 
       out.success = true;
     } else {
-      // IRs go through the JUCE convolution/format-reader API, which wants a
-      // file. The TemporaryFile's random leaf name (plus the right extension)
+      // IRs go through the JUCE format-reader API, which wants a file. The
+      // TemporaryFile's random leaf name (plus the right extension)
       // keeps the model's display name (which may contain characters that are
       // illegal in file names) out of the path, and its destructor deletes
       // the file on every exit path (success, early return, exception).
-      // Nothing needs the file after this scope: loadImpulseResponse copies
-      // the bytes into memory when prepare() drains the convolver's queue,
-      // and later re-prepares rebuild from that copy, never from the file.
+      // Nothing needs the file after this scope: its samples are read into
+      // memory below.
       // (Files leaked here by older builds are swept at startup, see
       // cleanLeakedIrTempFiles.)
       const juce::TemporaryFile scopedIrFile("_ir.wav");
@@ -1126,122 +1125,78 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       formatManager.registerBasicFormats();
       std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(tempFile));
 
-      if (!reader) {
+      if (!reader || reader->lengthInSamples <= 0) {
         juce::Logger::writeToLog("[ModelLoader] Failed to read IR file: " + filename);
         return out;
       }
 
       // The load cap is a time bound, not a fixed sample count; truncating
-      // a multi-second reverb IR audibly chops its decay. It is passed to
-      // JUCE in *file-rate* samples (truncation happens before the convolver
-      // resamples to the base rate).
+      // a multi-second reverb IR audibly chops its decay. It is in
+      // *file-rate* samples (truncation happens before the resampling to the
+      // base rate).
       const double fileSampleRate =
           reader->sampleRate > 0.0 ? reader->sampleRate : kChainBaseSampleRate;
       const auto maxIrFileSamples = static_cast<size_t>(kMaxIrSeconds * fileSampleRate);
       const juce::int64 fileSamplesToLoad = std::min<juce::int64>(
           reader->lengthInSamples, static_cast<juce::int64>(maxIrFileSamples));
-      // Upper bound on the engine's kernel length at the base rate; the
-      // authoritative (trimmed) length is read back off the built engine
-      // below; a cab IR padded with trailing silence must still classify
-      // as short for the level logic.
-      const int irLengthUpperBound = static_cast<int>(std::llround(
-          static_cast<double>(fileSamplesToLoad) * kChainBaseSampleRate / fileSampleRate));
       const int irNumChannels = juce::jlimit(1, 2, static_cast<int>(reader->numChannels));
+      juce::AudioBuffer<float> fileIr(irNumChannels, static_cast<int>(fileSamplesToLoad));
+      reader->read(fileIr.getArrayOfWritePointers(), irNumChannels, 0, fileIr.getNumSamples());
 
-      // Engine by the short/long cutoff. The engine must be constructed
-      // before the trimmed size is known, so this one decision uses the
-      // pre-trim upper bound; a silence-padded cab merely lands on the
-      // non-uniform engine, a CPU choice, not an audible one. All audible
-      // logic (output pad, default mix) uses the trimmed length below.
-      const bool engineLongIr = irLengthUpperBound > kShortIrMaxBaseSamples;
-      // IR convolution always runs at the base rate: when the chain is
-      // oversampled, the block's island (ChainBlock::irBaseRateIsland) hands
-      // the convolver base-rate frames, and the RT path never passes more
-      // than kIrConvolverMaxBlockSize of them per call. So the spec is
-      // factor-independent: base rate, base block size capped at that.
-      const int irBlockSize = irConvolverBlockSize();
-      out.preparedIrBlockSize = irBlockSize;
-      juce::dsp::ProcessSpec spec{kChainBaseSampleRate, static_cast<juce::uint32>(irBlockSize),
-                                  2};
-
-      // Load *before* prepare: prepare() drains the convolver's background
-      // message queue synchronously, so the engine (FFT segmentation and
-      // all) is fully built right here on the loader thread; the block can
-      // never go live with its IR still initialising in the background.
-      //
-      // "Fully built" is not "fully installed", though: juce::dsp::Convolution
-      // runs its own loader thread, and when that thread wins the race for
-      // the pending-engine slot, prepare() finds it empty and the engine is
-      // instead installed lazily on the *first process() call*, behind a
-      // ~50 ms internal crossfade from dry (CrossoverMixer). Live, that dry
-      // half-window is the un-cabbed signal bleeding through right as the
-      // block's own fade-in ends. So after prepare(), run silence through
-      // the convolver until that window has provably elapsed: the install
-      // and its crossfade happen here on the loader thread, and the engine
-      // goes live deterministically full-wet with silent state.
-      auto elapseConvolverInstallFade = [](juce::dsp::Convolution& convolver,
-                                           const juce::dsp::ProcessSpec& spec) {
-        const int chunk = static_cast<int>(spec.maximumBlockSize);
-        juce::AudioBuffer<float> silence(static_cast<int>(spec.numChannels), chunk);
+      // A reverb-length IR splits into a head on the audio thread and a tail
+      // on its own (IrTail.h). prepare() builds the tail's engine right here
+      // on the loader thread, but juce::dsp::Convolution runs a loader thread
+      // too, and when that one wins the race for the pending-engine slot the
+      // engine is only installed on the *first process() call*, behind a
+      // ~50 ms crossfade from dry. So run silence through it until that
+      // window has provably elapsed.
+      auto buildTail = [](const juce::AudioBuffer<float>& kernel) {
+        using Conv = juce::dsp::Convolution;
+        const int numChannels = kernel.getNumChannels();
+        juce::AudioBuffer<float> tailIr(numChannels, kernel.getNumSamples() - kIrTailSplit);
+        for (int ch = 0; ch < numChannels; ++ch)
+          tailIr.copyFrom(ch, 0, kernel, ch, kIrTailSplit, tailIr.getNumSamples());
+        auto convolver = std::make_unique<Conv>(Conv::NonUniform{kIrNonUniformHeadSamples});
+        convolver->loadImpulseResponse(std::move(tailIr), kChainBaseSampleRate,
+                                       numChannels > 1 ? Conv::Stereo::yes : Conv::Stereo::no,
+                                       Conv::Trim::no, Conv::Normalise::no);
+        convolver->prepare({kChainBaseSampleRate, kIrTailChunk, 2});
+        juce::AudioBuffer<float> silence(2, kIrTailChunk);
         silence.clear();
-        // 3× JUCE's 0.05 s install fade: margin over exactness, it's cheap.
-        const int warmupSamples = static_cast<int>(kChainBaseSampleRate * 0.15);
-        for (int done = 0; done < warmupSamples; done += chunk) {
-          juce::dsp::AudioBlock<float> blockRef(silence);
-          convolver.process(juce::dsp::ProcessContextReplacing<float>(blockRef));
+        // 3x JUCE's 0.05 s install fade: margin over exactness, it's cheap.
+        for (int done = 0; done < static_cast<int>(kChainBaseSampleRate * 0.15);
+             done += kIrTailChunk) {
+          juce::dsp::AudioBlock<float> block(silence);
+          convolver->process(juce::dsp::ProcessContextReplacing<float>(block));
         }
+        return std::make_unique<IrTail>(std::move(convolver));
       };
 
-      using Conv = juce::dsp::Convolution;
-      juce::AudioBuffer<float> fileIr(irNumChannels, engineLongIr ? int(fileSamplesToLoad) : 0);
-      reader->read(fileIr.getArrayOfWritePointers(), irNumChannels, 0, fileIr.getNumSamples());
-      auto buildConvolver = [&](Conv::Stereo stereo, std::unique_ptr<Conv>& head,
+      // IR convolution always runs at the base rate: when the chain is
+      // oversampled, the block's island (ChainBlock::irBaseRateIsland) hands
+      // the convolver base-rate frames.
+      auto buildConvolver = [&](int numChannels, std::unique_ptr<IrConvolver>& head,
                                 std::unique_ptr<IrTail>& tail) {
-        head = std::make_unique<Conv>();
-        int kernelSamples = 0;
-        if (!engineLongIr) {
-          head->loadImpulseResponse(tempFile, stereo, Conv::Trim::yes, maxIrFileSamples,
-                                    Conv::Normalise::no);
-        } else {
-          auto kernel = baseRateKernel(fileIr, stereo == Conv::Stereo::yes ? irNumChannels : 1,
-                                       fileSampleRate);
-          kernelSamples = kernel.getNumSamples();
-          const int split = std::min(kernelSamples, kIrTailSplit);
-          if (kernelSamples > split) {
-            juce::AudioBuffer<float> tailIr(kernel.getNumChannels(), kernelSamples - split);
-            for (int ch = 0; ch < kernel.getNumChannels(); ++ch)
-              tailIr.copyFrom(ch, 0, kernel, ch, split, tailIr.getNumSamples());
-            auto tailConvolver = std::make_unique<Conv>(Conv::NonUniform{kIrNonUniformHeadSamples});
-            tailConvolver->loadImpulseResponse(std::move(tailIr), kChainBaseSampleRate, stereo,
-                                               Conv::Trim::no, Conv::Normalise::no);
-            const juce::dsp::ProcessSpec tailSpec{kChainBaseSampleRate, kIrTailChunk, 2};
-            tailConvolver->prepare(tailSpec);
-            elapseConvolverInstallFade(*tailConvolver, tailSpec);
-            tail = std::make_unique<IrTail>(std::move(tailConvolver));
-          }
-          kernel.setSize(kernel.getNumChannels(), split, true);
-          head->loadImpulseResponse(std::move(kernel), kChainBaseSampleRate, stereo, Conv::Trim::no,
-                                    Conv::Normalise::no);
+        auto kernel = baseRateKernel(fileIr, numChannels, fileSampleRate);
+        const int kernelSamples = kernel.getNumSamples();
+        if (kernelSamples > kShortIrMaxBaseSamples) {
+          tail = buildTail(kernel);
+          kernel.setSize(numChannels, kIrTailSplit, true);
         }
-        head->prepare(spec);
-        elapseConvolverInstallFade(*head, spec);
-        return engineLongIr ? kernelSamples : head->getCurrentIRSize();
+        head = std::make_unique<IrConvolver>(kernel);
+        return kernelSamples;
       };
 
       // Mono fallback convolver: IR channel 0 applied to every audio channel.
-      const int engineIrSamples =
-          buildConvolver(Conv::Stereo::no, out.convolverMono, out.irTailMono);
+      // Its length, trimmed and resampled, is the basis for the length verdict
+      // and the host tail report: a cab IR padded with trailing silence must
+      // still classify as short. (The block's final cab/reverb classification
+      // also weighs the tone's gear, which only the apply step knows; see
+      // irIsLongFor.)
+      const int irLengthBaseSamples = buildConvolver(1, out.convolverMono, out.irTailMono);
       // True-stereo convolver: only meaningful when the file actually has 2 channels.
       if (irNumChannels > 1)
-        buildConvolver(Conv::Stereo::yes, out.convolverStereo, out.irTailStereo);
-
-      // The engine was built synchronously above, so it can report the real
-      // (trimmed + resampled) kernel length, the basis for the length verdict
-      // and the host tail report. Fall back to the pre-trim bound
-      // defensively. (The block's final cab/reverb classification also
-      // weighs the tone's gear, which only the apply step knows; see
-      // irIsLongFor.)
-      const int irLengthBaseSamples = engineIrSamples > 0 ? engineIrSamples : irLengthUpperBound;
+        buildConvolver(irNumChannels, out.convolverStereo, out.irTailStereo);
 
       out.irNumChannels = irNumChannels;
       out.irLengthBaseSamples = irLengthBaseSamples;
@@ -1498,25 +1453,6 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
                              juce::String(prepared.preparedBlockSize) + " -> " +
                              juce::String(requiredBlockSize) + "); re-preparing");
     prepared.namEngine->prepare(requiredBlockSize);
-  }
-  // Convolvers track the capped base block (irConvolverBlockSizeFor). Unlike
-  // NAM, a *shrink* matters too: a load that ran before prepareToPlay saw the
-  // 4096 default and built a 256-partition engine, which on a host that then
-  // reports 64 would cost more per callback than it needs to. Re-prepare on
-  // any difference so the convolver always matches the live host block.
-  // (prepare() rebuilds the FFT engine under chainMutex, heavier for
-  // reverb-length IRs, but this only fires on that startup race, when audio
-  // has barely started.)
-  const int requiredIrBlockSize = irConvolverBlockSize();
-  if (prepared.convolverMono != nullptr && prepared.preparedIrBlockSize != requiredIrBlockSize) {
-    juce::Logger::writeToLog("[ModelLoader] Host block drifted during IR prepare (convolver " +
-                             juce::String(prepared.preparedIrBlockSize) + " -> " +
-                             juce::String(requiredIrBlockSize) + "); re-preparing");
-    const juce::dsp::ProcessSpec spec{kChainBaseSampleRate,
-                                      static_cast<juce::uint32>(requiredIrBlockSize), 2};
-    prepared.convolverMono->prepare(spec);  // keeps the loaded impulse
-    if (prepared.convolverStereo != nullptr)
-      prepared.convolverStereo->prepare(spec);
   }
 
   // Engines are *swapped*, not reset: the block's previous engines end up in

@@ -11,11 +11,11 @@
 //                         oversampled mode against a hand-built reference,
 //                         and the headline claim: oversampling reduces a
 //                         real amp's aliasing.
-//   IrConvolutionTest     real IR files through juce::dsp::Convolution: the
-//                         short/long classification cutoff, true-stereo vs
-//                         mono kernels, and the island guarantee: an IR
-//                         inside the ×8 oversampled chain matches base-rate
-//                         convolution.
+//   IrConvolutionTest     real IR files: the short/long classification
+//                         cutoff, true-stereo vs mono kernels, and the island
+//                         guarantee: an IR inside the ×8 oversampled chain
+//                         matches base-rate convolution. The convolver itself
+//                         is covered in ir_convolver_tests.cpp.
 //
 // Run locally:  ./script/test-dsp.sh          (configures/builds/runs)
 // or manually:  cmake --build build --target DspTests
@@ -642,52 +642,42 @@ TEST(NamEngineAliasingTest, OversamplingReducesRealAmpAliasing) {
 
 // IR convolution (real IR files)
 
-// Loads an IR the way the model loader does: Trim::yes, Normalise::no,
-// engine picked by the same 1 s short/long cutoff, prepared at the base rate.
-std::unique_ptr<juce::dsp::Convolution> makeConvolver(const juce::File& irFile,
-                                                      juce::dsp::Convolution::Stereo stereo,
-                                                      int baseBlockSize) {
-  constexpr int kShortIrMaxBaseSamples = 48000;    // 1 s at 48 kHz
-  constexpr int kIrNonUniformHeadSamples = 8192;   // same as the loader
-
+// The plugin's convolver with the first `numChannels` channels of an IR file.
+IrConvolver makeConvolver(const char* irName, int numChannels) {
   juce::AudioFormatManager formatManager;
   formatManager.registerBasicFormats();
-  std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(irFile));
-  EXPECT_NE(reader, nullptr);
-  const bool longIr = reader != nullptr &&
-                      reader->lengthInSamples * kFs / reader->sampleRate > kShortIrMaxBaseSamples;
-
-  auto convolver = longIr
-                       ? std::make_unique<juce::dsp::Convolution>(
-                             juce::dsp::Convolution::NonUniform{kIrNonUniformHeadSamples})
-                       : std::make_unique<juce::dsp::Convolution>();
-  convolver->loadImpulseResponse(irFile, stereo, juce::dsp::Convolution::Trim::yes, 0,
-                                 juce::dsp::Convolution::Normalise::no);
-  convolver->prepare({kFs, static_cast<juce::uint32>(baseBlockSize), 2});
-  return convolver;
+  std::unique_ptr<juce::AudioFormatReader> reader(
+      formatManager.createReaderFor(testFile(irName)));
+  juce::AudioBuffer<float> ir(numChannels, static_cast<int>(reader->lengthInSamples));
+  reader->read(ir.getArrayOfWritePointers(), numChannels, 0, ir.getNumSamples());
+  return IrConvolver(ir);
 }
 
 TEST(IrConvolutionTest, CabClassifiesShortReverbsClassifyLong) {
   // The 1 s cutoff drives the -18 dB cab pad and the default mix; a
-  // misclassification is instantly audible. Kernel lengths are read off the
-  // built engines, post trim + resample, exactly like the loader.
-  auto cab = makeConvolver(testFile("cab-ir-test.wav"), juce::dsp::Convolution::Stereo::no, 512);
-  auto reverbMono =
-      makeConvolver(testFile("reverb-ir-mono-test.wav"), juce::dsp::Convolution::Stereo::no, 512);
-  auto reverbStereo = makeConvolver(testFile("reverb-ir-stereo-test.wav"),
-                                    juce::dsp::Convolution::Stereo::yes, 512);
-
-  EXPECT_GT(cab->getCurrentIRSize(), 0);
-  EXPECT_LT(cab->getCurrentIRSize(), 48000) << "cab IR must classify short";
-  EXPECT_GT(reverbMono->getCurrentIRSize(), 48000) << "mono reverb IR must classify long";
-  EXPECT_GT(reverbStereo->getCurrentIRSize(), 48000) << "stereo reverb IR must classify long";
+  // misclassification is instantly audible. Kernel lengths post trim +
+  // resample, by juce::dsp::Convolution, whose rules the loader follows.
+  const auto kernelLength = [](const char* irName) {
+    juce::dsp::Convolution convolver;
+    convolver.loadImpulseResponse(testFile(irName), juce::dsp::Convolution::Stereo::yes,
+                                  juce::dsp::Convolution::Trim::yes, 0,
+                                  juce::dsp::Convolution::Normalise::no);
+    convolver.prepare({kFs, 512, 2});
+    return convolver.getCurrentIRSize();
+  };
+  const int cab = kernelLength("cab-ir-test.wav");
+  EXPECT_GT(cab, 0);
+  EXPECT_LT(cab, 48000) << "cab IR must classify short";
+  EXPECT_GT(kernelLength("reverb-ir-mono-test.wav"), 48000) << "mono reverb IR must classify long";
+  EXPECT_GT(kernelLength("reverb-ir-stereo-test.wav"), 48000)
+      << "stereo reverb IR must classify long";
 }
 
 TEST(IrConvolutionTest, TrueStereoDecorrelatesMonoFanoutDoesNot) {
   const int blockSize = 512, total = 48000;
   const auto noise = makeNoise(total, 555, 0.25f);
 
-  auto processThrough = [&](juce::dsp::Convolution& convolver) {
+  auto processThrough = [&](IrConvolver convolver) {
     juce::AudioBuffer<float> buffer(2, total);
     buffer.copyFrom(0, 0, noise.data(), total);
     buffer.copyFrom(1, 0, noise.data(), total);
@@ -695,40 +685,27 @@ TEST(IrConvolutionTest, TrueStereoDecorrelatesMonoFanoutDoesNot) {
       const auto frames = static_cast<size_t>(std::min(blockSize, total - off));
       juce::dsp::AudioBlock<float> block(buffer.getArrayOfWritePointers(), 2,
                                          static_cast<size_t>(off), frames);
-      convolver.process(juce::dsp::ProcessContextReplacing<float>(block));
+      convolver.process(block);
     }
     return buffer;
   };
 
-  // JUCE crossfades a freshly installed engine in from dry over the first
-  // samples (and not symmetrically across channels), so the contract only
-  // holds once that settles; in the plugin the block's wet fade-in masks
-  // exactly this window. Assert on the settled region.
-  const int settled = 8192;
-
-  // Stereo::yes on a true-stereo IR: L and R convolve different kernels, so
-  // identical inputs must come out different (and both non-silent).
-  auto stereo = makeConvolver(testFile("reverb-ir-stereo-test.wav"),
-                              juce::dsp::Convolution::Stereo::yes, blockSize);
-  const auto stereoOut = processThrough(*stereo);
+  // Two kernels: L and R convolve different ones, so identical inputs must
+  // come out different (and both non-silent).
+  const auto stereoOut = processThrough(makeConvolver("reverb-ir-stereo-test.wav", 2));
   float maxL = 0.0f, maxDiff = 0.0f;
-  for (int i = settled; i < total; ++i) {
+  for (int i = 0; i < total; ++i) {
     maxL = std::max(maxL, std::abs(stereoOut.getSample(0, i)));
-    maxDiff = std::max(maxDiff,
-                       std::abs(stereoOut.getSample(0, i) - stereoOut.getSample(1, i)));
+    maxDiff = std::max(maxDiff, std::abs(stereoOut.getSample(0, i) - stereoOut.getSample(1, i)));
   }
   EXPECT_GT(maxL, 1e-4f);
   EXPECT_GT(maxDiff, 1e-4f) << "true-stereo IR produced identical channels";
 
-  // Stereo::no on the same file: kernel 0 fans out to every channel, the
+  // One kernel from the same file fans out to every channel, the
   // mono-fallback contract the RT path relies on upstream of NAM blocks.
-  // Within float noise, not bit-exact: JUCE's per-channel install-fade gains
-  // can settle a ULP apart (≈ -120 dB: meaningless, but not zero).
-  auto mono = makeConvolver(testFile("reverb-ir-stereo-test.wav"),
-                            juce::dsp::Convolution::Stereo::no, blockSize);
-  const auto monoOut = processThrough(*mono);
-  for (int i = settled; i < total; ++i)
-    ASSERT_NEAR(monoOut.getSample(0, i), monoOut.getSample(1, i), 1e-6f) << "at " << i;
+  const auto monoOut = processThrough(makeConvolver("reverb-ir-stereo-test.wav", 1));
+  for (int i = 0; i < total; ++i)
+    ASSERT_EQ(monoOut.getSample(0, i), monoOut.getSample(1, i)) << "at " << i;
 }
 
 TEST(IrConvolutionTest, IslandedConvolutionInOversampledChainMatchesBaseRate) {
@@ -750,10 +727,8 @@ TEST(IrConvolutionTest, IslandedConvolutionInOversampledChainMatchesBaseRate) {
   }
 
   for (const char* irName : {"cab-ir-test.wav", "reverb-ir-mono-test.wav"}) {
-    const juce::File irFile = testFile(irName);
-
     // Path A: plain convolution at the base rate (oversampling off).
-    auto convolverA = makeConvolver(irFile, juce::dsp::Convolution::Stereo::no, blockSize);
+    auto convolverA = makeConvolver(irName, 1);
     juce::AudioBuffer<float> bufferA(2, total);
     bufferA.copyFrom(0, 0, multitone.data(), total);
     bufferA.copyFrom(1, 0, multitone.data(), total);
@@ -761,19 +736,19 @@ TEST(IrConvolutionTest, IslandedConvolutionInOversampledChainMatchesBaseRate) {
       const auto frames = static_cast<size_t>(std::min(blockSize, total - off));
       juce::dsp::AudioBlock<float> block(bufferA.getArrayOfWritePointers(), 2,
                                          static_cast<size_t>(off), frames);
-      convolverA->process(juce::dsp::ProcessContextReplacing<float>(block));
+      convolverA.process(block);
     }
 
-    // Path B: the same convolver configuration behind an island inside the
-    // ×8 oversampled chain, the exact RT-path structure.
+    // Path B: the same convolver behind an island inside the ×8 oversampled
+    // chain, the exact RT-path structure.
     const int factor = 8;
-    auto convolverB = makeConvolver(irFile, juce::dsp::Convolution::Stereo::no, blockSize);
+    auto convolverB = makeConvolver(irName, 1);
     ChainOversampler island;
     island.prepare(factor, blockSize);
     const auto outB = runOversampledChain(multitone, factor, blockSize, [&](float** ch, int n) {
       island.processBaseRateIsland(ch, 2, n, [&](float* const* base, int baseFrames) {
         juce::dsp::AudioBlock<float> block(base, 2, static_cast<size_t>(baseFrames));
-        convolverB->process(juce::dsp::ProcessContextReplacing<float>(block));
+        convolverB.process(block);
       });
     });
 
@@ -786,75 +761,6 @@ TEST(IrConvolutionTest, IslandedConvolutionInOversampledChainMatchesBaseRate) {
           db(goertzelPower(outB.data() + start, static_cast<size_t>(window), f));
       EXPECT_NEAR(gainB, gainA, 0.15)
           << irName << " at " << f << " Hz: islanded IR deviates from base-rate IR";
-    }
-  }
-}
-
-TEST(IrConvolutionTest, ChunkedCappedConvolverMatchesHostSizedConvolver) {
-  // Above kIrConvolverMaxBlockSize the RT path prepares the convolver at the
-  // cap and feeds it through processConvolverInChunks (hosts like Ardour
-  // promise 8192 while running 64, and a convolver prepared for the promise
-  // burns ~40x the CPU). Partitioning must not change the sound: at every
-  // host block size, including ones above the cap and not a multiple of it,
-  // a capped, chunk-fed convolver matches one prepared for exactly that host
-  // block. (At or below the cap the plugin uses the host size itself, so
-  // the 64 and 256 rows here pin the helper, not the production spec.)
-  const int total = 96000;
-  const auto noise = makeNoise(total, 777, 0.25f);
-
-  // Settle JUCE's install crossfade on silence first, like the loader's
-  // elapseConvolverInstallFade, so both paths start fully wet from silent
-  // state and the comparison can cover every sample.
-  auto settle = [](juce::dsp::Convolution& convolver, int chunk) {
-    juce::AudioBuffer<float> silence(2, chunk);
-    for (int done = 0; done < static_cast<int>(kFs * 0.15); done += chunk) {
-      silence.clear();
-      juce::dsp::AudioBlock<float> block(silence);
-      convolver.process(juce::dsp::ProcessContextReplacing<float>(block));
-    }
-  };
-
-  auto run = [&](juce::dsp::Convolution& convolver, int hostBlock, bool chunked) {
-    juce::AudioBuffer<float> buffer(2, total);
-    buffer.copyFrom(0, 0, noise.data(), total);
-    buffer.copyFrom(1, 0, noise.data(), total);
-    for (int off = 0; off < total; off += hostBlock) {
-      const auto frames = static_cast<size_t>(std::min(hostBlock, total - off));
-      juce::dsp::AudioBlock<float> block(buffer.getArrayOfWritePointers(), 2,
-                                         static_cast<size_t>(off), frames);
-      if (chunked)
-        processConvolverInChunks(convolver, block);
-      else
-        convolver.process(juce::dsp::ProcessContextReplacing<float>(block));
-    }
-    return buffer;
-  };
-
-  for (const char* irName : {"cab-ir-test.wav", "reverb-ir-mono-test.wav"}) {
-    for (int hostBlock : {64, 256, 1000, 8192}) {
-      auto reference =
-          makeConvolver(testFile(irName), juce::dsp::Convolution::Stereo::no, hostBlock);
-      auto fixed = makeConvolver(testFile(irName), juce::dsp::Convolution::Stereo::no,
-                                 kIrConvolverMaxBlockSize);
-      settle(*reference, hostBlock);
-      settle(*fixed, kIrConvolverMaxBlockSize);
-
-      const auto expected = run(*reference, hostBlock, false);
-      const auto actual = run(*fixed, hostBlock, true);
-
-      float peak = 0.0f, maxDiff = 0.0f;
-      for (int ch = 0; ch < 2; ++ch)
-        for (int i = 0; i < total; ++i) {
-          peak = std::max(peak, std::abs(expected.getSample(ch, i)));
-          maxDiff =
-              std::max(maxDiff, std::abs(expected.getSample(ch, i) - actual.getSample(ch, i)));
-        }
-      ASSERT_GT(peak, 1e-3f) << irName << ": reference output is silent";
-      // Different FFT partitioning only reorders float rounding (-100 dB
-      // relative is far below anything audible, and far above a real bug).
-      EXPECT_LT(maxDiff, peak * 1e-5f)
-          << irName << " at host block " << hostBlock
-          << ": chunked fixed-size convolution deviates from host-sized convolution";
     }
   }
 }
