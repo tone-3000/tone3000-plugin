@@ -179,7 +179,7 @@ private:
   // ends by calling updateCurrentSetup(), which unconditionally overwrites
   // its own currentSetup.inputChannels/outputChannels with the device's
   // *active* (post-open) readback. On hardware whose channel-count floor is
-  // above what we asked for (ALSA's ensureMinimumNumBitsSet), that's always
+  // above what we asked for (stock JUCE's ALSA driver), that's always
   // the padded value, never our request, from the moment setAudioDeviceSetup
   // returns. These members are the only place the true request survives.
   // Empty means "no explicit choice recorded for the current device yet";

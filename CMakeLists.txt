@@ -182,6 +182,25 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMMAND_ERROR_IS_FATAL ANY
         )
     endif()
+
+    # JUCE's ALSA driver pads the selected channels up to the card's minimum
+    # channel count, from channel 1 up, so the app got input 1 whichever input
+    # was selected (#452). Pass on only the selected ones.
+    set(_juce_alsa_channels_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/juce-linux-alsa-channels.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_juce_alsa_channels_patch}")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --reverse --check "${_juce_alsa_channels_patch}"
+        WORKING_DIRECTORY "${LIB_DIR}/juce"
+        RESULT_VARIABLE _juce_alsa_channels_already_applied
+        ERROR_QUIET
+    )
+    if (NOT _juce_alsa_channels_already_applied STREQUAL "0")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change "${_juce_alsa_channels_patch}"
+            WORKING_DIRECTORY "${LIB_DIR}/juce"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+    endif()
 endif()
 
 # iOS: the explicit-rate shortcut skips the normal scan's final rate
