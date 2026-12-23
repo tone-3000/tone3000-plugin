@@ -180,10 +180,11 @@ in `.github/workflows/build.yml` (`libgtk-3-dev`, `libasound2-dev`,
 Optional: a JACK server. The standalone's Audio Driver picker offers JACK
 next to ALSA (libjack is loaded at runtime; without a server the driver just
 lists no devices). On PipeWire systems (`pipewire-jack`), JACK is the
-recommended driver: the ALSA driver's raw hardware devices ("Direct hardware
-device without any conversions") open the card exclusively, which takes the
-whole interface away from every other app while the standalone runs. The
-JACK driver shares it.
+recommended driver, because it shares the interface. The ALSA driver lists
+every sound card directly and opens it exclusively, which takes the whole
+interface away from every other app while the standalone runs, and fails while
+PipeWire or another app is using it. Its other entries, such as "default" and
+"pulse", normally go through the sound server and share the interface.
 
 ## Audio processing
 
