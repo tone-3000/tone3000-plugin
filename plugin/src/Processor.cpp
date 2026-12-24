@@ -1781,9 +1781,12 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
 // Processor.h). Outside a probe it snaps to the live parameters the first
 // time it runs after being out of the path, then glides with them. While a
 // splice holds the output silent (a preset, undo or state restore, a
-// routing edit: the chain-edit mute has landed) it snaps on every callback
+// routing edit: the chain-edit mute has landed) it snaps to every change
 // too, so parameters a restore brings jump into place under the mute
 // instead of sweeping the crossover across the fade-in that follows.
+// Filters that already rest there keep running: the chains and the tail
+// still play under the mute, and a reverb that survives the splice would
+// store the click of a restart in every callback.
 void TONE3000Processor::processSplit(float* low, float* high, int numFrames) {
   if (rtMergeProbeBypass) {
     std::memcpy(high, low, sizeof(float) * static_cast<size_t>(numFrames));
@@ -1793,7 +1796,7 @@ void TONE3000Processor::processSplit(float* low, float* high, int numFrames) {
   const SplitCrossoverParams params{cacheSplitFrequency, cacheSplitSlope};
   const bool muted = chainEditFadePending.load(std::memory_order_relaxed) &&
                      chainEditFadeDone.load(std::memory_order_relaxed);
-  if (splitSnapPending || muted) {
+  if (splitSnapPending || ((muted || splitFromSilence) && !splitCrossover.isSettledAt(params))) {
     splitCrossover.snapTo(params);
     splitSnapPending = false;
   }
@@ -2152,8 +2155,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // Both mute flags can clear between callbacks. On the first block
     // returning from silence, retire any in-flight crossover fade once,
     // before the chain is sliced for oversampling or resampling.
-    if (chainEditFadeGain.getCurrentValue() == 0.0f)
-      splitSnapPending = true;
+    splitFromSilence = chainEditFadeGain.getCurrentValue() == 0.0f;
     // Stereo chains follow the mode alone: on a mono rig both lanes still
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.

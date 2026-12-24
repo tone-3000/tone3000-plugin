@@ -1200,10 +1200,12 @@ private:
   // snaps to the live parameters whenever it comes into use
   // (`splitSnapPending`, raised by every callback that does not run it, and
   // on re-prepare); that always happens under the chain-edit mute. It also
-  // snaps on every callback a splice holds silent, so a restore's new
+  // snaps to every change while a splice holds the output silent or the
+  // callback starts from silence (`splitFromSilence`), so a restore's new
   // frequency lands without a sweep. Guarded by chainMutex.
   SplitCrossover splitCrossover;
   bool splitSnapPending{true};
+  bool splitFromSilence{false};
   // Split channel 0 (the head's output) into the low band, left in place,
   // and the high band on channel 1. During an auto-align probe the split is
   // held open instead: both chains get the whole sweep, so the probe

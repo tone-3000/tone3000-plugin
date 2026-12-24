@@ -94,6 +94,13 @@ public:
     fadeRemaining = 0;
   }
 
+  /** The filters rest at exactly these parameters: no glide, no fade and no
+      request waiting. Snapping again would only throw their history away. */
+  bool isSettledAt(const SplitCrossoverParams& params) const {
+    return fadeRemaining == 0 && !frequency.isSmoothing() && current.slope == params.slope &&
+           frequency.getTargetValue() == clampHz(params.frequencyHz);
+  }
+
   /** Splits `lowInOut` in place: on return it holds the low band, and
       `high` (a separate buffer of `numSamples`) the high band. */
   void process(float* lowInOut, float* high, int numSamples, const SplitCrossoverParams& params) {

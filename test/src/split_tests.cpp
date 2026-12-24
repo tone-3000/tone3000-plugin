@@ -663,6 +663,62 @@ TEST(ChainSplitTest, MutedSpliceBetweenCallbacksDiscardsInFlightRetune) {
   EXPECT_LT(settledPeak(resumed, kBlock), 0.01f);
 }
 
+TEST(ChainSplitTest, AHeldMuteFeedsTheTailTheSameBands) {
+  // The tail's reverb survives a splice and keeps recording under the mute,
+  // so what the crossover feeds it there is heard after the release. A late
+  // reflection plays it back.
+  constexpr int hop = 64, delay = 40 * kBlock, held = 8 * kBlock;
+  juce::MemoryBlock wav;
+  {
+    juce::AudioBuffer<float> ir(1, delay + 1);
+    ir.clear();
+    ir.setSample(0, 0, 0.1f);
+    ir.setSample(0, delay, 0.8f);
+    juce::WavAudioFormat format;
+    std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream>(wav, false);
+    auto writer = format.createWriterFor(
+        out, juce::AudioFormatWriterOptions().withSampleRate(kFs).withNumChannels(1).withBitsPerSample(32));
+    ASSERT_NE(writer, nullptr);
+    ASSERT_TRUE(writer->writeFromAudioSampleBuffer(ir, 0, ir.getNumSamples()));
+  }
+  const auto rig = [&](const Blocks& left) {
+    auto tail = makeIrBlockTree("tail", 3, 103, "cab-ir-test.wav", "space");
+    tail.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(wav), nullptr);
+    return branchedRig(left, {}, "crossover", true, {tail});
+  };
+  // A low note, far below the crossover: the high band is almost silent, and
+  // a filter that restarts is not.
+  const auto note = makeSine(120 * kBlock + held, 82.5, 0.25f);
+  const std::vector<float> before(note.begin(), note.end() - held), under(note.end() - held, note.end());
+
+  const auto echo = [&](bool splice) {
+    ChainTestProcessor proc;
+    prepare(proc);
+    load(proc, rig({}));
+    setParam(proc, "gateEnabled", 0.0f);
+    setParam(proc, "chainSoloRight", 1.0f);
+    processStereo(proc, before);
+    if (splice) {
+      letAudioGoIdle();
+      // A block that has to load holds the mute. It sits in the silent chain.
+      proc.restoreFromTree(rig({makeIrBlockTree("new", 1, 101)}));
+      const auto deadline = juce::Time::getMillisecondCounter() + 10000;
+      while (!static_cast<bool>(proc.getChainState(-1)["chain"][0]["loaded"]) &&
+             juce::Time::getMillisecondCounter() < deadline)
+        juce::Thread::sleep(1);
+    }
+    processStereo(proc, under, hop);
+    EXPECT_EQ(proc.isChainEditFadeHeld(), splice);
+    EXPECT_TRUE(waitForChainLoaded(proc));
+    const auto out = processStereo(proc, std::vector<float>(2 * delay)).second;
+    // The reflection of what was fed under the mute, away from both edges.
+    return settledPeak({out.begin() + delay - held + 2 * kBlock, out.begin() + delay - kBlock}, 0);
+  };
+  const float steady = echo(false);
+  ASSERT_GT(steady, 1.0e-4f);
+  EXPECT_NEAR(echo(true), steady, 0.2f * steady);
+}
+
 TEST(ChainSplitTest, MonoModePlaysTheWholeSignal) {
   // Mono mode plays Head -> Left -> Tail. With the split dormant there, the
   // Left chain gets every frequency, not just the lows: an 8 kHz tone the

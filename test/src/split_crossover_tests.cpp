@@ -234,6 +234,29 @@ TEST(SplitCrossoverTest, SlopeChangeCrossfadesAndAChangeMidFadeWaits) {
   }
 }
 
+TEST(SplitCrossoverTest, SettledOnlyWithNothingLeftToMove) {
+  constexpr double rate = 48000.0;
+  const SplitCrossoverParams params{800.0f, SplitSlope::db24};
+  SplitCrossover x;
+  x.prepare(rate);
+  EXPECT_FALSE(x.isSettledAt(params));
+  x.snapTo(params);
+  EXPECT_TRUE(x.isSettledAt(params));
+  EXPECT_FALSE(x.isSettledAt({900.0f, SplitSlope::db24}));
+  EXPECT_FALSE(x.isSettledAt({800.0f, SplitSlope::db48}));
+
+  // A glide, a jump and a slope change are all still moving after one block.
+  const auto noise = makeNoise(kBlock, 9, 0.5f);
+  for (const SplitCrossoverParams next : {SplitCrossoverParams{900.0f, SplitSlope::db24},
+                                          SplitCrossoverParams{4000.0f, SplitSlope::db24},
+                                          SplitCrossoverParams{4000.0f, SplitSlope::db12}}) {
+    split(x, noise, next);
+    EXPECT_FALSE(x.isSettledAt(next));
+    split(x, makeNoise(16 * kBlock, 10, 0.5f), next);
+    EXPECT_TRUE(x.isSettledAt(next));
+  }
+}
+
 TEST(SplitCrossoverTest, SnapToStartsFromRest) {
   // A crossover that ran on a signal, snapped, gives exactly what a fresh one
   // gives on the next input.
