@@ -215,8 +215,10 @@ void EqMatchView::listen() {
   if (!item || !item->loaded || !item->params.enabled || !item->params.eq.enabled || item->params.mix <= 0)
     return status("Enable the block and EQ, then raise Mix above zero.");
   bands_ = item->params.eq.bands;
-  take_ = std::make_shared<EqMatchCapture>(chain.sampleRate, static_cast<juce::uint32>(chain.revision));
-  if (!services_.backend.beginEqMatch(blockId_, take_)) {
+  // The bands above come from the state on screen, so it has to be current.
+  const bool current = static_cast<int>(services_.backend.chainRevision()) == chain.revision;
+  take_ = std::make_shared<EqMatchCapture>(chain.sampleRate, services_.backend.eqMatchRevision());
+  if (!current || !services_.backend.beginEqMatch(blockId_, take_)) {
     discard();
     return status(kChanged);
   }
@@ -227,7 +229,7 @@ void EqMatchView::listen() {
 
 void EqMatchView::tick() {
   if (!take_) return;
-  if (services_.backend.chainRevision() != take_->revision) {
+  if (services_.backend.eqMatchRevision() != take_->revision) {
     discard();
     return status(kChanged);
   }

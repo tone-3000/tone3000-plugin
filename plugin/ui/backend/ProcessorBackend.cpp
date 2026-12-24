@@ -47,6 +47,7 @@ juce::var ProcessorBackend::getChainState(int knownRevision) {
   return processor_.getChainState(knownRevision);
 }
 juce::uint32 ProcessorBackend::chainRevision() { return processor_.getCurrentChainRevision(); }
+juce::uint32 ProcessorBackend::eqMatchRevision() { return processor_.getEqMatchRevision(); }
 bool ProcessorBackend::undoChain() { return processor_.undoChain(); }
 bool ProcessorBackend::redoChain() { return processor_.redoChain(); }
 bool ProcessorBackend::resetToDefault() { return processor_.resetToDefault(); }

@@ -380,6 +380,7 @@ public:
 
   // Match EQ is transient until Apply. The take identifies its owner even
   // if another editor or a restore has since reused this block id.
+  juce::uint32 getEqMatchRevision() const;
   bool beginEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take);
   bool previewEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take,
                       const EqMatchCapture::Changes& db, bool listen);
@@ -1283,7 +1284,14 @@ private:
   // so the UI can cheaply skip resyncs when nothing changed. Mutable + const:
   // getChainState() promotes settled gesture edits into a bump (see below).
   mutable std::atomic<juce::uint32> chainRevision{1};
-  void bumpChainRevision() const { chainRevision.fetch_add(1); }
+  // The same count without the edits that no block can hear (a control after
+  // the chain). A match take is tied to this one: turning the output down
+  // while comparing changes neither the block nor what it was fed.
+  mutable std::atomic<juce::uint32> eqMatchRevision{1};
+  void bumpChainRevision() const {
+    eqMatchRevision.fetch_add(1);
+    chainRevision.fetch_add(1);
+  }
 
   // Deferred revision bump for continuous gestures (knob/EQ drags). Bumping
   // per drag tick would make every 500 ms poll re-serialize and re-ship the
@@ -1294,6 +1302,7 @@ private:
   static constexpr juce::int64 kGestureSettleMs = 400;
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
   void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
+  mutable std::atomic<juce::int64> pendingOutputBumpAt{0};  // the same for controls after the chain
 
   // Queue a background download+prepare of a tone's model for `blockId`.
   // Shared by loadTone (new block) and swapTone (existing block).

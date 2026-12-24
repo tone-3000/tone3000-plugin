@@ -1157,7 +1157,17 @@ juce::uint32 TONE3000Processor::getCurrentChainRevision() const {
     pendingParamBumpAt.store(0);
     bumpChainRevision();
   }
+  if (const auto pendingAt = pendingOutputBumpAt.load(); pendingAt != 0 &&
+      juce::Time::currentTimeMillis() - pendingAt >= kGestureSettleMs) {
+    pendingOutputBumpAt.store(0);
+    chainRevision.fetch_add(1);
+  }
   return chainRevision.load();
+}
+
+juce::uint32 TONE3000Processor::getEqMatchRevision() const {
+  getCurrentChainRevision();  // promote a settled gesture first
+  return eqMatchRevision.load();
 }
 
 juce::var TONE3000Processor::getChainState(int knownRevision) const {
@@ -1948,7 +1958,7 @@ bool TONE3000Processor::beginEqMatch(const std::string& blockId, const EqMatchCa
   auto* block = findBlockById(blockId);
   if (!block || block->type == ChainBlockType::INSERT || !block->loaded || !block->enabled ||
       !block->eq.isEnabled() || block->mixNormalized <= 0 || !take || take->frames == 0 ||
-      take->size() != 0 || take->revision != getCurrentChainRevision() ||
+      take->size() != 0 || take->revision != getEqMatchRevision() ||
       !juce::exactlyEqual(take->sampleRate, chainSampleRate())) return false;
   block->eqMatch.begin(take);
   return true;
@@ -1958,7 +1968,7 @@ bool TONE3000Processor::previewEqMatch(const std::string& blockId, const EqMatch
                                       const EqMatchCapture::Changes& db, bool listen) {
   juce::ScopedLock lock(chainMutex);
   auto* block = findBlockById(blockId);
-  return block && block->eqMatch.owns(take) && take->revision == getCurrentChainRevision() &&
+  return block && block->eqMatch.owns(take) && take->revision == getEqMatchRevision() &&
          block->eqMatch.preview(block->eq, db, listen);
 }
 
@@ -1967,7 +1977,7 @@ bool TONE3000Processor::finishEqMatch(const std::string& blockId, const EqMatchC
   auto* block = findBlockById(blockId);
   if (!block || !block->eqMatch.owns(take)) return false;
   if (apply) {
-    if (!block->eqMatch.hasChanges() || take->revision != getCurrentChainRevision()) return false;
+    if (!block->eqMatch.hasChanges() || take->revision != getEqMatchRevision()) return false;
     pushChainHistory();
   }
   block->eqMatch.finish(block->eq, apply);

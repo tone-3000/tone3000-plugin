@@ -14,7 +14,7 @@ juce::String eqState(ChainTestProcessor& processor) {
 EqMatchCapture::Ptr newTake(ChainTestProcessor& processor) {
   const auto state = processor.getChainState(-1);
   return std::make_shared<EqMatchCapture>(static_cast<double>(state["sampleRate"]),
-                                          processor.getCurrentChainRevision());
+                                          processor.getEqMatchRevision());
 }
 
 double probe(ChainTestProcessor& processor) {
@@ -63,7 +63,7 @@ TEST(EqMatchTest, ListenAndCompareAreTransientThenApplyAndUndoAllGainsTogether) 
   const double b = probe(processor);
   EXPECT_LT(b, a - 4.0);
   EXPECT_EQ(eqState(processor), before);
-  EXPECT_EQ(processor.getCurrentChainRevision(), take->revision);
+  EXPECT_EQ(processor.getEqMatchRevision(), take->revision);
   ASSERT_TRUE(processor.previewEqMatch(kId, take, changes, false));
   EXPECT_NEAR(probe(processor), a, 0.25);
   ASSERT_TRUE(processor.finishEqMatch(kId, take, true));  // Apply while A is selected
@@ -108,10 +108,53 @@ TEST(EqMatchTest, CancelRejectsOldOwnersAndInvalidGainsWithoutAnEdit) {
   ASSERT_TRUE(processor.finishEqMatch(kId, take, false));
   EXPECT_NEAR(probe(processor), a, 0.25);
   EXPECT_EQ(eqState(processor), before);
-  EXPECT_EQ(processor.getCurrentChainRevision(), take->revision);
+  EXPECT_EQ(processor.getEqMatchRevision(), take->revision);
   auto replaced = newTake(processor);
   ASSERT_TRUE(processor.beginEqMatch(kId, replaced));
   ASSERT_TRUE(processor.setBlockEqEnabled(kId, false));
   EXPECT_FALSE(processor.finishEqMatch(kId, replaced, true));
   EXPECT_FALSE(processor.beginEqMatch(kId, newTake(processor)));
+}
+
+TEST(EqMatchTest, OnlyControlsAfterTheChainLeaveAComparisonOpen) {
+  ChainTestProcessor processor;
+  processor.setPlayConfigDetails(2, 2, kFs, kBlock);
+  processor.prepareToPlay(kFs, kBlock);
+  seedStereoChains(processor, {kId}, {});
+  ASSERT_TRUE(waitForChainLoaded(processor));
+  const auto take = newTake(processor);
+  ASSERT_TRUE(processor.beginEqMatch(kId, take));
+  processStereo(processor, makeSine(300 * kBlock, 1600, 0.10f));
+  ASSERT_NE(take->completed(), nullptr);
+  const EqMatchCapture::Changes changes{0, 0, 0, -6, 0, 0};
+  ASSERT_TRUE(processor.previewEqMatch(kId, take, changes, true));
+  const auto settle = [&](const char* id, float value) {
+    const auto before = processor.getCurrentChainRevision();
+    processor.parameters.getParameter(id)->setValueNotifyingHost(value);
+    juce::Thread::sleep(450);
+    EXPECT_GT(processor.getCurrentChainRevision(), before) << id << " still reaches the editor";
+  };
+
+  settle("outputLevel", 0.3f);
+  settle("toneBass", 0.7f);
+  EXPECT_EQ(processor.getEqMatchRevision(), take->revision);
+  EXPECT_TRUE(processor.previewEqMatch(kId, take, changes, true));
+
+  // The input level changes what the block was fed, so that take is over.
+  settle("inputLevel", 0.3f);
+  EXPECT_NE(processor.getEqMatchRevision(), take->revision);
+  EXPECT_FALSE(processor.previewEqMatch(kId, take, changes, true));
+}
+
+TEST(EqMatchTest, ARestartedEngineEndsTheTakeOpenly) {
+  ChainTestProcessor processor;
+  processor.setPlayConfigDetails(2, 2, kFs, kBlock);
+  processor.prepareToPlay(kFs, kBlock);
+  seedStereoChains(processor, {kId}, {});
+  ASSERT_TRUE(waitForChainLoaded(processor));
+  const auto take = newTake(processor);
+  ASSERT_TRUE(processor.beginEqMatch(kId, take));
+  processor.prepareToPlay(kFs, kBlock / 2);
+  EXPECT_NE(processor.getEqMatchRevision(), take->revision) << "the panel must learn that the take ended";
+  EXPECT_FALSE(processor.finishEqMatch(kId, take, false));
 }

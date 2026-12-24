@@ -39,6 +39,9 @@ public:
   // Chain state / history
   virtual juce::var getChainState(int knownRevision) = 0;
   virtual juce::uint32 chainRevision() = 0;
+  // What an EQ match take is tied to: chainRevision without the edits that
+  // only move a control after the chain.
+  virtual juce::uint32 eqMatchRevision() = 0;
   virtual bool undoChain() = 0;
   virtual bool redoChain() = 0;
   virtual bool resetToDefault() = 0;

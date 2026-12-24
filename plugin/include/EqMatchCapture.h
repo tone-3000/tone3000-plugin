@@ -17,8 +17,9 @@ public:
   static constexpr int seconds = 3;
   static constexpr double maxChangeDb = 9;
 
-  EqMatchCapture(double rate, juce::uint32 chainRevision)
-      : sampleRate(rate), revision(chainRevision),
+  // `matchRevision`: see TONE3000Processor::getEqMatchRevision.
+  EqMatchCapture(double rate, juce::uint32 matchRevision)
+      : sampleRate(rate), revision(matchRevision),
         frames(rate >= 8000 && rate <= 1536000 ? juce::roundToInt(rate * seconds) : 0),
         audio(2, frames) {}
 

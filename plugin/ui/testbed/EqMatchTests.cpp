@@ -115,6 +115,20 @@ struct EqMatchTests : juce::UnitTest {
       expect(drive::buttonNamed(root, "Apply EQ") == nullptr);
     }
 
+    beginTest("Turning the output down keeps the comparison open");
+    if (const auto* ready = fixtures.find("main-detail-eq-match-ready"); ready && driveFor(ready->id)) {
+      MockBackend backend(ready->data);
+      ScaledHost host(backend, *ready, fixtures.root);
+      drive::wait(400);
+      (*driveFor(ready->id))(host.pluginRoot(), backend);
+      expect(backend.comparingMatch());
+      backend.bumpOutput();
+      drive::wait(700);
+      expect(backend.hasMatch() && backend.comparingMatch());
+    } else {
+      expect(false, "Missing scenario");
+    }
+
     beginTest("Swap dismisses B without a chain edit and a hidden card cannot accept a late recording");
     const auto* scenario = fixtures.find("main-detail-eq-match-ready");
     if (!scenario || !driveFor(scenario->id)) { expect(false, "Missing match drive"); return; }
