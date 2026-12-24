@@ -202,6 +202,101 @@ TEST(SceneTest, UndoOnlyRestoresAnInputDisplacedByTheRecalledBranch) {
   EXPECT_EQ(proc.getInputMode(), InputMode::Left);
 }
 
+TEST(SceneTest, LeavingABranchedSceneBringsBackTheDisplacedInput) {
+  using InputMode = TONE3000Processor::InputMode;
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 128);
+  proc.prepareToPlay(kFs, 128);
+  seedStereoChains(proc, {"cab", "space"}, {"right"});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_EQ(proc.getInputMode(), InputMode::Stereo);
+  ASSERT_TRUE(proc.storeScene(0, "Parallel"));
+  ASSERT_TRUE(proc.setChainBranch("left", "cab"));
+  ASSERT_TRUE(proc.storeScene(1, "Shared"));
+
+  // The branch folds the feed. The parallel scene gets both inputs back.
+  for (int pass = 0; pass < 2; ++pass) {
+    ASSERT_TRUE(proc.recallScene(0));
+    EXPECT_EQ(proc.getInputMode(), InputMode::Stereo);
+    ASSERT_TRUE(proc.recallScene(1));
+    EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+  }
+
+  // Undo and redo follow the recalls.
+  ASSERT_TRUE(proc.recallScene(0));
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+  ASSERT_TRUE(proc.redoChain());
+  EXPECT_EQ(proc.getInputMode(), InputMode::Stereo);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+
+  // An explicit pick wins, and so does a new project.
+  ASSERT_TRUE(proc.recallScene(1));
+  proc.setInputMode(InputMode::Left);
+  ASSERT_TRUE(proc.recallScene(0));
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+  proc.setInputMode(InputMode::Stereo);
+  ASSERT_TRUE(proc.recallScene(1));
+  const auto snapshot = project(proc).getChildWithName("ChainSnapshot").createCopy();
+  proc.restoreFromTree(snapshot, "left");
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.recallScene(0));
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+}
+
+TEST(SceneTest, LeavingABranchedSceneBringsBackBothDualMonoVoices) {
+  using InputMode = TONE3000Processor::InputMode;
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 128);
+  proc.prepareToPlay(kFs, 128);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(makeNamBlockTree("amp", 1, 100), nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.restoreFromTree(snapshot, "dual");
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_EQ(proc.namEngineVoiceCount("amp"), 2);
+  ASSERT_TRUE(proc.storeScene(0, "Dual"));
+  proc.setStereoMode(true);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.setChainBranch("left", "amp"));
+  ASSERT_TRUE(proc.storeScene(1, "Shared"));
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+
+  ASSERT_TRUE(proc.recallScene(0));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_EQ(proc.getInputMode(), InputMode::DualMono);
+  EXPECT_EQ(proc.namEngineVoiceCount("amp"), 2);
+}
+
+TEST(SceneTest, AnEditDuringTheLoadCannotStrandAQueuedMidiScene) {
+  juce::ValueTree saved;
+  {
+    ChainTestProcessor proc;
+    juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+    lane.appendChild(makeNamBlockTree("amp", 1, 100), nullptr);
+    snapshot.appendChild(lane, nullptr);
+    proc.restoreFromTree(snapshot);
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    ASSERT_TRUE(proc.storeScene(0, "Verse"));
+    ASSERT_TRUE(proc.setBlockParam("amp", "mix", 0.4));
+    ASSERT_TRUE(proc.storeScene(1, "Chorus"));
+    saved = project(proc).getChildWithName("ChainSnapshot").createCopy();
+  }
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 128);
+  proc.prepareToPlay(kFs, 128);
+  proc.restoreFromTree(saved);
+  ASSERT_TRUE(proc.isChainEditFadeHeld());
+  proc.midiMapper.onSceneRecall(0);  // waits for the amp
+  proc.setStereoMode(true);          // takes over the mute the scene waits for
+  ASSERT_EQ(active(proc), 1);
+  const auto deadline = juce::Time::getMillisecondCounter() + 5000;
+  while (active(proc) != 0 && juce::Time::getMillisecondCounter() < deadline)
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+  EXPECT_EQ(active(proc), 0);
+  EXPECT_FALSE(static_cast<bool>(proc.getChainState(-1)["stereoEnabled"]));
+}
+
 TEST(SceneTest, UndoBranchedRecallRestoresBothDualMonoVoices) {
   using InputMode = TONE3000Processor::InputMode;
   ChainTestProcessor proc;

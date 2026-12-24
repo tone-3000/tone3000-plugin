@@ -347,6 +347,11 @@ void TONE3000Processor::requestMidiScene(int index) {
   dispatchMidiScene();
 }
 
+bool TONE3000Processor::hasQueuedMidiScene() const {
+  juce::ScopedLock lock(chainMutex);
+  return deferredMidiScene >= 0;
+}
+
 void TONE3000Processor::dispatchMidiScene() {
   int index;
   {
@@ -358,12 +363,20 @@ void TONE3000Processor::dispatchMidiScene() {
   recallScene(index);
 }
 
+TONE3000Processor::InputMode TONE3000Processor::sceneInputMode(const PresetScene& scene) const {
+  const bool needsMono = scene.stereo && scene.branch.has_value();
+  if (!needsMono && displacedInputMode && getInputMode() == InputMode::Left)
+    return *displacedInputMode;
+  return getInputMode();
+}
+
 bool TONE3000Processor::recallScene(int index) {
   const auto i = static_cast<size_t>(index);
   std::shared_ptr<const PresetScene> scene;
   bool moveSlots = false, rebuild = false, prepareRight = false, resetImage = false;
   int voices = 1;
   bool routeChanged = false;
+  InputMode feed = InputMode::Left;
   struct Source {
     size_t lane, position;
     bool resetIr;
@@ -380,7 +393,8 @@ bool TONE3000Processor::recallScene(int index) {
     // A mono Spread placement change keeps voice 0 running. On the way
     // back to Pre, resolvePreVoices warms voice 1 before it reaches the
     // bus. Dual Mono needs real L/R immediately, so never reuse it there.
-    const bool dual = getInputMode() == InputMode::DualMono;
+    feed = sceneInputMode(*scene);
+    const bool dual = feed == InputMode::DualMono;
     const bool canParkVoice = !stereoEnabled.load() && !scene->stereo && !dual;
     voices = !scene->stereo && (dual || scene->spreadPre) ? 2 : 1;
     routeChanged = scene->stereo != stereoEnabled.load() ||
@@ -434,7 +448,7 @@ bool TONE3000Processor::recallScene(int index) {
           const bool wasStereo = b->irStereoEnabled && !dualMonoEngaged() &&
                                  (!stereoEnabled.load() || from == ChainSide::Tail) &&
                                  static_cast<int>(source.position) > midChainLimit(from);
-          const bool dualMono = !scene->stereo && getInputMode() == InputMode::DualMono &&
+          const bool dualMono = !scene->stereo && feed == InputMode::DualMono &&
                                 stereoInputDetected.load();
           const bool willBeStereo = slot.irStereo && !dualMono && scene->allowsStereoIr(to, j);
           source.resetIr = wasStereo != willBeStereo;
@@ -544,6 +558,7 @@ bool TONE3000Processor::recallScene(int index) {
     if (moveSlots)
       alignLaneLengths();
     const int previousInput = inputMode.load();
+    inputMode.store(static_cast<int>(feed));
     enforceBranchInputMode();
     chainHistory.recordSceneInputChange(previousInput, inputMode.load());
     pendingAddSide = activeEditSide();

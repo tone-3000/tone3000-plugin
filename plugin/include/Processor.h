@@ -775,7 +775,13 @@ private:
       p.requestChainEditFadeAndWait();
     }
     ~ChainEditFade() {
-      if (!deferred)
+      if (deferred)
+        return;
+      // An edit can take over the hold that a queued MIDI scene waits for.
+      // Keep holding then, so the scene still lands with the loads.
+      if (p.hasQueuedMidiScene())
+        p.releaseChainEditFadeWhenLoadsSettle();
+      else
         p.chainEditFadePending.store(false);
     }
     void releaseWhenChainLoadsSettle() {
@@ -1008,6 +1014,7 @@ private:
                                          const std::array<size_t, kNumLanes>& counts) const;
   void applySceneParameters(const juce::ValueTree&);
   void requestMidiScene(int index);
+  bool hasQueuedMidiScene() const;
   void dispatchMidiScene();
   int deferredMidiScene = -1;  // guarded by chainMutex, cleared when a preset is superseded
   bool sceneTransitionPending = false;  // consumed under chainMutex
@@ -1149,9 +1156,18 @@ private:
   // (Presets don't carry the input mode, and mono mode takes any feed, so
   // every way into a branched stereo rig calls this.)
   void enforceBranchInputMode() {
-    if (branchNeedsMonoInput() && isStereoFeed(getInputMode()))
+    if (branchNeedsMonoInput() && isStereoFeed(getInputMode())) {
+      displacedInputMode = getInputMode();
       inputMode.store(static_cast<int>(InputMode::Left));
+    }
   }
+  // The stereo feed that a branch folded to Left in this rig. A scene without
+  // the branch brings it back, so moving between scenes keeps the feed the
+  // user picked. An explicit pick, a preset or a project load drops it.
+  // Under chainMutex, and never saved.
+  std::optional<InputMode> displacedInputMode;
+  // The feed a scene runs on: the one now, or the displaced one again.
+  InputMode sceneInputMode(const PresetScene& scene) const;
 
   // NAM level context, shared by the audio loop and getChainState. Call
   // with chainMutex held.

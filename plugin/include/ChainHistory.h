@@ -123,6 +123,13 @@ public:
       undoStack.back().state.displacedInputMode = before;
   }
 
+  // Immediately after an undo: the feed it folded, for the redo that goes
+  // back to the scene the user had left.
+  void recordUndoneInputChange(int before, int after) {
+    if (before != after && redoStack.back().state.params.isValid())
+      redoStack.back().state.displacedInputMode = before;
+  }
+
   /** Drop everything (e.g. after a project/state load; undoing across it
       would resurrect a chain the user never saw in this session). */
   void clear() {

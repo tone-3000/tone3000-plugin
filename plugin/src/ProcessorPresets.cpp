@@ -323,6 +323,7 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   {
     juce::ScopedLock lock(chainMutex);
     pushChainHistory();
+    displacedInputMode.reset();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"),
                                    staged ? &staged->scenes : nullptr);
@@ -487,6 +488,7 @@ bool TONE3000Processor::resetToDefault() {
   {
     juce::ScopedLock lock(chainMutex);
     pushChainHistory();
+    displacedInputMode.reset();
     // A bare snapshot *is* the default state: the restore retires every
     // block (lanes pad back to fresh insert slots), turns stereo off and
     // clears the routing, in one undoable step.

@@ -738,6 +738,10 @@ void TONE3000Processor::updateStereoIoDetection() {
 }
 
 void TONE3000Processor::setInputMode(InputMode mode) {
+  {
+    juce::ScopedLock lock(chainMutex);
+    displacedInputMode.reset();  // an explicit pick outlives any scene recall
+  }
   if (mode == getInputMode())
     return;
 

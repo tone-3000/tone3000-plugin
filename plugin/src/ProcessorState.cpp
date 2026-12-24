@@ -481,6 +481,7 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   {
     juce::ScopedLock lock(chainMutex);
 
+    displacedInputMode.reset();
     retired = restoreChainSnapshot(snapshot);  // updates latency, bumps revision
 
     pendingAddSide = ChainSide::Left;
