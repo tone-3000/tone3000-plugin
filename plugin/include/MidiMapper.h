@@ -192,8 +192,9 @@ private:
   Source capturedSource = Source::cc;
   int capturedNumber = -1;
 
-  // Track CC presses through Learn, separately for each channel in omni mode.
-  std::array<unsigned, 128> heldCcChannels{};
+  // The last value of each CC, through Learn and separately for each channel
+  // in omni mode: tells a new press from a control that is still held.
+  std::array<std::array<juce::uint8, 16>, 128> lastCcValues{};
   // Both actions are idempotent. Keep the first press of each in arrival order.
   struct RecorderCommands {
     Kind actions[2]{};

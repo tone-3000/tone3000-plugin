@@ -55,11 +55,13 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
 
     bool rising = true;
     if (msg.isController()) {
-      auto& held = heldCcChannels[static_cast<size_t>(number)];
-      const auto mask = 1u << (msg.getChannel() - 1);
-      const bool down = msg.getControllerValue() >= 64;
-      rising = down && (held & mask) == 0;
-      held = down ? held | mask : held & ~mask;
+      auto& last = lastCcValues[static_cast<size_t>(number)][static_cast<size_t>(msg.getChannel() - 1)];
+      const int value = msg.getControllerValue();
+      // Some footswitches send the same high value on every press and never
+      // a release, so an exact repeat is a press too. A held pedal that
+      // moves sends new values and stays quiet.
+      rising = value >= 64 && (last < 64 || value == last);
+      last = static_cast<juce::uint8>(value);
     }
 
     // Capture the first event and drive nothing. Still track releases in
@@ -168,7 +170,7 @@ void MidiMapper::setChannelFilter(int channel) {
     channel = juce::jlimit(0, 16, channel);
     if (channel != channelFilter) {
       channelFilter = channel;
-      heldCcChannels.fill(0);
+      lastCcValues = {};
     }
   }
   notifyChanged();
@@ -357,7 +359,7 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     channelFilter = channel;
-    heldCcChannels.fill(0);
+    lastCcValues = {};
     pendingRecorder = {};
     learnTargetId.clear();
     capturedNumber = -1;

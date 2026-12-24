@@ -278,6 +278,20 @@ TEST(MidiMapperTest, RecorderCcRequiresAFreshPressAfterLearnAndTracksChannelsSep
   EXPECT_EQ(starts, 3);
 }
 
+TEST(MidiMapperTest, RecorderAcceptsAFootswitchThatNeverSendsARelease) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  int starts = 0;
+  mapper.setRecorderCallbacks([&] { ++starts; }, {});
+  learn(proc, "recorderStart", ccEvent(24, 127));
+  EXPECT_EQ(starts, 0) << "the press that taught the mapping is not a command";
+  for (int press = 1; press <= 3; ++press) {
+    mapper.processMidi(ccEvent(24, 127));
+    pumpMessages();
+    EXPECT_EQ(starts, press);
+  }
+}
+
 TEST(MidiMapperTest, RestoredRecorderCommandsRunOnceInPressOrderOnTheMessageThread) {
   juce::MemoryBlock state;
   {
