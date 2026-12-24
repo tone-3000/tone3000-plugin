@@ -1201,6 +1201,45 @@ TEST(CompareSlotTest, EachSlotKeepsItsRigAndItsTrim) {
   EXPECT_NEAR(denormalised(proc, "matchTrim"), -2.0f, 0.01f);
 }
 
+// Both slots can show the same preset. A rename or a delete reaches the
+// parked one too, so a flip never brings back a name that is gone.
+TEST(CompareSlotTest, TheParkedSlotFollowsARenameAndADelete) {
+  const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                       .getChildFile("t3k-compare-" + juce::Uuid().toString());
+  ASSERT_TRUE(dir.createDirectory().wasOk());
+  const juce::ScopeGuard cleanup{[&] { dir.deleteRecursively(); }};
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  restoreOneBlockRig(proc, makeIrBlockTree("cab", 1, 100));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto id = proc.savePreset("Clean")["id"].toString();
+  ASSERT_TRUE(id.isNotEmpty());
+  const auto shown = [&] {
+    const auto preset = proc.getChainState(-1)["preset"];
+    return std::pair{preset["id"].toString(), preset["name"].toString()};
+  };
+  const auto flip = [&] {
+    proc.toggleCompareSlot();
+    ASSERT_TRUE(waitForChainLoaded(proc));
+  };
+  flip();
+  ASSERT_EQ(shown().second, "Clean");
+
+  ASSERT_TRUE(proc.renamePreset(id, "Clean 2"));
+  flip();
+  EXPECT_EQ(compareSlot(proc), "a");
+  EXPECT_EQ(shown().first, id);
+  EXPECT_EQ(shown().second, "Clean 2");
+
+  flip();
+  ASSERT_TRUE(proc.deletePreset(id));
+  flip();
+  EXPECT_TRUE(shown().first.isEmpty());
+  EXPECT_TRUE(shown().second.isEmpty());
+}
+
 // With the rig playing, the other rig's engines are built first and the
 // current one keeps sounding. The slot shown is where the rig is heading,
 // and a poll by revision sees it (the UI's way to offer the flip back).

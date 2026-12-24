@@ -466,6 +466,10 @@ bool TONE3000Processor::renamePreset(const juce::String& presetId, const juce::S
       activePresetName = newName.trim();
       bumpChainRevision();
     }
+    // The parked A/B rig follows, or the next flip would show the old name.
+    for (auto& slot : compareSlots)
+      if (slot.presetId == presetId)
+        slot.preset.setProperty("name", newName.trim(), nullptr);
   }
   // A rename can reorder the list (name order within a section), moving the
   // active preset's program index.
@@ -484,6 +488,11 @@ bool TONE3000Processor::deletePreset(const juce::String& presetId) {
       activePresetName.clear();
       bumpChainRevision();
     }
+    for (auto& slot : compareSlots)
+      if (slot.presetId == presetId) {
+        slot.presetId.clear();
+        slot.preset.setProperty("name", juce::String(), nullptr);
+      }
   }
   // Every preset after the deleted one shifted down a program slot (and the
   // active one may be gone entirely), so host program state moved.
