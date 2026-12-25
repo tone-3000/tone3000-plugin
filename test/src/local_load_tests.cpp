@@ -246,11 +246,12 @@ juce::File artworkOf(const juce::var& tone) {
 }  // namespace
 
 TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
-  juce::TemporaryFile temp;
-  const auto folder = temp.getFile().getChildFile("My Pack");
-  const auto presets = temp.getFile().getChildFile("Presets");
   for (const auto* model : {"a2-amp-test.nam", "cab-ir-test.wav"}) {
     SCOPED_TRACE(model);
+    // Both models share one cover hash. Give each a missing foreign path.
+    juce::TemporaryFile temp;
+    const auto folder = temp.getFile().getChildFile("My Pack");
+    const auto presets = temp.getFile().getChildFile("Presets");
     ASSERT_TRUE(folder.createDirectory());
     ASSERT_TRUE(testFile(model).copyFileTo(folder.getChildFile(model)));
     // `folder` outranks `cover`, and names match whatever their case.
@@ -280,6 +281,43 @@ TEST(LocalLoadTest, FolderArtworkIsStashedAsSmallJpegAndReopensFromPreset) {
 
     // Neither the source folder nor the stash copy is needed to reopen it.
     ASSERT_TRUE(folder.deleteRecursively());
+    ASSERT_TRUE(stash.deleteFile());
+    // Live restores missing artwork on the staging worker. It must be
+    // available before the player asks the app to change the sound.
+    {
+      bool delivered = false;
+      TONE3000Processor live;
+      live.setPresetStoreForTesting(presets);
+      live.prepareToPlay(48000, 256);
+      // Simulate a preset copied from a different machine. Its former
+      // absolute path is missing, so preflight resolves the local copy.
+      const auto foreign = temp.getFile().getChildFile(stash.getFileName());
+      const auto store = live.presetStoreForTransfer();
+      auto saved = store.load(presetId);
+      auto block = saved.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks")
+                       .getChildWithProperty("type", juce::String(model).endsWith(".nam") ? "nam" : "ir");
+      ASSERT_TRUE(block.isValid());
+      auto tone = juce::JSON::parse(block["toneJson"].toString());
+      ASSERT_NE(tone.getDynamicObject(), nullptr);
+      tone.getDynamicObject()->setProperty("local_image", juce::URL(foreign).toString(false));
+      block.setProperty("toneJson", juce::JSON::toString(tone), nullptr);
+      const auto imported = store.save("Imported", saved).id;
+      ASSERT_TRUE(imported.isNotEmpty());
+      live.prepareLivePreset(imported, [&](juce::Result ready) {
+        EXPECT_TRUE(ready.wasOk()) << ready.getErrorMessage();
+        delivered = true;
+      });
+      const auto start = juce::Time::getMillisecondCounter();
+      while (!delivered && juce::Time::getMillisecondCounter() - start < 20000)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+      ASSERT_TRUE(delivered);
+      EXPECT_TRUE(stash.existsAsFile());
+      // A late change at the foreign path would make a fresh lookup
+      // reject the URL as outside the stash. Use the prepared summary.
+      ASSERT_TRUE(foreign.create());
+      ASSERT_TRUE(live.playLivePreset(imported));
+      EXPECT_EQ(artworkOf(firstToneBlock(live)["tone"]), stash);
+    }
     ASSERT_TRUE(stash.deleteFile());
     TONE3000Processor reopened;
     reopened.setPresetStoreForTesting(presets);

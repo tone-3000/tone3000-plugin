@@ -203,6 +203,25 @@ struct ChainBlock {
   // Runtime-only, never persisted.
   bool modelLoading{false};
 
+  // Each queued job holds its own request until it exits. Block ids and
+  // model ids can both recur after a remove, restore or Live cue. Only the
+  // request still attached to this block owns its cache, fade and result.
+  // Read and replace under chainMutex.
+  struct LoadRequest {
+    std::string blockId;
+    int modelId;
+  };
+  std::shared_ptr<const LoadRequest> pendingLoad;
+
+  void cancelModelLoad() {
+    if (!pendingLoad)
+      return;
+    pendingLoad.reset();
+    swapFadePending.store(false);
+    swapFadeDone.store(false);
+    swapMuteWet.store(false);
+  }
+
   // One-shot: armed by loadTone (Select-flow) so the block's first
   // successful load sets the default mix from the actual model (long IR =
   // half wet, only known once the file arrives). Cleared on first apply;

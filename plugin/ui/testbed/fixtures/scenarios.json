@@ -30015,7 +30015,7 @@
    "id": "settings-plugin",
    "section": "settings",
    "title": "Plugin Settings (in a DAW)",
-   "description": "Hosted builds get a single page: Show Info Bar, Show Gate and Show Pitch Shift view toggles (gate on, pitch off by default; a powered effect shows regardless), MIDI Mapping and Advanced entry points, the update row when a newer version exists, and the running version in the footer.",
+   "description": "Hosted builds get a single page with Show Info Bar, Show Gate, Show Pitch Shift and Show Live Mode. Gate and Live mode are visible by default. Powered effects always appear. The page also includes MIDI Mapping and a version footer with any available update.",
    "chain": {
     "revision": 1,
     "canUndo": true,
@@ -33789,7 +33789,7 @@
    "id": "chrome-account-signed-out",
    "section": "chrome",
    "title": "Account menu - signed out",
-   "description": "Hamburger + avatar pill; signed out it offers Settings and Login.",
+   "description": "Signed out, the account menu offers Settings, Live mode and Login.",
    "chain": {
     "revision": 1,
     "canUndo": true,
@@ -34655,6 +34655,145 @@
    ],
    "hints": true,
    "banner": false,
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-performance",
+   "section": "chrome",
+   "title": "Live mode",
+   "description": "Performance view with the current rig, prepared cue, meters and controls. Setlist editing is locked.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-editor",
+   "section": "chrome",
+   "title": "Song cues, editor",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-ready",
+   "section": "chrome",
+   "title": "Song cues, ready",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-intro",
+   "section": "chrome",
+   "title": "Song cues, intro",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-verse",
+   "section": "chrome",
+   "title": "Song cues, verse",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-cue-solo",
+   "section": "chrome",
+   "title": "Song cues, solo",
+   "description": "Named setlist with timed changes driven by a simulated host playhead.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "factory-1", "name": "Crunch Rhythm" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "factory-2", "name": "Clean Platform", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "live-setlists",
+   "section": "chrome",
+   "title": "Edit setlists",
+   "description": "Create a named list, reorder or remove a preset occurrence and check offline availability.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": false,
+    "chain": [],
+    "preset": { "id": "user-1", "name": "My Lead Tone" }
+   },
+   "presets": [
+    { "id": "factory-1", "name": "Crunch Rhythm", "factory": true },
+    { "id": "user-1", "name": "My Lead Tone", "factory": false }
+   ],
+   "meters": { "input": [-18, -21], "output": [-12, -14], "cpu": 0.125 },
    "auth": false,
    "hasDrive": true
   },

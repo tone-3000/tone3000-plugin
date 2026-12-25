@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include "NAM/dsp.h"
@@ -261,13 +262,6 @@ public:
                                              const juce::String& token,
                                              const juce::String& apiOrigin);
   
-  // Background loading (called by thread pool jobs)
-  void loadToneInBackground(const std::string& blockId, int firstModelId,
-                            const juce::String& modelUrl, const juce::String& modelName,
-                            ChainBlockType type);
-  void switchModelInBackground(const std::string& blockId, int modelId, 
-                               const juce::String& modelUrl, const juce::String& modelName);
-
   // Chain state for the UI. `knownRevision` is the last revision the caller
   // saw (-1 for "give me everything"); when the chain hasn't changed since,
   // a minimal { revision, unchanged: true } object is returned so the UI's
@@ -538,6 +532,21 @@ public:
   juce::var getPresetList() const;    // { presets: [{ id, name, factory }] }
   juce::var savePreset(const juce::String& name);  // { id, name } or void var on failure
   bool loadPreset(const juce::String& presetId);   // undoable (chain part)
+  // Live mode: prepare a single self-contained rig without touching the
+  // playing chain. A new request replaces the last, an empty id cancels.
+  // Both calls and the completion are on the message thread.
+  void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done);
+  bool playLivePreset(const juce::String& id, juce::Range<int> cueWindow = {});
+  // Arm on the message thread. Poll for block-start song time in ms,
+  // -1 when stopped / awaiting audio, or -2 for unavailable host time.
+  bool liveUsesHostClock() const noexcept { return !isStandalone(); }
+  void enableLiveClock(bool enabled) noexcept;
+  int liveClockMs() const noexcept {
+    const auto ms = liveClock.load(std::memory_order_relaxed).ms;
+    // Some hosts suspend callbacks without sending Stop or releaseResources.
+    // The last playing position must not authorize a late preset change.
+    return ms >= 0 && !isAudioActive() ? -1 : ms;
+  }
   bool renamePreset(const juce::String& presetId, const juce::String& newName);
   bool deletePreset(const juce::String& presetId);
   // Move a preset by `delta` steps within its browser section (negative =
@@ -563,6 +572,13 @@ public:
     presetManager = PresetManager(baseDir);
     hostProgramInfoCache.clear();
   }
+
+#if defined(T3K_TEST_FILES_DIR)
+  // Hold a real worker between fetch/prepare and its first fade request.
+  std::function<void()> beforeModelFadeForTesting;
+  std::atomic<int> releaseJobsForTesting{0};
+  bool loadingPoolIdleForTesting() { return loadingThreadPool.getNumJobs() == 0; }
+#endif
 
   // Tuner: enabled by the UI while the tuner screen is visible. Reads the raw
   // (pre-gain, pre-gate) input so gating never starves the pitch detector.
@@ -638,6 +654,7 @@ private:
   // copy's URL; "" when the bytes are not artwork (isLocalArtwork) or the
   // stash can't be written.
   juce::String stashLocalArtwork(const std::vector<uint8_t>& jpeg);
+  void restoreBlockArtwork(const juce::ValueTree& blockState);
   // Shared tail of loadLocalTone / loadLocalTonePath: dedupe the stashed
   // models by content id, synthesize the local tone JSON, and route it
   // through swapTone (existing tone tile) or loadTone (insert slot). A
@@ -670,6 +687,8 @@ private:
   double chainSampleRate() const noexcept {
     return kChainBaseSampleRate * chainOversampleFactor.load(std::memory_order_relaxed);
   }
+
+  using ModelLoad = std::shared_ptr<const ChainBlock::LoadRequest>;
 
   struct PreparedBlockModel {
     bool success = false;
@@ -708,7 +727,8 @@ private:
       tier selection and prewarm run out here instead of under the apply
       lock). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
-                                                const juce::String& filename, double namSlimSize);
+                                                const juce::String& filename, double namSlimSize,
+                                                std::optional<int> liveVoices = std::nullopt);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The
@@ -717,7 +737,7 @@ private:
       (NAM graphs, convolution state) are far too heavy to run while the audio
       thread may be blocked on chainMutex. */
   void applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,
-                                      PreparedBlockModel& prepared);
+                                      PreparedBlockModel& prepared, bool liveCue = false);
 
   /** Ask the audio thread to glide `blockId`'s wet path down to silence,
       then wait (bounded) for the fade, so the caller's change (engine swap,
@@ -731,7 +751,8 @@ private:
       Returns immediately when the block isn't audibly processing or no
       audio callbacks are running (the change is inaudible then anyway).
       Must be called WITHOUT holding chainMutex. */
-  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false);
+  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false,
+                              const ModelLoad& load = {});
 
   /** Same idea for structural edits that can't be expressed as one block's
       wet fade (reorder, cross-lane move): glide the whole chain output to
@@ -748,7 +769,7 @@ private:
       `modelLoading` anymore (or a bounded cap expires; a network fetch
       shouldn't hold the rig silent), then glides back in on the ready rig.
       Called via ChainEditFade::releaseWhenChainLoadsSettle. */
-  void releaseChainEditFadeWhenLoadsSettle();
+  void releaseChainEditFadeWhenLoadsSettle(bool liveCue);
 
   /** RAII wrapper for the chain-edit fade: fades the chain output to silence
       on construction, lets it glide back on scope exit (after the mutation,
@@ -770,9 +791,9 @@ private:
       if (!deferred)
         p.chainEditFadePending.store(false);
     }
-    void releaseWhenChainLoadsSettle() {
+    void releaseWhenChainLoadsSettle(bool liveCue = false) {
       deferred = true;
-      p.releaseChainEditFadeWhenLoadsSettle();
+      p.releaseChainEditFadeWhenLoadsSettle(liveCue);
     }
     TONE3000Processor& p;
     bool deferred{false};
@@ -976,12 +997,15 @@ private:
   // never reloads a model); everything else is rebuilt and queued for a
   // background load. Caller must hold chainMutex, and must destroy the
   // returned retired blocks *after* releasing it (engine teardown is heavy).
-  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot);
+  enum class RestoreSource { presetOrProject, liveCue, history };
+  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot,
+                                          RestoreSource source = RestoreSource::presetOrProject);
   // One lane of a restore. `live` holds the rig's blocks by id, from every
   // lane, so a block the snapshot has in another lane moves there with its
   // engine; each block the lane takes leaves the pool.
   using BlockPool = std::map<std::string, std::unique_ptr<ChainBlock>>;
-  void reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target, BlockPool& live);
+  void reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target, BlockPool& live,
+                              RestoreSource source);
   // Queue a background download+prepare of `block`'s active model, resolving
   // url/name from its tone JSON. Used by undo/redo when a restored block's
   // model isn't cached in memory anymore. When the model can't even be
@@ -1205,9 +1229,14 @@ private:
     double slimSize = 0.0;
     std::vector<uint8_t> bytes;
     PreparedBlockModel prepared;
+    // A Live cue also resolves the local artwork URL before the fade.
+    juce::var tone, summary;
+    // Keep an outgoing Live engine alive until the splice releases chainMutex.
+    std::unique_ptr<NamEngine> retiredNam;
   };
   struct StagedPreset {
     int generation = 0;
+    std::optional<int> liveOwner;
     juce::String presetId;
     juce::ValueTree preset;
     std::map<std::string, StagedEngine> engines;  // by snapshot block id
@@ -1219,19 +1248,25 @@ private:
       bytes in hand (embedded in the preset, or cached on the live block),
       following reconcileChainFromTree's reuse rule. Blocks whose bytes need
       a network fetch are left to the restore, which loads them under the
-      mute. Call with chainMutex held. */
-  std::map<std::string, StagedEngine> planStagedEngines(const juce::ValueTree& snapshot) const;
+      mute. Call with chainMutex held. With offlineCheck, read only the
+      snapshot, require every engine, and never consult the live chain. */
+  std::map<std::string, StagedEngine> planStagedEngines(const juce::ValueTree& snapshot,
+                                                      juce::Result* offlineCheck = nullptr) const;
+  bool prepareStagedEngines(StagedPreset& staged, const std::atomic<int>& generation);
+  void buildLivePreset();
+  void deliverLivePreset();
+  bool liveSetupMatches(const StagedPreset& staged) const;
   /** Stage job: build every planned engine, then hand the preset to the
       message thread (handleAsyncUpdate) for the splice. */
   void buildStagedPreset(const std::shared_ptr<StagedPreset>& staged);
   /** The splice: mute over the switch ramp, restore the chain (installing
       `staged`'s engines where it has them), set the faceplate parameters,
       release. Message thread. */
-  void applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
-                   StagedPreset* staged = nullptr);
+  bool applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                   StagedPreset* staged = nullptr, juce::Range<int> cueWindow = {});
   /** Restore hook (reconcileChainFromTree): install the engine staged for
       `block`. False when none fits, and the block loads in the background. */
-  bool installStagedEngine(ChainBlock& block);
+  bool installStagedEngine(ChainBlock& block, bool liveCue);
   /** Set every preset-managed parameter from `params` (a preset's Params
       tree); ids it doesn't carry land on their defaults. */
   void applyPresetParameters(juce::ValueTree params);
@@ -1253,9 +1288,31 @@ private:
   // A finished build waiting for the message thread.
   juce::CriticalSection stagedPresetLock;
   std::shared_ptr<StagedPreset> readyStagedPreset;
+  // Same low-priority worker as ordinary switches. One waiting job at
+  // most, even if a pedal sends a burst of steps. Neither the worker nor
+  // the audio thread ever holds the editor callback.
+  std::atomic<int> liveGeneration{0};
+  std::shared_ptr<StagedPreset> queuedLive, readyLive;  // stagedPresetLock
+  juce::Result liveResult = juce::Result::ok();         // stagedPresetLock
+  std::shared_ptr<StagedPreset> preparedLive;           // message thread
+  std::function<void(juce::Result)> liveDone;
   // The engines the restore in progress may install; set by applyPreset for
   // the span of its restore, under chainMutex.
   std::map<std::string, StagedEngine>* stagedEngines = nullptr;
+
+  // The message thread advances the generation on every arm/disarm. Keep it
+  // in the same word as the reading so an in-flight block can't publish into
+  // a new run, even if both toggles happened during one callback.
+  struct LiveClock {
+    juce::uint32 generation = 0;
+    int ms = -1;
+    bool enabled() const noexcept { return (generation & 1u) != 0; }
+  };
+  static_assert(std::atomic<LiveClock>::is_always_lock_free);
+  std::atomic<LiveClock> liveClock{LiveClock{}};
+  juce::uint32 standaloneClockGeneration = 0;  // audio thread only
+  double standaloneClockSamples = 0.0;
+  void updateLiveClock(LiveClock clock, int numSamples) noexcept;
 
   // Milliseconds timestamp of the last processBlock, for isAudioActive().
   std::atomic<juce::int64> lastAudioCallbackMs{0};
@@ -1288,15 +1345,16 @@ private:
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
   void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
 
-  // Queue a background download+prepare of a tone's model for `blockId`.
-  // Shared by loadTone (new block) and swapTone (existing block).
-  void queueToneLoad(const std::string& blockId, int modelId, const juce::String& modelUrl,
-                     const juce::String& modelName, ChainBlockType type);
-
-  // Flip a block's loadFailed flag (with a revision bump) after a background
-  // download/prepare failure, so the UI can offer a retry instead of showing
-  // loading dots forever. No-op if the block is gone.
-  void markBlockLoadFailed(const std::string& blockId);
+  // Create the request while holding chainMutex, before the loader can run.
+  // A new tone supplies its type. Model switches and restores use the cache.
+  void queueModelLoad(ChainBlock& block, const juce::String& modelUrl,
+                      const juce::String& modelName, std::optional<ChainBlockType> newTone = {});
+  ChainBlock* findLoadingBlock(const ModelLoad& load);
+  void loadToneInBackground(const ModelLoad& load, const juce::String& modelUrl,
+                            const juce::String& modelName, ChainBlockType type);
+  void switchModelInBackground(const ModelLoad& load, const juce::String& modelUrl,
+                               const juce::String& modelName);
+  void markBlockLoadFailed(const ModelLoad& load);
 
   // Chain-domain resampling boundary (see ChainDomain.h).
   // Engaged (non-null) only when the host rate differs from the chain base
@@ -1513,12 +1571,13 @@ private:
   // prepareToPlay, which re-prepares (prewarms) every engine, so a voice
   // that idled on a mono rig never resumes with stale history. The loader
   // builds this many voices; the apply path and the helper below enforce it.
-  int wantedNamVoices() const noexcept {
-    return !stereoEnabled.load(std::memory_order_relaxed) &&
-                   (getInputMode() == InputMode::DualMono || isSpreadPre())
-               ? 2
-               : 1;
+  int namVoicesFor(bool stereo, bool pre) const noexcept {
+    return !stereo && (getInputMode() == InputMode::DualMono || pre) ? 2 : 1;
   }
+  int wantedNamVoices() const noexcept {
+    return namVoicesFor(stereoEnabled.load(std::memory_order_relaxed), isSpreadPre());
+  }
+  int livePresetVoices(const juce::ValueTree& preset) const;
   // Rebuild (from the in-memory model cache, off-thread) every loaded NAM
   // engine whose voice count differs from wantedNamVoices(). Voices are
   // fixed at build like the phase count, and an idle voice would resume

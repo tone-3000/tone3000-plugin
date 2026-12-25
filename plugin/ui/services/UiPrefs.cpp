@@ -12,6 +12,7 @@ public:
   ~Guard() {
     if (held_) lock_->exit();
   }
+  bool available() const { return lock_ == nullptr || held_; }
 private:
   juce::InterProcessLock* lock_;
   bool held_;
@@ -63,6 +64,34 @@ void UiPrefs::setJson(const juce::String& key, const juce::var& value) {
   set(key, juce::JSON::toString(value, true));
 }
 
+bool UiPrefs::replaceIfCurrent(const juce::String& key, const juce::String& expected, const juce::String& next) {
+  if (file_ == nullptr) {
+    if (get(key) != expected) return false;
+    set(key, next);
+    return true;
+  }
+  Guard guard(lock_);
+  if (!guard.available()) return false;
+  bool readFailed = false;
+  auto changed = pullLocked(&readFailed);
+  if (readFailed || get(key) != expected) {
+    notify(changed);
+    return false;
+  }
+  const bool existed = file_->containsKey(key);
+  file_->setValue(key, next);
+  const bool saved = file_->save();
+  if (saved) {
+    changed.addIfNotAlreadyThere(key);
+  } else {
+    if (existed) file_->setValue(key, expected);
+    else file_->removeValue(key);
+    file_->setNeedsToBeSaved(false);
+  }
+  notify(changed);
+  return saved;
+}
+
 void UiPrefs::remove(const juce::String& key) {
   if (file_ == nullptr) {
     if (memory_.erase(key) == 0) return;
@@ -85,12 +114,13 @@ void UiPrefs::sync() {
   notify(pullLocked());
 }
 
-juce::StringArray UiPrefs::pullLocked() {
+juce::StringArray UiPrefs::pullLocked(bool* readFailed) {
   // Nothing on disk yet (first run): ours is the only copy.
   if (!file_->getFile().existsAsFile()) return {};
   const juce::StringPairArray before = file_->getAllProperties();
   file_->clear();
   if (!file_->reload()) {  // unreadable: keep what we had
+    if (readFailed != nullptr) *readFailed = true;
     for (const auto& k : before.getAllKeys()) file_->setValue(k, before[k]);
     file_->setNeedsToBeSaved(false);
     return {};

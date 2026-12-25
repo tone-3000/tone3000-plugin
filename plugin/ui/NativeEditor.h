@@ -37,6 +37,7 @@ public:
   ~NativeEditor() override;
 
   void setExtraContentHeight(int total, int persistent) override;
+  void setLiveFullscreen(bool) override;
 
   void paint(juce::Graphics& g) override;
   void paintOverChildren(juce::Graphics& g) override;
@@ -108,6 +109,7 @@ private:
   TONE3000Processor& processor_;
   // The window is the iPad's screen (the iOS Standalone); see the top of this file.
   const bool kiosk_;
+  bool liveFullscreen_ = false;
   // Keep the UI's rasterised resources alive for as long as any editor
   // exists, and no longer: on Windows they are Direct2D/DirectWrite-backed
   // and must be gone before the host unloads the module (see KnobFaceCache

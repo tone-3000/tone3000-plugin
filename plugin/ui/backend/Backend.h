@@ -99,6 +99,20 @@ public:
   virtual juce::var getPresetList() = 0;
   virtual juce::var savePreset(const juce::String& name) = 0;
   virtual bool loadPreset(const juce::String& presetId) = 0;
+  // Performance view. A new preparation supersedes the last, including
+  // its callback. An empty id releases the slot on close.
+  virtual void prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) = 0;
+  virtual bool playLivePreset(const juce::String& id, juce::Range<int> cueWindow) = 0;
+  // The host supplies song time in plugins. Standalone counts audio rendered
+  // since arming. A reading of -1 means stopped or waiting for the first
+  // block, -2 means the host can't provide a usable position.
+  virtual bool liveUsesHostClock() const = 0;
+  virtual void enableLiveClock(bool enabled) = 0;
+  virtual int liveClockMs() const = 0;
+  virtual void setLiveStep(std::function<void(int)> step) = 0;
+  // Host programs use the library even if a setlist claims raw MIDI.
+  virtual bool receivesMidiPrograms() const = 0;
+  virtual void setLiveProgram(std::function<bool(int)> program) = 0;
   virtual bool renamePreset(const juce::String& presetId, const juce::String& newName) = 0;
   virtual bool deletePreset(const juce::String& presetId) = 0;
   virtual bool movePreset(const juce::String& presetId, int delta) = 0;

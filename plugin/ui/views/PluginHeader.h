@@ -30,7 +30,7 @@ public:
 
   std::function<void(bool show)> onToggleTuner;
   std::function<void(bool stereo)> onStereoToggle;
-  std::function<void()> onUndo, onRedo, onOpenSettings, onLogin, onLogout;
+  std::function<void()> onUndo, onRedo, onOpenSettings, onOpenLive, onLogin, onLogout;
 
   void paint(juce::Graphics& g) override;
   void resized() override;
@@ -51,7 +51,7 @@ private:
   IconButton tuner_;
   IconButton undo_{Icon::Undo2, 28};
   IconButton redo_{Icon::Redo2, 28};
-  AccountMenu account_;
+  AccountMenu account_{services_.prefs};
   // Mono/stereo, tuner, undo/redo and account: one group for screen
   // readers and the group keys, the preset bar being another.
   a11y::AccessibleGroup tools_{"Toolbar", true};

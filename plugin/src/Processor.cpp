@@ -7,6 +7,7 @@
 #include "StageProfiler.h"
 #include "StandaloneStateAutosave.h"
 #include <cmath>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -433,6 +434,7 @@ void TONE3000Processor::handleAsyncUpdate() {
   }
   if (staged != nullptr && staged->generation == presetStageGeneration.load())
     applyPreset(staged->presetId, staged->preset, staged.get());
+  deliverLivePreset();
   // `staged` dies here, outside chainMutex, with the outgoing engines it
   // took over: engine teardown is too heavy to run under the lock.
 }
@@ -558,6 +560,7 @@ TONE3000Processor::~TONE3000Processor() {
   // Stage jobs read the processor and re-arm the async update cancelled
   // below, so they stop first.
   supersedeStagedPreset();
+  prepareLivePreset({}, {});
   presetStagePool.removeAllJobs(true, 10000);
   cancelPendingUpdate();
   {
@@ -884,6 +887,9 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // PREPARATIONS BEFORE RT THREAD
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+  // Keep the elapsed audio time through a standalone device rate change.
+  if (sampleRate != hostSampleRate && hostSampleRate > 0.0)
+    standaloneClockSamples *= sampleRate / hostSampleRate;
   hostSampleRate = sampleRate;
   maxBlockSize = samplesPerBlock;
 
@@ -1064,6 +1070,11 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // #################
 void TONE3000Processor::releaseResources() {
   juce::Logger::writeToLog("[Processor] releaseResources() called");
+
+  // A stopped device won't send a final block with a stopped playhead.
+  auto clock = liveClock.load(std::memory_order_relaxed);
+  if (clock.enabled())
+    liveClock.compare_exchange_strong(clock, {clock.generation, -1}, std::memory_order_relaxed);
 
   // The worker pool only lives while the host is running audio callbacks
   // (prepareToPlay restarts it). Stopping here also guarantees no worker
@@ -1893,6 +1904,53 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
   }
 }
 
+void TONE3000Processor::enableLiveClock(bool enabled) noexcept {
+  const auto clock = liveClock.load(std::memory_order_relaxed);
+  if (clock.enabled() != enabled)
+    liveClock.store({clock.generation + 1u, -1}, std::memory_order_relaxed);
+}
+
+static int liveMilliseconds(double ms) noexcept {
+  if (!std::isfinite(ms) || ms > std::numeric_limits<int>::max())
+    return -2;
+  return ms < 0.0 ? -1 : static_cast<int>(ms);  // negative host preroll
+}
+
+static int hostClockMs(juce::AudioPlayHead* playHead, double sampleRate) noexcept {
+  if (playHead == nullptr)
+    return -2;
+  const auto position = playHead->getPosition();
+  if (!position)
+    return -2;
+  if (!position->getIsPlaying() && !position->getIsRecording())
+    return -1;
+  if (const auto seconds = position->getTimeInSeconds()) {
+    const auto ms = liveMilliseconds(*seconds * 1000.0);
+    if (ms != -2)
+      return ms;
+  }
+  if (const auto samples = position->getTimeInSamples();
+      samples && std::isfinite(sampleRate) && sampleRate > 0.0)
+    return liveMilliseconds(static_cast<double>(*samples) * 1000.0 / sampleRate);
+  return -2;
+}
+
+void TONE3000Processor::updateLiveClock(LiveClock clock, int numSamples) noexcept {
+  int ms;
+  if (liveUsesHostClock()) {
+    ms = hostClockMs(getPlayHead(), hostSampleRate);
+  } else {
+    if (standaloneClockGeneration != clock.generation) {
+      standaloneClockGeneration = clock.generation;
+      standaloneClockSamples = 0.0;
+    }
+    ms = liveMilliseconds(standaloneClockSamples * 1000.0 / hostSampleRate);
+    standaloneClockSamples += numSamples;
+  }
+  // A changed generation discards this block. Never retry on the audio thread.
+  liveClock.compare_exchange_strong(clock, {clock.generation, ms}, std::memory_order_relaxed);
+}
+
 // ################
 // RT PROCESS BLOCK
 // ################
@@ -1908,6 +1966,12 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
   const int numSamples = buffer.getNumSamples();
   const int numChannels = buffer.getNumChannels();
+
+  // A DAW can report a stop or seek in an empty MIDI/parameter callback.
+  // Standalone time advances only when the device actually renders audio.
+  if (const auto clock = liveClock.load(std::memory_order_relaxed);
+      clock.enabled() && (liveUsesHostClock() || (numSamples > 0 && numChannels > 0)))
+    updateLiveClock(clock, numSamples);
 
   if (numSamples <= 0 || numChannels <= 0) {
     DBG("Invalid buffer: samples=" << numSamples << ", channels=" << numChannels);

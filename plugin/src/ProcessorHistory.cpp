@@ -63,6 +63,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
     block.loaded = false;
     block.loadFailed = true;
     block.modelLoading = false;
+    block.cancelModelLoad();
   };
 
   juce::DynamicObject* toneObj = block.toneVar.getDynamicObject();
@@ -84,10 +85,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
 
       // switchModelInBackground prefers the block's in-memory model cache and
       // only hits the network when the bytes are gone: ideal for undo/redo.
-      loadingThreadPool.addJob(std::function<void()>(
-          [this, blockId = block.id, modelId = block.activeModelId, modelUrl, modelName]() {
-            switchModelInBackground(blockId, modelId, modelUrl, modelName);
-          }));
+      queueModelLoad(block, modelUrl, modelName);
       return;
     }
   }
@@ -103,11 +101,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
     juce::Logger::writeToLog("[ModelLoader] Active model " + juce::String(block.activeModelId) +
                              " missing from stored tone JSON; loading from cached bytes (block " +
                              juce::String(block.id) + ")");
-    loadingThreadPool.addJob(std::function<void()>(
-        [this, blockId = block.id, modelId = block.activeModelId]() {
-          switchModelInBackground(blockId, modelId, juce::String(),
-                                  "model " + juce::String(modelId));
-        }));
+    queueModelLoad(block, {}, "model " + juce::String(block.activeModelId));
     return;
   }
 
@@ -119,7 +113,8 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
 }
 
 void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target,
-                                               BlockPool& existing) {
+                                               BlockPool& existing, RestoreSource source) {
+  const bool liveCue = source == RestoreSource::liveCue;
 
   for (int i = 0; i < chainState.getNumChildren(); ++i) {
     juce::ValueTree blockState = chainState.getChild(i);
@@ -152,25 +147,33 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     const int activeModelId = blockState.getProperty("activeModelId", 0);
     const bool modelChanged = block->activeModelId != activeModelId;
     const juce::String toneJson = blockState.getProperty("toneJson").toString();
-    // Re-parse the cached tone var/summary only when the tone actually
-    // changed (reused blocks keep theirs; fresh blocks always parse).
-    if (!block->toneVar.isObject() || block->toneJson != toneJson)
+    if (liveCue) {
+      // Reuse the preflight result. Even resolving an existing image URL
+      // can hit a slow volume while the output is muted.
+      const auto it = stagedEngines->find(blockId);
+      jassert(it != stagedEngines->end());
+      if (it != stagedEngines->end()) {
+        block->toneId = toneId;
+        block->toneJson = toneJson;
+        block->toneVar = it->second.tone;
+        block->toneSummary = it->second.summary;
+      }
+    } else if (!block->toneVar.isObject() || block->toneJson != toneJson) {
       setToneOnBlock(*block, toneId, toneJson, juce::JSON::parse(toneJson));
-    else
+    } else {
       block->toneId = toneId;
+    }
     block->activeModelId = activeModelId;
 
-    // Embedded folder artwork (presets and project state): keep its stash
-    // copy, which is what the tone's `local_image` names, in place.
-    if (const auto* jpeg = blockState.getChildWithName("LocalImage")["data"].getBinaryData()) {
-      const auto* bytes = static_cast<const uint8_t*>(jpeg->getData());
-      stashLocalArtwork({bytes, bytes + jpeg->getSize()});
-    }
+    // Live has already restored the stash on its staging worker.
+    if (!liveCue)
+      restoreBlockArtwork(blockState);
 
-    // Engines survive only when the loaded model is still the right one.
-    // Everything else (fresh block, model switch, load still in flight)
-    // goes through the background loader: cache-first, network fallback.
-    if (modelChanged || !block->loaded) {
+    // A settings undo can reuse both the playing engine and its pending
+    // replacement. A preset or project owns its own bytes even for the same ids.
+    const bool replacePending = block->modelLoading && source != RestoreSource::history;
+    if (modelChanged || !block->loaded || replacePending) {
+      block->cancelModelLoad();
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
       block->modelLoading = true;
@@ -197,7 +200,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
         if (const auto* raw = dataVar.getBinaryData()) {
           const auto* bytes = static_cast<const uint8_t*>(raw->getData());
           block->modelCache[modelId].assign(bytes, bytes + raw->getSize());
-        } else {
+        } else if (!liveCue) {
           juce::Logger::writeToLog("[Restore] Embedded model bytes for model " +
                                    juce::String(modelId) + " missing (block " +
                                    juce::String(block->id) + "); will refetch");
@@ -206,16 +209,18 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       // A staged preset switch has this engine ready (see loadPreset) and
       // it goes in right here; everything else loads in the background,
       // and the restore's fade waits for it.
-      const bool staged = installStagedEngine(*block);
-      // One release-level line per reloading block: enough to diagnose
-      // "stuck loading after relaunch" reports from a user's log file.
-      juce::Logger::writeToLog(
-          "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
-          " model " + juce::String(activeModelId) +
-          (staged ? " installed from staged build"
-                  : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
-                                                                             : " (needs fetch)") +
-                        " queued for load"));
+      const bool staged = installStagedEngine(*block, liveCue);
+      // File logging may wait on storage. Keep cold-load diagnostics, but
+      // never write a line per successfully staged block during a Live mute.
+      if (!liveCue || !staged) {
+        juce::Logger::writeToLog(
+            "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
+            " model " + juce::String(activeModelId) +
+            (staged ? " installed from staged build"
+                    : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
+                                                                               : " (needs fetch)") +
+                          " queued for load"));
+      }
       if (!staged)
         queueActiveModelLoad(*block);
     }
@@ -228,7 +233,9 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
   // single insert get padded there.
 }
 
-TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored) {
+TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored,
+                                                              RestoreSource source) {
+  const bool liveCue = source == RestoreSource::liveCue;
   Lane retired;
   if (!stored.isValid())
     return retired;
@@ -245,28 +252,58 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   chainMerge = {static_cast<bool>(snapshot.getProperty("merged", false)), homeOf("mergeSide")};
   // Before any block loads: the placement sets the voice count they build.
   spreadPre.store(static_cast<bool>(snapshot.getProperty("spreadPre", false)));
+  const bool wasStereo = stereoEnabled.load();
+  const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
+  // A Live cue has already built every engine for the destination routing.
+  // The model install checks the voice count during reconciliation.
+  if (liveCue)
+    stereoEnabled.store(snapStereo);
 
   // Park the live blocks of every lane by id, so the ones the snapshot still
   // holds move back in, whichever lane it has them in, with their engines
   // and model caches intact. A lane whose routing is not set has no tree and
   // comes back empty.
   BlockPool live;
-  for (auto& l : lanes) {
-    for (auto& b : l)
-      if (b)
-        live[b->id] = std::move(b);
+  for (const ChainSide side : kChainSides) {
+    auto& l = lane(side);
+    const bool wakingRight = !wasStereo && snapStereo && side == ChainSide::Right;
+    for (auto& b : l) {
+      if (!b)
+        continue;
+      if (liveCue && b->type != ChainBlockType::INSERT) {
+        // Keep compatible histories. Mark a dormant right lane or a changed
+        // engine for replacement from the cue, preserving the model cache.
+        const auto it = stagedEngines->find(b->id);
+        if (it != stagedEngines->end()) {
+          const auto& current = b->namEngine;
+          const auto& next = it->second.prepared.namEngine;
+          const bool changed = current && next &&
+              (current->getVoiceCount() != next->getVoiceCount() ||
+               current->getOversampleFactor() != next->getOversampleFactor() ||
+               current->getSlimmableSize() != next->getSlimmableSize());
+          if (wakingRight || !b->loaded || b->modelLoading || changed) {
+            // Detach before applyBlockSettings can retier the outgoing NAM.
+            // Retain the block and its cache for the prepared replacement.
+            it->second.retiredNam = std::move(b->namEngine);
+            b->cancelModelLoad();
+            b->applyDefaultMixOnLoad = false;
+            b->loaded = false;
+          }
+        }
+      }
+      live[b->id] = std::move(b);
+    }
     l.clear();
   }
   for (const ChainSide side : kChainSides)
-    reconcileChainFromTree(snapshot.getChildWithName(chainSideTreeName(side)), lane(side), live);
+    reconcileChainFromTree(snapshot.getChildWithName(chainSideTreeName(side)), lane(side), live, source);
   // Whatever is still parked was removed by this restore; the caller
   // destroys those after releasing chainMutex (engine teardown is heavy).
   for (auto& [id, b] : live)
     retired.push_back(std::move(b));
 
-  const bool wasStereo = stereoEnabled.load();
-  const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
-  stereoEnabled.store(snapStereo);
+  if (!liveCue)
+    stereoEnabled.store(snapStereo);
 
   // Every lane gets its shape for the restored routing, so the rig comes
   // back exactly as it looked when the snapshot was taken.
@@ -276,8 +313,21 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // Mirrors setStereoMode: the right chain's engines must be ready before the
   // audio thread starts running them. (The other lanes are always live, so
   // their blocks are prepared as they load, like the Left chain's.)
-  if (snapStereo && !wasStereo)
-    prepareChain(lane(ChainSide::Right));
+  if (snapStereo && !wasStereo) {
+    auto& right = lane(ChainSide::Right);
+    if (!liveCue) {
+      prepareChain(right);
+    } else {
+      // The staged engines are already warm. Match prepareChain's gain
+      // starts so a fresh lane does not ramp up from zero for 50 ms.
+      for (auto& block : right) {
+        if (block->type == ChainBlockType::INSERT)
+          continue;
+        block->inputGainSmoother.setCurrentAndTargetValue(1.0f);
+        block->outputGainSmoother.setCurrentAndTargetValue(1.0f);
+      }
+    }
+  }
 
   // Engines kept by the reconciliation were built for the voice count in
   // force when they loaded. A restore can move the requirement (a stereo
@@ -316,7 +366,7 @@ bool TONE3000Processor::undoChain() {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canUndo())
       return false;
-    retired = restoreChainSnapshot(chainHistory.undo(captureChainSnapshot()));
+    retired = restoreChainSnapshot(chainHistory.undo(captureChainSnapshot()), RestoreSource::history);
   }
   DBG("Chain undo applied");
 
@@ -345,7 +395,7 @@ bool TONE3000Processor::redoChain() {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canRedo())
       return false;
-    retired = restoreChainSnapshot(chainHistory.redo(captureChainSnapshot()));
+    retired = restoreChainSnapshot(chainHistory.redo(captureChainSnapshot()), RestoreSource::history);
   }
   DBG("Chain redo applied");
 

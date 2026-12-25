@@ -39,6 +39,7 @@
 #include "AppBanner.h"
 #include "Faceplate.h"
 #include "HintBar.h"
+#include "LiveView.h"
 #include "MainScreen.h"
 #include "PluginHeader.h"
 #include "SignInScreen.h"
@@ -106,6 +107,9 @@ public:
   void openSettings(SettingsScreen::Tab tab = SettingsScreen::Tab::system);
   void closeSettings();
   SettingsScreen* settings() { return settings_.get(); }
+  void openLive();
+  void closeLive();
+  LiveView* live() { return live_.get(); }
 
   void paint(juce::Graphics& g) override;
   void resized() override;
@@ -176,6 +180,7 @@ private:
   // Focus is in a text field, a menu or deck, or a dialog is up: a key that
   // bubbles out of it is not the screen's.
   bool keysBelongElsewhere(const juce::Component& focused) const;
+  bool liveShortcut(const juce::KeyPress& key);
   // Escape's close: the screen in front, by its Back / Close path. False
   // when none is open.
   bool closeFrontScreen();
@@ -186,7 +191,7 @@ private:
   // What had keyboard focus when a dialog, Settings, the tone browser or
   // the sign-in screen opened, to hand it back on close. Empty after a
   // mouse or touch open, which then leaves focus alone.
-  a11y::FocusReturn modalOpener_, settingsOpener_, browserOpener_, signInOpener_;
+  a11y::FocusReturn modalOpener_, settingsOpener_, liveOpener_, browserOpener_, signInOpener_;
   // A sign-in started here and not yet announced as landed.
   bool announceSignIn_ = false;
   Services& services_;
@@ -196,6 +201,7 @@ private:
   std::unique_ptr<ToneBrowser> browser_;
   std::unique_ptr<SignInScreen> signIn_;
   std::unique_ptr<TunerView> tuner_;
+  std::unique_ptr<LiveView> live_;
   std::unique_ptr<SettingsScreen> settings_;
   Faceplate faceplate_;
   AppBanner banner_;
