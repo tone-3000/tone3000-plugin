@@ -158,6 +158,9 @@ struct ChainBlock {
   juce::var toneVar;
   juce::var toneSummary;
 
+  // The selected tone can change before its engine replaces the live one.
+  ChainBlockType toneEngineType() const;
+
   // Model cache: stores downloaded model data by model ID
   std::map<int, std::vector<uint8_t>> modelCache;
 
@@ -179,7 +182,7 @@ struct ChainBlock {
   // (issue #127).
   bool referencesModel(int modelId) const {
     if (modelId == t3k::CabSource::cacheId)
-      return cabSource.present();
+      return cabSource.present() && toneEngineType() == ChainBlockType::IR;
     if (modelId == activeModelId)
       return true;
     if (const auto* models = toneVar["models"].getArray())

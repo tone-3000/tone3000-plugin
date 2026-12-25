@@ -96,25 +96,21 @@ struct TONE3000Processor::ParsedTone {
   juce::String toneJson;  // `toneVar` re-serialized (what the block persists)
 };
 
-namespace {
-
 // The engine type a tone requires, from its parsed JSON (`format`, with the
 // legacy `platform` fallback). While a tone swap is in flight the block's own
 // `type` still describes the *old* engine (which keeps processing until the
-// new model is applied), so loads must key off the tone, not the block.
-ChainBlockType toneEngineType(const juce::var& toneVar, ChainBlockType fallback) {
+// new model is applied), so loads and snapshots must key off the tone.
+ChainBlockType ChainBlock::toneEngineType() const {
   auto* obj = toneVar.getDynamicObject();
   if (obj == nullptr)
-    return fallback;
+    return type;
   juce::String format = obj->getProperty("format").toString().toLowerCase();
   if (format.isEmpty())
     format = obj->getProperty("platform").toString().toLowerCase();
   if (format.isEmpty())
-    return fallback;
+    return type;
   return format == "nam" ? ChainBlockType::NAM : ChainBlockType::IR;
 }
-
-}  // namespace
 
 TONE3000Processor::ParsedTone TONE3000Processor::parseToneForLoading(
     const juce::String& toneJsonString) {
@@ -447,7 +443,7 @@ std::string TONE3000Processor::duplicateChainBlock(const std::string& sourceBloc
   // without a network round trip and sounds identical the moment the engine
   // lands.
   const std::string newId = juce::Uuid().toString().toStdString();
-  auto clone = std::make_unique<ChainBlock>(newId, source->type);
+  auto clone = std::make_unique<ChainBlock>(newId, source->toneEngineType());
   applyBlockSettings(*clone, serializeBlockSettings(*source));
   setToneOnBlock(*clone, source->toneId, source->toneJson, source->toneVar);
   clone->activeModelId = source->activeModelId;
@@ -568,7 +564,7 @@ std::unique_ptr<ChainBlock> TONE3000Processor::detachCommittedTone(ChainBlock& b
   if (block.cabLoad && !block.cabLoad->restoring)
     block.cabLoad.reset();
 
-  auto committed = std::make_unique<ChainBlock>(block.id, block.type);
+  auto committed = std::make_unique<ChainBlock>(block.id, block.toneEngineType());
   applyBlockSettings(*committed, serializeBlockSettings(block));  // params and EQ
   setToneOnBlock(*committed, block.toneId, block.toneJson, block.toneVar);
   committed->activeModelId = block.activeModelId;
@@ -593,6 +589,17 @@ bool TONE3000Processor::beginAudition(const juce::String& toneJsonString,
   if (block != nullptr) {
     // Already auditioning: the next tone takes over the same block.
     retoneBlock(*block, parsed);
+    // A NAM preview retires the live mixer. Returning to an IR should
+    // change only A, just like auditioning that IR directly.
+    const auto* own = audition->committed.get();
+    if (parsed.type == ChainBlockType::IR && own && own->cabSource.present() &&
+        !block->cabSource.present()) {
+      block->cabSource = own->cabSource;
+      block->cabSettings = own->cabSettings;
+      if (auto it = own->modelCache.find(t3k::CabSource::cacheId); it != own->modelCache.end())
+        block->modelCache.insert(*it);
+      restoreCabB(*block);
+    }
   } else if (ChainBlock* target = findBlockById(targetId);
              target != nullptr && target->type != ChainBlockType::INSERT) {
     audition = Audition{target->id, detachCommittedTone(*target)};
@@ -1088,7 +1095,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     // Key the prepare off the *tone's* format, not block->type: during an
     // in-flight tone swap the block keeps its previous type (that engine is
     // still processing) while this job builds the new tone's engine.
-    blockTypeForPrepare = toneEngineType(block->toneVar, block->type);
+    blockTypeForPrepare = block->toneEngineType();
     namSlimSize = block->namSlimSize;
     auto cacheIt = block->modelCache.find(modelId);
 

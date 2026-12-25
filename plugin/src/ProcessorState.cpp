@@ -187,7 +187,8 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   juce::ValueTree blockState("ChainBlock");
 
   blockState.setProperty("id", juce::String(block.id), nullptr);
-  blockState.setProperty("type", chainBlockTypeToString(block.type), nullptr);
+  const auto type = block.toneEngineType();
+  blockState.setProperty("type", chainBlockTypeToString(type), nullptr);
   blockState.setProperty("enabled", block.enabled, nullptr);
   blockState.setProperty("normalize", block.normalizeEnabled, nullptr);
   blockState.setProperty("slimSize", block.namSlimSize, nullptr);
@@ -196,7 +197,7 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   blockState.setProperty("outputGain", block.outputGainNormalized, nullptr);
   blockState.setProperty("mix", block.mixNormalized, nullptr);
 
-  if (block.type == ChainBlockType::IR && block.cabSource.present()) {
+  if (type == ChainBlockType::IR && block.cabSource.present()) {
     juce::ValueTree mixer("CabMixer");
     mixer.setProperty("name", block.cabSource.name, nullptr);
     mixer.setProperty("url", block.cabSource.url, nullptr);

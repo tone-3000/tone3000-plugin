@@ -414,6 +414,54 @@ TEST(CabMixerTest, InPlaceAuditionKeepsOnlyCommittedCabBOnCancelAndConfirm) {
   presets.getFile().deleteRecursively();
 }
 
+TEST(CabMixerTest, NamPreviewKeepsCabBOnReturnToIrAndOnImmediateSaveAfterCancel) {
+  juce::TemporaryFile nam(".nam"), wav(".wav");
+  ASSERT_TRUE(testFile("a2-amp-test.nam").copyFileTo(nam.getFile()));
+  ASSERT_TRUE(testFile("cab-ir-test-2.wav").copyFileTo(wav.getFile()));
+  const auto audition = [](const juce::ValueTree& block, const juce::File& file) {
+    auto tone = juce::JSON::parse(block["toneJson"].toString());
+    tone["models"][0].getDynamicObject()->setProperty("model_url", juce::URL(file).toString(false));
+    return juce::JSON::toString(tone);
+  };
+  const auto amp = audition(makeNamBlockTree("cab", 2, 200), nam.getFile());
+  const auto otherCab = audition(makeIrBlockTree("cab", 3, 300, "cab-ir-test-2.wav"), wav.getFile());
+  for (bool cancel : {false, true}) {
+    SCOPED_TRACE(cancel);
+    auto proc = rig();
+    ASSERT_TRUE(proc->loadCabB("cab", {}));
+    ASSERT_TRUE(ready(*proc));
+    ASSERT_TRUE(proc->setBlockParam("cab", "cabBlend", 0.75));
+    ASSERT_TRUE(proc->beginAudition(amp, "cab"));
+    ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
+    {
+      juce::ScopedLock lock(CabMixerTestAccess::mutex(*proc));
+      ASSERT_EQ(CabMixerTestAccess::block(*proc).type, ChainBlockType::NAM);
+    }
+
+    if (cancel) {
+      juce::MemoryBlock state;
+      {
+        // Save while the NAM engine is still live and both IRs are queued.
+        juce::ScopedLock hold(CabMixerTestAccess::mutex(*proc));
+        ASSERT_TRUE(proc->cancelAudition());
+        proc->getStateInformation(state);
+      }
+      ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
+      proc = rig();
+      proc->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    } else {
+      ASSERT_TRUE(proc->beginAudition(otherCab, "cab"));
+      ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
+      ASSERT_TRUE(proc->commitAudition());
+    }
+    ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
+    EXPECT_TRUE(ready(*proc));
+    EXPECT_EQ(int(proc->getChainState(-1)["chain"][0]["tone"]["id"]), cancel ? 1 : 3);
+    EXPECT_EQ(mixer(*proc)["name"].toString(), "cab");
+    EXPECT_FLOAT_EQ(float(mixer(*proc)["cabBlend"]), 0.75f);
+  }
+}
+
 TEST(CabMixerTest, LateRestoreMutesAudibleAWithoutReleasingAConcurrentSwap) {
   auto proc = rig();
   ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
