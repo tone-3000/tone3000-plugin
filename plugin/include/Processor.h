@@ -997,13 +997,15 @@ private:
   // never reloads a model); everything else is rebuilt and queued for a
   // background load. Caller must hold chainMutex, and must destroy the
   // returned retired blocks *after* releasing it (engine teardown is heavy).
-  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot, bool liveCue = false);
+  enum class RestoreSource { presetOrProject, liveCue, history };
+  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot,
+                                          RestoreSource source = RestoreSource::presetOrProject);
   // One lane of a restore. `live` holds the rig's blocks by id, from every
   // lane, so a block the snapshot has in another lane moves there with its
   // engine; each block the lane takes leaves the pool.
   using BlockPool = std::map<std::string, std::unique_ptr<ChainBlock>>;
   void reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target, BlockPool& live,
-                              bool liveCue);
+                              RestoreSource source);
   // Queue a background download+prepare of `block`'s active model, resolving
   // url/name from its tone JSON. Used by undo/redo when a restored block's
   // model isn't cached in memory anymore. When the model can't even be

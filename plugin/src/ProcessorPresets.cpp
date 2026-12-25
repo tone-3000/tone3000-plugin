@@ -489,7 +489,8 @@ bool TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     }
     pushChainHistory();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
-    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"), liveCue);
+    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"),
+                                   liveCue ? RestoreSource::liveCue : RestoreSource::presetOrProject);
     stagedEngines = nullptr;
     activePresetId = presetId;
     activePresetName = preset.getProperty("name").toString();

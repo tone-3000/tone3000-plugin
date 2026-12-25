@@ -717,6 +717,38 @@ void playOverPendingLoad(bool removeBlock, bool live = true) {
   EXPECT_EQ(static_cast<double>(block["params"]["slimSize"]), 1.0);
 }
 
+TEST(GaplessPresetTest, SettingsUndoKeepsThePlayingEngineDuringAModelSwitch) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto id = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  const auto amp = proc.presetStoreForTransfer().load(id).getChildWithName("ChainSnapshot")
+                       .getChildWithName("ChainBlocks").getChildWithProperty("id", "amp-A");
+  const auto model = juce::JSON::parse(amp["toneJson"].toString())["models"][0];
+  struct Barrier {
+    juce::WaitableEvent reached, resume{true};
+  };
+  auto barrier = std::make_shared<Barrier>();
+  proc.beforeModelFadeForTesting = [barrier] {
+    barrier->reached.signal();
+    barrier->resume.wait(10000);
+  };
+  const juce::ScopeGuard resume{[&] { barrier->resume.signal(); }};
+  ASSERT_TRUE(proc.switchModel("amp-A", 100, model));
+  ASSERT_TRUE(barrier->reached.wait(10000));
+  ASSERT_TRUE(proc.setBlockParam("cab-A", "enabled", 0.0));
+  for (const bool undo : {true, false}) {
+    ASSERT_TRUE(undo ? proc.undoChain() : proc.redoChain());
+    const auto block = proc.getChainState(-1)["chain"][0];
+    EXPECT_TRUE(static_cast<bool>(block["loaded"]));
+    EXPECT_TRUE(static_cast<bool>(block["modelLoading"]));
+  }
+  barrier->resume.signal();
+  ASSERT_TRUE(waitForChainLoaded(proc));
+}
+
 TEST(GaplessPresetTest, LiveSupersedesCachedLoadWithoutReopeningTheCue) {
   playOverPendingLoad(false);
 }

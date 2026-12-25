@@ -113,7 +113,8 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
 }
 
 void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState, Lane& target,
-                                               BlockPool& existing, bool liveCue) {
+                                               BlockPool& existing, RestoreSource source) {
+  const bool liveCue = source == RestoreSource::liveCue;
 
   for (int i = 0; i < chainState.getNumChildren(); ++i) {
     juce::ValueTree blockState = chainState.getChild(i);
@@ -168,10 +169,10 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     if (!liveCue)
       restoreBlockArtwork(blockState);
 
-    // Engines survive only when the loaded model is still the right one.
-    // Everything else (fresh block, model switch, load still in flight)
-    // goes through the background loader: cache-first, network fallback.
-    if (modelChanged || !block->loaded || block->modelLoading) {
+    // A settings undo can reuse both the playing engine and its pending
+    // replacement. A preset or project owns its own bytes even for the same ids.
+    const bool replacePending = block->modelLoading && source != RestoreSource::history;
+    if (modelChanged || !block->loaded || replacePending) {
       block->cancelModelLoad();
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
@@ -233,7 +234,8 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
 }
 
 TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored,
-                                                              bool liveCue) {
+                                                              RestoreSource source) {
+  const bool liveCue = source == RestoreSource::liveCue;
   Lane retired;
   if (!stored.isValid())
     return retired;
@@ -294,7 +296,7 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
     l.clear();
   }
   for (const ChainSide side : kChainSides)
-    reconcileChainFromTree(snapshot.getChildWithName(chainSideTreeName(side)), lane(side), live, liveCue);
+    reconcileChainFromTree(snapshot.getChildWithName(chainSideTreeName(side)), lane(side), live, source);
   // Whatever is still parked was removed by this restore; the caller
   // destroys those after releasing chainMutex (engine teardown is heavy).
   for (auto& [id, b] : live)
@@ -364,7 +366,7 @@ bool TONE3000Processor::undoChain() {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canUndo())
       return false;
-    retired = restoreChainSnapshot(chainHistory.undo(captureChainSnapshot()));
+    retired = restoreChainSnapshot(chainHistory.undo(captureChainSnapshot()), RestoreSource::history);
   }
   DBG("Chain undo applied");
 
@@ -393,7 +395,7 @@ bool TONE3000Processor::redoChain() {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canRedo())
       return false;
-    retired = restoreChainSnapshot(chainHistory.redo(captureChainSnapshot()));
+    retired = restoreChainSnapshot(chainHistory.redo(captureChainSnapshot()), RestoreSource::history);
   }
   DBG("Chain redo applied");
 
