@@ -154,6 +154,9 @@ public:
 
   bool launch(bool automatic) override {
     if (file_ == INVALID_HANDLE_VALUE || launched_) return false;
+    // JUCE also requests quit on WM_QUERYENDSESSION. Do not start setup
+    // or an elevation prompt while Windows is ending this session.
+    if (automatic && GetSystemMetrics(SM_SHUTTINGDOWN) != 0) return false;
     // Keep the verified file and its parent locked through ShellExecute.
     // Inno requests elevation itself. Never close another app or reboot.
     SHELLEXECUTEINFOW exec{};
