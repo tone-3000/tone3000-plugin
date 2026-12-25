@@ -81,6 +81,9 @@ void SearchRig::find(const juce::var& embedding, InstrumentFocus focus, Done don
       if (--pending->remaining != 0) return;
       if (pending->failed) return done("Could not search both groups. Try again.");
       choices_ = suggest(std::move(pending->parts[0]), std::move(pending->parts[1]), focus);
+      // The browser's Stop button is behind the dialog. Restore the
+      // committed chain before the user reviews and approves a replacement.
+      if (!choices_.empty()) services_.audition.stop();
       done(choices_.empty() ? "No pedal and amp pair found. Try Tones." : "");
     }));
   }

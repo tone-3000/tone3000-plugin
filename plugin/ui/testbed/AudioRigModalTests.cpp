@@ -21,9 +21,11 @@ struct RecordingSession : MockSession {
   std::vector<juce::MemoryBlock> uploads;
   int embeddings = 0;
   bool failNext = false;
+  bool holdAudition = false;
   std::function<void()> onResolve;
 
   void resolveTone(int id, Reply<Tone> reply) override {
+    if (holdAudition) return;
     if (onResolve) onResolve();
     MockSession::resolveTone(id, std::move(reply));
   }
@@ -162,8 +164,15 @@ struct AudioRigModalTests : juce::UnitTest {
     expect(session.uploads.size() == 2 && session.uploads.back() == guitar->wav);
 
     beginTest("Best preselects one rig without loading it and Back preserves the clip");
+    session.holdAudition = true;
+    Tone preview;
+    preview.id = 1;
+    services.audition.start(preview, "ins-1");
+    expect(services.audition.active());
     press("Search");
     if (!require(until([&] { return button("Rig 1") != nullptr; }))) return;
+    session.holdAudition = false;
+    expect(!services.audition.active(), "review restores the rig without access to the browser's Stop button");
     expect(button("Rig 1")->getToggleState() && !button("Rig 2") && backend.loads == 0);
     expect(button("Apply rig") && button("Apply rig")->isEnabled());
     expect(!modal->isInterestedInFileDrag({}));
