@@ -621,11 +621,13 @@ void TONE3000Processor::refreshEffectTailLength() {
   needsEffectTempo = false;
   for (const auto& blocks : lanes) {
     for (const auto& block : blocks) {
-      if (!block->effect || !block->enabled)
+      if (!block->effect)
         continue;
       const auto& p = block->effectParams;
+      // The wet path still runs during the power-off fade.
       needsEffectTempo |= p.fxSync > 0 && p.fxHost > 0;
-      seconds += TimeEffects::tailSeconds(chainEffect(block->type), p);
+      if (block->enabled)
+        seconds += TimeEffects::tailSeconds(chainEffect(block->type), p);
     }
   }
   effectTailSeconds.store(static_cast<float>(seconds));

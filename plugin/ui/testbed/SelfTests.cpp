@@ -4387,6 +4387,8 @@ struct PresetReorderTests : juce::UnitTest {
     auto& root = host.pluginRoot();
 
     beginTest("open the browser in reorder mode");
+    const auto pedal = root.services().chain.addEffect(ChainEffect::whammy);
+    expect(!pedal.empty());
     drive::clickByHelp(root, "Presets:");
     pump(300);
     drive::clickByHelp(root, "Reorder:");
@@ -4411,7 +4413,11 @@ struct PresetReorderTests : juce::UnitTest {
     Pointer pointer{*peer};
     const auto start = peer->getComponent().getLocalPoint(grip, grip->getLocalBounds().getCentre().toFloat());
     const float rowHeight = static_cast<float>(first->getHeight());
+    juce::Component::SafePointer<juce::Component> held(grip);
     pointer.at(start, true);
+    root.services().chain.setBlockParam(pedal, "fxPedal", 0.5);
+    root.services().chain.refresh();
+    expect(held != nullptr, "a pedal update must not destroy the held grip");
     for (int i = 1; i <= 6; ++i) pointer.at(start.translated(0, rowHeight * 1.5f * static_cast<float>(i) / 6), true);
     pointer.at(start.translated(0, rowHeight * 1.5f), false);
     pump(100);
@@ -5227,6 +5233,8 @@ struct MidiMapCommitTests : juce::UnitTest {
     window.setVisible(true);
     pump(400);
     auto& root = host.pluginRoot();
+    const auto pedal = root.services().chain.addEffect(ChainEffect::whammy);
+    expect(!pedal.empty());
     drive::openSettings(root);
     drive::scrollSettingsTo(root, "MIDI Mapping");
     pump(100);
@@ -5261,6 +5269,11 @@ struct MidiMapCommitTests : juce::UnitTest {
     expect(row != nullptr && !row->getBounds().isEmpty(), "mapping row has no bounds");
     expect(row != nullptr && row->getBounds().contains(remove->getBounds()));
     expect(row != nullptr && row->getWidth() == row->getParentComponent()->getWidth() - 2);
+
+    beginTest("a pedal update keeps the mapping controls in place");
+    root.services().chain.setBlockParam(pedal, "fxPedal", 0.5);
+    root.services().chain.refresh();
+    expect(remove != nullptr, "the Remove button was destroyed by a pedal update");
 
     beginTest("Remove outlives its own click, then the list empties");
     auto* removeButton = dynamic_cast<juce::Button*>(remove.getComponent());

@@ -267,6 +267,11 @@ public:
     if (isOpen()) rebuild();
   }
 
+  // A pedal sweep refreshes the chain, but must not interrupt a rename or drag.
+  void activePresetChanged() {
+    if (isOpen() && activeId_ != activeId()) presetsChanged();
+  }
+
   void paint(juce::Graphics& g) override {
     const auto box = getLocalBounds().toFloat();
     paint::fill(g, box, theme::kPanelCorner, theme::kPanelBg);
@@ -296,6 +301,7 @@ public:
 private:
   class Row;
 
+  juce::String activeId() const { return owner_.active() ? owner_.active()->id : juce::String(); }
   bool showPc() const { return owner_.services_.prefs.getBool(UiPrefs::kShowPresetPcNumbers, false); }
   const std::vector<PresetInfo>& fullList() const {
     return ordered_ ? *ordered_ : owner_.presets();
@@ -337,7 +343,7 @@ private:
   void restoreFocus(const FocusMemory& memory);
 
   PresetBar& owner_;
-  juce::String highlightId_;
+  juce::String activeId_, highlightId_;
   TextField search_;
   DelayedCall searchAnnouncement_;
   GlyphButton pcToggle_{Icon::MidiPort, 15, 7, help::Key::presetPcToggle};
@@ -573,7 +579,7 @@ void PresetBar::BrowsePanel::rebuild() {
   std::map<juce::String, int> pcById;
   for (size_t i = 0; i < list.size() && i <= 127; ++i) pcById[list[i].id] = static_cast<int>(i);
 
-  const auto activeId = owner_.active() ? owner_.active()->id : juce::String();
+  activeId_ = activeId();
   auto addSection = [&](const char* title, bool factory) {
     int index = 0;
     bool any = false;
@@ -587,7 +593,7 @@ void PresetBar::BrowsePanel::rebuild() {
       std::optional<int> pc;
       if (showPc())
         if (auto it = pcById.find(p.id); it != pcById.end()) pc = it->second;
-      auto row = std::make_unique<Row>(*this, p, index++, p.id == activeId, canDrag, pc,
+      auto row = std::make_unique<Row>(*this, p, index++, p.id == activeId_, canDrag, pc,
                                        renamingId_ == p.id);
       rows_.push_back(row.get());
       items_.push_back(std::move(row));
@@ -602,7 +608,7 @@ void PresetBar::BrowsePanel::rebuild() {
 
   // The highlight stays on its row while that still matches.
   if (highlighted() == nullptr)
-    highlightId_ = query.isEmpty() ? activeId : rows_.empty() ? juce::String() : rows_.front()->preset().id;
+    highlightId_ = query.isEmpty() ? activeId_ : rows_.empty() ? juce::String() : rows_.front()->preset().id;
   for (auto* row : rows_) row->setHighlighted(row->preset().id == highlightId_);
 
   for (auto& item : items_) content_.addAndMakeVisible(*item);
@@ -844,7 +850,7 @@ void PresetBar::presetsChanged(const std::vector<PresetInfo>&) {
 
 void PresetBar::chainChanged(const ChainState&) {
   refreshChrome();
-  browsePanel_->presetsChanged();
+  browsePanel_->activePresetChanged();
 }
 
 void PresetBar::prefChanged(const juce::String& key) {

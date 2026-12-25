@@ -122,6 +122,30 @@ TEST(EffectLibraryTest, SyncFollowsTheHostOrUsesTheSavedTempo) {
   }
 }
 
+TEST(EffectLibraryTest, PowerOffKeepsTheLastSyncedDelayOnHostTempoDuringTheFade) {
+  Tempo tempo;
+  ChainTestProcessor proc;
+  proc.setPlayHead(&tempo);
+  startRig(proc);
+  const auto id = proc.addEffect(ChainEffect::delay);
+  ASSERT_TRUE(proc.setBlockParam(id, "fxSync", 4));
+  ASSERT_TRUE(proc.setBlockParam(id, "fxFeedback", 0));
+  ASSERT_TRUE(proc.setBlockParam(id, "mix", 1));
+  // At 150 BPM the only repeat has already passed. Switching to the saved
+  // 120 BPM on bypass would play it again 512 samples into the fade.
+  constexpr int hostDelay = 14400, savedDelay = 18000, intoFade = 512;
+  std::vector<float> hit(176 * 128);
+  const auto onset = hit.size() + intoFade - savedDelay;
+  hit[onset] = 0.5f;
+  const auto out = processStereo(proc, hit, 128).first;
+  EXPECT_NEAR(out[onset + hostDelay], 0.5f, 0.001f);
+  ASSERT_TRUE(proc.setBlockParam(id, "enabled", 0));
+  EXPECT_DOUBLE_EQ(proc.getTailLengthSeconds(), 2.0);
+  const auto fade = processStereo(proc, std::vector<float>(1024), 128).first;
+  EXPECT_NEAR(fade[intoFade], 0.0f, 0.001f);
+  proc.setPlayHead(nullptr);
+}
+
 TEST(EffectLibraryTest, ManualMoveAfterAMidiOnlyCallbackWinsOnResume) {
   ChainTestProcessor proc;
   startRig(proc);

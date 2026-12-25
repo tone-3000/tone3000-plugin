@@ -40,8 +40,8 @@ private:
   class LearningRow;
 
   void midiMapChanged() override { rebuild(); }
-  void chainChanged(const ChainState&) override { rebuild(); }
-  void rebuild();
+  void chainChanged(const ChainState&) override { rebuild(true); }
+  void rebuild(bool chainOnly = false);
   // Row / picker subtitle: group, plus lane and live tone title for block targets.
   juce::String targetContext(const juce::String& targetId) const;
   void armTimeout();
@@ -51,6 +51,15 @@ private:
   void defer(std::function<void()> action);
 
   Services& services_;
+  // Mapping targets are positional. Only their labels and pedal availability
+  // depend on the blocks, never their current parameter values.
+  struct Slot {
+    juce::String title;
+    bool pedal;
+    bool operator==(const Slot&) const = default;
+  };
+  std::vector<Slot> left_, right_;
+  bool stereo_ = false;
   std::unique_ptr<ListCard> list_;
   SelectField picker_{"Control to map"};
   Paragraph caption_;
