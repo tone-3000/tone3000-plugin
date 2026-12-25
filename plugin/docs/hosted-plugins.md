@@ -79,6 +79,10 @@ slot, so keep a separate copy.
 
 - These effects run in the app process. A faulty binary can hang or crash
   the app. Listing filenames does not execute them. Choosing a file does.
+  If the app exits while automatically loading an effect, the next launch
+  leaves that effect offline. After checking the installation, use
+  **Reconnect** to select the effect again. This recovery applies only
+  to loading. It cannot catch a crash during playback.
 - The host negotiates matching mono or stereo main buses. Extra buses are
   disabled. Instruments, sidechains, MIDI routing into an effect, transport
   sync and parameter automation are outside this feature. A bundle with
@@ -86,7 +90,9 @@ slot, so keep a separate copy.
 - Each instance runs at the chain's 48 kHz base rate. The app converts the
   device rate and keeps oversampling outside the plug-in. A mono lane feeds
   both stereo inputs and averages their outputs. A mono effect averages a
-  stereo input and returns the result to both channels. Before a single-voice
+  stereo input and returns the result to both channels. In Dual Mono,
+  the host bypasses mono-only effects to keep the inputs separate.
+  Before a single-voice
   amp or a mono output, the host averages the two channels so even a hard-right
   return reaches the amp. After the last amp a stereo return stays stereo
   with Spread off. Post Spread builds its double from the left channel.
