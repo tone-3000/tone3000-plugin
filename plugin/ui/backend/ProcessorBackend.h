@@ -37,6 +37,9 @@ public:
   bool cancelAudition() override;
   bool refreshToneMetadata(const juce::String& toneJson) override;
   bool switchModel(const std::string& blockId, int modelId, const juce::var& model) override;
+  bool setDynamicAmp(const std::string& blockId, const juce::var& models, const juce::String& manualAxis) override;
+  bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value, int channel) override;
+  bool setDynamicAmpChannel(const std::string& blockId, int index) override;
   bool retryModelLoad(const std::string& blockId) override;
   bool removeChainBlock(const std::string& blockId) override;
   bool reorderChainBlocks(const std::vector<std::string>& newOrder) override;

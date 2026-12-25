@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "Tone.h"
+
 namespace t3k::ui {
 
 // The lanes of the chain, in signal order: `head` (shared, ahead of a
@@ -135,6 +137,23 @@ struct ToneSummary {
   bool inCatalog() const { return !local || id != 0; }
 };
 
+struct DynamicAmpState {
+  struct Axis {
+    juce::String id, label;
+    double low, high, value;  // Measured endpoints and position within them, all in [0, 1].
+    std::vector<double> stops;  // In model order, including repeated positions.
+  };
+  bool enabled = false, loading = false, rectangular = false, driveMatched = false;
+  // The saved set is intact, but only its original capture could be loaded.
+  bool unavailable = false;
+  juce::String error, manualAxis;
+  std::vector<juce::String> channels;
+  int channel = 0;
+  double blendSetting = -1, blendError = 0;
+  std::vector<Model> models;
+  std::vector<Axis> axes;
+};
+
 struct ChainItem {
   std::string blockId;
   bool isInsert = true;
@@ -150,6 +169,7 @@ struct ChainItem {
   std::optional<double> inputLevelDbu;
   std::optional<double> outputLevelDbu;
   BlockParams params;
+  DynamicAmpState dynamicAmp;
 
   bool isTone() const { return !isInsert; }
 };

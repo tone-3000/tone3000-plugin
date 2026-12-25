@@ -1015,7 +1015,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize, const BankRequirements* bank) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1027,7 +1027,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
                            juce::String(type == ChainBlockType::NAM ? "NAM" : "IR") + " model: " +
                            filename + " (" + juce::String((juce::int64)modelData.size()) + " bytes)");
 
-  const int domainBlockSize = chainDomainBlockSize();
+  const int domainBlockSize = bank ? bank->blockSize : chainDomainBlockSize();
   out.preparedBlockSize = domainBlockSize;
 
   try {
@@ -1038,6 +1038,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // temp dirs) on Windows and the load fails silently.
       const nlohmann::json config =
           nlohmann::json::parse(modelData.begin(), modelData.end());
+      if (bank && !namConfigIsA2(config))
+        return out;
 
       // Oversampling: phase-safe architectures get one native-rate instance
       // per phase (see NamEngine.h); anything else runs a single instance
@@ -1045,8 +1047,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // independent voice per channel (voice-major layout). Both counts are
       // read once here and baked into the engine; the apply path re-queues
       // the build if either requirement moved while it was in flight.
-      const int oversampleFactor = chainOversampleFactor.load();
-      const int voices = wantedNamVoices();
+      const int oversampleFactor = bank ? bank->factor : chainOversampleFactor.load();
+      const int voices = bank ? bank->voices : wantedNamVoices();
       const bool phaseSafe = oversampleFactor > 1 && namConfigIsPhaseSafe(config);
       const int phaseCount = phaseSafe ? oversampleFactor : 1;
       const int instanceCount = phaseCount * voices;
@@ -1269,27 +1271,25 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
-  // No callbacks running → nothing audible; the change can apply directly
-  // (and a click gesture on the message thread shouldn't stall on the
-  // timeout below).
-  if (!isAudioActive())
-    return;
-
+void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly,
+                                              juce::uint64 request) {
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
     if (block == nullptr)
       return;
+    // A structural removal (zero) supersedes loaders. A loader must still
+    // own the block here and when committing after the wait.
+    if (request == 0)
+      block->setModelRequest(0);
+    if (!isAudioActive())
+      return;
     // Nothing audible to fade: fresh block, failed/unloaded block, powered
     // off, or no engine yet. The change can splice in directly.
     const bool audible = block->loaded && block->enabled &&
                          (block->namEngine != nullptr || block->convolverMono != nullptr);
-    if (!audible)
+    if (!audible || !block->beginSwapFade(request, muteWetOnly))
       return;
-    block->swapMuteWet.store(muteWetOnly);
-    block->swapFadeDone.store(false);
-    block->swapFadePending.store(true);
   }
 
   // The audio thread completes the fade within a few callbacks; the deadline
@@ -1301,7 +1301,7 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
     juce::Thread::sleep(2);
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr || block->swapFadeDone.load())
+    if (block == nullptr || block->modelRequest != request || block->swapFadeDone.load())
       return;
   }
 }
@@ -1341,8 +1341,7 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
   // when nothing has finished for this long (wedged network fetch, starved
   // pool) does the chain glide back in early; any block still loading then
   // passes through until it lands, its own splice-in fade covering the entry.
-  constexpr juce::uint32 kStallMs = 2000;
-  chainEditFadeHoldDeadlineMs.store(juce::Time::getMillisecondCounter() + kStallMs);
+  noteChainLoadProgress();
 
   // Arm the mute even when requestChainEditFadeAndWait skipped it (audio
   // idle): if callbacks resume mid-reload the chain comes up muted instead
@@ -1377,7 +1376,6 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
           loadsQueued(loads) {}
 
     JobStatus runJob() override {
-      constexpr juce::uint32 kStallMs = 2000;
       int lastLoadingCount = std::numeric_limits<int>::max();
       for (;;) {
         if (shouldExit())
@@ -1400,8 +1398,7 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
           // remaining ones another window, so the hold scales with the
           // preset instead of cutting off mid-rebuild.
           if (loadingCount < lastLoadingCount && loadingCount > 0)
-            processor.chainEditFadeHoldDeadlineMs.store(juce::Time::getMillisecondCounter() +
-                                                        kStallMs);
+            processor.noteChainLoadProgress();
           lastLoadingCount = loadingCount;
 
           if (loadingCount == 0 || juce::Time::getMillisecondCounter() >=
@@ -1451,9 +1448,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // engine fades in below.
   const bool muteWetSwap = block.swapFadePending.load() && block.swapMuteWet.load();
   block.modelLoading = false;
-  block.swapFadePending.store(false);
-  block.swapFadeDone.store(false);
-  block.swapMuteWet.store(false);
+  block.setModelRequest(0);
 
   if (!prepared.success) {
     // Corrupt/unreadable model: surface the retry UI. The UI already shows
@@ -1498,6 +1493,8 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
                              juce::String(prepared.preparedBlockSize) + " -> " +
                              juce::String(requiredBlockSize) + "); re-preparing");
     prepared.namEngine->prepare(requiredBlockSize);
+    if (prepared.dynamicAmp)
+      prepared.dynamicAmp->prepare(requiredBlockSize, chainSampleRate());
   }
   // Convolvers track the capped base block (irConvolverBlockSizeFor). Unlike
   // NAM, a *shrink* matters too: a load that ran before prepareToPlay saw the
@@ -1523,6 +1520,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // `prepared`, and the caller destroys them after releasing chainMutex;
   // NAM graph / convolution teardown must never run while the audio thread
   // can be blocked on the lock.
+  std::swap(block.dynamicAmp, prepared.dynamicAmp);
   if (newType == ChainBlockType::NAM && prepared.namEngine != nullptr) {
     block.type = newType;  // may differ while a tone swap was in flight
     std::swap(block.namEngine, prepared.namEngine);            // new engine in, old out
@@ -1537,6 +1535,10 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
     // Re-assert the block's A2 size in case it changed while this engine
     // was downloading/preparing (a no-op retier when it didn't).
     block.namEngine->setSlimmableSize(block.namSlimSize);
+    if (block.dynamicAmp) {
+      block.dynamicAmp->setSlimmableSize(block.namSlimSize);
+      block.dynamicAmp->setPosition(block.dynamicSettings, true);
+    }
 
     block.namNormalizationSmoother.reset(chainSampleRate(), 0.05f);
     block.namNormalizationSmoother.setCurrentAndTargetValue(1.0f);

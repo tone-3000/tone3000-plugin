@@ -50,7 +50,7 @@ juce::String noteName(int note);
 // "CC 64" / "Note C2": the mapping row's source column.
 juce::String sourceLabel(const MidiMapping& mapping);
 // How the pairing behaves, mirroring the native derivation: trigger targets
-// fire per press, toggle targets (and any note source) flip on/off,
+// fire per press, notes step through amp channels or toggle other controls,
 // everything else tracks the CC value absolutely.
 juce::String behaviorLabel(const MidiMapping& mapping);
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "CaptureGrid.h"
 
 #include <atomic>
 #include <functional>
@@ -16,7 +17,9 @@
  * in hosts (the DAW hands us the buffer). The map serializes with plugin
  * state (getStateInformation), so it travels with DAW sessions.
  *
- * Targets come in five kinds:
+ * Targets include:
+ *   - Dynamic Amp axes ("dynamicGain" etc.). Absolute CC values and
+ *     note toggles apply to the first enabled bank exposing the axis.
  *   - APVTS parameters ("gateThreshold").
  *   - Positional block powers ("block1Power" = the first tone block in the
  *     Left lane, "rightBlock1Power" = the first in the Right lane; stereo
@@ -68,6 +71,14 @@ public:
 
   // Audio thread.
   void processMidi(const juce::MidiBuffer& midi);
+  // Audio-thread only. Consume under the processor's existing lane lock.
+  // Zero means no event, negative values count note presses, 1..128 is CC + 1.
+  static constexpr int dynamicChannel = capturegrid::numAxes;
+  int takeDynamicControl(int axis) noexcept {
+    const int value = dynamicControls[axis];
+    dynamicControls[axis] = 0;
+    return value;
+  }
 
   // Message thread (the UI's calls).
   /** { channel, learnTargetId, mappings: [{ targetId, source, number }] } */
@@ -114,7 +125,9 @@ public:
 
 private:
   enum class Source : int { cc = 0, note = 1 };
-  enum class Kind : int { parameter = 0, blockPower = 1, stereoMode = 2, presetStep = 3, tuner = 4 };
+  enum class Kind : int { parameter, blockPower, stereoMode, presetStep, tuner, dynamicAmp };
+  static int dynamicAxisFor(const juce::String& targetId);
+  std::array<int, capturegrid::numAxes + 1> dynamicControls{};
 
   /** Virtual target id for the chain's stereo on/off (chain state, not an
       APVTS parameter; the UI catalog uses the same id). */
@@ -130,7 +143,7 @@ private:
     juce::String targetId;
     Kind kind = Kind::parameter;
     juce::RangedAudioParameter* param = nullptr;  // Kind::parameter only
-    int blockIndex = -1;                          // Kind::blockPower only
+    int blockIndex = -1;                          // block position or dynamic axis
     bool rightBlock = false;                      // Kind::blockPower only: Right lane
     int presetDelta = 0;                          // Kind::presetStep only: +1 / -1
     Source source = Source::cc;
@@ -159,7 +172,8 @@ private:
   bool isValidTarget(const juce::String& targetId) const {
     return blockPowerTargetFor(targetId).index >= 0 || targetId == kStereoTarget ||
            targetId == kPresetPrevTarget || targetId == kPresetNextTarget ||
-           targetId == kTunerTarget || parameters.getParameter(targetId) != nullptr;
+           targetId == kTunerTarget || dynamicAxisFor(targetId) >= 0 ||
+           parameters.getParameter(targetId) != nullptr;
   }
 
   Mapping makeMapping(const juce::String& targetId, Source source, int number) const;

@@ -1,4 +1,5 @@
 #include "MockBackend.h"
+#include "../../include/CaptureChannels.h"
 
 #include <cmath>
 
@@ -152,7 +153,104 @@ void MockBackend::bumpChain() {
 namespace {
 // The lanes of a chain payload.
 constexpr const char* kLaneKeys[] = {"chainHead", "chain", "chainRight", "chainTail"};
+
+juce::var blockWithId(const juce::var& chain, const std::string& id) {
+  for (const auto* lane : kLaneKeys)
+    if (const auto* blocks = chain[lane].getArray())
+      for (const auto& block : *blocks)
+        if (block["blockId"].toString().toStdString() == id) return block;
+  return {};
+}
 }  // namespace
+
+// No engine in the testbed. Project the requested capture set onto the
+// processor's wire format so the drives exercise the complete UI round trip.
+bool MockBackend::setDynamicAmp(const std::string& blockId, const juce::var& models, const juce::String& manualAxis) {
+  auto block = blockWithId(chain_, blockId);
+  if (!block.isObject() || !models.isArray()) return false;
+  juce::var state;
+  if (models.size() > 0) {
+    std::vector<std::string> names;
+    std::vector<std::string> channels;
+    std::vector<capturegrid::Capture> captures;
+    int current = -1;
+    for (int i = 0; i < models.size(); ++i) {
+      if (models[i]["id"] == block["activeModelId"]) current = i;
+      names.push_back(models[i]["name"].toString().toStdString());
+      channels.push_back(models[i]["dynamicChannel"].toString().toStdString());
+      auto values = capturegrid::unknown();
+      for (int a = 0; a < capturegrid::numAxes; ++a)
+        values[a] = static_cast<float>(models[i]["dynamicValues"].getProperty(capturegrid::ids[a], -1));
+      captures.push_back({names.back(), values});
+    }
+    const auto bank = capturegrid::buildBank(captures, channels, manualAxis == "custom");
+    if (current < 0 || !bank.valid()) return false;
+    const auto labels = capturegrid::controlLabels(names);
+    juce::Array<juce::var> choices, panels;
+    for (int c = 0; c < bank.groups; ++c) {
+      const auto& group = bank.channels[c];
+      const auto& grid = group.grid;
+      if (bank.groups > 1) choices.add(juce::String(group.name));
+      int initial = 0;
+      for (int i = 0; i < grid.count; ++i)
+        if (group.rows[i] == current) initial = i;
+      juce::Array<juce::var> axes;
+      for (int a = 0; a < capturegrid::numAxes; ++a) {
+        if (!grid.active[a]) continue;
+        const auto id = capturegrid::ids[a];
+        auto label = models[0]["dynamicLabels"].getProperty(id, juce::String(labels[a]));
+        juce::Array<juce::var> stops;
+        for (int i = 0; i < grid.count; ++i) stops.add(grid.position(i)[a]);
+        axes.add(obj({{"id", id}, {"label", label}, {"stops", stops},
+                      {"min", grid.low[a]}, {"max", grid.high[a]}, {"value", grid.position(initial)[a]}}));
+      }
+      panels.add(obj({{"axes", axes}, {"rectangular", grid.rectangular}}));
+    }
+    const int channel = bank.groupFor(current);
+    state = obj({{"enabled", true}, {"models", models}, {"manualAxis", manualAxis},
+                 {"channels", choices}, {"channel", channel}, {"panels", panels},
+                 {"axes", panels[channel]["axes"]}, {"rectangular", panels[channel]["rectangular"]}});
+  }
+  block.getDynamicObject()->setProperty("dynamicAmp", state);
+  bumpChain();
+  return true;
+}
+
+bool MockBackend::setDynamicAmpChannel(const std::string& blockId, int index) {
+  auto block = blockWithId(chain_, blockId);
+  auto amp = block["dynamicAmp"];
+  if (index < 0 || index >= amp["channels"].size() || index >= amp["panels"].size()) return false;
+  auto panel = amp["panels"][index];
+  amp.getDynamicObject()->setProperty("channel", index);
+  amp.getDynamicObject()->setProperty("axes", panel["axes"]);
+  amp.getDynamicObject()->setProperty("rectangular", panel["rectangular"]);
+  bumpChain();
+  return true;
+}
+
+bool MockBackend::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value, int channel) {
+  auto block = blockWithId(chain_, blockId);
+  if (static_cast<int>(block["dynamicAmp"]["channel"]) != channel) return false;
+  if (auto* axes = block["dynamicAmp"]["axes"].getArray()) {
+    for (const auto& control : *axes) {
+      if (control["id"].toString() != axis) continue;
+      control.getDynamicObject()->setProperty("value", value);
+      bumpChain();
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MockBackend::retryModelLoad(const std::string& blockId) {
+  auto block = blockWithId(chain_, blockId);
+  if (auto* amp = block["dynamicAmp"].getDynamicObject(); amp && static_cast<bool>(amp->getProperty("unavailable"))) {
+    amp->setProperty("unavailable", false);
+    amp->setProperty("error", "");
+    bumpChain();
+  }
+  return true;
+}
 
 void MockBackend::notifyMidiMapChanged() {
   listeners.call([](Listener& l) { l.midiMapChanged(); });

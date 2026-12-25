@@ -52,6 +52,7 @@
 #include "views/PresetBar.h"
 #include "views/block/BlockCard.h"
 #include "views/block/BlockDetail.h"
+#include "views/block/DynamicAmpView.h"
 #include "views/browser/FilterChip.h"
 #include "views/browser/Paginator.h"
 #include "views/browser/ToneCard.h"
@@ -3284,6 +3285,392 @@ struct ToneInfoKeyboardTests : juce::UnitTest {
 };
 static SwapBrowserViewTests swapBrowserViewTests;
 static ToneInfoKeyboardTests toneInfoKeyboardTests;
+
+struct DynamicAmpTests : juce::UnitTest {
+  DynamicAmpTests() : juce::UnitTest("Dynamic Amp controls and accessibility", "ui") {}
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    beginTest("The current model stays single until the player accepts the proposal");
+    const auto* scenario = fixtures.find("main-detail-dynamic-auto");
+    expect(scenario != nullptr);
+    if (!scenario) return;
+    MockBackend backend(scenario->data.clone());
+    ScaledHost host(backend, *scenario, fixtures.root);
+    auto& root = host.pluginRoot();
+    auto& chain = root.services().chain;
+    auto state = [&] { return chain.state().findBlock("blk-2")->dynamicAmp; };
+    auto press = [&](const char* name) {
+      auto* target = drive::buttonNamed(root, name);
+      expect(target && target->isEnabled(), name);
+      if (target && target->isEnabled()) drive::click(root, *target);
+    };
+    drive::wait(80);
+    expect(chain.state().findBlock("blk-2") != nullptr);
+    if (!chain.state().findBlock("blk-2")) return;
+    press("DYNAMIC AMP");
+    auto* proposed = drive::buttonNamed(root, "Enable");
+    expect(proposed && proposed->getDescription().contains("Gain always changes") &&
+           proposed->getDescription().contains("Copy row 1"));
+    expect(!state().enabled);
+    expect(!drive::buttonNamed(root, "MATCH DRIVE"));
+    expect(drive::unnamedFocusables(root).isEmpty());
+    press("Enable");
+    const auto loaded = state();
+    expect(loaded.enabled && loaded.manualAxis.isEmpty());
+    expectEquals(static_cast<int>(loaded.models.size()), 4);
+    for (const auto& model : loaded.models) expect(model.name.startsWith("Lead"));
+    expectEquals(static_cast<int>(loaded.axes.size()), 7);
+    expect(!loaded.rectangular);
+    if (!loaded.enabled || loaded.axes.size() != 7) return;
+    auto* edit = drive::buttonNamed(root, "Edit captures");
+    expect(edit && edit->getDescription() == "At model position");
+
+    beginTest("Existing amp maps still open when a pedal word is part of the model name");
+    for (const juce::String axis : {"", "custom", "gain"}) {
+      auto legacy = loaded;
+      legacy.axes.resize(1);
+      legacy.models.resize(2);
+      legacy.manualAxis = axis;
+      legacy.axes.front().stops = {0, 1};
+      for (int i = 0; i < 2; ++i) {
+        auto& model = legacy.models[i];
+        model.raw = model.raw.clone();
+        const auto* name = axis == "gain" ? "Atlas Tone" : axis == "custom" ? "Atlas Fuzz " : "Atlas Fuzz 5 Gain ";
+        model.name = juce::String(name) + (i ? "8" : "2");
+        model.raw.getDynamicObject()->setProperty("name", model.name);
+        if (axis == "custom") model.raw.getDynamicObject()->setProperty("dynamicValues",
+            juce::JSON::parse(i ? R"({"gain":0.8})" : R"({"gain":0.2})"));
+      }
+      if (axis == "gain") std::swap(legacy.models.front(), legacy.models.back());
+      legacy.models.front().raw.getDynamicObject()->setProperty("dynamicDrive", true);
+      DynamicAmpView view(root.services(), *chain.state().findBlock("blk-2"), legacy.models);
+      view.setSize(800, 268);
+      view.setVisible(true);
+      view.sync(legacy, true, legacy.models);
+      auto* open = drive::buttonNamed(view, "Edit captures");
+      expect(open != nullptr);
+      if (!open) return;
+      open->onClick();
+      auto* apply = drive::buttonNamed(view, "Apply");
+      auto* match = drive::buttonNamed(view, "MATCH DRIVE");
+      expect(apply && apply->isEnabled());
+      expect(match && match->getToggleState());
+      if (axis == "gain") {
+        auto* gain = drive::inputTitled(view, "Capture 1 Gain");
+        auto* other = drive::inputTitled(view, "Capture 2 Gain");
+        expect(gain && gain->getText() == "10");
+        expect(other && other->getText() == "0");
+      }
+    }
+
+    beginTest("Cancel reveals the smaller bank restored during a catalog refresh");
+    {
+      auto block = *chain.state().findBlock("blk-2");
+      block.tone.local = false;
+      DynamicAmpView view(root.services(), block, loaded.models);
+      view.setSize(800, 268);
+      view.setVisible(true);
+      view.sync(loaded, true, loaded.models);
+      auto* open = drive::buttonNamed(view, "Edit captures");
+      expect(open != nullptr);
+      if (!open) return;
+      open->onClick();
+      view.sync(loaded, false, {});
+      // Simulate Undo delivering a gain-only bank as the catalog reappears.
+      auto smaller = loaded;
+      smaller.axes.resize(1);
+      view.sync(smaller, true, smaller.models);
+      auto* cancel = drive::buttonNamed(view, "Cancel");
+      expect(cancel && cancel->isEnabled());
+      if (!cancel) return;
+      expect(drive::find(view, [](juce::Component& c) { return c.getHelpText().startsWith("Amp Bass:"); }) == nullptr);
+      cancel->onClick();
+      expect(drive::byHelpPrefix(view, "Amp Gain:") != nullptr);
+      expect(open->getDescription() == "At model position");
+    }
+
+    beginTest("All measured controls have named sliders, keyboard input and MIDI targets");
+    const auto* channelTarget = midi::targetById("dynamicChannel");
+    expect(channelTarget && channelTarget->kind == midi::TargetKind::continuous);
+    expect(midi::behaviorLabel({"dynamicChannel", MidiSource::note}) == "Next");
+    expect(midi::behaviorLabel({"dynamicChannel", MidiSource::cc}) == "Absolute");
+    for (size_t i = 0; i < loaded.axes.size(); ++i) {
+      const auto& axis = loaded.axes[i];
+      auto* knob = dynamic_cast<Knob*>(drive::find(root, [&](juce::Component& c) {
+        return c.getHelpText().startsWith("Amp " + axis.label + ":");
+      }));
+      expect(knob != nullptr, axis.label);
+      const auto* target = midi::targetById("dynamic" + axis.label);
+      expect(target && target->kind == midi::TargetKind::continuous);
+      if (!knob) continue;
+      auto handler = knob->createAccessibilityHandler();
+      expect(handler && handler->getRole() == juce::AccessibilityRole::slider && handler->getTitle() == axis.label);
+      expect(knob->keyPressed(juce::KeyPress(juce::KeyPress::homeKey)));
+      expect(knob->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)));
+      chain.refresh();
+      expectWithinAbsoluteError(state().axes[i].value, 0.01, 0.0001);
+    }
+
+    edit = drive::buttonNamed(root, "Edit captures");
+    expect(edit && edit->getDescription() == "Estimated between captures");
+
+    beginTest("A failed edit leaves the live bank usable. A missing bank retries at the saved values.");
+    auto publish = [&](bool unavailable, bool loading) {
+      auto next = backend.getChainState(-1).clone();
+      auto* amp = next["chain"][0]["dynamicAmp"].getDynamicObject();
+      amp->setProperty("error", loading ? "" : "Could not load a capture.");
+      amp->setProperty("unavailable", unavailable);
+      amp->setProperty("loading", loading);
+      backend.setChain(std::move(next));
+      chain.refresh();
+    };
+    auto* gain = dynamic_cast<Knob*>(drive::byHelpPrefix(root, "Amp Gain:"));
+    expect(gain != nullptr);
+    if (!gain) return;
+    publish(false, false);
+    expect(gain->isEnabled() && !drive::buttonNamed(root, "Retry"));
+    publish(false, true);
+    expect(!gain->isEnabled());
+    publish(true, false);
+    expect(!gain->isEnabled() && state().unavailable);
+    expect(!gain->keyPressed(juce::KeyPress(juce::KeyPress::endKey)));
+    auto gainHandler = gain->createAccessibilityHandler();
+    auto* control = gainHandler->getValueInterface();
+    expect(control && control->isReadOnly());
+    if (control) control->setValue(8);
+    gainHandler.reset();
+    expectWithinAbsoluteError(gain->value(), 0.01f, 0.0001f);
+    press("Retry");
+    drive::wait(80);
+    const auto restored = state();
+    expect(gain->isEnabled() && !restored.unavailable && restored.error.isEmpty());
+    expect(!drive::buttonNamed(root, "Retry"));
+    expectEquals(static_cast<int>(restored.axes.size()), 7);
+    for (const auto& axis : restored.axes) expectWithinAbsoluteError(axis.value, 0.01, 0.0001);
+
+    beginTest("Bad manual dial values block Apply. An edit survives an unrelated chain refresh.");
+    press("Edit captures");
+    press("MANUAL");
+    auto* field = drive::inputTitled(root, "Capture 1 Gain");
+    auto* apply = drive::buttonNamed(root, "Apply");
+    expect(field && apply);
+    if (!field || !apply) return;
+    expectEquals(apply->getButtonText(), juce::String("Apply"));
+    for (const auto* invalid : {"11", "5.5.5", "-1", "", "2dB"}) {
+      field->setText(invalid, true);
+      drive::wait(20);
+      expect(!apply->isEnabled(), invalid);
+    }
+    field->setText("5,5", true);
+    drive::wait(20);
+    chain.refresh(true);
+    expectEquals(field->getText(), juce::String("5,5"));
+    expect(apply->isEnabled());
+    expect(drive::unnamedFocusables(root).isEmpty());
+    drive::click(root, *apply);
+    const auto edited = state();
+    expectEquals(edited.manualAxis, juce::String("custom"));
+    if (edited.models.empty()) return;
+    expectWithinAbsoluteError(static_cast<double>(edited.models.front().raw["dynamicValues"]["gain"]), 0.55, 0.0001);
+    press("Turn off");
+    expect(!state().enabled && state().axes.empty());
+
+    beginTest("An unlabelled catalog pack supports a manual, gain-only sweep");
+    const auto* detail = fixtures.find("main-detail");
+    expect(detail != nullptr);
+    if (detail) {
+      MockBackend catalogBackend(detail->data.clone());
+      ScaledHost catalogHost(catalogBackend, *detail, fixtures.root);
+      auto& catalog = catalogHost.pluginRoot();
+      drive::wait(100);
+      auto* open = drive::buttonNamed(catalog, "DYNAMIC AMP");
+      expect(open != nullptr);
+      if (!open) return;
+      drive::click(catalog, *open);
+      auto* picker = dynamic_cast<SelectField*>(drive::find(catalog, [](juce::Component& c) {
+        return c.getTitle() == "Capture 2";
+      }));
+      expect(picker != nullptr);
+      if (!picker) return;
+      drive::click(catalog, *picker);
+      auto* choice = drive::buttonNamed(catalog, "AC30-6 TB Brl 4");
+      expect(choice != nullptr);
+      if (!choice) return;
+      drive::click(catalog, *choice);
+      auto* low = drive::inputTitled(catalog, "Capture 1 Gain");
+      auto* high = drive::inputTitled(catalog, "Capture 2 Gain");
+      auto* enable = drive::buttonNamed(catalog, "Enable");
+      expect(low && high && enable && !enable->isEnabled());
+      if (!low || !high || !enable) return;
+      low->setText("3", true);
+      high->setText("4", true);
+      drive::wait(30);
+      expect(enable->isEnabled());
+      expect(enable->getDescription().contains("Gain 3.5"));
+      auto* blend = drive::buttonNamed(catalog, "BLEND");
+      auto* match = drive::buttonNamed(catalog, "MATCH DRIVE");
+      expect(blend && match && blend->getToggleState() && !match->getToggleState());
+      if (!blend || !match) return;
+      auto* caption = drive::inputTitled(catalog, "Knob 1 name");
+      expect(caption != nullptr);
+      if (!caption) return;
+      caption->setText("Sustain", true);
+      drive::wait(20);
+      expect(!drive::buttonNamed(catalog, "MATCH DRIVE") && enable->getDescription().contains("Sustain 3.5"));
+      caption->setText("Gain", true);
+      drive::wait(20);
+      drive::click(catalog, *match);
+      expect(match->getToggleState() && !blend->getToggleState());
+      drive::click(catalog, *enable);
+      drive::wait(50);
+      const auto& bank = catalog.services().chain.state().findBlock("blk-2")->dynamicAmp;
+      expect(bank.enabled && bank.rectangular && bank.axes.size() == 1);
+      expect(!bank.models.empty() && static_cast<bool>(bank.models[0].raw["dynamicDrive"]));
+      if (bank.axes.size() == 1) {
+        expectEquals(bank.axes[0].id, juce::String("gain"));
+        expectWithinAbsoluteError(bank.axes[0].low, 0.3, 0.0001);
+        expectWithinAbsoluteError(bank.axes[0].high, 0.4, 0.0001);
+      }
+      for (auto name : {"Edit captures", "BLEND", "Apply"}) {
+        auto* button = drive::buttonNamed(catalog, name);
+        expect(button != nullptr, name);
+        if (!button) return;
+        drive::click(catalog, *button);
+        drive::wait(50);
+      }
+      const auto& edited = catalog.services().chain.state().findBlock("blk-2")->dynamicAmp;
+      expect(edited.enabled && !edited.models.empty() && !edited.models[0].raw.hasProperty("dynamicDrive"));
+    }
+
+    beginTest("A single local file has no Dynamic Amp action");
+    const auto* single = fixtures.find("main-detail-local");
+    expect(single != nullptr);
+    if (single) {
+      MockBackend singleBackend(single->data.clone());
+      ScaledHost singleHost(singleBackend, *single, fixtures.root);
+      drive::wait(80);
+      expect(drive::buttonNamed(singleHost.pluginRoot(), "DYNAMIC AMP") == nullptr);
+    }
+    testChannels(fixtures);
+  }
+
+  void testChannels(const Fixtures& fixtures) {
+    beginTest("Channels is optional. Toggling it back restores the original proposal.");
+    const auto* scenario = fixtures.find("main-detail-dynamic-channels");
+    expect(scenario != nullptr);
+    if (!scenario) return;
+    MockBackend backend(scenario->data.clone());
+    ScaledHost host(backend, *scenario, fixtures.root);
+    auto& root = host.pluginRoot();
+    auto state = [&] { return root.services().chain.state().findBlock("blk-2")->dynamicAmp; };
+    auto press = [&](const char* name) {
+      auto* target = drive::buttonNamed(root, name);
+      expect(target && target->isEnabled(), name);
+      if (target && target->isEnabled()) drive::click(root, *target);
+    };
+    auto type = [&](const char* title, const char* text) {
+      auto* input = drive::inputTitled(root, title);
+      expect(input != nullptr, title);
+      if (input) input->setText(text, true);
+      drive::wait(20);
+    };
+    drive::wait(80);
+    press("DYNAMIC AMP");
+    auto* enable = drive::buttonNamed(root, "Enable");
+    expect(enable && enable->isEnabled());
+    if (!enable) return;
+    expect(!drive::inputTitled(root, "Capture 1 channel"));
+    press("CHANNELS");
+    expect(enable->isEnabled() && enable->getDescription().startsWith("4 channels"));
+    press("CHANNELS");
+    expect(!drive::inputTitled(root, "Capture 1 channel") && !state().enabled);
+    expect(enable->isEnabled() && enable->getDescription().contains("Drive"));
+    press("CHANNELS");
+    press("MANUAL");
+    expect(drive::inputTitled(root, "Capture 1 Drive") && drive::inputTitled(root, "Capture 1 Tone") &&
+           drive::inputTitled(root, "Capture 1 Level"));
+    expect(!drive::buttonNamed(root, "MATCH DRIVE"));
+    for (auto invalid : {"", "More than sixteen"}) {
+      type("Capture 1 channel", invalid);
+      expect(!enable->isEnabled(), invalid);
+    }
+    type("Capture 1 channel", " Fuzz ");
+    type("Capture 5 channel", "Fuzz");
+    for (auto invalid : {"", "Longer than 12", "tOnE"}) {
+      type("Knob 1 name", invalid);
+      expect(!enable->isEnabled(), invalid);
+    }
+    type("Knob 1 name", "Sustain");
+    type("Knob 2 name", "Filter");
+    type("Knob 7 name", "Volume");
+    expect(drive::inputTitled(root, "Capture 1 Sustain") && drive::unnamedFocusables(root).isEmpty());
+    press("Enable");
+
+    beginTest("Only measured knobs appear. A single capture switches without adding a fake range.");
+    const auto bank = state();
+    expect(bank.enabled && bank.models.size() == 5 && bank.channels.size() == 4 && bank.axes.size() == 3);
+    if (!bank.enabled || bank.models.size() != 5 || bank.axes.size() != 3) return;
+    expectEquals(bank.models.front().raw["dynamicLabels"]["gain"].toString(), juce::String("Sustain"));
+    expectEquals(bank.models.front().raw["dynamicChannel"].toString(), juce::String("Fuzz"));
+    expect(!bank.models.back().raw.hasProperty("dynamicLabels"));
+    expectEquals(bank.axes[0].label, juce::String("Sustain"));
+    expectEquals(bank.axes[1].label, juce::String("Filter"));
+    expectEquals(bank.axes[2].label, juce::String("Volume"));
+    expectEquals(static_cast<int>(bank.axes.front().stops.size()), 2);
+    auto* channel = dynamic_cast<SelectField*>(drive::byHelpPrefix(root, "Channel:"));
+    expect(channel && channel->selectedLabel() == "Fuzz" && channel->getWantsKeyboardFocus());
+    if (!channel) return;
+    expect(channel->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
+    press("Clean");
+    expect(channel->selectedLabel() == "Clean" && state().axes.empty());
+    auto* edit = drive::buttonNamed(root, "Edit captures");
+    expect(edit && edit->getDescription().startsWith("Single capture"));
+    expect(channel->keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+    press("Fuzz");
+    expect(channel->selectedLabel() == "Fuzz" && state().axes.size() == 3);
+    expect(drive::byHelpPrefix(root, "Amp Sustain:") != nullptr);
+    expect(drive::unnamedFocusables(root).isEmpty());
+
+    beginTest("Cancel discards edits. Returning to Auto replaces custom captions on the same axis IDs.");
+    press("Edit captures");
+    expect(drive::inputTitled(root, "Capture 1 Sustain") != nullptr);
+    type("Capture 1 channel", "Red");
+    type("Knob 1 name", "Intensity");
+    press("Cancel");
+    expect(channel->selectedLabel() == "Fuzz" && drive::byHelpPrefix(root, "Amp Sustain:"));
+    press("Edit captures");
+    press("AUTO");
+    press("Apply");
+    expect(drive::byHelpPrefix(root, "Amp Drive:") != nullptr);
+    for (const auto& model : state().models)
+      expect(!model.raw.hasProperty("dynamicLabels") && !model.raw.hasProperty("dynamicValues"));
+
+    beginTest("Named channels need no dial values and respect an explicit choice of Manual");
+    auto models = bank.models;
+    models.resize(2);
+    models[0].name = "Clean";
+    models[1].name = "Dirty";
+    const auto& block = *root.services().chain.state().findBlock("blk-2");
+    DynamicAmpView view(root.services(), block, models);
+    view.setSize(798, 268);
+    view.setVisible(true);
+    view.sync({}, true, models);
+    auto* toggle = drive::buttonNamed(view, "CHANNELS");
+    auto* manual = drive::buttonNamed(view, "MANUAL");
+    auto* accept = drive::buttonNamed(view, "Enable");
+    expect(toggle && manual && accept);
+    if (!toggle || !manual || !accept) return;
+    expect(manual->getToggleState() && !accept->isEnabled());
+    toggle->onClick();
+    expect(!manual->getToggleState() && accept->isEnabled() && !drive::inputTitled(view, "Knob 1 name"));
+    toggle->onClick();
+    manual->onClick();
+    toggle->onClick();
+    expect(manual->getToggleState() && accept->isEnabled() && drive::inputTitled(view, "Knob 1 name"));
+  }
+};
+static DynamicAmpTests dynamicAmpTests;
 
 struct BrowseInfoTests : juce::UnitTest {
   BrowseInfoTests() : juce::UnitTest("Browse tone information", "ui") {}

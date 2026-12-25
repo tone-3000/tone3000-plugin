@@ -12,6 +12,7 @@
 #include "views/modals/AudioSearchModal.h"
 #include "widgets/DbMeter.h"
 #include "widgets/DragScroller.h"
+#include "widgets/Knob.h"
 
 namespace t3k::ui::testbed {
 
@@ -158,6 +159,66 @@ const std::map<juce::String, Drive>& drives() {
       {"main-stereo-routing-menu",
        [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Routing:"); wait(200); }},
       {"main-detail", [](PluginRoot&, MockBackend&) { wait(300); }},
+      {"main-detail-dynamic-drive",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         clickByHelp(root, "Match drive:");
+         unhover(root);
+       }},
+      {"main-detail-dynamic-auto",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         unhover(root);
+       }},
+      {"main-detail-dynamic-channels",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         clickByHelp(root, "Channels:");
+         clickByHelp(root, "Manual:");
+         if (auto* field = inputTitled(root, "Knob 1 name")) field->setText("Sustain", true);
+         if (auto* field = inputTitled(root, "Knob 2 name")) field->setText("Filter", true);
+         if (auto* field = inputTitled(root, "Knob 7 name")) field->setText("Volume", true);
+         wait(100);
+         unhover(root);
+       }},
+      {"main-detail-dynamic-switch",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         clickByHelp(root, "Channels:");
+         if (auto* enable = buttonNamed(root, "Enable")) click(root, *enable);
+         wait(100);
+         for (auto name : {"Clean", "Dirty"}) {
+           clickByHelp(root, "Channel:");
+           if (auto* option = buttonNamed(root, name)) click(root, *option);
+         }
+         if (auto* knob = dynamic_cast<Knob*>(byHelpPrefix(root, "Amp Drive:")))
+           for (int i = 0; i < 13; ++i) knob->keyPressed(juce::KeyPress(juce::KeyPress::upKey));
+         wait(700);
+         unhover(root);
+       }},
+      {"main-detail-dynamic-offline",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         unhover(root);
+       }},
+      {"main-detail-dynamic-manual",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         clickByHelp(root, "Manual:");
+         if (auto* field = inputTitled(root, "Capture 1 Gain")) field->setText("5.5", true);
+         unhover(root);
+       }},
+      {"main-detail-dynamic-knobs",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Dynamic Amp:");
+         if (auto* enable = buttonNamed(root, "Enable")) click(root, *enable);
+         wait(100);
+         if (auto* knob = dynamic_cast<Knob*>(byHelpPrefix(root, "Amp Gain:"))) {
+           for (int i = 0; i < 13; ++i) knob->keyPressed(juce::KeyPress(juce::KeyPress::upKey));
+           hover(root, *knob);
+         }
+         wait(700);
+       }},
       {"main-detail-stretched", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-local", [](PluginRoot&, MockBackend&) { wait(300); }},
       {"main-detail-local-matched", [](PluginRoot&, MockBackend&) { wait(300); }},

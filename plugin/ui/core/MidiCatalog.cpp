@@ -32,6 +32,14 @@ const std::vector<MappableTarget>& mappableTargets() {
         {"toneBass", "Bass", "Tone Stack", K::continuous},
         {"toneMid", "Mid", "Tone Stack", K::continuous},
         {"toneTreble", "Treble", "Tone Stack", K::continuous},
+        {"dynamicChannel", "Amp Channel", "Dynamic Amp", K::continuous},
+        {"dynamicGain", "Amp Gain", "Dynamic Amp", K::continuous},
+        {"dynamicBass", "Amp Bass", "Dynamic Amp", K::continuous},
+        {"dynamicMid", "Amp Mid", "Dynamic Amp", K::continuous},
+        {"dynamicTreble", "Amp Treble", "Dynamic Amp", K::continuous},
+        {"dynamicPresence", "Amp Presence", "Dynamic Amp", K::continuous},
+        {"dynamicDepth", "Amp Depth", "Dynamic Amp", K::continuous},
+        {"dynamicMaster", "Amp Master", "Dynamic Amp", K::continuous},
         {"spreadEnabled", "Spread Power", "Spread", K::toggle},
         {"spreadOffset", "Spread Offset", "Spread", K::continuous},
         {"spreadWobble", "Spread Wobble", "Spread", K::continuous},
@@ -93,6 +101,7 @@ juce::String sourceLabel(const MidiMapping& mapping) {
 }
 
 juce::String behaviorLabel(const MidiMapping& mapping) {
+  if (mapping.targetId == "dynamicChannel" && mapping.source == MidiSource::note) return "Next";
   const auto* target = targetById(mapping.targetId);
   const auto kind = target != nullptr ? std::optional(target->kind) : std::nullopt;
   if (kind == TargetKind::trigger) return "Trigger";

@@ -200,6 +200,7 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
     blockState.setProperty("toneId", block.toneId, nullptr);
     blockState.setProperty("toneJson", block.toneJson, nullptr);
     blockState.setProperty("activeModelId", block.activeModelId, nullptr);
+    block.dynamicSettings.write(blockState);
     blockState.appendChild(block.eq.toValueTree(), nullptr);
   }
 
@@ -222,6 +223,12 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
       juce::jlimit(0.0, 1.0, static_cast<double>(blockState.getProperty("slimSize", 0.0)));
   if (block.namEngine != nullptr)
     block.namEngine->setSlimmableSize(block.namSlimSize);
+
+  block.setModelRequest(0);
+  block.dynamicSettings = DynamicAmpSettings::read(blockState, block.dynamicError);
+  if (block.dynamicAmp && block.loaded && !block.modelLoading &&
+      block.activeModelId == static_cast<int>(blockState.getProperty("activeModelId", 0)))
+    block.dynamicAmp->setSlimmableSize(block.namSlimSize);
 
   if (block.type != ChainBlockType::INSERT) {
     // A missing Eq child restores as flat. The restored bands are then
@@ -248,7 +255,7 @@ void TONE3000Processor::serializeChainToTree(
       juce::ValueTree cacheState("ModelCache");
       for (const auto& [modelId, modelData] : block->modelCache) {
         // Only models the block's tone still references are persisted: the
-        // active model (what the project needs to reopen offline) and, for
+        // active model, any Dynamic Amp captures, and, for
         // local tones, the rest of their stored model list. Auditioned
         // catalog models accumulate in the in-memory cache (switchModel
         // collapses toneJson to the active model but never evicts the old

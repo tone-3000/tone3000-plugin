@@ -246,8 +246,27 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
-      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
+      if (kept != nullptr && kept->loaded && !kept->modelLoading &&
+          kept->activeModelId == engine.modelId && kept->dynamicSettings.matches(blockState))
         continue;
+
+      juce::String error;
+      engine.dynamicSettings = DynamicAmpSettings::read(blockState, error);
+      if (engine.dynamicSettings.layout) {
+        // Stage the entire bank before muting the live rig. A missing file
+        // takes the usual background loader path, which can fetch it.
+        for (const auto& cached : blockState.getChildWithName("ModelCache")) {
+          const int id = cached.getProperty("modelId");
+          if (engine.dynamicSettings.references(id))
+            if (const auto* raw = cached.getProperty("data").getBinaryData()) {
+              const auto* data = static_cast<const uint8_t*>(raw->getData());
+              engine.dynamicBytes[id].assign(data, data + raw->getSize());
+            }
+        }
+        if (static_cast<int>(engine.dynamicBytes.size()) == engine.dynamicSettings.layout->bank.count)
+          engines[blockId] = std::move(engine);
+        continue;
+      }
 
       // Bytes in hand: embedded in the preset, else cached on the kept block.
       for (const auto& cached : blockState.getChildWithName("ModelCache"))
@@ -276,8 +295,25 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
       return;  // superseded
     const juce::String filename = "model " + juce::String(engine.modelId) +
                                   (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
-    engine.prepared =
-        prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize);
+    if (engine.dynamicSettings.layout) {
+      juce::String error;
+      engine.prepared = prepareDynamicAmp(engine.dynamicSettings, engine.dynamicBytes,
+                                          engine.slimSize, error);
+      if (engine.prepared.success) {
+        // A later remove/undo has a settings-only snapshot and no live
+        // cache. Heal local files here as on the ordinary background path.
+        const auto& layout = *engine.dynamicSettings.layout;
+        for (int i = 0; i < layout.bank.count; ++i) {
+          const auto url = layout.models[i]["model_url"].toString();
+          if (url.isNotEmpty())
+            refreshLocalStashCopy(url, engine.dynamicBytes.at(layout.id(i)));
+        }
+      }
+      engine.dynamicBytes.clear();
+    } else {
+      engine.prepared =
+          prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize);
+    }
     std::vector<uint8_t>().swap(engine.bytes);
   }
   staged->buildMs =

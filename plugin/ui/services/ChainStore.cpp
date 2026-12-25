@@ -114,6 +114,18 @@ bool ChainStore::switchModel(const std::string& blockId, int modelId, const juce
   return run([&] { return backend_.switchModel(blockId, modelId, model); });
 }
 
+bool ChainStore::setDynamicAmp(const std::string& blockId, const juce::var& models, const juce::String& manualAxis) {
+  return run([&] { return backend_.setDynamicAmp(blockId, models, manualAxis); });
+}
+
+bool ChainStore::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value, int channel) {
+  return backend_.setDynamicAmpAxis(blockId, axis, value, channel);
+}
+
+bool ChainStore::setDynamicAmpChannel(const std::string& blockId, int index) {
+  return run([&] { return backend_.setDynamicAmpChannel(blockId, index); });
+}
+
 bool ChainStore::retryModelLoad(const std::string& blockId) {
   return run([&] { return backend_.retryModelLoad(blockId); });
 }
