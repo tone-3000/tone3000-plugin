@@ -1015,7 +1015,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize, bool requireA2) {
+    double namSlimSize, const BankRequirements* bank) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1027,7 +1027,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
                            juce::String(type == ChainBlockType::NAM ? "NAM" : "IR") + " model: " +
                            filename + " (" + juce::String((juce::int64)modelData.size()) + " bytes)");
 
-  const int domainBlockSize = chainDomainBlockSize();
+  const int domainBlockSize = bank ? bank->blockSize : chainDomainBlockSize();
   out.preparedBlockSize = domainBlockSize;
 
   try {
@@ -1038,7 +1038,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // temp dirs) on Windows and the load fails silently.
       const nlohmann::json config =
           nlohmann::json::parse(modelData.begin(), modelData.end());
-      if (requireA2 && !namConfigIsA2(config))
+      if (bank && !namConfigIsA2(config))
         return out;
 
       // Oversampling: phase-safe architectures get one native-rate instance
@@ -1047,8 +1047,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // independent voice per channel (voice-major layout). Both counts are
       // read once here and baked into the engine; the apply path re-queues
       // the build if either requirement moved while it was in flight.
-      const int oversampleFactor = chainOversampleFactor.load();
-      const int voices = wantedNamVoices();
+      const int oversampleFactor = bank ? bank->factor : chainOversampleFactor.load();
+      const int voices = bank ? bank->voices : wantedNamVoices();
       const bool phaseSafe = oversampleFactor > 1 && namConfigIsPhaseSafe(config);
       const int phaseCount = phaseSafe ? oversampleFactor : 1;
       const int instanceCount = phaseCount * voices;
@@ -1341,8 +1341,7 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
   // when nothing has finished for this long (wedged network fetch, starved
   // pool) does the chain glide back in early; any block still loading then
   // passes through until it lands, its own splice-in fade covering the entry.
-  constexpr juce::uint32 kStallMs = 2000;
-  chainEditFadeHoldDeadlineMs.store(juce::Time::getMillisecondCounter() + kStallMs);
+  noteChainLoadProgress();
 
   // Arm the mute even when requestChainEditFadeAndWait skipped it (audio
   // idle): if callbacks resume mid-reload the chain comes up muted instead
@@ -1377,7 +1376,6 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
           loadsQueued(loads) {}
 
     JobStatus runJob() override {
-      constexpr juce::uint32 kStallMs = 2000;
       int lastLoadingCount = std::numeric_limits<int>::max();
       for (;;) {
         if (shouldExit())
@@ -1400,8 +1398,7 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
           // remaining ones another window, so the hold scales with the
           // preset instead of cutting off mid-rebuild.
           if (loadingCount < lastLoadingCount && loadingCount > 0)
-            processor.chainEditFadeHoldDeadlineMs.store(juce::Time::getMillisecondCounter() +
-                                                        kStallMs);
+            processor.noteChainLoadProgress();
           lastLoadingCount = loadingCount;
 
           if (loadingCount == 0 || juce::Time::getMillisecondCounter() >=

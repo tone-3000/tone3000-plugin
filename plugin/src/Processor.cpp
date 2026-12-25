@@ -495,9 +495,12 @@ void TONE3000Processor::applyOversamplingSettings() {
 }
 
 void TONE3000Processor::requeueLoadedNamEngine(ChainBlock& block) {
+  const bool interruptedEdit = block.dynamicLoading && !block.modelLoading;
   block.loaded = false;
   block.modelLoading = true;
   queueActiveModelLoad(block);
+  if (interruptedEdit)
+    block.dynamicError = "Audio settings changed while loading. Try again.";
 }
 
 bool TONE3000Processor::requeueNamEnginesForVoiceCount() {
@@ -969,9 +972,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
         if (block->type == ChainBlockType::NAM && block->loaded && !block->modelLoading &&
             block->namEngine != nullptr &&
             block->namEngine->getOversampleFactor() != chainOversampleFactor.load()) {
-          block->loaded = false;
-          block->modelLoading = true;
-          queueActiveModelLoad(*block);
+          requeueLoadedNamEngine(*block);
         }
       }
       prepareChain(l);

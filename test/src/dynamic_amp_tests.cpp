@@ -1271,6 +1271,50 @@ TEST_F(DynamicAmpTest, CancelAuditionReturnsToTheAnchorWhenAnotherCaptureIsMissi
   EXPECT_NEAR(settledLevel() / original, 1.0, 0.01);
 }
 
+TEST_F(DynamicAmpTest, RetryReplacesABrokenCaptureInsteadOfSavingIt) {
+  ImportedBank imported(false);
+  ASSERT_TRUE(imported.local.createDirectory().wasOk());
+  ASSERT_TRUE(imported.files[1].replaceWithText("{"));
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  proc.restoreFromTree(imported.snapshot);
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_TRUE(static_cast<bool>(bank(proc)["unavailable"]));
+
+  juce::MemoryBlock data;
+  proc.getStateInformation(data);
+  const auto state = juce::ValueTree::readFromData(static_cast<const char*>(data.getData()) + 4,
+                                                   data.getSize() - 4);
+  const auto block = state.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks").getChild(0);
+  EXPECT_EQ(block.getChildWithName("ModelCache").getNumChildren(), 1);
+  ASSERT_TRUE(testFile("a2-amp-test.nam").copyFileTo(imported.files[1]));
+  ASSERT_TRUE(proc.retryModelLoad("amp"));
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
+  EXPECT_TRUE(bank(proc)["error"].toString().isEmpty());
+}
+
+TEST_F(DynamicAmpTest, SettingsUndoKeepsTheFallbackAnchorUntilExplicitRetry) {
+  ImportedBank imported(false);
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  proc.restoreFromTree(imported.snapshot);
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_TRUE(static_cast<bool>(bank(proc)["unavailable"]));
+  const auto error = bank(proc)["error"].toString();
+
+  // A fresh load would now succeed, changing the playing engine on Undo.
+  ASSERT_TRUE(testFile("a2-amp-test.nam").copyFileTo(imported.files[1]));
+  ASSERT_TRUE(proc.setBlockParam("amp", "mix", 0.25));
+  ASSERT_TRUE(proc.undoChain());
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_TRUE(static_cast<bool>(bank(proc)["unavailable"]));
+  EXPECT_EQ(bank(proc)["error"].toString(), error);
+  ASSERT_TRUE(proc.retryModelLoad("amp"));
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
+}
+
 TEST_F(DynamicAmpTest, FailedRestoreKeepsTheBankAndPositionThroughSaveAndRetry) {
   ImportedBank imported(false);
   proc.setPlayConfigDetails(2, 2, kFs, 512);

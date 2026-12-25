@@ -130,16 +130,23 @@ bool TONE3000Processor::setDynamicAmpChannel(const std::string& blockId, int ind
 }
 
 TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareDynamicAmp(
-    const DynamicAmpSettings& settings, const CaptureBytes& bytes, double size, juce::String& error) {
+    const DynamicAmpSettings& settings, const CaptureBytes& bytes, double size, juce::String& error,
+    const std::function<void(int)>& captureReady) {
   const auto& layout = *settings.layout;
   PreparedBlockModel result;
   DynamicAmp::Engines extras;
   try {
-    int factor = 0, voices = 0;
+    const int factor = chainOversampleFactor.load();
+    const BankRequirements bank{factor, wantedNamVoices(), chainBaseBlockSize() * factor};
     for (int i = 0; i < layout.bank.count; ++i) {
       const auto& model = layout.models[i];
-      auto built = prepareBlockModelOffThread(ChainBlockType::NAM, bytes.at(layout.id(i)),
-                                               model["name"].toString() + ".nam", size, true);
+      const auto& data = bytes.at(layout.id(i));
+      if (data.empty()) {
+        error = "Could not load " + model["name"].toString() + ".";
+        return {};
+      }
+      auto built = prepareBlockModelOffThread(ChainBlockType::NAM, data,
+                                               model["name"].toString() + ".nam", size, &bank);
       auto* engine = built.namEngine.get();
       if (!built.success || !engine || engine->getModelSampleRate() != kChainBaseSampleRate ||
           (engine->hasInputLevel() && (!std::isfinite(engine->getInputLevel()) ||
@@ -147,12 +154,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareDynamicAmp(
         error = "Choose valid 48 kHz A2 captures with compatible calibration.";
         return {};
       }
-      if (i > 0 && (factor != engine->getOversampleFactor() || voices != engine->getVoiceCount())) {
-        error = "Audio settings changed while loading. Try again.";
-        return {};
-      }
-      factor = engine->getOversampleFactor();
-      voices = engine->getVoiceCount();
+      if (captureReady)
+        captureReady(i);
       if (i == layout.anchor)
         result = std::move(built);
       else
@@ -183,6 +186,13 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
           auto* live = findBlockById(blockId);
           return live && live->modelRequest == request ? live : nullptr;
         };
+        // Each download and engine build counts as progress for the restore
+        // mute, but a superseded load must not extend another rig's hold.
+        const auto progress = [&] {
+          juce::ScopedLock lock(chainMutex);
+          if (auto* live = current(); live && live->modelLoading)
+            noteChainLoadProgress();
+        };
         CaptureBytes bytes;
         juce::String error;
         const auto& layout = *settings.layout;
@@ -199,21 +209,23 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
               data = it->second;
           }
           const auto url = model["model_url"].toString();
-          if (url.isNotEmpty()) {
-            if (data.empty())
-              data = fetchModelFromUrl(url);
-            else
-              refreshLocalStashCopy(url, data);
-          }
-          if (data.empty()) {
-            error = "Could not load " + model["name"].toString() + ".";
+          if (data.empty() && url.isNotEmpty())
+            data = fetchModelFromUrl(url);
+          if (data.empty())
             break;
-          }
+          progress();
         }
 
-        PreparedBlockModel prepared;
-        if (error.isEmpty())
-          prepared = prepareDynamicAmp(settings, bytes, size, error);
+        // A nonempty response can still be truncated or an error page.
+        // Only captures we could build belong in the cache or local stash.
+        int ready = 0;
+        auto prepared = prepareDynamicAmp(settings, bytes, size, error, [&](int i) {
+          ++ready;
+          const auto url = layout.models[i]["model_url"].toString();
+          if (url.isNotEmpty())
+            refreshLocalStashCopy(url, bytes.at(layout.id(i)));
+          progress();
+        });
         {
           juce::ScopedLock lock(chainMutex);
           auto* live = current();
@@ -226,13 +238,23 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
               // A restore can keep an audition or outgoing tone audible
               // until handover. Only an explicit retry knows that the
               // loaded engine is already this bank's anchor.
-              for (auto& [id, data] : bytes)
-                if (!data.empty())
-                  live->modelCache.try_emplace(id, std::move(data));
-              if (mode == BankLoad::RetryOnAnchor && live->loaded)
+              for (int i = 0; i < ready; ++i) {
+                const int id = layout.id(i);
+                live->modelCache.try_emplace(id, std::move(bytes.at(id)));
+              }
+              // The ordinary loader checks the anchor on its own. Evict a
+              // bad embedded extra so that Retry can fetch a fresh copy.
+              if (ready < layout.bank.count && ready != layout.anchor)
+                live->modelCache.erase(layout.id(ready));
+              if (mode == BankLoad::RetryOnAnchor && live->loaded && live->namEngine &&
+                  live->namEngine->getOversampleFactor() == chainOversampleFactor.load() &&
+                  live->namEngine->getVoiceCount() == wantedNamVoices()) {
                 live->modelLoading = false;
-              else
+              } else {
+                if (mode == BankLoad::RetryOnAnchor)
+                  live->loaded = false;  // the old anchor no longer fits the chain
                 queueActiveModelLoad(*live, true);
+              }
             }
             bumpChainRevision();
             return;

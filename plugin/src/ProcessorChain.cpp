@@ -1000,8 +1000,7 @@ void TONE3000Processor::loadModelInBackground(const std::string& blockId, juce::
 
     // States saved before the HTTP status check carry cached error bodies.
     if (!applied) {
-      if (!block->dynamicSettings.layout)
-        block->modelCache.erase(modelId);
+      block->modelCache.erase(modelId);
     } else if (needsFetch) {
       block->modelCache[modelId] = std::move(modelData);
     }

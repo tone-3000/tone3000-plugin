@@ -138,14 +138,23 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       block = std::make_unique<ChainBlock>(blockId, type);
     }
 
-    const bool bankChanged =
-        !block->dynamicSettings.matches(blockState) ||
-        (block->dynamicAmp != nullptr) != (block->dynamicSettings.layout != nullptr);
+    // A settings-only undo keeps a working fallback anchor. A preset or
+    // project can supply the missing captures in its embedded cache.
+    const bool sameLayout = block->dynamicSettings.matches(blockState);
+    const bool keepAnchor = sameLayout && block->dynamicSettings.layout && !block->dynamicAmp &&
+                            block->loaded && !block->modelLoading &&
+                            !blockState.getChildWithName("ModelCache").isValid() &&
+                            block->activeModelId == static_cast<int>(blockState["activeModelId"]);
+    const auto previousError = block->dynamicError;
+    const bool bankChanged = !sameLayout ||
+        (!keepAnchor && (block->dynamicAmp != nullptr) != (block->dynamicSettings.layout != nullptr));
     // A replacement bank owns its tier. A failed resize of the outgoing
     // anchor must not override the incoming preset's saved size.
     if (bankChanged)
       block->loaded = false;
     applyBlockSettings(*block, blockState);
+    if (keepAnchor)
+      block->dynamicError = previousError;
 
     if (type == ChainBlockType::INSERT) {
       target.push_back(std::move(block));

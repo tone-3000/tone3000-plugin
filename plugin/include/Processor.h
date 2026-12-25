@@ -708,13 +708,19 @@ private:
     float irNormalizationGainLinear = 1.0f;
   };
 
+  // All captures in one Dynamic Amp build share these requirements. The
+  // install guard checks the anchor against the live settings for the bank.
+  struct BankRequirements {
+    int factor, voices, blockSize;
+  };
+
   /** CPU/file heavy; call without holding `chainMutex`. NAM engines come out
       at the given slimmable size (the callers read it off the block, so the
       tier selection and prewarm run out here instead of under the apply
       lock). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
                                                 const juce::String& filename, double namSlimSize,
-                                                bool requireA2 = false);
+                                                const BankRequirements* bank = nullptr);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The
@@ -1007,7 +1013,8 @@ private:
   void queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSettings settings, BankLoad mode);
   void applyDynamicMidi(int axis, int value);
   PreparedBlockModel prepareDynamicAmp(const DynamicAmpSettings& settings, const CaptureBytes& bytes,
-                                       double size, juce::String& error);
+                                       double size, juce::String& error,
+                                       const std::function<void(int)>& captureReady = {});
 
   ChainHistory chainHistory;
 
@@ -1195,6 +1202,10 @@ private:
   // caps how long a restore may hold the chain muted while models load.
   std::atomic<int> chainEditFadeHoldGeneration{0};
   std::atomic<juce::uint32> chainEditFadeHoldDeadlineMs{0};
+  void noteChainLoadProgress() {
+    constexpr juce::uint32 kStallMs = 2000;
+    chainEditFadeHoldDeadlineMs.store(juce::Time::getMillisecondCounter() + kStallMs);
+  }
   // Ramp length of the current fade session (see ChainEditFade). The audio
   // thread reads it whenever the fade changes direction.
   std::atomic<float> chainEditFadeSeconds{static_cast<float>(kWetFadeSeconds)};
