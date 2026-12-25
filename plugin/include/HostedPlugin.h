@@ -29,6 +29,7 @@ public:
   bool editorInWindow() const;
   void closeEditor();
   bool ready() const { return engine != nullptr; }
+  bool monoOnly() const noexcept;
   const juce::String& formatName() const { return format; }
   const juce::String& title() const { return name; }
   double tailSeconds() const { return tail; }

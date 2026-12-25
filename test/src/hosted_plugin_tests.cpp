@@ -167,6 +167,32 @@ TEST(HostedPluginTest, InvalidIdentityOrStateNeverBecomesALoadRequest) {
 
 TEST(HostedPluginTest, UnavailableEffectStaysDryEditableAndPortable) { verifyPortableSlot("VST3"); }
 
+TEST(HostedPluginTest, InterruptedRecallStaysOfflineUntilExplicitRecovery) {
+  juce::TemporaryFile approval(".xml");
+  const auto& file = approval.getFile();
+  const auto marker = file.withFileExtension("0.loading");
+  int attempts = 0;
+  const auto load = [&] {
+    EXPECT_TRUE(marker.existsAsFile());
+    return ++attempts > 1;
+  };
+  // An ordinary load error must not blacklist the effect.
+  EXPECT_FALSE(plugin_formats::tryRecall(file, load));
+  EXPECT_FALSE(marker.exists());
+  EXPECT_TRUE(plugin_formats::tryRecall(file, load));
+  EXPECT_FALSE(marker.exists());
+
+  // Leaving the marker without a live owner simulates a previous crash.
+  ASSERT_TRUE(marker.create().wasOk());
+  EXPECT_FALSE(plugin_formats::tryRecall(file, load));
+  EXPECT_EQ(attempts, 2);
+  EXPECT_TRUE(marker.existsAsFile());
+  EXPECT_TRUE(plugin_formats::checkRecallMarkers(file, true));
+  EXPECT_FALSE(marker.exists());
+  EXPECT_TRUE(plugin_formats::tryRecall(file, load));
+  EXPECT_EQ(attempts, 3);
+}
+
 TEST(HostedPluginTest, OtherFormatsKeepTheirStateEvenOnAnUnsupportedPlatform) {
   for (const auto* kind : {"LV2", "AU", "LADSPA", "CLAP"}) {
     SCOPED_TRACE(kind);

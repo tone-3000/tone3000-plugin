@@ -1352,7 +1352,9 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     if (block->plugin) {
       // Keep TONE3000's pre/post EQ and input/output controls around the insert.
       auto status = HostedPlugin::Result::unavailable;
-      if (rtParkPlugins) {
+      // One mono instance would sum the two independent inputs. Park it
+      // until the routing can use it again, including a flush of old tails.
+      if (rtParkPlugins || (rtDualMono && block->plugin->monoOnly())) {
         if (block->plugin->park()) triggerAsyncUpdate();
       } else {
         block->irBaseRateIsland.processBaseRateIsland(

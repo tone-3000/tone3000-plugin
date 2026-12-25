@@ -239,6 +239,7 @@ struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorLis
 
 HostedPlugin::HostedPlugin() = default;
 HostedPlugin::~HostedPlugin() = default;
+bool HostedPlugin::monoOnly() const noexcept { return engine && engine->channels == 1; }
 
 juce::Array<juce::File> HostedPlugin::installed() {
   juce::Array<juce::File> files;
@@ -426,6 +427,7 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
           error = "Could not remember this plug-in on this computer.";
           return {};
         }
+        plugin_formats::checkRecallMarkers(target, true);
       }
       engine.hostFormat = std::move(host);
       error.clear();
@@ -471,12 +473,13 @@ HostedPlugin::Ptr HostedPlugin::recall() const {
 #if JUCE_PLUGINHOST_VST3
   if (key.isEmpty() || !plugin_formats::supported(format)) return {};
   juce::PluginDescription type;
-  const auto xml = juce::XmlDocument::parse(permission(format, key));
+  const auto approval = permission(format, key);
+  const auto xml = juce::XmlDocument::parse(approval);
   if (!xml || !type.loadFromXml(*xml) || identity(type) != key) return {};
   const auto path = xml->getStringAttribute("localBundle", type.fileOrIdentifier);
   if (!juce::File::isAbsolutePath(path)) return {};
   juce::String error;
-  return create(juce::File(path), this, error, false);
+  return plugin_formats::tryRecall(approval, [&] { return create(juce::File(path), this, error, false); });
 #endif
   return {};
 }
