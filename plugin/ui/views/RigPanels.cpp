@@ -146,14 +146,17 @@ void ShareRigPanel::save(bool keep) {
   const auto suggested = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                              .getChildFile("Shared Rig.t3krig");
 #endif
+  // The native picker can outlive the popover. Limit just the status
+  // message to this opening of the panel so the export can still finish.
+  auto report = scope_.wrap([this](const String& message) { status(message); });
   chooser_ = std::make_unique<juce::FileChooser>("Export Rig", suggested, "*.t3krig", true, false, chooserParent(*this));
   chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                             juce::FileBrowserComponent::warnAboutOverwriting,
-      scope_.wrap([this,
+      [report,
 #if JUCE_IOS
-                   temp
+       temp
 #else
-                   text = recipe.text
+       text = recipe.text
 #endif
       ](const juce::FileChooser& picker) {
         if (picker.getURLResult().isEmpty()) return;
@@ -163,14 +166,14 @@ void ShareRigPanel::save(bool keep) {
         auto file = picker.getResult();
         if (file.getFileExtension().isEmpty()) {
           file = file.withFileExtension("t3krig");
-          if (file.exists()) return status("File already exists. Choose another name.");
+          if (file.exists()) return report("File already exists. Choose another name.");
         }
-        if (!file.hasFileExtension("t3krig")) return status("Choose a filename ending in .t3krig.");
+        if (!file.hasFileExtension("t3krig")) return report("Choose a filename ending in .t3krig.");
         if (!file.replaceWithData(text.toRawUTF8(), text.getNumBytesAsUTF8()))
-          return status("Could not save the recipe.");
+          return report("Could not save the recipe.");
 #endif
-        status("Recipe exported. Send the .t3krig file to share it.");
-      }));
+        report("Recipe exported. Send the .t3krig file to share it.");
+      });
 }
 
 CommunityRigsPanel::CommunityRigsPanel(Services& services)

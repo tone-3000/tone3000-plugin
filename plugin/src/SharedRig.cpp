@@ -207,14 +207,23 @@ Result encode(const Credits& credits, const Tree& snapshot, const std::vector<fl
 
   for (int lane = 0; lane < 4; ++lane) {
     for (const auto& block : snapshot.getChildWithName(lanes[lane])) {
-      const auto type = block["type"].toString();
-      text << "\n" << lane << "|" << type;
-      if (type == "insert") continue;
+      text << "\n" << lane << "|";
+      if (block["type"].toString() == "insert") {
+        text << "insert";
+        continue;
+      }
       const auto tone = juce::JSON::parse(block["toneJson"].toString());
       if (!tone.isObject() || bool(tone["local"]) || !bool(tone.getProperty("is_public", true)) ||
           int(block["toneId"]) <= 0 || int(block["activeModelId"]) <= 0)
         return Result::fail("Replace local or private tones with public TONE3000 tones.");
-      text << "|" << int(block["toneId"]) << "|" << int(block["activeModelId"]);
+      // During a swap the engine may still be playing the old tone. The IDs
+      // already describe the new one, so take the format from it too.
+      auto format = tone["format"].toString();
+      if (format.isEmpty()) format = tone["platform"].toString();
+      if (format.isEmpty()) format = block["type"].toString();
+      if (!format.equalsIgnoreCase("nam") && !format.equalsIgnoreCase("ir"))
+        return Result::fail("Only NAM and IR tones can be shared.");
+      text << format.toLowerCase() << "|" << int(block["toneId"]) << "|" << int(block["activeModelId"]);
       for (auto key : {"enabled", "normalize", "irStereo"})
         text << "|" << int(bool(block[key]));
       for (auto key : {"inputGain", "outputGain", "mix", "slimSize"})

@@ -61,6 +61,29 @@ TEST(SharedRigTest, StereoRecipePreservesAudioWithoutTransferringModelData) {
   EXPECT_LT(settledMaxChannelDiff(a.second, b.second), 1.0e-4f);
 }
 
+TEST(SharedRigTest, PendingSwapSharesTheSelectedToneFormatWithItsIds) {
+  ChainTestProcessor processor;
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  auto amp = makeNamBlockTree("amp", 11, 101);
+  auto cab = makeIrBlockTree("cab", 22, 202);
+  amp.setProperty("type", "ir", nullptr);
+  cab.setProperty("type", "nam", nullptr);
+  for (auto block : {amp, cab}) {
+    block.appendChild(BlockEq().toValueTree(), nullptr);
+    lane.appendChild(block, nullptr);
+  }
+  snapshot.appendChild(lane, nullptr);
+  Recipe rig;
+  ASSERT_TRUE(encode({"Swap", {}, {}}, snapshot, settings(processor), rig).wasOk());
+  ASSERT_EQ(rig.blocks.size(), 2u);
+  EXPECT_EQ(rig.blocks[0]["type"].toString(), "nam");
+  EXPECT_EQ(int(rig.blocks[0]["toneId"]), 11);
+  EXPECT_EQ(int(rig.blocks[0]["activeModelId"]), 101);
+  EXPECT_EQ(rig.blocks[1]["type"].toString(), "ir");
+  EXPECT_EQ(int(rig.blocks[1]["toneId"]), 22);
+  EXPECT_EQ(int(rig.blocks[1]["activeModelId"]), 202);
+}
+
 TEST(SharedRigTest, OfflineControlsArePreparedWithoutChangingTheLiveRig) {
   ChainTestProcessor processor;
   auto* bass = processor.parameters.getParameter("toneBass");
