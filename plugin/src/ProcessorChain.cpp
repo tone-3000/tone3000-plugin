@@ -576,6 +576,8 @@ bool TONE3000Processor::beginAudition(const juce::String& toneJsonString,
   if (!parsed.valid)
     return false;
 
+  // Pending host writes address the positions before this audition.
+  exchangeBlockExpression();
   ChainBlock* block = audition ? findBlockById(audition->blockId) : nullptr;
   if (block != nullptr) {
     // Already auditioning: the next tone takes over the same block.
@@ -635,6 +637,7 @@ bool TONE3000Processor::cancelAudition() {
     juce::ScopedLock lock(chainMutex);
     if (!audition || audition->blockId != blockId)
       return false;  // a restore ended it meanwhile
+    exchangeBlockExpression();
     Audition ended = std::move(*audition);
     audition.reset();
     bumpChainRevision();
