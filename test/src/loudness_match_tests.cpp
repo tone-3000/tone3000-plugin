@@ -1234,8 +1234,15 @@ TEST(CompareSlotTest, TheParkedSlotFollowsARenameAndADelete) {
   EXPECT_EQ(shown().second, "Clean 2");
 
   flip();
+  ASSERT_TRUE(proc.removeChainBlock("cab"));
+  LiveAudio audio(proc);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  proc.toggleCompareSlot();
+  ASSERT_TRUE(static_cast<bool>(proc.getChainState(-1)["comparePending"]));
   ASSERT_TRUE(proc.deletePreset(id));
-  flip();
+  ASSERT_TRUE(pumpUntil([&] {
+    return toneCount(proc) == 1 && !static_cast<bool>(proc.getChainState(-1)["comparePending"]);
+  }));
   EXPECT_TRUE(shown().first.isEmpty());
   EXPECT_TRUE(shown().second.isEmpty());
 }

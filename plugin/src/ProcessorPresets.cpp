@@ -398,7 +398,9 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
     stagedEngines = nullptr;
-    activePresetId = presetId;
+    // A delete during staging already cleared the parked slot's identity.
+    // The staged copy of the id would resurrect the deleted preset.
+    activePresetId = slot >= 0 ? compareSlots[static_cast<size_t>(slot)].presetId : presetId;
     activePresetName = preset.getProperty("name").toString();
     pendingPresetId.clear();
     // A slot's rig is live now. A preset lands in whichever slot is.
