@@ -125,6 +125,10 @@ struct EqMatchTests : juce::UnitTest {
       backend.bumpOutput();
       drive::wait(700);
       expect(backend.hasMatch() && backend.comparingMatch());
+      drive::clickByHelp(host.pluginRoot(), "A Original:");
+      expect(backend.hasMatch() && !backend.comparingMatch());
+      drive::clickByHelp(host.pluginRoot(), "B Matched:");
+      expect(backend.hasMatch() && backend.comparingMatch());
     } else {
       expect(false, "Missing scenario");
     }

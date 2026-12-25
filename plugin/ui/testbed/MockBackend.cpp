@@ -379,7 +379,7 @@ std::vector<float> MockBackend::matchPhrase(bool reference) {
 }
 
 bool MockBackend::beginEqMatch(const std::string&, const EqMatchCapture::Ptr& take) {
-  if (!take || take->revision != chainRevision()) return false;
+  if (!take || take->revision != eqMatchRevision()) return false;
   auto samples = matchPhrase(false);
   auto* channel = samples.data();
   take->push(juce::AudioBuffer<float>(&channel, 1, static_cast<int>(samples.size())));
@@ -389,7 +389,7 @@ bool MockBackend::beginEqMatch(const std::string&, const EqMatchCapture::Ptr& ta
 
 bool MockBackend::previewEqMatch(const std::string&, const EqMatchCapture::Ptr& take,
                                  const EqMatchCapture::Changes& db, bool listen) {
-  if (!take || take != matchTake_ || take->revision != chainRevision()) return false;
+  if (!take || take != matchTake_ || take->revision != eqMatchRevision()) return false;
   changes_ = db;
   comparing_ = listen;
   return true;

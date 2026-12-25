@@ -216,8 +216,9 @@ void EqMatchView::listen() {
     return status("Enable the block and EQ, then raise Mix above zero.");
   bands_ = item->params.eq.bands;
   // The bands above come from the state on screen, so it has to be current.
+  const auto matchRevision = services_.backend.eqMatchRevision();
   const bool current = static_cast<int>(services_.backend.chainRevision()) == chain.revision;
-  take_ = std::make_shared<EqMatchCapture>(chain.sampleRate, services_.backend.eqMatchRevision());
+  take_ = std::make_shared<EqMatchCapture>(chain.sampleRate, matchRevision);
   if (!current || !services_.backend.beginEqMatch(blockId_, take_)) {
     discard();
     return status(kChanged);

@@ -1289,8 +1289,10 @@ private:
   // while comparing changes neither the block nor what it was fed.
   mutable std::atomic<juce::uint32> eqMatchRevision{1};
   void bumpChainRevision() const {
-    eqMatchRevision.fetch_add(1);
+    // Listen samples these in reverse order. A new match revision must
+    // never validate bands displayed for the previous chain.
     chainRevision.fetch_add(1);
+    eqMatchRevision.fetch_add(1);
   }
 
   // Deferred revision bump for continuous gestures (knob/EQ drags). Bumping
