@@ -246,16 +246,21 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
-      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
+      if (engine.type == ChainBlockType::IR) engine.cabSource = t3k::CabSource::read(blockState);
+      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId &&
+          kept->canReuseCab(engine.cabSource))
         continue;
 
       // Bytes in hand: embedded in the preset, else cached on the kept block.
-      for (const auto& cached : blockState.getChildWithName("ModelCache"))
-        if (static_cast<int>(cached.getProperty("modelId")) == engine.modelId)
-          if (const auto* raw = cached.getProperty("data").getBinaryData()) {
-            const auto* data = static_cast<const uint8_t*>(raw->getData());
-            engine.bytes.assign(data, data + raw->getSize());
-          }
+      for (const auto& cached : blockState.getChildWithName("ModelCache")) {
+        const int id = cached.getProperty("modelId");
+        const bool cabB = engine.cabSource.present() && id == t3k::CabSource::cacheId;
+        if (id != engine.modelId && !cabB) continue;
+        if (const auto* raw = cached.getProperty("data").getBinaryData()) {
+          const auto* data = static_cast<const uint8_t*>(raw->getData());
+          (cabB ? engine.cabBytes : engine.bytes).assign(data, data + raw->getSize());
+        }
+      }
       if (engine.bytes.empty() && kept != nullptr)
         if (auto it = kept->modelCache.find(engine.modelId); it != kept->modelCache.end())
           engine.bytes = it->second;
@@ -279,6 +284,10 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
     engine.prepared =
         prepareBlockModelOffThread(engine.type, engine.bytes, filename, engine.slimSize);
     std::vector<uint8_t>().swap(engine.bytes);
+    if (!engine.cabBytes.empty()) {
+      engine.cabMixer = prepareCabB(engine.cabSource, engine.cabBytes);
+      std::vector<uint8_t>().swap(engine.cabBytes);
+    }
   }
   staged->buildMs =
       static_cast<int>(juce::Time::getMillisecondCounter() - staged->requestedAtMs);

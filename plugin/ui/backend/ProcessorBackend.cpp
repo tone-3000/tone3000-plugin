@@ -137,6 +137,12 @@ bool ProcessorBackend::setBlockSlimSize(const std::string& blockId, double slimS
 bool ProcessorBackend::setBlockIrStereo(const std::string& blockId, bool stereo) {
   return processor_.setBlockIrStereo(blockId, stereo);
 }
+bool ProcessorBackend::loadCabB(const std::string& blockId, const juce::URL& file) {
+  return processor_.loadCabB(blockId, file);
+}
+bool ProcessorBackend::clearCabB(const std::string& blockId) {
+  return processor_.clearCabB(blockId);
+}
 bool ProcessorBackend::setBlockEqBand(const std::string& blockId, int bandIndex,
                                       const juce::var& band) {
   return band.isObject() && processor_.setBlockEqBand(blockId, bandIndex, band);

@@ -235,6 +235,17 @@ std::map<Key, String> buildTable() {
   t[Key::blockNormalize] = U("Normalize: level this block’s loudness. Off: raw capture level.");
   t[Key::blockNormalizeOverridden] =
       U("Normalize: overridden. Calibration hands this model’s true output level to the next NAM block.");
+  t[Key::cabMixer] = U("Dual Cab blends two parallel impulse responses in this block.");
+  t[Key::cabLoad] = U("Choose a local WAV impulse response for B.");
+  t[Key::cabCopy] = U("Copy the current IR into B, then use the picker or swap button to change A.");
+  t[Key::cabClear] = U("Remove B and return to the original single IR.");
+  t[Key::cabBlend] = knobDesktop("Blend", "Turn left for A alone or right for B alone.");
+  t[Key::cabLevel] = knobDesktop("Level", "Adjust this IR before the blend.");
+  t[Key::cabPan] = knobDesktop("Pan", "Position this IR in the stereo output. Mono keeps both centred.");
+  t[Key::cabDelay] = knobDesktop("Delay", "Delay this IR by up to 10 ms to align the pair.");
+  t[Key::cabLow] = knobDesktop("Low cut", "Reduce bass on this IR. Fully left turns the filter off.");
+  t[Key::cabHigh] = knobDesktop("High cut", "Reduce treble on this IR. Fully right turns the filter off.");
+  t[Key::cabInvert] = U("Invert the polarity of this IR before blending.");
   t[Key::irStereo] = U("Stereo IR: left and right use their own channels. Click: mono.");
   t[Key::irMonoUser] = U("Stereo IR in mono: the left channel on both sides. Click: stereo.");
   t[Key::irMonoFile] = U("Mono IR.");
