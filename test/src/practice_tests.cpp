@@ -150,14 +150,43 @@ TEST(PracticePlayer, RejectsBadAudioThenLoadsAiffAndSeeksPastQueuedAudio) {
   EXPECT_EQ(player.state().duration, 0);
 }
 
+TEST(PracticePlayer, DeviceWarningClearsWhenTheDeviceReturns) {
+  juce::TemporaryFile track(".wav"), destination(".wav");
+  juce::WavAudioFormat wav;
+  ASSERT_TRUE(writeTrack(track.getFile(), wav));
+  PracticePlayer player;
+  player.setEnabled(true);
+  player.record(destination.getFile());
+  EXPECT_TRUE(player.state().message.isNotEmpty());
+  player.prepare(48000);
+  EXPECT_TRUE(player.state().message.isEmpty());
+
+  player.load(track.getFile());
+  ASSERT_TRUE(until([&] { return player.state().ready; }));
+  player.prepare(0);
+  player.play(true);
+  EXPECT_FALSE(player.state().playing);
+  EXPECT_TRUE(player.state().message.isNotEmpty());
+  player.prepare(48000);
+  player.play(true);
+  EXPECT_TRUE(player.state().playing);
+  EXPECT_TRUE(player.state().message.isEmpty());
+  EXPECT_EQ(player.state().name, track.getFile().getFileName());
+}
+
 TEST(PracticePlayer, LateFilenameConflictPreservesTheOtherFileAndTheRecoverableTake) {
   juce::TemporaryFile destination(".wav");
   const auto input = tone(48000, 440, true);
   juce::File recovery;
   {
+    juce::TemporaryFile track(".wav");
+    juce::WavAudioFormat wav;
+    ASSERT_TRUE(writeTrack(track.getFile(), wav));
     PracticePlayer player;
     player.prepare(48000);
     player.setEnabled(true);
+    player.load(track.getFile());
+    ASSERT_TRUE(until([&] { return player.state().ready; }));
     player.record(destination.getFile());
     ASSERT_TRUE(until([&] { return player.state().take == Take::recording; }));
     player.capture(input, true);
@@ -171,6 +200,8 @@ TEST(PracticePlayer, LateFilenameConflictPreservesTheOtherFileAndTheRecoverableT
     ASSERT_TRUE(recovery.getParentDirectory() == destination.getFile().getParentDirectory());
     ASSERT_TRUE(recovery.getFileName().startsWith("T3K-") && recovery.hasFileExtension("wav"));
     EXPECT_TRUE(result.message.contains(recovery.getFileName()));
+    player.play(true);
+    EXPECT_EQ(player.state().message, result.message);
     EXPECT_TRUE(destination.getFile().loadFileAsString() == "other program");
   }
   // The fallback is a closed, playable file even after processor shutdown.
@@ -263,6 +294,10 @@ TEST(PracticeProcessor, DesktopStandaloneOnlyAndTakeMatchesPostRigMix) {
   EXPECT_GT(mixed.getMagnitude(0, 512), 0.32f);
   player->stopRecording();
   ASSERT_TRUE(until([&] { return player->state().take == Take::idle; }));
+  EXPECT_TRUE(player->state().message.isNotEmpty());
+  player->play(false);
+  player->play(true);
+  EXPECT_TRUE(player->state().message.isEmpty());
   juce::AudioFormatManager formats;
   formats.registerBasicFormats();
   std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(output.getFile()));

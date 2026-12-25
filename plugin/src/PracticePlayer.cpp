@@ -15,6 +15,8 @@ constexpr int kPackets = 17;          // 320 ms of look-ahead
 constexpr int kRecordFrames = 262144;
 constexpr int kMaxTakeFrames = 300000000;  // 1.8 GB at 24-bit stereo
 constexpr int kDeviceMin = 8000;
+constexpr auto kCheckDevice = "Check your audio device.";
+constexpr auto kPerformanceSaved = "Performance saved.";
 
 float safeSample(float sample) {
   return std::isfinite(sample) ? std::clamp(sample, -1.0f, 1.0f) : 0.0f;
@@ -207,7 +209,7 @@ struct PracticePlayer::Worker : juce::Thread {
         recovery = staged;
         message = (shortened.load() ? "Partial " : "Saved as ") + staged.getFileName();
       } else {
-        message = shortened.load() ? "Partial take saved (recording limit)." : "Performance saved.";
+        message = shortened.load() ? "Partial take saved (recording limit)." : kPerformanceSaved;
       }
     } else {
       message = frames.load() == 0 ? "No audio recorded." : "Could not save the recording.";
@@ -275,6 +277,7 @@ void PracticePlayer::prepare(double outputRate) {
   stopRecording();
   const auto current = w.snapshot();
   w.rate = newRate;
+  if (newRate && w.view.message == kCheckDevice) w.view.message.clear();
   w.view.settings.speed = current.settings.speed;
   w.reposition(current.position, false);
 }
@@ -350,9 +353,11 @@ void PracticePlayer::play(bool playNow) {
   std::lock_guard lock(w.control);
   if (!w.enabled || w.view.duration <= 0) return;
   if (playNow && !w.rate) {
-    w.view.message = "Check your audio device.";
+    w.view.message = kCheckDevice;
     return;
   }
+  // Keep warnings and the recovery filename visible across playback.
+  if (playNow && w.view.message == kPerformanceSaved) w.view.message.clear();
   if (playNow && w.snapshot().position >= w.view.duration - 0.0005) w.reposition(0, true);
   else w.playing.store(playNow ? w.generation.load() : 0);
   w.notify();
@@ -363,7 +368,7 @@ void PracticePlayer::record(const juce::File& destination) {
   std::lock_guard lock(w.control);
   if (!w.enabled || w.view.loading || w.take.load() != Take::idle || destination == juce::File()) return;
   if (!w.rate) {
-    w.view.message = "Check your audio device.";
+    w.view.message = kCheckDevice;
     return;
   }
   w.destination = destination;
