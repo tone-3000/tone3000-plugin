@@ -130,6 +130,15 @@ public:
       redoStack.back().state.displacedInputMode = before;
   }
 
+  // A local input selection overrides any earlier automatic branch folds,
+  // even when the user explicitly picks the currently displayed Left input.
+  void forgetDisplacedInputs() {
+    for (auto& entry : undoStack)
+      entry.state.displacedInputMode.reset();
+    for (auto& entry : redoStack)
+      entry.state.displacedInputMode.reset();
+  }
+
   /** Drop everything (e.g. after a project/state load; undoing across it
       would resurrect a chain the user never saw in this session). */
   void clear() {

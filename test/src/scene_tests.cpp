@@ -230,6 +230,17 @@ TEST(SceneTest, LeavingABranchedSceneBringsBackTheDisplacedInput) {
   EXPECT_EQ(proc.getInputMode(), InputMode::Stereo);
   ASSERT_TRUE(waitForChainLoaded(proc));
 
+  // Choosing Left while folded also cancels the return waiting in Redo.
+  ASSERT_TRUE(proc.undoChain());
+  proc.setInputMode(InputMode::Left);
+  ASSERT_TRUE(proc.redoChain());
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+  proc.setInputMode(InputMode::Stereo);
+  ASSERT_TRUE(proc.recallScene(1));
+  proc.setInputMode(InputMode::Left);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_EQ(proc.getInputMode(), InputMode::Left);
+
   // An explicit pick wins, and so does a new project.
   ASSERT_TRUE(proc.recallScene(1));
   proc.setInputMode(InputMode::Left);
