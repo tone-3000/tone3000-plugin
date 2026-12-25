@@ -256,6 +256,8 @@ TEST(MidiMapperTest, RecorderCcRequiresAFreshPressAfterLearnAndTracksChannelsSep
   mapper.setRecorderCallbacks([&] { ++starts; }, {});
   learn(proc, "recorderStart", ccEvent(24, 127));
   mapper.processMidi(ccEvent(24, 100));  // still holding the pedal used for Learn
+  mapper.processMidi(ccEvent(24, 100));  // repeated samples during a sweep
+  mapper.processMidi(ccEvent(24, 127));  // even a return to the learned value
   mapper.processMidi(ccEvent(24, 63));
   mapper.processMidi(ccEvent(24, 0));
   pumpMessages();

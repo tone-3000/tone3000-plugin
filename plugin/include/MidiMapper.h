@@ -32,8 +32,9 @@
  *   - Tuner ("tuner"): opens / closes the tuner screen. The screen is the
  *     editor's, so this does nothing while the editor is closed.
  *   - Recorder ("recorderStart" / "recorderSave"): editor-only commands.
- *     A note-on or a CC crossing up to 64 fires once. Held CC values and
- *     releases never start capture or freeze a take.
+ *     Note-ons and CC values crossing up to 64 fire once. Identical high
+ *     messages count as separate presses for switches without a release.
+ *     Once a held CC varies, it must drop below 64 before it can fire again.
  *
  * Model: one source per target (mapping identity == targetId); one physical
  * control may drive any number of targets. A global channel filter (omni by
@@ -192,9 +193,10 @@ private:
   Source capturedSource = Source::cc;
   int capturedNumber = -1;
 
-  // The last value of each CC, through Learn and separately for each channel
-  // in omni mode: tells a new press from a control that is still held.
-  std::array<std::array<juce::uint8, 16>, 128> lastCcValues{};
+  // First high value per CC and channel, including during Learn. A moving
+  // pedal cannot be a fixed-value switch until it sends a release.
+  static constexpr juce::uint8 kMovingCc = 128;
+  std::array<std::array<juce::uint8, 16>, 128> recorderPressValues{};
   // Both actions are idempotent. Keep the first press of each in arrival order.
   struct RecorderCommands {
     Kind actions[2]{};
