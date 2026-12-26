@@ -76,6 +76,10 @@ public:
   const t3k::expression::Slot& blockSlot(bool right, int index) const {
     return slots[static_cast<size_t>(right)][static_cast<size_t>(index)];
   }
+  t3k::expression::PowerParameter& powerSlot(bool right, int index) const {
+    return *powers[static_cast<size_t>(right)][static_cast<size_t>(index)];
+  }
+  bool takePowerChanges() { return powerDirty.load() && powerDirty.exchange(false); }
   bool advancedEnabled() const { return advanced.load(); }
   void setAdvanced(bool enabled);
 
@@ -182,7 +186,8 @@ private:
 
   Mapping makeMapping(const juce::String& targetId, Source source, int number) const;
   void replaceMapping(Mapping mapping, bool preserveRange);
-  void applyEvent(Mapping& mapping, const juce::MidiMessage& msg);
+  void applyEvent(Mapping& mapping, int value, bool fromHost = false);
+  void processAutomation();
 
   /** All deferred work lands here on the message thread: commit a pending
       learn capture, deliver program changes and block toggles, and fire
@@ -199,6 +204,14 @@ private:
 
   // Immutable after installation. The processor owns the parameters.
   std::array<std::array<t3k::expression::Slot, t3k::expression::kPositions>, 2> slots{};
+  using PowerLane = std::array<t3k::expression::PowerParameter*, t3k::expression::kPositions>;
+  std::array<PowerLane, 2> powers{};
+  std::atomic<bool> powerDirty{false};
+
+  class AutomationLane;
+  AutomationLane* programLane = nullptr;
+  std::array<AutomationLane*, 128> ccLanes{};
+  std::atomic<bool> automationDirty{false};
   std::atomic<bool> advanced{false};
   std::atomic<int> channelFilter{0};  // 0 = omni
 

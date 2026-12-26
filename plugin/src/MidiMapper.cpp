@@ -1,5 +1,39 @@
 #include "MidiMapper.h"
 
+// Audio inserts may receive parameter automation without any MIDI buffer.
+// Off is distinct from 0 so an untouched lane cannot select the first preset
+// or move a mapped gain. Only the host stores these transient commands.
+class MidiMapper::AutomationLane final : public juce::AudioParameterInt {
+public:
+  AutomationLane(juce::ParameterID id, const juce::String& name, std::atomic<bool>& dirty)
+      : AudioParameterInt(id, name, -1, 127, -1,
+                          juce::AudioParameterIntAttributes()
+                              .withStringFromValueFunction([](int v, int) {
+                                return v < 0 ? juce::String("Off") : juce::String(v);
+                              })
+                              .withValueFromStringFunction([](const juce::String& s) {
+                                return s.trim().equalsIgnoreCase("Off") ? -1 : s.getIntValue();
+                              })),
+        changed(dirty) {}
+
+  void valueChanged(int) override { changed.store(true); }
+
+  // Under mapLock. Hosts may resend a constant value every callback.
+  int take(bool& press) {
+    const int value = get();
+    press = previous < 64 && value >= 64;
+    return std::exchange(previous, value) == value ? -1 : value;
+  }
+  void reset() {
+    static_cast<juce::RangedAudioParameter&>(*this).setValue(0.0f);
+    previous = -1;
+  }
+
+private:
+  std::atomic<bool>& changed;
+  int previous = -1;
+};
+
 MidiMapper::MidiMapper(juce::AudioProcessorValueTreeState& params) : parameters(params) {}
 
 void MidiMapper::installBlockParameters(juce::AudioProcessor& owner) {
@@ -11,6 +45,25 @@ void MidiMapper::installBlockParameters(juce::AudioProcessor& owner) {
         slots[static_cast<size_t>(right)][static_cast<size_t>(i)][control] = parameter;
         owner.addParameter(parameter);
       }
+  // Append after the original 72 expression parameters. AU version hints
+  // 60..131 and the corresponding host parameter order must stay stable.
+  for (const bool right : {false, true})
+    for (int i = 0; i < kPositions; ++i) {
+      auto* power = new PowerParameter(right, i, powerDirty);
+      powers[static_cast<size_t>(right)][static_cast<size_t>(i)] = power;
+      owner.addParameter(power);
+    }
+
+  programLane = new AutomationLane({"midiProgram", 156}, "MIDI Program", automationDirty);
+  owner.addParameter(programLane);
+  auto group = std::make_unique<juce::AudioProcessorParameterGroup>("midiCC", "MIDI CC", " ");
+  for (int i = 0; i < 128; ++i) {
+    auto lane = std::make_unique<AutomationLane>(juce::ParameterID{"midiCC" + juce::String(i), 157 + i},
+                                                  "MIDI CC " + juce::String(i), automationDirty);
+    ccLanes[static_cast<size_t>(i)] = lane.get();
+    group->addChild(std::move(lane));
+  }
+  owner.addParameterGroup(std::move(group));
 }
 
 juce::RangedAudioParameter* MidiMapper::blockParameter(const juce::String& id) const {
@@ -55,10 +108,17 @@ MidiMapper::BlockPowerTarget MidiMapper::blockPowerTargetFor(const juce::String&
 // Audio thread
 
 void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
-  if (midi.isEmpty())
+  if (midi.isEmpty() && !automationDirty.load())
     return;
 
   const int channel = channelFilter.load(std::memory_order_relaxed);
+
+  if (automationDirty.load()) {
+    const juce::SpinLock::ScopedTryLockType lock(mapLock);
+    if (lock.isLocked() && automationDirty.exchange(false))
+      processAutomation();
+  }
+  if (midi.isEmpty()) return;
 
   if (learnArmed.load(std::memory_order_relaxed)) {
     // Learn mode: capture the first eligible event and drive nothing. The
@@ -102,11 +162,28 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
     const int number = msg.isController() ? msg.getControllerNumber() : msg.getNoteNumber();
     for (auto& mapping : mappings)
       if (mapping.source == source && mapping.number == number)
-        applyEvent(mapping, msg);
+        applyEvent(mapping, msg.isController() ? msg.getControllerValue() : 0);
   }
 }
 
-void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
+void MidiMapper::processAutomation() {
+  // Automation has no MIDI channel and must never complete MIDI Learn.
+  bool press = false;
+  if (const int program = programLane->take(press); program >= 0) {
+    pendingProgram.store(program);
+    triggerAsyncUpdate();
+  }
+  for (size_t i = 0; i < ccLanes.size(); ++i) {
+    const int value = ccLanes[i]->take(press);
+    if (value < 0) continue;
+    for (auto& mapping : mappings)
+      if (mapping.source == Source::cc && mapping.number == static_cast<int>(i) &&
+          (!mapping.toggle || press))
+        applyEvent(mapping, value, true);
+  }
+}
+
+void MidiMapper::applyEvent(Mapping& mapping, int ccValue, bool fromHost) {
   // A disabled expression mapping must never send an unrestricted sweep
   // to a gain control the user deliberately limited.
   if (!advanced.load() && (mapping.positional || mapping.start != 0 || mapping.end != 100))
@@ -118,10 +195,9 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
     // its release), while footswitches programmed to send only low values (a
     // common programmable-pedal setup) fire on every message instead of
     // being silently dropped by a plain ≥ 64 gate.
-    if (msg.isController()) {
-      const int value = msg.getControllerValue();
-      const bool press = value >= 64 || mapping.lastCcValue < 64;
-      mapping.lastCcValue = value;
+    if (!fromHost && mapping.source == Source::cc) {
+      const bool press = ccValue >= 64 || mapping.lastCcValue < 64;
+      mapping.lastCcValue = ccValue;
       if (!press)
         return;
     }
@@ -159,7 +235,7 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
     return;
   }
 
-  const float travel = static_cast<float>(msg.getControllerValue()) / 127.0f;
+  const float travel = static_cast<float>(ccValue) / 127.0f;
   const float value = mapping.start == 0 && mapping.end == 100
                           ? travel
                           : (static_cast<float>(mapping.start) +
@@ -410,6 +486,16 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
   channelFilter.store(channel);
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
+    if (programLane != nullptr) {
+      programLane->reset();
+      for (auto* cc : ccLanes) cc->reset();
+      pendingProgram.store(-1);
+      pendingBlockToggles.store(0);
+      pendingRightBlockToggles.store(0);
+      pendingStereoToggles.store(0);
+      pendingTunerToggles.store(0);
+      pendingPresetSteps.store(0);
+    }
     advanced.store(tree.hasType("MidiMappings") && static_cast<bool>(tree.getProperty("advanced", false)));
     mappings = std::move(restored);
   }

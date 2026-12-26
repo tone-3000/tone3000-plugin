@@ -67,4 +67,49 @@ private:
 
 using Slot = std::array<Parameter*, count>;
 
+// Unlike the MIDI footswitch target (block1Power), a host writes an
+// absolute state to blockPower1. Power also works with expression off.
+class PowerParameter final : public juce::RangedAudioParameter {
+public:
+  PowerParameter(bool right, int index, std::atomic<bool>& dirty)
+      : RangedAudioParameter(
+            juce::ParameterID{(right ? "rightBlockPower" : "blockPower") + juce::String(index + 1),
+                              132 + (right ? kPositions : 0) + index},
+            (right ? "R Block " : "Block ") + juce::String(index + 1) + " Power"),
+        powerDirty(dirty) {}
+
+  const juce::NormalisableRange<float>& getNormalisableRange() const override { return range; }
+  int getNumSteps() const override { return 2; }
+  bool isDiscrete() const override { return true; }
+  bool isBoolean() const override { return true; }
+  float getDefaultValue() const override { return 1.0f; }
+  float getValue() const override {
+    const int value = pending.load();
+    return (value < 0 ? mirror.load() : value != 0) ? 1.0f : 0.0f;
+  }
+  void setValue(float value) override {
+    if (!std::isfinite(value)) return;
+    pending.store(value >= 0.5f ? 1 : 0);
+    powerDirty.store(true);
+  }
+  juce::String getText(float value, int) const override { return value >= 0.5f ? "On" : "Off"; }
+  float getValueForText(const juce::String& text) const override {
+    return text.trim().equalsIgnoreCase("On") || text.getFloatValue() >= 0.5f ? 1.0f : 0.0f;
+  }
+
+  bool exchangeWith(bool* target, bool reset) {
+    const int value = pending.load() >= 0 ? pending.exchange(-1) : -1;
+    const bool changed = !reset && target != nullptr && value >= 0 && *target != (value != 0);
+    if (changed) *target = value != 0;
+    mirror.store(target == nullptr || *target);
+    return changed;
+  }
+
+private:
+  const juce::NormalisableRange<float> range{0.0f, 1.0f, 1.0f};
+  std::atomic<bool>& powerDirty;
+  std::atomic<bool> mirror{true};
+  std::atomic<int> pending{-1};
+};
+
 }  // namespace t3k::expression
