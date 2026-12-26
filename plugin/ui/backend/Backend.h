@@ -13,11 +13,15 @@
 #include <string>
 #include <vector>
 
+namespace t3k { class PracticePlayer; }
+
 namespace t3k::ui {
 
 class Backend {
 public:
   virtual ~Backend() = default;
+  // Processor-owned and present only in desktop standalone.
+  virtual PracticePlayer* practicePlayer() { return nullptr; }
 
   // Push notifications from the processor. Chain changes are polled by
   // revision instead (see chainRevision), which is cheaper than an event per

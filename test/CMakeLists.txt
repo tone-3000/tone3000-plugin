@@ -52,6 +52,7 @@ target_sources(DspTests PRIVATE
     src/outgain_tests.cpp
     src/padless_wav_tests.cpp
     src/pitch_shift_tests.cpp
+    src/practice_tests.cpp
     src/preset_tests.cpp
     src/preset_backup_tests.cpp
     src/processor_tests.cpp
@@ -90,6 +91,7 @@ target_sources(DspTests PRIVATE
     # also what the plugin itself compiles to everywhere but iOS).
     ../plugin/src/StandaloneStateAutosave.cpp
     ../plugin/src/PitchShift.cpp
+    ../plugin/src/PracticePlayer.cpp
     ../plugin/src/StereoOffset.cpp
     ../plugin/src/TunerDetector.cpp
 )

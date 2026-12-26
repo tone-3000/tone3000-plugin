@@ -55,7 +55,7 @@ public:
   bool usesWindowsMultiTouch() const override { return true; }
 
 private:
-  static constexpr int kMaxExtraHeight = 160;  // banner (~44) + hint bar (36) + headroom
+  static constexpr int kMaxExtraHeight = 160;  // banner (44) + hint bar (36) + practice (80)
   // How long a taller design box keeps the current scale while the host
   // resize is pending, before shrinking to fit.
   static constexpr int kShrinkGraceMs = 450;
