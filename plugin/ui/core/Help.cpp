@@ -143,6 +143,15 @@ std::map<Key, String> buildTable() {
   t[Key::presetBrowse] = U("Presets: browse factory and user presets.");
   t[Key::presetSave] = U("Save Preset: store the current chain. Same name: overwrite.");
   t[Key::presetNew] = U("New: clear the chain and reset every control to its default.");
+  t[Key::scenes] = U("Scenes: store and recall four variations of this preset.");
+  if (!kTouch)
+    t[Key::scenes] += " On the signal chain, " + chord("\u2318", "Ctrl", "1") +
+                      " to " + chord("\u2318", "Ctrl", "4") + " recall A to D.";
+  t[Key::sceneRecall] = U("Recall scene: restore the saved controls and routing.");
+  t[Key::sceneStore] = U("Store scene: capture the current sound. Save the preset to keep your scenes.");
+  t[Key::sceneUpdate] = U("Update scene: replace the saved sound and routing with the current settings.");
+  t[Key::sceneClear] = U("Clear scene: remove this slot without changing the sound.");
+  t[Key::sceneCancel] = U("Cancel: return to the scene list without saving changes.");
   t[Key::presetRename] = U("Rename: edit name. Enter: commit · Esc: cancel.");
   t[Key::presetDelete] = U("Delete: remove this preset.");
   t[Key::presetReorder] = U("Reorder: drag presets into a custom order. Prev/Next and MIDI follow it.");

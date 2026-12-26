@@ -88,6 +88,7 @@ void searchByClip(PluginRoot& root) {
 // initial state to reach the screen being captured.
 const std::map<juce::String, Drive>& drives() {
   using namespace drive;
+  static const auto openScenes = [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Scenes:"); };
   static const std::map<juce::String, Drive> table = {
       {"chrome-account-signed-out",
        [](PluginRoot& root, MockBackend&) {
@@ -99,6 +100,8 @@ const std::map<juce::String, Drive>& drives() {
          clickByHelp(root, "Account:");
          wait(200);
        }},
+      {"chrome-scenes", openScenes},
+      {"chrome-scenes-empty", openScenes},
       {"chrome-preset-save",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Save Preset");

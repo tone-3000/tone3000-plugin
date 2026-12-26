@@ -34,6 +34,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <array>
 #include <memory>
 
 #include "AppBanner.h"
@@ -223,10 +224,12 @@ private:
     explicit FocusPolicy(PluginRoot& root) : root_(root) {}
     bool keyPressed(const juce::KeyPress& key, juce::Component*) override;
     bool keyStateChanged(bool isKeyDown, juce::Component*) override;
+    bool sceneShortcut(const juce::KeyPress& key);
     void mouseDown(const juce::MouseEvent& event) override;
 
   private:
     PluginRoot& root_;
+    std::array<bool, 4> sceneKeysDown_{};
 #if JUCE_WINDOWS
     bool applicationsKeyDown_ = false;  // Windows reports the key as a state
 #endif

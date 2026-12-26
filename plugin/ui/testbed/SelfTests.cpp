@@ -805,6 +805,16 @@ struct UiPrefsTests : juce::UnitTest {
     a.prefs.set(UiPrefs::kTokens, "B");
     expect(a.heard.isEmpty());
 
+    beginTest("Show Scenes follows the saved display preference across host sessions");
+    a.prefs.setBool(UiPrefs::kShowScenes, true);
+    {
+      Host reopened(file, lock);
+      expect(reopened.prefs.getBool(UiPrefs::kShowScenes, false));
+      reopened.prefs.setBool(UiPrefs::kShowScenes, false);
+    }
+    a.prefs.sync();
+    expect(!a.prefs.getBool(UiPrefs::kShowScenes, true));
+
     file.deleteFile();
   }
 };
@@ -3362,6 +3372,265 @@ struct BrowseInfoTests : juce::UnitTest {
   }
 };
 BrowseInfoTests browseInfoTests;
+
+struct SceneAccessibilityTests : juce::UnitTest {
+  SceneAccessibilityTests() : juce::UnitTest("Preset scenes", "ui") {}
+
+  void checkVisibility() {
+    beginTest("the default header keeps the original preset controls and spacing");
+    LiveScenario live(*this, "main-mono");
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto& services = root.services();
+    auto* presets = drive::byHelpPrefix(root, "Presets:");
+    auto* bar = presets != nullptr ? presets->findParentComponentOfClass<PresetBar>() : nullptr;
+    expect(bar != nullptr);
+    if (bar == nullptr) return;
+    const auto compact = bar->getBounds();
+    expectEquals(compact.getWidth(), 274);
+    expectEquals(compact.getHeight(), 36);
+    expect(drive::buttonNamed(root, "Scenes") == nullptr);
+
+    beginTest("Show Scenes works from the keyboard and only changes the display");
+    const int revision = services.chain.state().revision;
+    root.openSettings(SettingsScreen::Tab::plugin);
+    auto* toggle = drive::buttonNamed(root, "Show Scenes");
+    expect(toggle != nullptr && !toggle->getToggleState());
+    if (toggle == nullptr) return;
+    LiveScenario::focus(*toggle);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return toggle->getToggleState(); }));
+    expect(services.prefs.getBool(UiPrefs::kShowScenes, false));
+    root.closeSettings();
+    expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+    expectEquals(services.chain.state().revision, revision);
+    expectEquals(bar->getRight(), compact.getRight());
+    expectEquals(bar->getWidth(), compact.getWidth() + 8 + PresetBar::kSceneWidth);
+    expect(drive::buttonNamed(root, "Scenes") != nullptr);
+
+    beginTest("a stored scene stays accessible with the preference off and no active slot");
+    expect(services.chain.storeScene(3, "Solo"));
+    services.prefs.setBool(UiPrefs::kShowScenes, false);
+    expect(drive::buttonNamed(root, "Scene D, Solo") != nullptr);
+    expectEquals(services.chain.state().sceneNames[3], juce::String("Solo"));
+    auto bank = live.backend->getChainState(-1).clone();
+    bank.getDynamicObject()->setProperty("activeScene", -1);
+    live.backend->setChain(bank.clone());
+    expect(LiveScenario::until([&] { return services.chain.state().activeScene == -1; }));
+    auto* button = drive::buttonNamed(root, "Scenes");
+    expect(button != nullptr);
+    if (button == nullptr) return;
+    LiveScenario::focus(*button);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Recall scene D, Solo") != nullptr; }));
+
+    beginTest("clearing the last slot closes the panel and moves focus to the preset name");
+    auto* clear = drive::buttonNamed(root, "Clear scene D");
+    expect(clear != nullptr);
+    if (clear == nullptr) return;
+    LiveScenario::focus(*clear);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Cancel scene edit") != nullptr; }));
+    live.key(juce::KeyPress::tabKey);
+    expect(LiveScenario::focused() == drive::buttonNamed(root, "Clear scene D"));
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return services.chain.state().sceneNames[3].isEmpty(); }));
+    expect(bar->getBounds() == compact);
+    expect(!button->isVisible() && drive::buttonNamed(root, "Store scene D") == nullptr);
+    expect(LiveScenario::focused() == presets);
+    expect(!live.key('4', juce::ModifierKeys::commandModifier));
+
+    beginTest("loading a populated preset shows Scenes again without changing the preference");
+    const auto emptyBank = live.backend->getChainState(-1).clone();
+    live.backend->setChain(bank);
+    expect(LiveScenario::until([&] { return button->isVisible(); }));
+    expectEquals(services.chain.state().sceneNames[3], juce::String("Solo"));
+    expect(!services.prefs.getBool(UiPrefs::kShowScenes, true));
+
+    beginTest("the shortcut follows a changed bank even before the next UI tick");
+    expect(live.key('4', juce::ModifierKeys::commandModifier));
+    expectEquals(services.chain.state().activeScene, 3);
+    live.peer->handleKeyUpOrDown(false);
+    live.backend->setChain(emptyBank);
+    expect(!live.key('4', juce::ModifierKeys::commandModifier));
+    expect(services.chain.state().sceneNames[3].isEmpty());
+  }
+
+  void checkShortcuts(LiveScenario& live) {
+    auto& root = live.root();
+    const auto& state = root.services().chain.state();
+    constexpr auto command = juce::ModifierKeys::commandModifier;
+    beginTest("only the exact shortcut for a populated scene claims a host key");
+    const auto before = state.revision;
+    expect(LiveScenario::focused() == nullptr);
+    expect(!live.key('1'));
+    expect(!live.key('1', command | juce::ModifierKeys::shiftModifier));
+    expect(!live.key('1', command | juce::ModifierKeys::altModifier));
+    expect(!live.key('4', command));
+    expect(!live.key('5', command));
+    expectEquals(state.revision, before);
+    expect(state.sceneNames[3].isEmpty());
+
+    beginTest("one recall per press, with or without a focused control");
+    expect(live.key('1', command));
+    expectEquals(state.activeScene, 0);
+    const auto recalled = state.revision;
+    expect(live.key('1', command));
+    expectEquals(state.revision, recalled);
+    live.peer->handleKeyUpOrDown(false);
+    auto* presets = drive::byHelpPrefix(root, "Presets:");
+    expect(presets != nullptr);
+    if (presets == nullptr) return;
+    LiveScenario::focus(*presets);
+    expect(live.key('3', command));
+    expectEquals(state.activeScene, 2);
+    live.peer->handleKeyUpOrDown(false);
+    expect(live.key('1', command));
+    expectEquals(state.activeScene, 0);
+    expect(LiveScenario::focused() == presets);
+    live.peer->handleKeyUpOrDown(false);
+    live.key(juce::KeyPress::escapeKey);
+
+    beginTest("the tuner, tone browser, settings and a knob's text entry keep their keys");
+    root.setTunerShown(true);
+    expect(!live.key('2', command));
+    root.setTunerShown(false);
+    root.setBrowserShown(true);
+    expect(!live.key('2', command));
+    root.setBrowserShown(false);
+    root.openSettings();
+    expect(!live.key('2', command));
+    root.closeSettings();
+    expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+    auto* knob = drive::find(root, [](juce::Component& c) {
+      return dynamic_cast<Knob*>(&c) != nullptr && c.getTitle() == "Input" && c.isShowing();
+    });
+    expect(knob != nullptr);
+    if (knob == nullptr) return;
+    LiveScenario::focus(*knob);
+    live.key(juce::KeyPress::returnKey);
+    expect(dynamic_cast<juce::TextEditor*>(LiveScenario::focused()) != nullptr);
+    live.key('2', command);
+    expectEquals(state.activeScene, 0);
+    live.key(juce::KeyPress::escapeKey);
+    expect(LiveScenario::until([&] { return LiveScenario::focused() == knob; }));
+    expect(live.key('2', command));
+    expectEquals(state.activeScene, 1);
+    live.peer->handleKeyUpOrDown(false);
+    live.key(juce::KeyPress::escapeKey);
+  }
+
+  void runTest() override {
+    checkVisibility();
+    beginTest("failed tones offer retry instructions, including a dormant right lane");
+    ChainState failed;
+    auto& block = failed.chain.emplace_back();
+    block.isInsert = false;
+    block.loadFailed = true;
+    expect(ChainStore::sceneFailure(failed).contains("Retry load"));
+    block.loadFailed = false;
+    block.modelLoading = true;
+    expect(ChainStore::sceneFailure(failed).contains("loading"));
+    failed.rightLoadFailed = true;
+    expect(ChainStore::sceneFailure(failed).contains("Stereo"));
+
+    beginTest("MIDI targets are triggers for named slots");
+    for (const auto* id : {"sceneA", "sceneB", "sceneC", "sceneD"}) {
+      const auto* target = midi::targetById(id);
+      expect(target != nullptr && target->kind == midi::TargetKind::trigger);
+    }
+
+    LiveScenario live(*this, "chrome-scenes");
+    if (!live.ok) return;
+    checkShortcuts(live);
+    live.drive();
+    auto& root = live.root();
+    const auto& chain = root.services().chain;
+    const auto press = [&](const juce::String& name) {
+      auto* button = drive::buttonNamed(root, name);
+      expect(button != nullptr, name);
+      if (button != nullptr) drive::click(root, *button);
+    };
+    beginTest("named rows recall and report the active scene");
+    expect(!live.key('1', juce::ModifierKeys::commandModifier), "The open panel owns its keys");
+    if (auto* focused = LiveScenario::focused()) focused->giveAwayKeyboardFocus();
+    expect(!live.key('1', juce::ModifierKeys::commandModifier), "The panel still covers the chain");
+    expectEquals(chain.state().activeScene, 1);
+    press("Recall scene A, Verse");
+    expectEquals(chain.state().activeScene, 0);
+    expect(drive::buttonNamed(root, "Recall scene A, Verse, active") != nullptr);
+
+    beginTest("scene actions have distinct pointer targets, spoken names and keyboard stops");
+    auto* slot = drive::buttonNamed(root, "Recall scene A, Verse, active");
+    auto* empty = drive::buttonNamed(root, "Store scene D");
+    if (slot == nullptr || empty == nullptr) {
+      expect(false, "Missing scene row");
+      return;
+    }
+    LiveScenario::focus(*slot);
+    for (const auto* title : {"Update scene A", "Clear scene A"}) {
+      auto* action = drive::buttonNamed(root, title);
+      expect(action != nullptr, title);
+      if (action == nullptr) return;
+      auto* handler = action->getAccessibilityHandler();
+      expect(handler != nullptr && handler->getTitle() == title && handler->getHelp().isNotEmpty());
+      const auto centre = root.getLocalPoint(action, action->getLocalBounds().getCentre());
+      expect(root.getComponentAt(centre) == action);
+      live.key(juce::KeyPress::tabKey);
+      expect(LiveScenario::until([&] { return action->hasKeyboardFocus(false); }));
+      const auto emptyCentre = root.getLocalPoint(empty, empty->getLocalBounds().getCentre());
+      expect(root.getComponentAt(centre.withY(emptyCentre.y)) == empty, "Empty scene accepts the whole row");
+    }
+
+    beginTest("Enter stores a named scene, replacing and clearing require confirmation");
+    press("Store scene D");
+    auto* field = drive::inputTitled(root, "Scene name");
+    expect(field != nullptr);
+    if (field == nullptr) return;
+    field->setText("En\tcore", true);
+    expect(LiveScenario::until([&] {
+      auto* confirm = drive::buttonNamed(root, "Store scene D");
+      return confirm != nullptr && !confirm->isEnabled();
+    }));
+    live.key(juce::KeyPress::returnKey);
+    expect(chain.state().sceneNames[3].isEmpty());
+    field->setText("Encore", true);
+    LiveScenario::focus(*field);
+    live.key(juce::KeyPress::returnKey);
+    expect(LiveScenario::until([&] { return chain.state().activeScene == 3; }));
+    expectEquals(chain.state().sceneNames[3], juce::String("Encore"));
+    press("Update scene D");
+    press("Cancel scene edit");
+    expectEquals(chain.state().sceneNames[3], juce::String("Encore"));
+    press("Clear scene D");
+    expectEquals(chain.state().sceneNames[3], juce::String("Encore"));
+    expect(LiveScenario::focused() == drive::buttonNamed(root, "Cancel scene edit"));
+    press("Clear scene D");
+    expectEquals(chain.state().activeScene, -1);
+    expect(chain.state().sceneNames[3].isEmpty());
+
+    beginTest("a preset change just before confirmation cancels both writes and clears");
+    for (const bool clear : {false, true}) {
+      press(clear ? "Clear scene A" : "Store scene D");
+      auto* confirm = drive::buttonNamed(root, clear ? "Clear scene A" : "Store scene D");
+      expect(confirm != nullptr && confirm->isEnabled() && confirm->onClick);
+      if (confirm == nullptr || !confirm->onClick) return;
+      const auto revision = chain.state().revision;
+      live.backend->savePreset(clear ? "New song" : "Next song");
+      // Dispatch immediately, before the next UiClock tick. The two
+      // presets have identical scene names, just like copied setlist rigs.
+      confirm->onClick();
+      expect(chain.state().revision != revision);
+      expectEquals(chain.state().sceneNames[0], juce::String("Verse"));
+      expect(chain.state().sceneNames[3].isEmpty());
+      expect(drive::buttonNamed(root, "Cancel scene edit") == nullptr);
+      expect(LiveScenario::focused() == drive::buttonNamed(root, clear ? "Update scene A" : "Store scene D"));
+    }
+    live.key(juce::KeyPress::escapeKey);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Store scene D") == nullptr; }));
+  }
+};
+SceneAccessibilityTests sceneAccessibilityTests;
 
 struct PresetAccessibilityTests : juce::UnitTest {
   PresetAccessibilityTests() : juce::UnitTest("Preset accessibility", "ui") {}

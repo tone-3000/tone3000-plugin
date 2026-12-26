@@ -191,6 +191,14 @@ ChainState ChainState::parse(const juce::var& v) {
   s.auditionBlockId = str(v, "auditionBlockId").toStdString();
   if (v["preset"].isObject())
     s.preset = ActivePreset{str(v["preset"], "id"), str(v["preset"], "name")};
+  if (const auto* names = v["sceneNames"].getArray()) {
+    for (size_t i = 0; i < s.sceneNames.size() && i < static_cast<size_t>(names->size()); ++i)
+      s.sceneNames[i] = (*names)[static_cast<int>(i)].toString();
+    const auto index = static_cast<size_t>(integer(v, "activeScene", -1));
+    if (index < s.sceneNames.size() && s.sceneNames[index].isNotEmpty())
+      s.activeScene = static_cast<int>(index);
+  }
+  s.rightLoadFailed = boolean(v, "rightLoadFailed");
   s.stereoEnabled = boolean(v, "stereoEnabled");
   s.activeSide = chainSideFromString(str(v, "activeSide", "left"));
   s.stereoInput = boolean(v, "stereoInput");

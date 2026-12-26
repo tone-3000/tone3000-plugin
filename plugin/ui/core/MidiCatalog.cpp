@@ -11,6 +11,10 @@ const std::vector<MappableTarget>& mappableTargets() {
         // programmed with CC / note buttons instead of program changes.
         {"presetPrevious", "Previous Preset", "Presets", K::trigger},
         {"presetNext", "Next Preset", "Presets", K::trigger},
+        {"sceneA", "Scene A", "Scenes", K::trigger},
+        {"sceneB", "Scene B", "Scenes", K::trigger},
+        {"sceneC", "Scene C", "Scenes", K::trigger},
+        {"sceneD", "Scene D", "Scenes", K::trigger},
         // Virtual: opens / closes the tuner screen.
         {"tuner", "Tuner", "Global", K::toggle},
         {"inputLevel", "Input Gain", "Global", K::continuous},

@@ -26,6 +26,8 @@ install, load tones, and use it.
   merging, undo/redo, and presets. Presets are plain files named after the
   preset (Plugin Settings → Presets opens the folder), so they can be backed
   up or copied between machines.
+- **Switch sounds inside a preset.** Store four named [scenes](#preset-scenes)
+  and recall them from the top bar, a keyboard shortcut or a MIDI footswitch.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
   [`docs/ios.md`](docs/ios.md)). The UI is JUCE/C++ (`plugin/ui/`), drawn
@@ -381,6 +383,73 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Preset scenes
+
+Turn on **Plugin Settings → Show Scenes** to create your first scene.
+The button stays visible on presets with scenes, even with the setting
+off. With it off, clearing the last scene closes the panel and hides the
+button. This display preference leaves MIDI mappings and saved scenes intact.
+
+Build the rig for a song, open **Scenes** in the top bar and select the empty
+row A. Give the sound a name such as *Verse* and choose **Store**. Change
+the amp drive, bring in a reverb or move the branch point and store B as
+*Chorus*. Press a scene name to recall it. The yellow letter shows the
+last slot you stored or recalled. To update a scene, choose the save icon
+on its row and confirm **Replace**. The trash icon opens **Clear**, which
+empties the slot and leaves the sound alone.
+If the rig changes while you confirm an edit, choose the slot again. This
+protects the new preset even when both songs use the same scene names.
+Undo and redo work on all four actions, including recall. Undoing a recall
+restores any edits you made before switching. **Save Preset** writes the
+scenes and the current sound to the preset file. A DAW project remembers
+both.
+
+With the signal chain in view and the plugin window focused, press **Ctrl+1**
+through **Ctrl+4** (**Command+1** through **Command+4** on Mac) to recall
+scenes A through D. Close any open panel or text field first. Empty slots
+leave the shortcut to the host. Some DAWs reserve these keys.
+
+In **Plugin Settings → MIDI Mapping**, learn a CC or note for **Scene A**
+through **Scene D**. The mapping follows the letter across presets. A press
+on an empty slot does nothing. If several presses arrive before the message
+thread handles them, the last one wins. In standalone and hosts that deliver
+raw MIDI Program Change, a pedal can send a program followed by a scene CC.
+The scene waits for the destination preset. Selecting another preset cancels
+the queued scene. VST3 handles host programs separately. Wait for the preset
+to load before pressing the scene switch in a VST3 host.
+Recall sends host gestures for changed faceplate controls, so check the
+track's automation write mode before performing.
+
+Scenes share the preset's NAM models, sizes and IR files. They remember the
+faceplate controls a preset stores, each block's power, gains, mix, EQ,
+normalization and IR image, plus the order, mono/stereo mode, branch, merge
+and Spread placement. Keep the same blocks in the rig and switch unused
+ones off. Changing the model on a block changes it for every scene. After
+adding or removing a block, update the affected scenes before using them.
+Recall leaves the rig alone if blocks are missing, have changed type or are
+still loading. Finish an audition or preset change before recalling a scene.
+
+Compatible recalls reuse the running engines. Gain and mix follow the normal
+ramps. A route or filter change uses a short transition, and switching off a
+reverb IR closes its input while the existing tail plays out.
+
+On a mono chain you can recall Spread **Pre** and **Post** without waiting
+for an amp to reload. A preset with a mono Pre scene prepares a second voice
+for each NAM when it loads. This uses extra memory. In Post the spare voice
+does no processing. On the way back to Pre it warms up on the live input
+while the first voice keeps playing, then the double fades in.
+
+Changing the IR image or waking a dormant right lane resets the affected
+engines under a short fade. This can cut a tail. Switching between mono and
+stereo chains can also require a muted rebuild if the NAM voice count
+changes. Keep pitch power and buffer size consistent for live switching
+to avoid host delay compensation changes.
+
+Older projects and presets open with empty slots. Sessions with scenes use
+state schema 2, which older builds cannot open. Clear all four slots to save
+a schema 1 session. Earlier versions can load the current sound from a
+preset file but discard its scenes on resave.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what
@@ -395,11 +464,11 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   parameter (faceplate knobs and power switches, calibration, oversampling),
   the chain (blocks, per-block EQ / gains / normalization / NAM size, with
   the model bytes embedded so the project reopens offline), the active
-  preset, the MIDI map, input mode and the window size. The standalone app
+  preset and scenes, the MIDI map, input mode and the window size. The standalone app
   saves this same blob on quit and restores it on launch, which is why it
   remembers the whole session and a DAW instance remembers nothing on its own.
 - **Presets** (files in the user presets folder; `plugin/src/ProcessorPresets.cpp`).
-  The chain plus the faceplate parameters that are *tone*: levels, tone
+  The chain and its scenes, plus the faceplate parameters that are *tone*: levels, tone
   stack, gate, pitch shift, spread, align, pan, polarity. Deliberately not in
   a preset: calibration (your interface, not the capture), oversampling,
   solo, input mode, MIDI map, window size.
@@ -413,7 +482,7 @@ app-data root: `~/Library/Application Support/TONE3000` on macOS,
   moving the same parameter does not).
 - **Machine-wide UI preferences** (`ui-preferences.settings`,
   `plugin/ui/services/UiPrefs.h`). View toggles (Info Bar, which effects the
-  faceplate shows, the per-block size and normalization controls, preset PC
+  faceplate shows, Show Scenes, the per-block size and normalization controls, preset PC
   numbers), the TONE3000 sign-in, dismissed banners and update notices.
   Merged across processes under a lock, so a DAW and the standalone never
   overwrite each other's writes.
@@ -434,6 +503,9 @@ IR assets in `test/files`:
   toggles, state round trips).
 - `multicore_tests.cpp`: parallel stereo output is bit-identical to serial,
   across topologies, host rates, and oversampling factors.
+- `scene_tests.cpp` and `gapless_preset_tests.cpp`: scene persistence, undo,
+  routing, reverb tails, MIDI recall and live switching between Spread
+  placements with a prepared second NAM voice.
 - `gate_tests.cpp`: the noise gate's release / hold / range contracts, and
   the compatibility of the first parameters added after launch (a state
   saved before they existed lands on their defaults; presets carry them).
