@@ -60,6 +60,7 @@
 #include "views/gallery/GalleryGeometry.h"
 #include "views/gallery/GalleryLane.h"
 #include "views/gallery/GalleryTile.h"
+#include "views/gallery/SplitPanel.h"
 #include "views/gallery/AddTile.h"
 #include "views/gallery/ToneTile.h"
 #include "views/gallery/GalleryLane.h"
@@ -1581,6 +1582,22 @@ struct KnobWheelTests : juce::UnitTest {
       k.mouseUp(up);
     }
 
+    beginTest("disabling a knob ends its wheel gesture and lets automation take over");
+    {
+      Knob k(options());
+      k.setValue(0.5f);
+      int begins = 0, ends = 0;
+      k.onDragStateChange = [&](bool dragging) { (dragging ? begins : ends)++; };
+      wheelTo(k, faceCentre(k), kNotch);
+      k.setEnabled(false);
+      expectEquals(ends, 1);
+      k.setValue(0.75f);
+      wheelTo(k, faceCentre(k), kNotch);
+      expect(!k.keyPressed(juce::KeyPress(juce::KeyPress::rightKey)));
+      expectEquals(begins, 1);
+      expectEquals(k.value(), 0.75f);
+    }
+
     beginTest("a detented knob steps once per notch even from an unsnapped value");
     {
       // 0.51 is not on a detent of five. Stepping from the raw accumulator
@@ -2332,10 +2349,13 @@ struct LiveScenario {
     LiveScenario& live;
     juce::MouseInputSource::InputSourceType type = juce::MouseInputSource::InputSourceType::mouse;
     juce::int64 time = juce::Time::currentTimeMillis();
-    void at(juce::Point<float> pos, bool down) {
+    void send(juce::Point<float> pos, bool down) {
       const bool touch = type == juce::MouseInputSource::InputSourceType::touch;
       live.peer->handleMouseEvent(type, pos, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys(), 0.0f,
                                   0.0f, ++time, {}, touch ? 1 : 0);
+    }
+    void at(juce::Point<float> pos, bool down) {
+      send(pos, down);
       pump(10);
     }
     // Press at `from`, move by `delta` in `steps`, release.
@@ -2347,6 +2367,18 @@ struct LiveScenario {
     void click(juce::Point<float> pos) {
       at(pos, true);
       at(pos, false);
+    }
+    bool clickTarget(juce::Component& target) {
+      if (!live.until([&] {
+            return live.peer->getComponent().getComponentAt(live.centre(target).roundToInt()) == &target;
+          })) return false;
+      // Pumping native mouse movement between these two injected events
+      // can move the pointer off a small control before its release.
+      const auto pos = live.centre(target);
+      send(pos, false);
+      send(pos, true);
+      send(pos, false);
+      return true;
     }
   };
   Pointer mouse() { return Pointer{*this}; }
@@ -2803,6 +2835,432 @@ struct RoutingTests : juce::UnitTest {
   }
 };
 RoutingTests routingTests;
+
+// The branch's frequency split: the band math the response draws, the
+// button on the branch point, the panel it opens, what the rest of the
+// screen does with a split's bands, and the mock against native's rules.
+struct SplitTests : juce::UnitTest {
+  SplitTests() : juce::UnitTest("Frequency split", "ui") {}
+
+  template <typename T>
+  static T* shownOf(PluginRoot& root) {
+    return dynamic_cast<T*>(drive::find(root, [](juce::Component& c) { return dynamic_cast<T*>(&c) != nullptr && c.isShowing(); }));
+  }
+  static juce::Component* shownWithHint(PluginRoot& root, const juce::String& prefix) {
+    return drive::find(root, [&](juce::Component& c) { return c.isShowing() && c.getHelpText().startsWith(prefix); });
+  }
+  static void press(juce::Component& c) {
+    LiveScenario::focus(c);
+    if (auto* handler = c.getAccessibilityHandler()) handler->getActions().invoke(juce::AccessibilityActionType::press);
+  }
+  static juce::String accessibleValue(juce::Component& c) {
+    auto* handler = c.getAccessibilityHandler();
+    return handler != nullptr && handler->getValueInterface() != nullptr ? handler->getValueInterface()->getCurrentValueAsString()
+                                                                         : juce::String();
+  }
+
+  void runTest() override {
+    beginTest("the band math: each band is -6 dB at the crossover, falls at its slope, and the two sum to one");
+    for (int slope = 0; slope < split::kNumSlopes; ++slope) {
+      for (const double hz : {20.0, 90.0, 250.0, 1000.0, 7000.0, 20000.0})
+        expectWithinAbsoluteError(split::bandGain(hz, 250.0, slope, false) + split::bandGain(hz, 250.0, slope, true), 1.0,
+                                  1.0e-12);
+      expectWithinAbsoluteError(split::bandGain(250.0, 250.0, slope, false), 0.5, 1.0e-12);
+      expectWithinAbsoluteError(split::bandGain(250.0, 250.0, slope, true), 0.5, 1.0e-12);
+      // Two octaves out, each band is down by about twice its slope.
+      const double lowDb = 20.0 * std::log10(split::bandGain(1000.0, 250.0, slope, false));
+      const double highDb = 20.0 * std::log10(split::bandGain(62.5, 250.0, slope, true));
+      expectWithinAbsoluteError(lowDb, -2.0 * split::kSlopeDb[slope], 1.0);
+      expectWithinAbsoluteError(highDb, -2.0 * split::kSlopeDb[slope], 1.0);
+    }
+    expectEquals(split::slopeIndex(0.0f), 0);
+    expectEquals(split::slopeIndex(0.5f), 1);
+    expectEquals(split::slopeIndex(1.0f), 2);
+    expectEquals(scales::splitHz().format(scales::splitHz().fromDisplay(250.0)), juce::String("250 Hz"));
+    expectEquals(scales::splitHz().format(scales::splitHz().fromDisplay(1234.0)), juce::String("1234 Hz"));
+    expectWithinAbsoluteError(scales::splitHz().toDisplay(0.0), 40.0, 1.0e-9);
+    expectWithinAbsoluteError(scales::splitHz().toDisplay(1.0), 8000.0, 1.0e-6);
+    // A typed 0 or negative lands on the floor, not on a NaN.
+    expectEquals(scales::splitHz().fromDisplay(0.0), 0.0);
+    expectEquals(scales::splitHz().fromDisplay(-50.0), 0.0);
+
+    beginTest("the advanced tools need a branch");
+    {
+      LiveScenario live(*this, "main-stereo");
+      expect(live.ok);
+      if (!live.ok) return;
+      live.root().services().prefs.setBool(UiPrefs::kBranchTools, true);
+      expect(shownWithHint(live.root(), "Branch Tools:") == nullptr);
+    }
+
+    beginTest("Advanced Routing extends the same white dot. Only panel power changes the sound");
+    {
+      LiveScenario live(*this, "main-stereo-branch-merge");  // head: amp / L: cab / R: r1 / tail: neve
+      expect(live.ok);
+      if (!live.ok) return;
+      const auto& chain = live.root().services().chain;
+      expect(shownWithHint(live.root(), "Branch Tools:") == nullptr);
+      auto* dot = shownWithHint(live.root(), "Branch Point:");
+      expect(dot != nullptr);
+      if (dot == nullptr) return;
+      const auto centre = dot->getScreenBounds().getCentre();
+      live.root().services().prefs.setBool(UiPrefs::kBranchTools, true);
+      auto* button = shownWithHint(live.root(), "Branch Tools:");
+      expect(button == dot && dot->isShowing());
+      expectEquals(dot->getAlpha(), 1.0f);
+      if (button == nullptr) return;
+      expect(button->getScreenBounds().getCentre() == centre);
+      expectEquals(button->getTitle(), juce::String("Branch tools"));
+      expect(button->getDescription().startsWith("Off"));
+      expect(!chain.state().splitBands());
+      // On the branch point: between the shared lane and the chains.
+      auto* head = RoutingTests::laneOf(live.root(), ChainSide::head);
+      auto* left = RoutingTests::laneOf(live.root(), ChainSide::left);
+      expect(head != nullptr && left != nullptr);
+      if (head == nullptr || left == nullptr) return;
+      expect(button->getScreenX() >= head->getScreenX() + head->getWidth());
+      expect(button->getScreenX() + button->getWidth() <= left->getScreenX());
+      expect(shownWithHint(live.root(), "Auto Balance:") != nullptr, "two plain chains can be auto-balanced");
+
+      auto mouse = live.mouse();
+      expect(mouse.clickTarget(*button));
+      expect(LiveScenario::until([&] { return drive::buttonNamed(live.root(), "Frequency split") != nullptr; }));
+      auto* split = drive::buttonNamed(live.root(), "Frequency split");
+      if (split == nullptr) return;
+      expect(RoutingTests::menuRows(live.root()).contains("Swap chains"));
+      expect(mouse.clickTarget(*split));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) != nullptr; }), "the panel opens");
+      auto* panel = shownOf<SplitPanel>(live.root());
+      auto* power = dynamic_cast<ChromeIconButton*>(shownWithHint(live.root(), "Split:"));
+      expect(panel != nullptr && power != nullptr);
+      if (panel == nullptr || power == nullptr) return;
+      expect(panel->getScreenBounds().getX() >= button->getScreenBounds().getRight(),
+             "the panel clears both band labels at the fork");
+      expect(live.root().getScreenBounds().contains(panel->getScreenBounds()));
+      expect(!power->isOn());
+      expect(drive::unnamedFocusables(live.root()).isEmpty(), "every control in the panel has a name: " +
+                                                                  drive::unnamedFocusables(live.root()).joinIntoString("; "));
+      // While the split is off the controls behind the power are dimmed and
+      // shielded; the power itself stays in front of the shield.
+      expect(panel->getComponentAt(power->getBounds().getCentre()) == power,
+             "the power button is the hit target at its own centre");
+
+      expect(mouse.clickTarget(*power));
+      expect(LiveScenario::until([&] { return chain.state().branch && chain.state().branch->crossover; }));
+      expect(power->isOn());
+      expect(button->getDescription().startsWith("Lows below 250 hertz"));
+      // The bands sum back to one signal: the rail's pans rest behind MONO,
+      // with the reason named; auto balance would only tilt the bands.
+      expect(LiveScenario::until([&] { return shownWithHint(live.root(), "Bands:") != nullptr; }));
+      expect(shownWithHint(live.root(), "Auto Balance:") == nullptr);
+      expect(chain.state().merge && chain.state().merge->mono);
+      expectEquals(left->getTitle(), juce::String("Left chain, low band"));
+      expectEquals(RoutingTests::laneOf(live.root(), ChainSide::right)->getTitle(), juce::String("Right chain, high band"));
+
+      // The slope and the frequency are parameters the panel binds.
+      auto* slope48 = drive::buttonNamed(live.root(), "48");
+      expect(slope48 != nullptr);
+      if (slope48 == nullptr) return;
+      expectEquals(slope48->getTitle(), juce::String("48 dB per octave"));
+      press(*slope48);
+      expect(LiveScenario::until([&] { return live.backend->parameter("splitSlope")->getValue() > 0.99f; }));
+      auto* response = drive::find(live.root(), [](juce::Component& c) { return c.isShowing() && c.getTitle() == "Crossover response"; });
+      expect(response != nullptr);
+      if (response != nullptr) expect(accessibleValue(*response).contains("48 decibels per octave"));
+      auto* frequency = dynamic_cast<Knob*>(shownWithHint(live.root(), "Frequency:"));
+      expect(frequency != nullptr);
+      if (frequency == nullptr) return;
+      const float before = live.backend->parameter("splitFrequency")->getValue();
+      LiveScenario::focus(*frequency);
+      expect(live.key(juce::KeyPress::rightKey));
+      expect(LiveScenario::until([&] { return live.backend->parameter("splitFrequency")->getValue() > before; }));
+
+      // Escape closes the panel and hands the focus back to the button.
+      expect(live.key(juce::KeyPress::escapeKey));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) == nullptr; }));
+      expect(LiveScenario::until([&] { return button->hasKeyboardFocus(false); }), "focus returns to the branch dot");
+
+      // And off again, from the keyboard: choose the first menu row.
+      // The power turns the split off (the plain branch, pans and
+      // auto balance back), and with the shield up again the pointer still
+      // reaches the power.
+      LiveScenario::focus(*button);
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] { return drive::buttonNamed(live.root(), "Frequency split") != nullptr; }));
+      expect(live.key(juce::KeyPress::downKey));
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) != nullptr; }));
+      panel = shownOf<SplitPanel>(live.root());
+      power = dynamic_cast<ChromeIconButton*>(shownWithHint(live.root(), "Split:"));
+      expect(panel != nullptr && power != nullptr);
+      if (panel == nullptr || power == nullptr) return;
+      press(*power);
+      expect(LiveScenario::until([&] { return chain.state().branch && !chain.state().branch->crossover; }));
+      expect(LiveScenario::until([&] { return shownWithHint(live.root(), "Auto Balance:") != nullptr; }));
+      expect(shownWithHint(live.root(), "Bands:") == nullptr);
+      expectEquals(left->getTitle(), juce::String("Left chain"));
+      expect(panel->getComponentAt(power->getBounds().getCentre()) == power);
+      expect(mouse.clickTarget(*power));
+      expect(LiveScenario::until([&] { return chain.state().branch && chain.state().branch->crossover; }),
+             "a click on the power while the split is off turns it on");
+      expect(live.key(juce::KeyPress::escapeKey));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) == nullptr; }));
+    }
+
+    beginTest("the split follows keyboard order and respects host updates while its controls are disabled");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto* button = shownWithHint(live.root(), "Branch Tools:");
+      expect(button != nullptr);
+      if (button == nullptr) return;
+      press(*button);
+      expect(LiveScenario::until([&] { return drive::buttonNamed(live.root(), "Frequency split") != nullptr; }));
+      if (auto* split = drive::buttonNamed(live.root(), "Frequency split")) press(*split);
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) != nullptr; }));
+      auto* panel = shownOf<SplitPanel>(live.root());
+      auto* power = shownWithHint(live.root(), "Split:");
+      auto* frequency = dynamic_cast<Knob*>(shownWithHint(live.root(), "Frequency:"));
+      expect(panel != nullptr && power != nullptr && frequency != nullptr);
+      if (panel == nullptr || power == nullptr || frequency == nullptr) return;
+      const auto tabTo = [&](juce::Component* target) {
+        expect(live.key(juce::KeyPress::tabKey));
+        expect(target != nullptr && LiveScenario::focused() == target);
+      };
+      tabTo(power);
+      tabTo(frequency);
+      for (const auto* label : {"12", "24", "48"}) tabTo(drive::buttonNamed(*panel, label));
+      tabTo(power);
+      tabTo(frequency);
+
+      auto* handler = frequency->getAccessibilityHandler();
+      auto* value = handler != nullptr ? handler->getValueInterface() : nullptr;
+      expect(value != nullptr && !value->isReadOnly());
+      if (value == nullptr) return;
+      auto* parameter = live.backend->parameter("splitFrequency");
+      value->setValue(1234.0);
+      const auto spoken = value->getCurrentValueAsString();
+      value->setValue(250.0);
+      value->setValueAsString(spoken);
+      expectWithinAbsoluteError(scales::splitHz().toDisplay(parameter->getValue()), 1234.0, 0.01);
+      expect(button->getDescription().contains("1234 hertz"));
+
+      // A route change during text entry must not commit the pending edit.
+      expect(live.key(juce::KeyPress::returnKey));
+      auto* editor = drive::inputTitled(*panel, "Frequency value");
+      expect(editor != nullptr);
+      if (editor == nullptr) return;
+      editor->setText("4000");
+      expect(live.root().services().chain.setSplit(false));
+      expect(LiveScenario::focused() == power);
+      tabTo(power);
+      expect(value->isReadOnly());
+      value->setValue(40.0);
+      value->setValueAsString("8000 Hz");
+      expectWithinAbsoluteError(scales::splitHz().toDisplay(parameter->getValue()), 1234.0, 0.01);
+      parameter->setValueNotifyingHost(1.0f);
+      expectEquals(accessibleValue(*frequency), juce::String("8000 Hz"));
+      expect(live.root().services().chain.setSplit(true));
+      tabTo(frequency);
+      expectEquals(accessibleValue(*frequency), juce::String("8000 Hz"));
+      // The preference is off. Powering down the recalled split keeps
+      // the anchor until Escape, then keyboard focus returns to the dot.
+      expect(live.root().services().chain.setSplit(false));
+      expect(button->isShowing());
+      expect(live.key(juce::KeyPress::escapeKey));
+      expect(LiveScenario::until([&] { return shownOf<SplitPanel>(live.root()) == nullptr; }));
+      auto* dot = shownWithHint(live.root(), "Branch Point:");
+      expect(dot == button && button->hasKeyboardFocus(false));
+      expect(button->getDescription().isEmpty());
+    }
+
+    beginTest("the dot toggles the menu and the same Tab stop survives a preference change");
+    {
+      LiveScenario live(*this, "main-stereo-branch-merge");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto& root = live.root();
+      auto* dot = shownWithHint(root, "Branch Point:");
+      expect(dot != nullptr);
+      if (dot == nullptr) return;
+      auto mouse = live.mouse();
+      root.services().prefs.setBool(UiPrefs::kBranchTools, true);
+      expect(mouse.clickTarget(*dot));
+      expect(LiveScenario::until([&] { return RoutingTests::menuRows(root).size() == 6; }));
+      expect(mouse.clickTarget(*dot));
+      expect(LiveScenario::until([&] { return RoutingTests::menuRows(root).isEmpty(); }));
+      LiveScenario::focus(*dot);
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] { return RoutingTests::menuRows(root).size() == 6; }));
+      root.services().prefs.setBool(UiPrefs::kBranchTools, false);
+      expect(RoutingTests::menuRows(root).isEmpty());
+      expect(shownWithHint(root, "Branch Point:") == dot && dot->hasKeyboardFocus(false));
+      expect(root.services().chain.state().branch.has_value());
+    }
+
+    beginTest("a menu press cannot remove a branch when the routing changes before release");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto& root = live.root();
+      auto& chain = root.services().chain;
+      auto* dot = dynamic_cast<RoutingDot*>(shownWithHint(root, "Branch Tools:"));
+      expect(dot != nullptr);
+      if (dot == nullptr) return;
+      auto mouse = live.mouse();
+      const auto pos = live.centre(*dot);
+      mouse.send(pos, false);
+      mouse.send(pos, true);
+      expect(dot->isDown());
+      expect(chain.setSplit(false));
+      mouse.send(pos, false);
+      LiveScenario::pump(60);
+      expect(chain.state().branch.has_value(), "a held click must not become Remove branch");
+      if (!chain.state().branch) return;
+      expect(chain.setSplit(true));
+      dot->triggerClick();
+      expect(chain.setSplit(false));
+      LiveScenario::pump(60);
+      expect(chain.state().branch.has_value(), "a queued key press keeps its original meaning");
+      expect(RoutingTests::menuRows(root).isEmpty());
+      expect(chain.setSplit(true));
+      dot->triggerClick();
+      live.backend->fireTunerToggle();
+      LiveScenario::pump(100);
+      expect(root.tunerShown() && RoutingTests::menuRows(root).isEmpty(), "no menu over the tuner");
+    }
+
+    beginTest("one chain keeps the lower path and restores the split when Stereo returns");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto& root = live.root();
+      auto& chain = root.services().chain;
+      auto* dot = shownWithHint(root, "Branch Tools:");
+      expect(dot != nullptr);
+      if (dot == nullptr) return;
+      const auto lower = RoutingTests::kinds(chain.state().lane(ChainSide::right));
+      expect(!lower.isEmpty());
+      LiveScenario::focus(*dot);
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Use one chain") != nullptr; }));
+      expect(live.key(juce::KeyPress::upKey));
+      expect(LiveScenario::focused() == drive::buttonNamed(root, "Use one chain"));
+      expect(live.key(juce::KeyPress::returnKey));
+      expect(LiveScenario::until([&] { return !chain.state().stereoEnabled; }));
+      expect(!chain.state().splitBands() && chain.state().branch && chain.state().branch->crossover);
+      expect(chain.state().merge && chain.state().merge->mono);
+      expectEquals(static_cast<int>(chain.state().chainTail.size()), 3, "the dormant lane does not fill columns");
+      expect(!dot->isShowing() && RoutingTests::menuRows(root).isEmpty());
+      expect(RoutingTests::laneOf(root, ChainSide::left)->hasKeyboardFocus(true));
+      chain.setStereoMode(true);
+      expect(chain.state().splitBands() && dot->isShowing());
+      expect(RoutingTests::kinds(chain.state().lane(ChainSide::right)) == lower);
+    }
+
+    beginTest("the menu passes the selected lane to the browser without a swap target");
+    {
+      LiveScenario live(*this, "main-stereo-branch-merge");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto& root = live.root();
+      auto* gallery = shownOf<ChainView>(root);
+      expect(gallery != nullptr);
+      if (gallery == nullptr) return;
+      root.services().prefs.setBool(UiPrefs::kBranchTools, true);
+      std::vector<ChainSide> selected;
+      gallery->onSelectTone = [&](ChainSide side, const std::string& id) {
+        expect(id.empty(), "select an insert without swapping an existing tone");
+        selected.push_back(side);
+      };
+      for (const auto* label : {"Add to Left", "Add to Right", "Add to low band", "Add to high band"}) {
+        if (juce::String(label) == "Add to low band") {
+          expect(root.services().chain.setSplit(true));
+          root.services().prefs.setBool(UiPrefs::kBranchTools, false);
+        }
+        auto* button = shownWithHint(root, "Branch Tools:");
+        expect(button != nullptr);
+        if (button == nullptr) return;
+        press(*button);
+        expect(LiveScenario::until([&] { return drive::buttonNamed(root, label) != nullptr; }));
+        if (auto* item = drive::buttonNamed(root, label)) press(*item);
+        expect(LiveScenario::until([&] { return RoutingTests::menuRows(root).isEmpty(); }));
+      }
+      expect(selected == std::vector<ChainSide>{ChainSide::left, ChainSide::right, ChainSide::left, ChainSide::right});
+      expect(root.services().chain.state().splitBands());
+      gallery->onSelectTone = nullptr;
+    }
+
+    beginTest("the MIDI tuner dismisses both the branch menu and the crossover panel");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      if (!live.ok) return;
+      auto& root = live.root();
+      auto* button = shownWithHint(root, "Branch Tools:");
+      expect(button != nullptr);
+      if (button == nullptr) return;
+      for (bool panel : {false, true}) {
+        press(*button);
+        expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Frequency split") != nullptr; }));
+        if (panel) {
+          if (auto* split = drive::buttonNamed(root, "Frequency split")) press(*split);
+          expect(LiveScenario::until([&] { return shownOf<SplitPanel>(root) != nullptr; }));
+        }
+        live.backend->fireTunerToggle();
+        expect(LiveScenario::until([&] {
+          return root.tunerShown() && RoutingTests::menuRows(root).isEmpty() && !shownOf<SplitPanel>(root);
+        }));
+        live.backend->fireTunerToggle();
+        expect(LiveScenario::until([&] { return button->isShowing() && !root.tunerShown(); }));
+        expect(root.services().chain.state().splitBands());
+      }
+    }
+
+    beginTest("a recalled split stays editable and removing the branch closes its menu");
+    {
+      LiveScenario live(*this, "main-stereo-split");
+      expect(live.ok);
+      if (!live.ok) return;
+      auto* button = shownWithHint(live.root(), "Branch Tools:");
+      expect(button != nullptr && live.root().services().chain.state().splitBands(), "the fixture's branch is split");
+      if (button == nullptr) return;
+      press(*button);
+      expect(LiveScenario::until([&] { return drive::buttonNamed(live.root(), "Remove branch") != nullptr; }));
+      if (auto* remove = drive::buttonNamed(live.root(), "Remove branch")) press(*remove);
+      expect(LiveScenario::until([&] { return !live.root().services().chain.state().branch.has_value(); }));
+      expect(RoutingTests::menuRows(live.root()).isEmpty());
+      expect(shownWithHint(live.root(), "Branch Tools:") == nullptr);
+    }
+
+    beginTest("the mock backend refuses a split native refuses");
+    {
+      const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+      const auto* unrouted = fixtures.find("main-stereo");
+      const auto* routed = fixtures.find("main-stereo-branch-merge");
+      expect(unrouted != nullptr && routed != nullptr);
+      if (unrouted == nullptr || routed == nullptr) return;
+      MockBackend plain(unrouted->data);
+      expect(!plain.setChainSplit("crossover"), "no branch to split");
+
+      MockBackend backend(routed->data);
+      const auto state = [&] { return ChainState::parse(backend.getChainState(-1)); };
+      expect(!backend.setChainSplit("full"), "already the plain branch");
+      expect(!backend.setChainSplit("bands"), "an unknown mode");
+      expect(backend.setChainSplit("crossover"));
+      expect(state().branch && state().branch->crossover && state().splitBands());
+      expect(state().merge && state().merge->mono, "the bands sum to one signal at the merge");
+      expect(!backend.setChainSplit("crossover"), "already split");
+      expect(backend.clearChainBranch());
+      expect(!state().branch.has_value());
+      expect(!backend.setChainSplit("crossover"), "no branch any more");
+      expect(state().merge && !state().merge->mono, "the merge's bus is stereo again");
+    }
+  }
+};
+SplitTests splitTests;
 
 struct GroupNavigationTests : juce::UnitTest {
   GroupNavigationTests() : juce::UnitTest("Group navigation", "ui") {}
@@ -5117,6 +5575,7 @@ struct KnobReadoutTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("a drag to the end of travel floats the readout past the column");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-stereo");
     if (scenario == nullptr) {
@@ -5151,7 +5610,6 @@ struct KnobReadoutTests : juce::UnitTest {
     const int idle = sides(host.createComponentSnapshot(host.getLocalBounds()));
     expect(floatingReadout(root, *knob) == nullptr);
 
-    beginTest("a drag to the end of travel floats the readout past the column");
     auto time = juce::Time::currentTimeMillis();
     const auto at = [&](juce::Point<float> knobPos, bool down) {
       const auto pos = peer->getComponent().getLocalPoint(knob, knobPos);
@@ -6069,7 +6527,9 @@ struct AccessibilitySettingsTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("Show Info Bar is a named toggle that hides and shows the hint bar");
     LiveScenario live(*this, "settings-system");  // standalone: both Settings tabs
+    expect(live.ok);
     if (!live.ok) return;
     auto& root = live.root();
     const bool hintsWere = root.services().hints.enabled();
@@ -6081,7 +6541,6 @@ struct AccessibilitySettingsTests : juce::UnitTest {
     expect(settings != nullptr);
     if (settings == nullptr) return;
 
-    beginTest("Show Info Bar is a named toggle that hides and shows the hint bar");
     if (auto* infoBar = speech::titled(*settings, "Show Info Bar"); infoBar != nullptr) {
       expect(infoBar->getAccessibilityHandler()->getRole() == juce::AccessibilityRole::toggleButton);
       expect(checked(*infoBar));
@@ -6094,6 +6553,17 @@ struct AccessibilitySettingsTests : juce::UnitTest {
       expect(bar != nullptr && bar->isVisible(), "the hint bar returns");
     } else {
       expect(false, "no Show Info Bar toggle");
+    }
+
+    beginTest("Advanced Routing defaults off and follows the shared display preference");
+    auto* routing = speech::titled(*settings, "Advanced Routing");
+    expect(routing != nullptr);
+    if (routing != nullptr) {
+      expect(!checked(*routing));
+      toggle(*routing);
+      expect(checked(*routing) && root.services().prefs.getBool(UiPrefs::kBranchTools, false));
+      root.services().prefs.setBool(UiPrefs::kBranchTools, false);
+      expect(!checked(*routing));
     }
 
     beginTest("period walks the Plugin Settings sections in reading order");

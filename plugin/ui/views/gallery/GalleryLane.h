@@ -25,8 +25,34 @@
 #include "model/ChainState.h"
 #include "services/Services.h"
 #include "widgets/AccessibleGroup.h"
+#include "widgets/Clickable.h"
 
 namespace t3k::ui {
+
+// Junctions and gaps use the same white dot and the entire connector as
+// their hit target. A dot with a menu can stay lit beyond pointer exit.
+class RoutingDot : public Clickable, private Pointer::Listener {
+public:
+  explicit RoutingDot(Pointer& pointer);
+  ~RoutingDot() override;
+  void setPinned(bool pinned);
+  // A fork can change from a menu to a remove action during a press.
+  void mouseDown(const juce::MouseEvent& e) override;
+  void triggerClick() override;
+  bool sameAction() const { return pinnedAtPress_ == pinned_; }
+  void paintButton(juce::Graphics&, bool, bool) override;
+
+private:
+  void focusGained(FocusChangeType) override { setAlpha(1.0f); }
+  void focusLost(FocusChangeType) override { pointerChanged(); }
+  void mouseEnter(const juce::MouseEvent&) override { setAlpha(1.0f); }
+  void mouseExit(const juce::MouseEvent&) override;
+  void pointerChanged() override;
+  bool lit() const { return pinned_ || pointer_.coarse() || hasKeyboardFocus(false); }
+
+  Pointer& pointer_;
+  bool pinned_ = false, pinnedAtPress_ = false;
+};
 
 class GalleryLane : public juce::Component {
 public:
@@ -43,11 +69,11 @@ public:
   // The routings this lane's gaps offer: none on a shared lane, in mono
   // mode, while a drag is in flight (gap hit targets would fight drops), or
   // once the rig has that routing (there is one branch and one merge).
-  void setRouting(bool stereo, bool canBranch, bool canMerge);
-  // The dot on a branch or merge point: a click removes that routing. The
-  // chain view places it where the lanes meet.
-  static std::unique_ptr<juce::Component> makeJunction(Services& services, help::Key hint, const juce::String& title,
-                                                       std::function<void()> onClear);
+  // `bands`: the chains carry a frequency split's bands (the lane's name
+  // says which).
+  void setRouting(bool stereo, bool canBranch, bool canMerge, bool bands);
+  static std::unique_ptr<RoutingDot> makeJunction(Services& services, help::Key hint, const juce::String& title,
+                                                 std::function<void()> onPress);
   // Whether the rail runs on past the first slot to the lane's left edge
   // and past the last slot to its right edge: set where a branch or merge
   // point meets that end of the lane.

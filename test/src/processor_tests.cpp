@@ -390,7 +390,10 @@ TEST(ProcessorTest, IgnoresGarbageLegacyAndNewerSchemaState) {
   // carries inputLevel = 0.2; restoring it would be visible immediately.
   juce::MemoryBlock saved;
   {
-    TONE3000Processor future;
+    ChainTestProcessor future;
+    seedStereoChains(future, {"head", "low"}, {"high"});
+    ASSERT_TRUE(future.setChainBranch("left", "head"));
+    ASSERT_TRUE(future.setChainSplit("crossover"));
     future.parameters.getParameter("inputLevel")->setValueNotifyingHost(0.2f);
     future.getStateInformation(saved);
   }

@@ -178,6 +178,19 @@ inline const KnobScale& offsetMs() {
   return s;
 }
 
+// Frequency split (a branch's crossover): log map over 40 Hz-8 kHz, the
+// splitFrequency parameter's range (Processor.cpp); the 250 Hz default sits
+// about a third of the way. Keep the readout in the host's whole hertz:
+// VoiceOver can write the displayed number back to the slider.
+inline const KnobScale& splitHz() {
+  static const KnobScale s = make(
+      [](double n) { return 40.0 * std::pow(200.0, n); },
+      // Values at or below the floor (including 0 and negatives) land on
+      // 40 Hz instead of a NaN from the log.
+      [](double d) { return d > 40.0 ? std::log(d / 40.0) / std::log(200.0) : 0.0; }, "Hz", 0);
+  return s;
+}
+
 // Deck crossover cutoff: log map over 32.5-520 Hz, centre = 130 Hz.
 inline const KnobScale& crossoverHz() {
   static const KnobScale s = [] {

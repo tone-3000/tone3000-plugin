@@ -23,14 +23,15 @@ ChainSide chainSideFromString(const juce::String& s) {
     if (s == toString(side)) return side;
   return ChainSide::left;
 }
-juce::String laneName(ChainSide side, bool stereo) {
+juce::String laneName(ChainSide side, bool stereo, bool bands) {
   switch (side) {
     case ChainSide::head: return "Shared chain before the branch";
     case ChainSide::tail: return "Shared chain after the merge";
-    case ChainSide::right: return "Right chain";
+    case ChainSide::right: return bands ? "Right chain, high band" : "Right chain";
     case ChainSide::left: break;
   }
-  return stereo ? "Left chain" : "Chain";
+  if (!stereo) return "Chain";
+  return bands ? "Left chain, low band" : "Left chain";
 }
 
 juce::String toString(InputMode mode) {
@@ -207,7 +208,7 @@ ChainState ChainState::parse(const juce::var& v) {
   if (v["chainRight"].isArray())
     s.chainRight = list<ChainItem>(v, "chainRight", parseItem);
   if (v["branch"].isObject()) {
-    s.branch = ChainBranch{};
+    s.branch = ChainBranch{str(v["branch"], "split", "full") == "crossover"};
     s.chainHead = list<ChainItem>(v, "chainHead", parseItem);
   }
   if (v["merge"].isObject()) {

@@ -120,7 +120,9 @@ void Popover::targetMoved() {
   auto* target = target_ != nullptr ? target_->getComponent() : nullptr;
   auto* overlay = getParentComponent();
   if (target == nullptr || overlay == nullptr) return;
-  if (scrolledAway(*target, *overlay)) {
+  // A MIDI tuner takeover can hide the fork without an outside press.
+  const bool hiddenFork = placement_ == Placement::beside && overlay->isShowing() && !target->isShowing();
+  if (hiddenFork || scrolledAway(*target, *overlay)) {
     // Not from inside the watcher's own callback: dismissing deletes it.
     juce::Component::SafePointer<Popover> self(this);
     juce::MessageManager::callAsync([self] {
@@ -149,6 +151,15 @@ void Popover::reposition() {
   // inset are in the anchor's px, as they were written.
   const float k = adoptScaleOf(*anchor_);
   const auto a = overlay->getLocalArea(anchor_.getComponent(), anchor_->getLocalBounds().toFloat()) / k;
+  if (placement_ == Placement::beside) {
+    const float right = a.getRight() + gap_;
+    const float maxX = juce::jmax(0.0f, overlay->getWidth() / k - getWidth());
+    const float maxY = juce::jmax(0.0f, overlay->getHeight() / k - getHeight());
+    const float x = right <= maxX ? right : a.getX() - gap_ - getWidth();
+    setTopLeftPosition(juce::roundToInt(juce::jlimit(0.0f, maxX, x)),
+                       juce::roundToInt(juce::jlimit(0.0f, maxY, a.getCentreY() - getHeight() * 0.5f)));
+    return;
+  }
   const float x = align_ == Align::left ? a.getX() + inset_ : a.getRight() - inset_ - getWidth();
   const float y = placement_ == Placement::below ? a.getBottom() + gap_ : a.getY() - gap_ - getHeight();
   setTopLeftPosition(juce::roundToInt(x), juce::roundToInt(y));

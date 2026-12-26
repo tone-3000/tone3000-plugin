@@ -26,6 +26,11 @@ juce::ValueTree TONE3000Processor::captureChainSnapshot(bool includeModelData) c
   if (chainBranch.active) {
     snapshot.setProperty("branched", true, nullptr);
     snapshot.setProperty("branchSide", chainSideName(chainBranch.home), nullptr);
+    // The split only when it is not the plain one, so a rig without a split
+    // saves exactly as before (and an older build, which ignores the
+    // property, restores it as the plain branch it then is).
+    if (chainBranch.split != BranchSplit::Full)
+      snapshot.setProperty("branchSplit", branchSplitToString(chainBranch.split), nullptr);
   }
   if (chainMerge.active) {
     snapshot.setProperty("merged", true, nullptr);
@@ -241,7 +246,15 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
     return snapshot.getProperty(property).toString() == "right" ? ChainSide::Right
                                                                 : ChainSide::Left;
   };
-  chainBranch = {static_cast<bool>(snapshot.getProperty("branched", false)), homeOf("branchSide")};
+  const bool branched = static_cast<bool>(snapshot.getProperty("branched", false));
+  const bool wasStereo = stereoEnabled.load();
+  const bool wasSplitting = wasStereo && branchSplitsBands();
+  // No split property (every snapshot before the split existed, and every
+  // plain branch since) or one this build does not know: the plain branch.
+  // An unbranched rig has no split.
+  const auto split = branchSplitFromString(snapshot.getProperty("branchSplit").toString());
+  chainBranch = {branched, homeOf("branchSide"),
+                 branched ? split.value_or(BranchSplit::Full) : BranchSplit::Full};
   chainMerge = {static_cast<bool>(snapshot.getProperty("merged", false)), homeOf("mergeSide")};
   // Before any block loads: the placement sets the voice count they build.
   spreadPre.store(static_cast<bool>(snapshot.getProperty("spreadPre", false)));
@@ -251,6 +264,26 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // and model caches intact. A lane whose routing is not set has no tree and
   // comes back empty.
   BlockPool live;
+  if (!wasStereo) {
+    // The destination Right is prepared below, but an engine may also
+    // leave the parked Right lane for a live lane. Clear only those old
+    // histories before pooling. They missed the entire mono passage.
+    Lane returning;
+    for (auto& b : lane(ChainSide::Right)) {
+      if (!b || b->type == ChainBlockType::INSERT) continue;
+      for (const auto side : kChainSides) {
+        if (side == ChainSide::Right) continue;
+        const auto target = snapshot.getChildWithName(chainSideTreeName(side));
+        if (target.getChildWithProperty("id", juce::String(b->id)).isValid()) {
+          returning.push_back(std::move(b));
+          break;
+        }
+      }
+    }
+    if (!returning.empty()) prepareChain(returning);
+    for (auto& b : returning)
+      live[b->id] = std::move(b);
+  }
   for (auto& l : lanes) {
     for (auto& b : l)
       if (b)
@@ -264,7 +297,6 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   for (auto& [id, b] : live)
     retired.push_back(std::move(b));
 
-  const bool wasStereo = stereoEnabled.load();
   const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
   stereoEnabled.store(snapStereo);
 
@@ -278,6 +310,8 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // their blocks are prepared as they load, like the Left chain's.)
   if (snapStereo && !wasStereo)
     prepareChain(lane(ChainSide::Right));
+  if (snapStereo && branchSplitsBands() && !wasSplitting)
+    resetBandInputs(!wasStereo);
 
   // Engines kept by the reconciliation were built for the voice count in
   // force when they loaded. A restore can move the requirement (a stereo

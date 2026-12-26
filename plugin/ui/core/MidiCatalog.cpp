@@ -55,6 +55,11 @@ const std::vector<MappableTarget>& mappableTargets() {
         {"chainSoloRight", "Solo R", "Stereo", K::toggle},
         {"chainInvertLeft", "Invert L", "Stereo", K::toggle},
         {"chainInvertRight", "Invert R", "Stereo", K::toggle},
+        // The branch's frequency split. Its on/off is chain routing (an undo
+        // step, like the branch), so only its parameters map; a CC sweeps
+        // the slope through its three choices.
+        {"splitFrequency", "Split Frequency", "Split", K::continuous},
+        {"splitSlope", "Split Slope", "Split", K::continuous},
     };
     for (int i = 1; i <= kBlockPowerTargets; ++i)
       t.push_back({"block" + juce::String(i) + "Power", "Block " + juce::String(i) + " Power", "Chain", K::toggle});

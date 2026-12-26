@@ -6303,6 +6303,304 @@
    "hasDrive": false
   },
   {
+   "id": "main-stereo-branch-tools",
+   "section": "main",
+   "title": "Signal chain - branch tools",
+   "description": "Advanced Routing enabled. The plus at the fork opens the menu without changing either signal.",
+   "chain": {
+    "revision": 1,
+    "stereoEnabled": true,
+    "stereoInput": true,
+    "stereoOutput": true,
+    "branch": {"split": "full"},
+    "chainHead": [{"blockId": "ins-h0", "kind": "insert"}],
+    "chain": [{"blockId": "ins-l0", "kind": "insert"}],
+    "chainRight": [{"blockId": "ins-r0", "kind": "insert"}],
+    "chainTail": [{"blockId": "ins-t0", "kind": "insert"}],
+    "merge": {"mono": false}
+   },
+   "hints": true,
+   "banner": false,
+   "auth": false,
+   "hasDrive": true
+  },
+  {
+   "id": "main-stereo-split",
+   "section": "main",
+   "title": "Signal chain - stereo, frequency split",
+   "description": "An active split keeps the branch tools available. LO above the upper rail feeds a clean amp. HI below the lower rail feeds fuzz and a high-gain amp. The bands sum into a shared cab.",
+   "chain": {
+    "revision": 1,
+    "canUndo": true,
+    "canRedo": false,
+    "stereoEnabled": true,
+    "activeSide": "left",
+    "stereoInput": true,
+    "stereoOutput": true,
+    "standalone": false,
+    "inputMode": "left",
+    "namFullSize": false,
+    "multiCore": true,
+    "sampleRate": 48000,
+    "branch": {
+     "split": "crossover"
+    },
+    "chainHead": [
+     {
+      "blockId": "ins-h0",
+      "kind": "insert"
+     }
+    ],
+    "chain": [
+     {
+      "blockId": "blk-s1",
+      "kind": "tone",
+      "tone": {
+       "id": 102,
+       "title": "Roland JC-40",
+       "format": "nam",
+       "gear": "amp",
+       "images": ["https://t3k-fixtures.local/img/amp-jc40"],
+       "user": {"username": "saprumi", "avatar_url": "https://t3k-fixtures.local/img/avatar-saprumi"},
+       "models": [{"id": 1102, "name": "JC40_414_CLEAN"}],
+       "models_count": 48,
+       "a2_models_count": 48,
+       "downloads_count": 9200,
+       "url": "https://www.tone3000.com/tones/roland-jc-40-79851"
+      },
+      "activeModelId": 1102,
+      "loaded": true,
+      "loadFailed": false,
+      "modelLoading": false,
+      "irLong": false,
+      "params": {"enabled": true, "normalize": true, "inputGain": 0.5, "outputGain": 0.5, "mix": 1}
+     }
+    ],
+    "chainRight": [
+     {
+      "blockId": "blk-s2",
+      "kind": "tone",
+      "tone": {
+       "id": 104,
+       "title": "Green Russian Big Muff + BD-2",
+       "format": "nam",
+       "gear": "pedal",
+       "images": ["https://t3k-fixtures.local/img/pedal-muff"],
+       "user": {"username": "kosmicaudio", "avatar_url": "https://t3k-fixtures.local/img/avatar-kosmic"},
+       "models": [{"id": 1104, "name": "D-12_00 T-12_00 + BD-2 Boost"}],
+       "models_count": 6,
+       "a2_models_count": 6,
+       "downloads_count": 4100,
+       "url": "https://www.tone3000.com/tones/green-russian-big-muff-clone-boss-bd-2-pack-80291"
+      },
+      "activeModelId": 1104,
+      "loaded": true,
+      "loadFailed": false,
+      "modelLoading": false,
+      "irLong": false,
+      "params": {"enabled": true, "normalize": true, "inputGain": 0.5, "outputGain": 0.5, "mix": 1}
+     },
+     {
+      "blockId": "blk-s3",
+      "kind": "tone",
+      "tone": {
+       "id": 105,
+       "title": "Metal 00s - Dual Rectifier Direct",
+       "format": "nam",
+       "gear": "amp",
+       "images": ["https://t3k-fixtures.local/img/amp-recto"],
+       "user": {"username": "kenjitonejp", "avatar_url": "https://t3k-fixtures.local/img/avatar-kenji"},
+       "models": [{"id": 1105, "name": "Orange Ch - Tight"}],
+       "models_count": 11,
+       "a2_models_count": 11,
+       "downloads_count": 7800,
+       "url": "https://www.tone3000.com/tones/metal-00s-dual-rectifier-direct"
+      },
+      "activeModelId": 1105,
+      "loaded": true,
+      "loadFailed": false,
+      "modelLoading": false,
+      "irLong": false,
+      "params": {"enabled": true, "normalize": true, "inputGain": 0.5, "outputGain": 0.5, "mix": 1}
+     }
+    ],
+    "chainTail": [
+     {
+      "blockId": "blk-s4",
+      "kind": "tone",
+      "tone": {
+       "id": 103,
+       "title": "UK Greenback - Marshall 1960TV 4x12 M201",
+       "format": "ir",
+       "gear": "cab",
+       "images": ["https://t3k-fixtures.local/img/cab-412"],
+       "user": {"username": "outmodedelectronics", "avatar_url": "https://t3k-fixtures.local/img/avatar-outmoded"},
+       "models": [{"id": 1103, "name": "M201 Cap Edge"}],
+       "models_count": 24,
+       "a2_models_count": 0,
+       "downloads_count": 31000,
+       "url": "https://www.tone3000.com/tones/uk-greenback-marshall-1960tv-4x12-m201-75087"
+      },
+      "activeModelId": 1103,
+      "loaded": true,
+      "loadFailed": false,
+      "modelLoading": false,
+      "irLong": false,
+      "params": {"enabled": true, "normalize": true, "inputGain": 0.5, "outputGain": 0.5, "mix": 1}
+     },
+     {
+      "blockId": "ins-t1",
+      "kind": "insert"
+     }
+    ],
+    "merge": {
+     "mono": true
+    }
+   },
+   "hints": true,
+   "banner": false,
+   "auth": false,
+   "hasDrive": false
+  },
+  {
+   "id": "main-stereo-split-panel",
+   "section": "main",
+   "title": "Signal chain - stereo, frequency split panel",
+   "description": "Frequency split selected from the branch menu. Power, response, Frequency and Linkwitz-Riley slope at 250 Hz and 24 dB/oct.",
+   "chain": {
+    "revision": 1,
+    "canUndo": true,
+    "canRedo": false,
+    "stereoEnabled": true,
+    "activeSide": "left",
+    "stereoInput": true,
+    "stereoOutput": true,
+    "standalone": false,
+    "inputMode": "left",
+    "namFullSize": false,
+    "multiCore": true,
+    "sampleRate": 48000,
+    "branch": {
+     "split": "crossover"
+    },
+    "chainHead": [
+     {
+      "blockId": "ins-h0",
+      "kind": "insert"
+     }
+    ],
+    "chain": [
+     {
+      "blockId": "blk-s1",
+      "kind": "tone",
+      "tone": {
+       "id": 102,
+       "title": "Roland JC-40",
+       "format": "nam",
+       "gear": "amp",
+       "images": ["https://t3k-fixtures.local/img/amp-jc40"],
+       "user": {"username": "saprumi", "avatar_url": "https://t3k-fixtures.local/img/avatar-saprumi"},
+       "models": [{"id": 1102, "name": "JC40_414_CLEAN"}],
+       "models_count": 48,
+       "a2_models_count": 48,
+       "downloads_count": 9200,
+       "url": "https://www.tone3000.com/tones/roland-jc-40-79851"
+      },
+      "activeModelId": 1102,
+      "loaded": true,
+      "loadFailed": false,
+      "modelLoading": false,
+      "irLong": false,
+      "params": {"enabled": true, "normalize": true, "inputGain": 0.5, "outputGain": 0.5, "mix": 1}
+     }
+    ],
+    "chainRight": [
+     {
+      "blockId": "blk-s2",
+      "kind": "tone",
+      "tone": {
+       "id": 104,
+       "title": "Green Russian Big Muff + BD-2",
+       "format": "nam",
+       "gear": "pedal",
+       "images": ["https://t3k-fixtures.local/img/pedal-muff"],
+       "user": {"username": "kosmicaudio", "avatar_url": "https://t3k-fixtures.local/img/avatar-kosmic"},
+       "models": [{"id": 1104, "name": "D-12_00 T-12_00 + BD-2 Boost"}],
+       "models_count": 6,
+       "a2_models_count": 6,
+       "downloads_count": 4100,
+       "url": "https://www.tone3000.com/tones/green-russian-big-muff-clone-boss-bd-2-pack-80291"
+      },
+      "activeModelId": 1104,
+      "loaded": true,
+      "loadFailed": false,
+      "modelLoading": false,
+      "irLong": false,
+      "params": {"enabled": true, "normalize": true, "inputGain": 0.5, "outputGain": 0.5, "mix": 1}
+     },
+     {
+      "blockId": "blk-s3",
+      "kind": "tone",
+      "tone": {
+       "id": 105,
+       "title": "Metal 00s - Dual Rectifier Direct",
+       "format": "nam",
+       "gear": "amp",
+       "images": ["https://t3k-fixtures.local/img/amp-recto"],
+       "user": {"username": "kenjitonejp", "avatar_url": "https://t3k-fixtures.local/img/avatar-kenji"},
+       "models": [{"id": 1105, "name": "Orange Ch - Tight"}],
+       "models_count": 11,
+       "a2_models_count": 11,
+       "downloads_count": 7800,
+       "url": "https://www.tone3000.com/tones/metal-00s-dual-rectifier-direct"
+      },
+      "activeModelId": 1105,
+      "loaded": true,
+      "loadFailed": false,
+      "modelLoading": false,
+      "irLong": false,
+      "params": {"enabled": true, "normalize": true, "inputGain": 0.5, "outputGain": 0.5, "mix": 1}
+     }
+    ],
+    "chainTail": [
+     {
+      "blockId": "blk-s4",
+      "kind": "tone",
+      "tone": {
+       "id": 103,
+       "title": "UK Greenback - Marshall 1960TV 4x12 M201",
+       "format": "ir",
+       "gear": "cab",
+       "images": ["https://t3k-fixtures.local/img/cab-412"],
+       "user": {"username": "outmodedelectronics", "avatar_url": "https://t3k-fixtures.local/img/avatar-outmoded"},
+       "models": [{"id": 1103, "name": "M201 Cap Edge"}],
+       "models_count": 24,
+       "a2_models_count": 0,
+       "downloads_count": 31000,
+       "url": "https://www.tone3000.com/tones/uk-greenback-marshall-1960tv-4x12-m201-75087"
+      },
+      "activeModelId": 1103,
+      "loaded": true,
+      "loadFailed": false,
+      "modelLoading": false,
+      "irLong": false,
+      "params": {"enabled": true, "normalize": true, "inputGain": 0.5, "outputGain": 0.5, "mix": 1}
+     },
+     {
+      "blockId": "ins-t1",
+      "kind": "insert"
+     }
+    ],
+    "merge": {
+     "mono": true
+    }
+   },
+   "hints": true,
+   "banner": false,
+   "auth": false,
+   "hasDrive": true
+  },
+  {
    "id": "main-stereo-routing-menu",
    "section": "main",
    "title": "Signal chain - stereo, routing menu",

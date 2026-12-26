@@ -48,6 +48,9 @@ constexpr SliderDefault kSliders[] = {
     // Off (top), the 30 ms buffer (second of four detents), Mix fully shifted.
     {"pitchSemitones", 0.5f},    {"pitchTonality", 1.0f},  {"pitchWindow", 1.0f / 3.0f},
     {"pitchMix", 1.0f},
+    // The frequency split's 250 Hz default on its 40 Hz-8 kHz log map
+    // (KnobScale.h, splitHz).
+    {"splitFrequency", 0.34588f},
 };
 struct ToggleDefault {
   const char* id;
@@ -90,6 +93,12 @@ struct MockBackend::Params : juce::AudioProcessor {
     if (scenario["comboBoxes"].hasProperty("osFactor"))
       *os = static_cast<int>(scenario["comboBoxes"]["osFactor"]);
     addParameter(os);
+    // The frequency split's slope (12 / 24 / 48 dB/oct), 24 by default.
+    auto* slope = new juce::AudioParameterChoice(juce::ParameterID{"splitSlope", 1}, "splitSlope",
+                                                 juce::StringArray{"12 dB/oct", "24 dB/oct", "48 dB/oct"}, 1);
+    if (scenario["comboBoxes"].hasProperty("splitSlope"))
+      *slope = static_cast<int>(scenario["comboBoxes"]["splitSlope"]);
+    addParameter(slope);
   }
 
   juce::RangedAudioParameter* find(const juce::String& id) {
@@ -171,6 +180,13 @@ void MockBackend::setDevice(juce::var device) {
 juce::var MockBackend::getChainState(int knownRevision) {
   if (knownRevision == static_cast<int>(chain_["revision"]))
     return obj({{"revision", chain_["revision"]}, {"unchanged", true}});
+  // Like the processor, keep the dormant right lane but omit it from the
+  // snapshot. ChainState::live uses the presence of this array.
+  if (!chain_.getProperty("stereoEnabled", false) && chain_["chainRight"].isArray()) {
+    auto mono = chain_.clone();
+    mono.getDynamicObject()->removeProperty("chainRight");
+    return mono;
+  }
   return chain_;
 }
 
@@ -283,7 +299,8 @@ void normalizeInserts(juce::Array<juce::var>& lane, int slotsBefore = 0) {
 // The last lane of the rig carries the baseline of free slots (the tail on a
 // merged rig, the chains otherwise); the lanes ahead of it hold what the
 // user put in them, one slot at least. The merge bus is mono behind a
-// loaded, enabled amp in the tail and on a mono rig.
+// loaded, enabled amp in the tail, on a mono rig, and for a frequency
+// split's bands.
 void shapeLanes(juce::var& chain) {
   auto* state = chain.getDynamicObject();
   if (state == nullptr) return;
@@ -314,8 +331,10 @@ void shapeLanes(juce::var& chain) {
   if (merged) {
     keepOneSlot(*left);
     keepOneSlot(*right);
-    normalizeInserts(*tail, headColumns + std::max(left->size(), right->size()));
-    bool mono = !static_cast<bool>(chain.getProperty("stereoOutput", true));
+    const bool stereo = static_cast<bool>(chain["stereoEnabled"]);
+    normalizeInserts(*tail, headColumns + (stereo ? std::max(left->size(), right->size()) : left->size()));
+    bool mono = !stereo || !static_cast<bool>(chain.getProperty("stereoOutput", true)) ||
+                (branched && chain["branch"]["split"].toString() == "crossover");
     for (const auto& item : *tail)
       mono = mono || (item["tone"]["format"].toString() == "nam" && item["loaded"] &&
                       static_cast<bool>(item["params"].getProperty("enabled", true)));
@@ -500,6 +519,15 @@ juce::var MockBackend::getMeterLevels() {
 // it the shared tail. One of each at most, and neither moves: a second
 // request is refused until the first is cleared, which returns the shared
 // blocks to the chain they came from.
+void MockBackend::setStereoMode(bool enabled) {
+  if (auto* state = chain_.getDynamicObject()) {
+    state->setProperty("stereoEnabled", enabled);
+    if (enabled && !chain_["chainRight"].isArray()) state->setProperty("chainRight", juce::Array<juce::var>());
+    shapeLanes(chain_);
+    bumpChain();
+  }
+}
+
 bool MockBackend::setChainBranch(const juce::String& side, const std::string& after) {
   return setRouting("branch", side, after);
 }
@@ -523,7 +551,7 @@ bool MockBackend::setRouting(const juce::String& routing, const juce::String& si
   lane->removeRange(from, to - from);
   state->setProperty(branch ? "chainHead" : "chainTail", shared);
   state->setProperty(juce::Identifier(routing + "Side"), side);
-  state->setProperty(juce::Identifier(routing), branch ? obj({}) : obj({{"mono", false}}));
+  state->setProperty(juce::Identifier(routing), branch ? obj({{"split", "full"}}) : obj({{"mono", false}}));
   // A branched rig has a mono source: one channel feeds the head.
   if (const auto mode = chain_["inputMode"].toString(); branch && (mode == "stereo" || mode == "dual"))
     state->setProperty("inputMode", "left");
@@ -543,6 +571,22 @@ bool MockBackend::clearRouting(const juce::String& routing) {
   state->removeProperty(juce::Identifier(routing));
   if (chain_["activeSide"].toString() == (routing == "branch" ? "head" : "tail"))
     state->setProperty("activeSide", chain_.getProperty(juce::Identifier(routing + "Side"), "left"));
+  shapeLanes(chain_);
+  bumpChain();
+  return true;
+}
+
+// TONE3000Processor::setChainSplit: stereo mode on a branched rig, a known
+// mode that is not already in force. The bands sum back to one signal, so a
+// merge's bus goes mono with it.
+bool MockBackend::setChainSplit(const juce::String& mode) {
+  auto* branch = chain_["branch"].getDynamicObject();
+  if (branch == nullptr || !chain_.getProperty("stereoEnabled", false) || (mode != "full" && mode != "crossover"))
+    return false;
+  // A fixture's bare `branch: {}` is the plain branch.
+  if (branch->getProperty("split").toString() == mode || (mode == "full" && !branch->hasProperty("split")))
+    return false;
+  branch->setProperty("split", mode);
   shapeLanes(chain_);
   bumpChain();
   return true;
