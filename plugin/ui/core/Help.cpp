@@ -257,6 +257,15 @@ std::map<Key, String> buildTable() {
   t[Key::unfavoriteTone] = U("Favorited: click to remove from your TONE3000 favorites.");
   t[Key::eqSlidersView] = U("Sliders: gain-only fader view.");
   t[Key::eqCurveView] = U("Curve: parametric freq/gain/Q editor.");
+  t[Key::eqMatch] = U("Match EQ: compare this block with a local recording.");
+  t[Key::eqReference] = U("Load reference: analyse the first 12 seconds on this device.");
+  t[Key::eqListen] = U("Listen: play a similar phrase for three seconds through this block.");
+  t[Key::eqAmount] = U("Amount: scale the proposed gain changes.");
+  t[Key::eqOriginal] = U("A Original: hear the EQ as it was before matching.");
+  t[Key::eqMatched] = U("B Matched: hear the suggested EQ before saving it.");
+  t[Key::eqProtect] = U("Protect bass: keep low bands fixed and limit changes below 120 Hz.");
+  t[Key::eqApply] = U("Apply EQ: keep the matched gains as one undoable edit.");
+  t[Key::eqCancel] = U("Cancel: discard the comparison and keep the original EQ.");
   t[Key::eqReset] = U("Reset EQ: all bands flat, position post.");
   t[Key::eqPre] = U("PRE: EQ before the model. Off: after the model (wet only).");
   t[Key::eqPower] = U("EQ Power: bypass EQ, keep settings.");

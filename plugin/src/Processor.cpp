@@ -412,7 +412,11 @@ void TONE3000Processor::parameterChanged(const juce::String& parameterID, float 
   // A preset-managed faceplate param moved, so getChainState's atDefault may
   // have flipped. Deferred like block-param drags: a real bump per change
   // would re-ship the whole chain state at knob-drag/automation rates.
-  deferredRevisionBump();
+  if (parameterID == "outputLevel" || parameterID == "toneEqEnabled" || parameterID == "toneBass" ||
+      parameterID == "toneMid" || parameterID == "toneTreble")
+    pendingOutputBumpAt.store(juce::Time::currentTimeMillis());
+  else
+    deferredRevisionBump();
 }
 
 void TONE3000Processor::handleAsyncUpdate() {
@@ -687,6 +691,11 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
 void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block) {
   const double chainRate = chainSampleRate();
   block.eq.prepare(chainRate);
+  // The engine restarts, so a take or a comparison in progress ends here.
+  // The bump tells the open panel.
+  if (block.eqMatch.busy())
+    bumpChainRevision();
+  block.eqMatch.reset();
   block.spectrum.prepare(chainRate);
 }
 
@@ -1306,8 +1315,11 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       // EQ in the PRE position: between the block's input gain and its model,
       // shaping what drives the amp/IR. Skipped entirely when flat/bypassed
       // (or in the default post position; see the POST stage below).
-      if (block->eq.isPre() && block->eq.isActive()) {
-        block->eq.process(buffer);
+      if (block->eq.isPre() && (block->eq.isActive() || block->eqMatch.busy())) {
+        if (block->eqMatch.busy())
+          block->eqMatch.process(block->eq, buffer, eqMatchRevision.load());
+        else
+          block->eq.process(buffer);
         // Re-measure so the input meter still reads what the model receives.
         blockInputPeak = bufferPeak(buffer, numChannels, numSamples);
       }
@@ -1477,8 +1489,11 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     // model, before the dry/wet mix, so the dry share of Mix passes
     // untouched. Skipped entirely when flat/bypassed (the PRE position ran
     // before the model).
-    if (!block->eq.isPre() && block->eq.isActive()) {
-      block->eq.process(buffer);
+    if (!block->eq.isPre()) {
+      if (block->eqMatch.busy())
+        block->eqMatch.process(block->eq, buffer, eqMatchRevision.load());
+      else if (block->eq.isActive())
+        block->eq.process(buffer);
     }
 
     // Per-block output stage: blend the wet signal with dry, then apply Out

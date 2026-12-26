@@ -375,7 +375,39 @@ before the dry/wet mix (POST, the default), or between In Gain and the model
 (PRE), never both. Either way the EQ only ever shapes the wet signal, never
 the mixed dry+wet output. Out Gain sits after the mix: it is the block's
 output fader and moves the whole blend, dry share included, at any Mix
-setting. A flat or bypassed EQ costs nothing on the audio thread.
+setting. Flat and bypassed EQs skip filtering.
+
+### Match EQ
+
+Open a loaded block, enable its EQ and choose **MATCH**. Load a local
+recording or drop one onto the panel. Match EQ analyses up to the first
+12 seconds on this device. Choose a mono or stereo file at least one
+second long, ideally a similar phrase played on the same instrument.
+
+Select **Listen** and play for three seconds. The measurement follows the
+EQ position. POST measures the wet signal just after EQ, before Mix and Out
+Gain. PRE measures the signal driving the model. The curves show relative
+spectral levels, with the matched curve estimated at that same point.
+Distortion downstream of PRE can change the final sound.
+
+- **A Original** stays active when analysis finishes. Choose **B Matched**
+  to hear the correction. Switch back to A to compare while playing.
+  Adjust **Amount** to blend in the proposed gain changes.
+- **Smoothing** averages neighbouring frequencies over a third, two thirds
+  or one octave. **Max adjustment** limits the correction to 3, 6 or 9 dB.
+  **Protect bass** keeps bands at or below 150 Hz fixed and checks that
+  the correction stays within 0.5 dB below 120 Hz.
+- **Apply EQ** saves B as one undoable edit, even while listening to A.
+  Existing frequencies, Q, filter types and cuts stay in place. **Cancel**
+  or leave the panel to discard the preview. Opening Swap, the tuner or
+  Settings also stops a pending comparison. Use **Undo** to reverse an
+  applied match.
+
+Match EQ ignores overall recording level. A quiet take or too little
+shared frequency content prompts another try. Neither recording is
+uploaded or saved in project state. The saved preset contains only the
+ordinary EQ settings. A boost can still clip downstream, so check the
+output meter while comparing.
 
 Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block

@@ -34,6 +34,12 @@ public:
 
   juce::var getChainState(int knownRevision) override;
   juce::uint32 chainRevision() override;
+  juce::uint32 eqMatchRevision() override { return chainRevision() - outputBumps_; }
+  // A settled move of a control after the chain: a new chain state, the same block.
+  void bumpOutput() {
+    ++outputBumps_;
+    bumpChain();
+  }
   bool undoChain() override { return true; }
   bool redoChain() override { return true; }
   bool resetToDefault() override { return true; }
@@ -86,6 +92,13 @@ public:
   bool setBlockEqEnabled(const std::string&, bool) override { return true; }
   bool setBlockEqPre(const std::string&, bool) override { return true; }
   bool resetBlockEq(const std::string&) override { return true; }
+  static std::vector<float> matchPhrase(bool reference);
+  bool beginEqMatch(const std::string&, const EqMatchCapture::Ptr& take) override;
+  bool previewEqMatch(const std::string&, const EqMatchCapture::Ptr& take,
+                      const EqMatchCapture::Changes& db, bool listen) override;
+  bool finishEqMatch(const std::string&, const EqMatchCapture::Ptr& take, bool apply) override;
+  bool comparingMatch() const { return comparing_; }
+  bool hasMatch() const { return matchTake_ != nullptr; }
   bool setBlockSpectrumEnabled(const std::string&, bool) override { return true; }
   juce::var getBlockSpectrum(const std::string&) override;
 
@@ -167,6 +180,10 @@ private:
   std::unique_ptr<Params> params_;
 
   juce::var chain_;
+  EqMatchCapture::Ptr matchTake_;
+  juce::uint32 outputBumps_ = 0;
+  EqMatchCapture::Changes changes_{};
+  bool comparing_ = false;
   juce::var device_;
   juce::var midiMap_;
   juce::var presets_;

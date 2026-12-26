@@ -42,6 +42,8 @@
 
 namespace t3k::ui {
 
+class EqMatchView;
+
 class BlockCard : public juce::Component,
                   private ToneSession::Listener,
                   private UiPrefs::Listener,
@@ -97,6 +99,7 @@ private:
   void syncModelSelect();
   void setBodyView();
   void setShowEq(bool show);
+  void selectEqView(int index);
   void setShowInfo(bool show);
 
   bool isNam() const { return block_.tone.isNam(); }
@@ -163,6 +166,7 @@ private:
   ModelSelect select_;
   BusyOverlay infoBusy_{BusyOverlay::Align::centre};
   std::unique_ptr<BlockEqView> eqEditor_;
+  std::unique_ptr<EqMatchView> match_;
 
   // Optimistic UI state
   bool enabled_ = true, normalizeOn_ = true, slimFull_ = false;
