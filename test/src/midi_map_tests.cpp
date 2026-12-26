@@ -490,6 +490,29 @@ TEST(MidiAutomationTest, IndependentLanesDriveRangesAndSwitchesWithoutMidi) {
   EXPECT_NEAR(input->getValue(), 0.8f, 1e-4f);
 }
 
+TEST(MidiAutomationTest, ChasingASavedHighCcDoesNotPressTheSwitchAgain) {
+  TONE3000Processor proc;
+  ASSERT_TRUE(proc.midiMapper.setCcMapping("gateEnabled", 25));
+  auto* lane = hostLane(proc, "midiCC25");
+  ASSERT_NE(lane, nullptr);
+  auto write = [&](float v) {
+    lane->setValueNotifyingHost(v);
+    proc.midiMapper.processMidi({});
+  };
+  write(1.0f);
+  const float saved = paramValue(proc, "gateEnabled");
+  juce::MemoryBlock session;
+  proc.getStateInformation(session);
+  write(0.0f);
+  proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+  EXPECT_EQ(lane->getValue(), 1.0f);
+  write(1.0f);
+  EXPECT_EQ(paramValue(proc, "gateEnabled"), saved);
+  write(0.0f);
+  write(1.0f);
+  EXPECT_NE(paramValue(proc, "gateEnabled"), saved);
+}
+
 TEST(MidiAutomationTest, AbsolutePowerFollowsEditsUndoAndStoppedSessionRestore) {
   ChainTestProcessor proc;
   proc.setPlayConfigDetails(2, 2, kFs, 512);
@@ -504,7 +527,17 @@ TEST(MidiAutomationTest, AbsolutePowerFollowsEditsUndoAndStoppedSessionRestore) 
   EXPECT_TRUE(left->isAutomatable());
   EXPECT_EQ(left->getVersionHint(), 132);
   EXPECT_FALSE(proc.midiMapper.advancedEnabled());
+  struct Watch : juce::AudioProcessorParameter::Listener {
+    int starts = 0, ends = 0, writes = 0;
+    void parameterValueChanged(int, float) override { ++writes; }
+    void parameterGestureChanged(int, bool starting) override { starting ? ++starts : ++ends; }
+  } watch;
+  left->addListener(&watch);
   ASSERT_TRUE(proc.setBlockParam("cab", "enabled", 0.0));
+  left->removeListener(&watch);
+  EXPECT_EQ(watch.starts, 1);
+  EXPECT_EQ(watch.ends, 1);
+  EXPECT_EQ(watch.writes, 1);
   EXPECT_EQ(left->getValue(), 0.0f);
   ASSERT_TRUE(proc.undoChain());
   EXPECT_EQ(left->getValue(), 1.0f);
@@ -519,7 +552,12 @@ TEST(MidiAutomationTest, AbsolutePowerFollowsEditsUndoAndStoppedSessionRestore) 
   EXPECT_FALSE(static_cast<bool>((*state["chain"].getArray())[0]["params"]["enabled"]));
   EXPECT_FALSE(static_cast<bool>(state["canUndo"]));
   EXPECT_EQ(right->getValue(), 1.0f);
+  const auto revision = proc.getCurrentChainRevision();
   right->setValueNotifyingHost(0.0f);
+  EXPECT_NE(proc.getCurrentChainRevision(), revision);
+  const auto stopped = proc.getChainState(static_cast<int>(revision));
+  ASSERT_TRUE(stopped["chainRight"].isArray());
+  EXPECT_FALSE(static_cast<bool>((*stopped["chainRight"].getArray())[0]["params"]["enabled"]));
   juce::MemoryBlock session;
   proc.getStateInformation(session);
   left->setValueNotifyingHost(1.0f);

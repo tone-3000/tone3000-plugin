@@ -4,7 +4,8 @@
 
 // Audio inserts may receive parameter automation without any MIDI buffer.
 // Off is distinct from 0 so an untouched lane cannot select the first preset
-// or move a mapped gain. Only the host stores these transient commands.
+// or move a mapped gain. The host owns the curves. Remember the last
+// consumed values so restoring a project won't replay a switch press.
 class MidiMapper::AutomationLane final : public juce::AudioParameterInt {
 public:
   AutomationLane(juce::ParameterID id, const juce::String& name, std::atomic<bool>& dirty)
@@ -27,9 +28,14 @@ public:
     press = previous < 64 && value >= 64;
     return std::exchange(previous, value) == value ? -1 : value;
   }
-  void reset() {
-    static_cast<juce::RangedAudioParameter&>(*this).setValue(0.0f);
-    previous = -1;
+  void save(juce::ValueTree& tree) const {
+    if (previous >= 0) tree.setProperty(paramID, previous, nullptr);
+  }
+  void restore(const juce::ValueTree& tree) {
+    const auto value = tree.getProperty(paramID);
+    previous = value.isInt() && juce::isPositiveAndBelow(static_cast<int>(value), 128)
+                   ? static_cast<int>(value) : -1;
+    static_cast<juce::RangedAudioParameter&>(*this).setValue(convertTo0to1(static_cast<float>(previous)));
   }
 
 private:
@@ -67,6 +73,8 @@ void MidiMapper::installBlockParameters(juce::AudioProcessor& owner) {
     group->addChild(std::move(lane));
   }
   owner.addParameterGroup(std::move(group));
+  // A mapping has one source per target and produces at most one write per buffer.
+  automationWrites.reserve(static_cast<size_t>(owner.getParameters().size()));
 }
 
 juce::RangedAudioParameter* MidiMapper::blockParameter(const juce::String& id) const {
@@ -117,9 +125,15 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
   const int channel = channelFilter.load(std::memory_order_relaxed);
 
   if (automationDirty.load()) {
-    const juce::SpinLock::ScopedTryLockType lock(mapLock);
-    if (lock.isLocked() && automationDirty.exchange(false))
-      processAutomation();
+    {
+      const juce::SpinLock::ScopedTryLockType lock(mapLock);
+      if (lock.isLocked() && automationDirty.exchange(false))
+        processAutomation();
+    }
+    // A listener can synchronously ask for a project snapshot.
+    for (const auto& write : automationWrites)
+      write.target->setValueNotifyingHost(write.value);
+    automationWrites.clear();
   }
   if (midi.isEmpty()) return;
 
@@ -181,6 +195,7 @@ void MidiMapper::processAutomation() {
     if (value < 0) continue;
     for (auto& mapping : mappings)
       if (mapping.source == Source::cc && mapping.number == static_cast<int>(i) &&
+          (mapping.param == nullptr || mapping.param->isAutomatable()) &&
           (!mapping.toggle || press))
         applyEvent(mapping, value, true);
   }
@@ -191,6 +206,12 @@ void MidiMapper::applyEvent(Mapping& mapping, int ccValue, bool fromHost) {
   // to a gain control the user deliberately limited.
   if (!advanced.load() && (mapping.positional || mapping.start != 0 || mapping.end != 100))
     return;
+  const auto write = [&](float value) {
+    if (!fromHost)
+      mapping.param->setValueNotifyingHost(value);
+    else if (automationWrites.size() < automationWrites.capacity())
+      automationWrites.push_back({mapping.param, value});
+  };
   if (mapping.toggle) {
     // Note-ons always fire. For CCs, detect a *press*: any value ≥ 64, or a
     // value < 64 that doesn't follow a ≥ 64 one from this control. A
@@ -231,7 +252,7 @@ void MidiMapper::applyEvent(Mapping& mapping, int ccValue, bool fromHost) {
         return;
       case Kind::parameter: {
         auto& param = *mapping.param;
-        param.setValueNotifyingHost(param.getValue() < 0.5f ? 1.0f : 0.0f);
+        write(param.getValue() < 0.5f ? 1.0f : 0.0f);
         return;
       }
     }
@@ -243,7 +264,7 @@ void MidiMapper::applyEvent(Mapping& mapping, int ccValue, bool fromHost) {
                           ? travel
                           : (static_cast<float>(mapping.start) +
                              travel * static_cast<float>(mapping.end - mapping.start)) / 100.0f;
-  mapping.param->setValueNotifyingHost(value);
+  write(value);
 }
 
 //==============================================================================
@@ -431,6 +452,12 @@ juce::ValueTree MidiMapper::toValueTree() const {
   if (advanced.load()) tree.setProperty("advanced", true, nullptr);
 
   const juce::SpinLock::ScopedLockType lock(mapLock);
+  if (programLane != nullptr) {
+    juce::ValueTree automation("HostAutomation");
+    programLane->save(automation);
+    for (auto* cc : ccLanes) cc->save(automation);
+    if (automation.getNumProperties() != 0) tree.appendChild(automation, nullptr);
+  }
   for (const auto& mapping : mappings) {
     // Older readers apply every recognised Mapping over the full travel.
     // Keep limited and reversed gain sweeps invisible to those readers.
@@ -490,8 +517,9 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     if (programLane != nullptr) {
-      programLane->reset();
-      for (auto* cc : ccLanes) cc->reset();
+      const auto automation = tree.getChildWithName("HostAutomation");
+      programLane->restore(automation);
+      for (auto* cc : ccLanes) cc->restore(automation);
       pendingProgram.store(-1);
       pendingBlockToggles.store(0);
       pendingRightBlockToggles.store(0);

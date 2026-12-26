@@ -152,6 +152,13 @@ TEST(HostProgramTest, AudioInsertSelectsProgramZeroWithoutMidiAndIgnoresRepeated
   proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
   pumpMessages();
   EXPECT_NEAR(toneBass(proc), 3.0f, 0.01f);
+  write("0");  // The host chases its saved automation on reopen.
+  pumpMessages();
+  EXPECT_NEAR(toneBass(proc), 3.0f, 0.01f);
+  write("Off");
+  write("0");
+  pumpMessages();
+  EXPECT_NEAR(toneBass(proc), 1.0f, 0.01f);
   write("1");
   pumpMessages();
   EXPECT_NEAR(toneBass(proc), 9.0f, 0.01f);

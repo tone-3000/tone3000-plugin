@@ -274,8 +274,8 @@ public:
   // poll loop stays cheap.
   juce::var getChainState(int knownRevision) const;
   // Current chain revision, promoting any settled continuous-gesture edit
-  // into a real bump first. The UI's ChainStore polls this (an atomic read)
-  // and refetches getChainState only when it moved.
+  // into a real bump first. The UI poll also drains power edits while
+  // playback is stopped. An idle poll only reads atomics.
   juce::uint32 getCurrentChainRevision() const;
   // Single entry point for all per-block user params. Supported params:
   // "enabled" (0/1), "normalize" (0/1), "inputGain", "outputGain", "mix"
@@ -1089,7 +1089,8 @@ private:
   // Caller holds chainMutex. Reconcile one-shot expression writes before
   // rendering/saving. A restored chain wins over any earlier pending writes.
   enum class BlockSync { apply, mirrorPower, restore };
-  void exchangeBlockExpression(BlockSync mode = BlockSync::apply);
+  juce::RangedAudioParameter* exchangeBlockExpression(BlockSync mode = BlockSync::apply,
+                                                      const ChainBlock* edited = nullptr) const;
 
   // Routing state (see the public setChainBranch / setChainMerge), guarded
   // by chainMutex. A shared lane is live while `active`; `home` is the

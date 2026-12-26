@@ -403,7 +403,9 @@ No separate MIDI track is needed for these lanes.
 
 Program and CC lanes start at **Off**. Only changes send commands, at most
 one per lane per audio buffer. Return to **Off** before repeating the same
-command. The DAW stores automation. Raw MIDI still depends on host routing.
+command. The DAW stores automation curves. The plug-in remembers the last
+values so reopening the session does not repeat a switch press.
+Raw MIDI still depends on host routing.
 Only incoming MIDI messages use the MIDI channel filter and MIDI Learn.
 
 ### Advanced MIDI Expression

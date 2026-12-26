@@ -79,7 +79,8 @@ public:
   t3k::expression::PowerParameter& powerSlot(bool right, int index) const {
     return *powers[static_cast<size_t>(right)][static_cast<size_t>(index)];
   }
-  bool takePowerChanges() { return powerDirty.load() && powerDirty.exchange(false); }
+  bool hasPowerChanges() const { return powerDirty.load(); }
+  bool takePowerChanges() const { return hasPowerChanges() && powerDirty.exchange(false); }
   bool advancedEnabled() const { return advanced.load(); }
   void setAdvanced(bool enabled);
 
@@ -206,12 +207,15 @@ private:
   std::array<std::array<t3k::expression::Slot, t3k::expression::kPositions>, 2> slots{};
   using PowerLane = std::array<t3k::expression::PowerParameter*, t3k::expression::kPositions>;
   std::array<PowerLane, 2> powers{};
-  std::atomic<bool> powerDirty{false};
+  mutable std::atomic<bool> powerDirty{false};
 
   class AutomationLane;
   AutomationLane* programLane = nullptr;
   std::array<AutomationLane*, 128> ccLanes{};
   std::atomic<bool> automationDirty{false};
+  // Audio-thread scratch. Notify mapped targets after releasing mapLock.
+  struct Write { juce::RangedAudioParameter* target; float value; };
+  std::vector<Write> automationWrites;
   std::atomic<bool> advanced{false};
   std::atomic<int> channelFilter{0};  // 0 = omni
 

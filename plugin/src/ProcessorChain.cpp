@@ -1155,6 +1155,10 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 // check converges everyone on the final values with a single full resync.
 // Called by the editor's push timer and by getChainState.
 juce::uint32 TONE3000Processor::getCurrentChainRevision() const {
+  if (midiMapper.hasPowerChanges()) {
+    juce::ScopedLock lock(chainMutex);
+    exchangeBlockExpression();
+  }
   if (expressionDirty.load()) {
     // Keep clock reads off the render path. A write during the quiet period
     // remains pending so the last pedal position always reaches the UI.
@@ -1770,7 +1774,17 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
 
   if (param == "enabled") {
     block->enabled = value > 0.5;
-    exchangeBlockExpression(BlockSync::mirrorPower);
+    auto* power = exchangeBlockExpression(BlockSync::mirrorPower, block);
+    bumpChainRevision();
+    if (power != nullptr) {
+      // Only a user edit is a gesture. Never call back into a host under
+      // the chain lock or echo an automation write during rendering.
+      juce::ScopedUnlock unlock(chainMutex);
+      power->beginChangeGesture();
+      power->sendValueChangedMessageToListeners(power->getValue());
+      power->endChangeGesture();
+    }
+    return true;
   } else if (param == "normalize") {
     block->normalizeEnabled = value > 0.5;
   } else if (param == "inputGain") {
@@ -1862,16 +1876,19 @@ bool TONE3000Processor::setBlockIrStereo(const std::string& blockId, bool stereo
   return true;
 }
 
-void TONE3000Processor::exchangeBlockExpression(BlockSync mode) {
+juce::RangedAudioParameter* TONE3000Processor::exchangeBlockExpression(
+    BlockSync mode, const ChainBlock* edited) const {
   const bool reset = mode == BlockSync::restore;
   const bool power = mode != BlockSync::apply || midiMapper.takePowerChanges();
   const bool expression = reset || (mode == BlockSync::apply && midiMapper.advancedEnabled());
-  if (!power && !expression) return;
+  if (!power && !expression) return nullptr;
 
   // Count positions like block power (head, parallel lane, tail), skipping
   // inserts. A shared block has one owner on the left path. Leave the
   // matching right positions empty so two automation lanes cannot fight.
   using namespace t3k::expression;
+  juce::RangedAudioParameter* feedback = nullptr;
+  bool powerChanged = false;
   bool changed = false;
   for (const bool right : {false, true}) {
     int index = 0;
@@ -1879,10 +1896,12 @@ void TONE3000Processor::exchangeBlockExpression(BlockSync mode) {
       const int position = index++;
       if (power) {
         auto& param = midiMapper.powerSlot(right, position);
-        if (mode == BlockSync::mirrorPower)
+        if (mode == BlockSync::mirrorPower) {
           param.reflect(block == nullptr || block->enabled);
-        else
-          changed |= param.exchangeWith(block ? &block->enabled : nullptr, reset);
+          if (block != nullptr && block == edited) feedback = &param;
+        } else {
+          powerChanged |= param.exchangeWith(block ? &block->enabled : nullptr, reset);
+        }
       }
       if (!expression) return;
       const auto& slot = midiMapper.blockSlot(right, position);
@@ -1902,8 +1921,10 @@ void TONE3000Processor::exchangeBlockExpression(BlockSync mode) {
     }
     while (index < kPositions) visit(nullptr);
   }
+  if (powerChanged) bumpChainRevision();
   if (changed) expressionDirty.store(true);
   if (reset) expressionDirty.store(false);  // the restore publishes its own revision
+  return feedback;
 }
 
 bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {
