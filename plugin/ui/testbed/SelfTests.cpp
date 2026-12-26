@@ -2672,11 +2672,20 @@ struct UpdateWorkflowTests : juce::UnitTest {
       auto pointer = live.mouse();
       pointer.click(live.centre(*download));
       expect(checks.downloading());
-      const auto pos = live.centre(*download);
-      pointer.at(pos, true);
+      // Deliver the pair to the captured control. Pumping the Windows peer
+      // while waiting for the worker can release a synthetic press early.
+      juce::Component& cancel = *download;
+      const auto pos = cancel.getLocalBounds().toFloat().getCentre();
+      const auto now = juce::Time::getCurrentTime();
+      const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+      cancel.mouseDown({mouse, pos, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &cancel, &cancel,
+                        now, pos, now, 1, false});
+      expect(download->isDown());
       finish.signal();
-      expect(LiveScenario::until([&] { return checks.ready(); }));
-      pointer.at(pos, false);
+      const bool ready = LiveScenario::until([&] { return checks.ready(); });
+      expect(ready, checks.status());
+      cancel.mouseUp({mouse, pos, {}, 0, 0, 0, 0, 0, &cancel, &cancel,
+                      juce::Time::getCurrentTime(), pos, now, 1, false});
       expectEquals(package->interactive, 0);
       expectEquals(quits, 0);
       auto* install = drive::buttonNamed(live.root(), "Install and quit");
