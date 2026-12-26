@@ -4,18 +4,28 @@
 
 namespace t3k::ui {
 
-UpdateCheck::UpdateCheck(ToneSession& session, UiPrefs& prefs, const juce::String& localVersion, bool enabled)
-    : session_(session), prefs_(prefs), localVersion_(localVersion), enabled_(enabled) {
+UpdateCheck::UpdateCheck(ToneSession& session, UiPrefs& prefs, const juce::String& localVersion, bool enabled,
+                         UpdateInstaller::Download download)
+    : session_(session), prefs_(prefs), localVersion_(localVersion),
+      enabled_(enabled && localVersion.isNotEmpty()), download_(std::move(download)) {
+  if (!enabled_) return;
   session_.addListener(this);
-  if (!enabled_ || localVersion_.isEmpty()) return;
-  // Like the web's mount effect: after the editor has finished coming up.
-  juce::MessageManager::callAsync(scope_.wrap([this] { check(); }));
+  prefs_.addListener(this);
+  if (!automatic()) return;
+  juce::MessageManager::callAsync(scope_.wrap([this] { check(false); }));
   startTimer(kRecheckMs);
 }
 
 UpdateCheck::~UpdateCheck() {
   stopTimer();
-  session_.removeListener(this);
+  if (enabled_) {
+    prefs_.removeListener(this);
+    session_.removeListener(this);
+  }
+  discard();
+  // ThreadPool otherwise force-stops a worker after five seconds, possibly
+  // inside WinTrust. The worker never waits for the message thread.
+  if (worker_) worker_->removeAllJobs(true, -1);
 }
 
 int UpdateCheck::compareVersions(const juce::String& a, const juce::String& b) {
@@ -61,7 +71,9 @@ int UpdateCheck::compareVersions(const juce::String& a, const juce::String& b) {
 std::optional<UpdateInfo> UpdateCheck::parsePayload(const juce::var& body) {
   if (!body.isObject()) return std::nullopt;
   const auto version = body["version"], message = body["message_html"], url = body["url"];
-  if (!version.isString() || !message.isString() || !url.isString()) return std::nullopt;
+  if (!version.isString() || !message.isString() || !url.isString() ||
+      version.toString().trim().trimCharactersAtStart("vV").initialSectionContainingOnly("0123456789").isEmpty())
+    return std::nullopt;
   const auto link = url.toString();
   if (!link.startsWithIgnoreCase("http://") && !link.startsWithIgnoreCase("https://")) return std::nullopt;
   return UpdateInfo{version.toString(), message.toString(), link};
@@ -73,31 +85,248 @@ juce::int64 UpdateCheck::snoozeUntil() const {
   return until.isDouble() || until.isInt() || until.isInt64() ? static_cast<juce::int64>(until) : 0;
 }
 
-void UpdateCheck::check() {
-  if (!enabled_ || localVersion_.isEmpty()) return;
-  scope_.reset();  // a reply to an older check must not clobber this one
+bool UpdateCheck::stableVersion(const juce::String& version) {
+  if (version.length() > 17 || !version.containsOnly("0123456789.")) return false;
+  const auto parts = juce::StringArray::fromTokens(version, ".", {});
+  if (parts.size() != 3) return false;
+  for (const auto& part : parts)
+    if (part.isEmpty() || part.length() > 5 || part.getIntValue() > 65535 ||
+        (part.length() > 1 && part.startsWithChar('0'))) return false;
+  return true;
+}
+
+bool UpdateCheck::nativeOffer() const {
+  return canDownload() && update_ && stableVersion(update_->version);
+}
+
+bool UpdateCheck::autoDownload() const {
+  return canDownload() && automatic() && prefs_.getBool(UiPrefs::kDownloadUpdates, false);
+}
+
+bool UpdateCheck::autoInstall() const {
+  return !installRevoked_ && autoDownload() && prefs_.getBool(UiPrefs::kInstallUpdates, false);
+}
+
+void UpdateCheck::setAutomatic(bool on) {
+  if (!enabled_) return;
+  if (!on) setAutoDownload(false);
+  prefs_.setBool(UiPrefs::kCheckUpdates, on);
+}
+
+void UpdateCheck::setAutoDownload(bool on) {
+  if (!enabled_ || (on && (!canDownload() || !automatic()))) return;
+  if (!on) setAutoInstall(false);
+  prefs_.setBool(UiPrefs::kDownloadUpdates, on);
+}
+
+void UpdateCheck::setAutoInstall(bool on) {
+  if (!enabled_ || (on && !autoDownload())) return;
+  installRevoked_ = !on;
+  prefs_.setBool(UiPrefs::kInstallUpdates, on);
+}
+
+void UpdateCheck::notifyStatus() {
+  listeners_.call([](Listener& l) { l.updateStatusChanged(); });
+}
+
+void UpdateCheck::discard() {
+  transfer_.reset();
+  if (cancel_) *cancel_ = true;
+  cancel_.reset();
+  package_.reset();
+  automaticTransfer_ = false;
+  status_.clear();
+}
+
+void UpdateCheck::sessionChanged() {
+  // A sign-in gated release may no longer be offered after a logout.
+  scope_.reset();
+  checking_ = false;
+  discard();
+  update_.reset();
+  notice_.reset();
+  listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
+  check(false);
+}
+
+void UpdateCheck::prefChanged(const juce::String& key) {
+  if (key == UiPrefs::kCheckUpdates) {
+    if (automatic()) {
+      startTimer(kRecheckMs);
+      check(false);
+    } else {
+      stopTimer();
+      scope_.reset();
+      checking_ = false;
+      discard();
+      notice_.reset();
+      listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
+    }
+  } else if (key == UiPrefs::kShowUpdateNotices) {
+    if (!showNotices() && notice_) {
+      notice_.reset();
+      listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
+    }
+  } else if (key == UiPrefs::kDownloadUpdates) {
+    if (!autoDownload() && automaticTransfer_) discard();
+    if (autoDownload()) cancelledVersion_.clear();
+    if (autoDownload() && nativeOffer() && !ready() && !downloading() &&
+        juce::Time::currentTimeMillis() >= snoozeUntil()) startDownload(true);
+  } else if (key == UiPrefs::kUpdateNotice && juce::Time::currentTimeMillis() < snoozeUntil()) {
+    discard();
+    notice_.reset();
+    listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
+  } else if (key == UiPrefs::kInstallUpdates) {
+    if (!autoInstall()) installRevoked_ = true;
+  } else {
+    return;
+  }
+  notifyStatus();
+}
+
+void UpdateCheck::checkNow() { check(true); }
+
+void UpdateCheck::check(bool manual) {
+  if (!enabled_) return;
+  prefs_.sync();
+  if (!manual && !automatic()) return;
+  if (checking_) {
+    manualCheck_ |= manual;
+    return;
+  }
+  manualCheck_ = manual;
+  scope_.reset();
+  checking_ = true;
+  notifyStatus();
   session_.fetchPluginVersion(scope_.wrap([this](Result<juce::var> result) {
-    if (!result) return;  // best-effort: offline, timeout, 404 all stay silent
-    auto info = parsePayload(*result);
-    if (info && compareVersions(info->version, localVersion_) <= 0) info.reset();
-    // A previous (likely beta-gated) payload may no longer be offered.
-    auto notice = info && juce::Time::currentTimeMillis() >= snoozeUntil() ? info : std::nullopt;
-    // Hourly re-checks usually return the same payload; only a real change
-    // notifies, so an open notice is not torn down and reopened for nothing.
-    if (update_ == info && notice_ == notice) return;
+    checking_ = false;
+    const bool manual = manualCheck_;
+    auto info = result ? parsePayload(*result) : std::nullopt;
+    if (!info) {
+      if (manual && !ready() && !downloading()) status_ = "Could not check for updates. Try again later.";
+      notifyStatus();
+      return;
+    }
+    if (compareVersions(info->version, localVersion_) <= 0) info.reset();
+    if (!info || !update_ || update_->version != info->version) discard();
+    const bool due = juce::Time::currentTimeMillis() >= snoozeUntil();
+    const bool background = info && autoInstall() && stableVersion(info->version) &&
+                            info->version != cancelledVersion_;
+    auto notice = !manual && showNotices() && due && info && info->version != hiddenVersion_ && !background
+                      ? info : std::nullopt;
+    const bool changed = notice_ != notice || update_ != info;
     update_ = std::move(info);
     notice_ = std::move(notice);
-    listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
+    if (!downloading() && !ready()) {
+      if (manual) status_ = update_ ? juce::String() : juce::String("You're up to date.");
+      if (due && autoDownload() && nativeOffer() && update_->version != cancelledVersion_)
+        startDownload(true);
+    }
+    if (changed) listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
+    notifyStatus();
   }));
+}
+
+void UpdateCheck::startDownload(bool automaticDownload) {
+  if (!nativeOffer() || downloading() || ready()) return;
+  if (!worker_) worker_ = std::make_unique<juce::ThreadPool>(1);
+  automaticTransfer_ = automaticDownload;
+  cancel_ = std::make_shared<std::atomic<bool>>(false);
+  status_ = "Downloading and verifying the Windows installer.";
+  auto done = transfer_.wrap([this](std::shared_ptr<UpdateInstaller> package) {
+    cancel_.reset();
+    package_ = std::move(package);
+    if (ready()) {
+      status_.clear();
+    } else {
+      status_ = "Could not download or verify the installer. Retry or open the download page in Settings.";
+      cancelledVersion_ = update_->version;
+      if (automaticTransfer_ && autoInstall() && showNotices() && hiddenVersion_ != update_->version && !notice_) {
+        notice_ = update_;
+        listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
+      }
+    }
+    notifyStatus();
+  });
+  worker_->addJob([download = download_, version = update_->version, cancel = cancel_, done] {
+    if (*cancel) return;
+    auto package = download(version, *cancel);
+    if (!*cancel) juce::MessageManager::callAsync([done, package] { done(package); });
+  });
+  notifyStatus();
+}
+
+juce::String UpdateCheck::status() const {
+  if (!ready()) return status_;
+  return autoInstall() && automaticTransfer_
+             ? "Verified. Setup will start when you quit. Close your DAW first."
+             : "Verified. Save your work and close your DAW before installing.";
+}
+
+juce::String UpdateCheck::actionLabel() const {
+  if (downloading()) return "Cancel download";
+  return "Download update";
+}
+
+void UpdateCheck::downloadOrCancel() {
+  if (!update_ || ready()) return;
+  if (!nativeOffer()) {
+    juce::URL(update_->url).launchInDefaultBrowser();
+  } else if (downloading()) {
+    cancelledVersion_ = update_->version;
+    discard();
+    status_ = "Download cancelled.";
+    notifyStatus();
+  } else {
+    startDownload(false);
+  }
+}
+
+void UpdateCheck::install() {
+  // A press that began on Cancel must never quit the application, even
+  // when verification completes between mouse-down and mouse-up.
+  if (!ready()) return;
+  const auto package = std::move(package_);
+  discard();
+  if (package->launch(false)) {
+    if (quitAfterLaunch) quitAfterLaunch();
+  } else {
+    if (update_) cancelledVersion_ = update_->version;
+    status_ = "Setup did not start. You can try again.";
+    notifyStatus();
+  }
+}
+
+std::unique_ptr<UpdateCheck::ExitTask> UpdateCheck::prepareToQuit() {
+  if (!worker_) return {};
+  auto task = std::make_unique<ExitTask>();
+  // Check before reloading as well. If a preference write failed, the
+  // stale value on disk cannot restore consent withdrawn in this editor.
+  const auto eligible = [&] { return ready() && automaticTransfer_ && autoInstall(); };
+  if (eligible() && prefs_.sync() && eligible() && juce::Time::currentTimeMillis() >= snoozeUntil())
+    task->package = std::move(package_);
+  discard();
+  task->worker = std::move(worker_);
+  return task;
+}
+
+UpdateCheck::ExitTask::~ExitTask() {
+  if (worker) worker->removeAllJobs(true, -1);
+  worker.reset();
+  if (package) package->launch(true);
+}
+
+void UpdateCheck::continuePlaying() {
+  if (!notice_) return;
+  hiddenVersion_ = notice_->version;
+  notice_.reset();
+  listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
 }
 
 void UpdateCheck::remindLater(int days) {
   auto* obj = new juce::DynamicObject();
   obj->setProperty("snoozeUntil", juce::Time::currentTimeMillis() + days * 24LL * 60 * 60 * 1000);
   prefs_.setJson(UiPrefs::kUpdateNotice, juce::var(obj));
-  if (!notice_) return;
-  notice_.reset();
-  listeners_.call([](Listener& l) { l.updateNoticeChanged(); });
 }
 
 }  // namespace t3k::ui

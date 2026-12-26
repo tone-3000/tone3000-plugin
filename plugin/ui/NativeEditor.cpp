@@ -92,8 +92,12 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
       backend_(owner, *this),
       prefs_(&prefsFile_->file, &prefsFile_->lock),
       session_(backend_, prefs_, http_, sessionConfig(owner.wrapperType)),
-      services_(backend_, session_, *this, prefs_),
+      services_(backend_, session_, *this, prefs_, config::kUpdateNoticeEnabled,
+                owner.wrapperType == Wrapper::wrapperType_Standalone ? UpdateInstaller::standalone() : nullptr),
       root_(services_) {
+  services_.updates.quitAfterLaunch = [] {
+    if (auto* app = juce::JUCEApplicationBase::getInstance()) app->systemRequestedQuit();
+  };
   // Dark-theme every JUCE-drawn surface outside the root (standalone audio
   // settings dialog etc.). SharedResourcePointer keeps one instance across
   // plugin instances in the same process.
@@ -131,7 +135,16 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
   trace("Constructed: " + juce::String(getWidth()) + "x" + juce::String(getHeight()));
 }
 
-NativeEditor::~NativeEditor() { stopTimer(); }
+NativeEditor::~NativeEditor() {
+  stopTimer();
+  // Closing a DAW editor or recreating a window is not an application quit.
+  if (processor_.wrapperType == Wrapper::wrapperType_Standalone &&
+      juce::MessageManager::getInstance()->hasStopMessageBeenSent()) {
+    // DeletedAtShutdown owns the last worker and any authorised installer
+    // after JUCE has closed the audio device and saved application state.
+    (void) services_.updates.prepareToQuit().release();
+  }
+}
 
 design::Fit NativeEditor::startFit() const {
   // The persisted shape, cut down to the room the window may open into. In a

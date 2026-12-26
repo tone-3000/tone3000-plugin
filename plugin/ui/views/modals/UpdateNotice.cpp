@@ -21,12 +21,13 @@ constexpr RemindOption kRemindOptions[] = {{1, "1 day"}, {7, "7 days"}, {30, "30
 // text-decoration: underline`).
 class LinkButton : public Clickable {
 public:
-  LinkButton(const juce::String& label, float px) : Clickable(label), label_(label), font_(Fonts::sans(px)) {
+  LinkButton(const juce::String& label, float px, juce::Colour colour = theme::kWhite)
+      : Clickable(label), label_(label), font_(Fonts::sans(px)), colour_(colour) {
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
     setSize(static_cast<int>(std::ceil(Fonts::width(font_, label_))), Fonts::normalLineHeight(font_));
   }
-  void paintButton(juce::Graphics& g, bool, bool) override {
-    g.setColour(theme::kWhite);
+  void paintButton(juce::Graphics& g, bool over, bool down) override {
+    g.setColour(over || down || hasKeyboardFocus(false) ? colour_.brighter() : colour_);
     const float baseline = Fonts::cssBaseline(font_, static_cast<float>(getHeight()));
     juce::GlyphArrangement glyphs;
     glyphs.addLineOfText(font_, label_, 0, baseline);
@@ -37,23 +38,28 @@ public:
 private:
   juce::String label_;
   juce::Font font_;
+  juce::Colour colour_;
 };
 }  // namespace
 
-class UpdateNotice::Card : public juce::Component {
+class UpdateNotice::Card : public juce::Component, private UpdateCheck::Listener {
 public:
-  Card(UpdateNotice& owner, const UpdateInfo& info)
+  Card(UpdateNotice& owner, const UpdateInfo& info, UpdateCheck* updates)
       : owner_(owner),
+        updates_(updates),
+        info_(info),
         title_("Update available: v" + info.version),
         message_(kMessagePx, kMessageLineHeight, theme::kMuted, juce::Justification::centred),
+        status_(kMessagePx, kMessageLineHeight, theme::kWhite, juce::Justification::centred),
         download_("Download update", PillButton::Style::filled),
         close_(Icon::X, theme::kIconBoxSize, 16) {
     setOpaque(false);
     message_.setText(Html::toRichText(info.messageHtml));
     message_.onLink = [](const juce::String& href) { juce::URL(href).launchInDefaultBrowser(); };
-    download_.onClick = [url = info.url] {
+    download_.onClick = [this, url = info.url] {
       if (url.isEmpty()) help::announce("Test dialog: no update will be downloaded.");
-      else juce::URL(url).launchInDefaultBrowser();
+      else if (updates_ && updates_->update() == info_) updates_->downloadOrCancel();
+      else if (!updates_) juce::URL(url).launchInDefaultBrowser();
     };
     close_.setActive(false);
     close_.setName("Close");
@@ -67,20 +73,64 @@ public:
       addAndMakeVisible(*button);
       remind_.push_back(std::move(button));
     }
+    if (updates_) {
+      hide_.setDescription("Hide future update pop-ups. Turn Show Update Notices back on in Plugin Settings.");
+      hide_.onClick = [this] {
+        updates_->setShowNotices(false);
+        help::announce("Update notices off. You can turn them on in Plugin Settings.");
+      };
+      addAndMakeVisible(hide_);
+    }
     addAndMakeVisible(message_);
     addAndMakeVisible(download_);
+    if (updates_ && updates_->nativeOffer()) {
+      addChildComponent(status_);
+      install_.onClick = [this] {
+        if (updates_->update() == info_) updates_->install();
+      };
+      addChildComponent(install_);
+      keepPlaying_.onClick = [this] { updates_->continuePlaying(); };
+      addAndMakeVisible(keepPlaying_);
+    }
     addAndMakeVisible(close_);
+    if (updates_) updates_->addListener(this);
+    updateStatusChanged();
+  }
+
+  ~Card() override {
+    if (updates_) updates_->removeListener(this);
+  }
+
+  void updateNoticeChanged() override {}  // PluginRoot replaces the modal when the offer changes.
+  void updateStatusChanged() override {
+    if (updates_ && updates_->nativeOffer() && updates_->update() == info_) {
+      // Keep the release notes and their keyboard-focusable links intact.
+      const auto status = updates_->status();
+      status_.setText({TextRun::plain(status)});
+      status_.setVisible(status.isNotEmpty());
+      owner_.setDescription((message_.plainText() + " " + status).trim());
+      download_.setLabel(updates_->actionLabel());
+      download_.setName(updates_->actionLabel());
+      const bool ready = updates_->ready();
+      if ((ready && download_.hasKeyboardFocus(false)) || (!ready && install_.hasKeyboardFocus(false)))
+        keepPlaying_.grabKeyboardFocus();
+      download_.setVisible(!ready);
+      install_.setVisible(ready);
+      if (isShowing() && status.isNotEmpty()) help::announce(status);
+    }
     layout();
+    resized();
   }
 
   // Content-driven height: 1px border, 24px padding, 16px gaps.
   void layout() {
     const int contentW = kCardW - 2 * (1 + kCardPad);
     message_.setWidth(juce::jmin(kMessageMaxW, contentW));
+    if (status_.isVisible()) status_.setWidth(message_.getWidth());
     const int titleH = Fonts::normalLineHeight(kTitlePx);
     const int remindH = Fonts::normalLineHeight(kRemindPx);
     const int h = 2 * (1 + kCardPad) + titleH + kGap + message_.getHeight() + kGap + download_.getHeight() + kGap +
-                  remindH;
+                  remindH + (status_.isVisible() ? status_.getHeight() + kGap : 0);
     setSize(kCardW, h);
   }
 
@@ -91,13 +141,22 @@ public:
     column.removeFromTop(kGap);
     message_.setTopLeftPosition(column.getCentreX() - message_.getWidth() / 2, column.getY());
     column.removeFromTop(message_.getHeight() + kGap);
-    download_.setTopLeftPosition(column.getCentreX() - download_.getWidth() / 2, column.getY());
-    column.removeFromTop(download_.getHeight() + kGap);
-    // "Remind me in" + three links, 10px apart, centred as one row.
+    if (status_.isVisible()) {
+      status_.setTopLeftPosition(message_.getX(), column.getY());
+      column.removeFromTop(status_.getHeight() + kGap);
+    }
+    auto& action = install_.isVisible() ? install_ : download_;
+    const int extra = keepPlaying_.isVisible() ? keepPlaying_.getWidth() + kGap : 0;
+    action.setTopLeftPosition(column.getCentreX() - (action.getWidth() + extra) / 2, column.getY());
+    keepPlaying_.setTopLeftPosition(action.getRight() + kGap,
+                                   action.getBounds().getCentreY() - keepPlaying_.getHeight() / 2);
+    column.removeFromTop(action.getHeight() + kGap);
+    // Separate the permanent choice from the three temporary reminders.
     const auto remindFont = Fonts::sans(kRemindPx);
     remindLabelW_ = static_cast<int>(std::ceil(Fonts::width(remindFont, kRemindLabel)));
     int rowW = remindLabelW_;
     for (const auto& b : remind_) rowW += kRemindGap + b->getWidth();
+    if (hide_.isVisible()) rowW += 2 * kRemindGap + hide_.getWidth();
     remindRow_ = column.removeFromTop(Fonts::normalLineHeight(kRemindPx)).withSizeKeepingCentre(rowW, Fonts::normalLineHeight(kRemindPx));
     int x = remindRow_.getX() + remindLabelW_;
     for (const auto& b : remind_) {
@@ -105,6 +164,7 @@ public:
       b->setTopLeftPosition(x, remindRow_.getY());
       x += b->getWidth();
     }
+    hide_.setTopLeftPosition(x + 2 * kRemindGap, remindRow_.getY());
   }
 
   void paint(juce::Graphics& g) override {
@@ -129,20 +189,25 @@ private:
   static constexpr const char* kRemindLabel = "Remind me in";
 
   UpdateNotice& owner_;
+  UpdateCheck* updates_;
+  UpdateInfo info_;
   juce::String title_;
-  RichTextView message_;
+  RichTextView message_, status_;
   PillButton download_;
+  PillButton install_{"Install and quit", PillButton::Style::filled};
+  PillButton keepPlaying_{"Continue playing", PillButton::Style::outline};
   IconButton close_;
+  LinkButton hide_{"Don't show again", kRemindPx, theme::kLinkBlue};
   std::vector<std::unique_ptr<LinkButton>> remind_;
   juce::Rectangle<int> titleBox_, remindRow_;
   int remindLabelW_ = 0;
 };
 
-UpdateNotice::UpdateNotice(Backdrop backdrop, const UpdateInfo& info)
-    : ModalLayer(std::move(backdrop)), card_(std::make_unique<Card>(*this, info)) {
+UpdateNotice::UpdateNotice(Backdrop backdrop, const UpdateInfo& info, UpdateCheck* updates)
+    : ModalLayer(std::move(backdrop)), card_(std::make_unique<Card>(*this, info, updates)) {
   setName("update notice");
   setTitle("Update available: v" + info.version);
-  setDescription(plainText(Html::toRichText(info.messageHtml)));
+  if (getDescription().isEmpty()) setDescription(plainText(Html::toRichText(info.messageHtml)));
   onEscape = [this] { remind(kDismissDays); };
   setContent(*card_);
 }

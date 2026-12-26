@@ -2,6 +2,7 @@
 
 #include "InlineChrome.h"
 #include "core/Fonts.h"
+#include "core/Help.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
 #include "widgets/AccessibleGroup.h"
@@ -148,8 +149,19 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
       revealLogsBox_(revealLogs_, static_cast<float>(revealLogs_.preferredHeight())),
       logStatus_(juce::String(), form::kSmallPx),
       account_(services),
+      checkAutomatically_("Check for Updates", "Check automatically on open, every hour and when you sign in or out."),
+      showUpdateNotices_("Show Update Notices", "Show a pop-up when a new version is available. You can always check here."),
+      downloadAutomatically_("Download Automatically", "Get verified Windows installers from GitHub in the background."),
+      installAutomatically_("Install on Quit", "Start setup after you quit the app. Close your DAW first. Windows may ask for permission."),
+      check_("Check now", FormButton::text(form::kBodyPx, false, theme::kLinkBlue)),
+      website_("Open download page", FormButton::text(form::kBodyPx, false, theme::kLinkBlue)),
+      checkBox_(check_, static_cast<float>(check_.preferredHeight())),
+      websiteBox_(website_, static_cast<float>(website_.preferredHeight())),
+      updateStatus_(juce::String(), form::kBodyPx, theme::kMuted),
       update_({}, FormButton::cta()),
+      install_("Install and quit", FormButton::cta()),
       updateBox_(update_, static_cast<float>(update_.preferredHeight())),
+      installBox_(install_, static_cast<float>(install_.preferredHeight())),
       version_(juce::String(), form::kSmallPx, theme::kSubtle) {
   // Info Bar.
   infoBar_.onChange = [this](bool on) { services_.hints.setEnabled(on); };
@@ -243,10 +255,33 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   account_.addTo(*this);
 
   // Version / update footer.
-  footer_.add(updateBox_);
+  auto& updates = services_.updates;
+  if (updates.available()) {
+    footer_.add(checkAutomatically_);
+    checkAutomatically_.onChange = [&updates](bool on) { updates.setAutomatic(on); };
+    showUpdateNotices_.setNested();
+    checkAutomatically_.content().add(showUpdateNotices_);
+    showUpdateNotices_.onChange = [&updates](bool on) { updates.setShowNotices(on); };
+    if (updates.canDownload()) {
+      downloadAutomatically_.setNested();
+      installAutomatically_.setNested();
+      checkAutomatically_.content().add(downloadAutomatically_);
+      checkAutomatically_.content().add(installAutomatically_);
+      downloadAutomatically_.onChange = [&updates](bool on) { updates.setAutoDownload(on); };
+      installAutomatically_.onChange = [&updates](bool on) { updates.setAutoInstall(on); };
+    }
+    footer_.add(checkBox_, form::kControlGap);
+    check_.onClick = [&updates] { updates.checkNow(); };
+  }
+  footer_.add(updateStatus_, form::kControlGap);
+  footer_.add(updateBox_, form::kControlGap);
+  footer_.add(installBox_, form::kControlGap);
+  footer_.add(websiteBox_, form::kControlGap);
   footer_.add(version_, form::kControlGap);
-  update_.onClick = [this] {
-    if (const auto& u = services_.updates.update()) juce::URL(u->url).launchInDefaultBrowser();
+  update_.onClick = [&updates] { updates.downloadOrCancel(); };
+  install_.onClick = [&updates] { updates.install(); };
+  website_.onClick = [&updates] {
+    if (const auto& u = updates.update()) juce::URL(u->url).launchInDefaultBrowser();
   };
   a11y::makeGroup(footer_, "Updates");
   add(footer_);
@@ -414,11 +449,38 @@ void PluginSettingsPage::importPresets() {
 }
 
 // Version / update sit last so diagnostics stay above the footer.
+void PluginSettingsPage::updateStatusChanged() {
+  syncFooter();
+  if (isShowing() && !services_.updates.checking() && services_.updates.status().isNotEmpty())
+    help::announce(services_.updates.status());
+}
+
 void PluginSettingsPage::syncFooter() {
-  const auto& update = services_.updates.update();
-  const auto& version = services_.updates.localVersion();
-  if (update) update_.setLabel("Update to v" + update->version);
-  footer_.setShown(updateBox_, update.has_value());
+  const auto& updates = services_.updates;
+  const auto& update = updates.update();
+  const auto& version = updates.localVersion();
+  checkAutomatically_.setValue(updates.automatic());
+  checkAutomatically_.setExpanded(updates.automatic());
+  showUpdateNotices_.setValue(updates.showNotices());
+  downloadAutomatically_.setValue(updates.autoDownload());
+  installAutomatically_.setValue(updates.autoInstall());
+  if (updates.canDownload()) {
+    checkAutomatically_.content().setShown(installAutomatically_, updates.autoDownload());
+  }
+  check_.setLabel(updates.checking() ? "Checking..." : "Check now");
+  auto status = updates.status();
+  if (update) {
+    update_.setLabel(updates.nativeOffer() ? updates.actionLabel() : "Update to v" + update->version);
+    status = "Version " + update->version + " available." + (status.isEmpty() ? juce::String() : " " + status);
+  }
+  if ((!update && (update_.hasKeyboardFocus(false) || website_.hasKeyboardFocus(false))) ||
+      (install_.hasKeyboardFocus(false) && !updates.ready()) ||
+      (update_.hasKeyboardFocus(false) && updates.ready())) check_.grabKeyboardFocus();
+  updateStatus_.setText(status);
+  footer_.setShown(updateStatus_, status.isNotEmpty());
+  footer_.setShown(updateBox_, update.has_value() && !updates.ready());
+  footer_.setShown(installBox_, updates.ready());
+  footer_.setShown(websiteBox_, updates.nativeOffer());
   version_.setText("TONE3000 v" + version);
   footer_.setShown(version_, version.isNotEmpty());
   const bool footer = update.has_value() || version.isNotEmpty();

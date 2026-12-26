@@ -31467,6 +31467,32 @@
    "hasDrive": true
   },
   {
+   "id": "settings-updates",
+   "section": "settings",
+   "title": "Standalone updates",
+   "description": "Windows standalone with automatic download on and Install on Quit off.",
+   "windowsUpdates": true,
+   "chain": {"revision": 1, "standalone": true, "chain": []},
+   "localStorage": {"t3k.downloadUpdates": "true"},
+   "hasDrive": true
+  },
+  {
+   "id": "load-update-windows",
+   "section": "loading",
+   "title": "Standalone update notice",
+   "description": "Windows standalone. Download fails locally so the testbed never contacts GitHub or starts setup.",
+   "windowsUpdates": true,
+   "chain": {"revision": 1, "standalone": true, "chain": []},
+   "api": {
+    "version": {
+     "version": "1.5.0",
+     "message_html": "<p>New in 1.5.0: per-block EQ curve view, stereo chain branching, and lower CPU on Apple Silicon.</p>",
+     "url": "https://www.tone3000.com/plugin"
+    }
+   },
+   "hasDrive": false
+  },
+  {
    "id": "settings-presets",
    "section": "settings",
    "title": "Presets",

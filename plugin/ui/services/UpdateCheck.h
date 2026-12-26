@@ -7,14 +7,12 @@
 //
 // - Off entirely unless the build sets T3K_UPDATE_NOTICE (forks skip it).
 // - Never blocks: the reply lands whenever the session gets it.
-// - Any failure (offline, 404, bad payload) is silently ignored.
+// - Background failures are quiet. A manual check reports errors in Settings.
 //
 // Dismissing the notice snoozes it for 1, 7 or 30 days (per machine). The
-// snooze is UI-only: the endpoint is still polled on the same cadence, and
-// only the modal is held back. There is no "skip this version": every snooze
-// expires and the notice comes back (on the next check) until the user
-// updates. A snoozed update still shows in Settings (`update()` ignores the
-// snooze).
+// endpoint is still polled on the same cadence while checks are enabled.
+// A reminder also defers automatic download and installation. "Don't show
+// again" only hides notices. The update stays available in Settings.
 #pragma once
 
 #include <juce_core/juce_core.h>
@@ -24,6 +22,7 @@
 
 #include "ToneSession.h"
 #include "UiPrefs.h"
+#include "UpdateInstaller.h"
 #include "core/AsyncScope.h"
 
 namespace t3k::ui {
@@ -39,7 +38,7 @@ struct UpdateInfo {
   bool operator!=(const UpdateInfo& o) const { return !(*this == o); }
 };
 
-class UpdateCheck : private ToneSession::Listener, private juce::Timer {
+class UpdateCheck : private ToneSession::Listener, private UiPrefs::Listener, private juce::Timer {
 public:
   // Re-check cadence while the editor stays open.
   static constexpr int kRecheckMs = 60 * 60 * 1000;
@@ -47,9 +46,11 @@ public:
   struct Listener {
     virtual ~Listener() = default;
     virtual void updateNoticeChanged() = 0;
+    virtual void updateStatusChanged() {}
   };
 
-  UpdateCheck(ToneSession& session, UiPrefs& prefs, const juce::String& localVersion, bool enabled);
+  UpdateCheck(ToneSession& session, UiPrefs& prefs, const juce::String& localVersion, bool enabled,
+              UpdateInstaller::Download download = {});
   ~UpdateCheck() override;
 
   // The update to show in the startup modal; empty once snoozed.
@@ -59,6 +60,39 @@ public:
   const juce::String& localVersion() const { return localVersion_; }
 
   void remindLater(int days);
+  void continuePlaying();
+  bool available() const { return enabled_; }
+  bool automatic() const { return enabled_ && prefs_.getBool(UiPrefs::kCheckUpdates, true); }
+  bool showNotices() const { return enabled_ && prefs_.getBool(UiPrefs::kShowUpdateNotices, true); }
+  void setShowNotices(bool on) { if (enabled_) prefs_.setBool(UiPrefs::kShowUpdateNotices, on); }
+  bool canDownload() const { return enabled_ && download_ != nullptr; }
+  bool autoDownload() const;
+  bool autoInstall() const;
+  void setAutomatic(bool on);
+  void setAutoDownload(bool on);
+  void setAutoInstall(bool on);
+  void checkNow();
+  bool checking() const { return checking_; }
+  bool downloading() const { return cancel_ != nullptr; }
+  bool ready() const { return package_ != nullptr; }
+  bool nativeOffer() const;
+  juce::String status() const;
+  juce::String actionLabel() const;
+  void downloadOrCancel();
+  void install();
+
+  // JUCE deletes this after the standalone holder and its settings have
+  // shut down. Tests can also own and finish it explicitly.
+  struct ExitTask final : juce::DeletedAtShutdown {
+    ~ExitTask() override;
+    std::unique_ptr<juce::ThreadPool> worker;
+    std::shared_ptr<UpdateInstaller> package;
+  };
+  std::unique_ptr<ExitTask> prepareToQuit();
+  std::function<void()> quitAfterLaunch;
+
+  // Only public, stable, canonical x.y.z releases have installer support.
+  static bool stableVersion(const juce::String& version);
 
   void addListener(Listener* l) { listeners_.add(l); }
   void removeListener(Listener* l) { listeners_.remove(l); }
@@ -74,17 +108,27 @@ public:
   static std::optional<UpdateInfo> parsePayload(const juce::var& body);
 
 private:
-  void sessionChanged() override { check(); }
-  void timerCallback() override { check(); }
-  void check();
+  void sessionChanged() override;
+  void prefChanged(const juce::String& key) override;
+  void timerCallback() override { check(false); }
+  void check(bool manual);
+  void discard();
+  void startDownload(bool automatic);
+  void notifyStatus();
   juce::int64 snoozeUntil() const;
 
   ToneSession& session_;
   UiPrefs& prefs_;
   juce::String localVersion_;
   bool enabled_;
+  bool checking_ = false, manualCheck_ = false, automaticTransfer_ = false, installRevoked_ = false;
+  juce::String status_, hiddenVersion_, cancelledVersion_;
+  UpdateInstaller::Download download_;
+  std::unique_ptr<juce::ThreadPool> worker_;
+  std::shared_ptr<std::atomic<bool>> cancel_;
+  std::shared_ptr<UpdateInstaller> package_;
   std::optional<UpdateInfo> notice_, update_;
-  AsyncScope scope_;
+  AsyncScope scope_, transfer_;
   juce::ListenerList<Listener> listeners_;
 };
 
