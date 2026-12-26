@@ -184,6 +184,56 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# Preserve integer LV2 values across the host's normalised parameter API.
+if (NOT HEADLESS AND (WIN32 OR CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$"))
+    find_package(Git REQUIRED)
+    set(_lv2_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/juce-lv2-integer-controls.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_lv2_patch}")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --reverse --check "${_lv2_patch}"
+        WORKING_DIRECTORY "${LIB_DIR}/juce"
+        RESULT_VARIABLE _lv2_patched
+        ERROR_QUIET
+    )
+    if (NOT _lv2_patched STREQUAL "0")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change "${_lv2_patch}"
+            WORKING_DIRECTORY "${LIB_DIR}/juce"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+    endif()
+endif()
+
+# JUCE creates the LADSPA handle before the instance knows its sample rate.
+# Supply the requested rate at construction, before any control ports bind.
+# JUCE processes in place, so refuse descriptors that forbid it.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_ladspa "${LIB_DIR}/juce/modules/juce_audio_processors_headless/format_types/juce_LADSPAPluginFormatHeadless.cpp")
+    file(READ "${_ladspa}" _source)
+    if (NOT _source MATCHES "T3K_LADSPA_HOST_RATE")
+        string(REPLACE "LADSPAPluginInstance (const LADSPAModuleHandle::Ptr& m)"
+                       "LADSPAPluginInstance (const LADSPAModuleHandle::Ptr& m, double hostRate)"
+                       _source "${_source}")
+        string(REPLACE "new LADSPAPluginInstance (module)" "new LADSPAPluginInstance (module, sampleRate)"
+                       _source "${_source}")
+        string(REPLACE "const auto sampleRate = getSampleRate() > 0 ? getSampleRate()"
+                       [=[// T3K_LADSPA_HOST_RATE
+        if (LADSPA_IS_INPLACE_BROKEN (plugin->Properties))
+        {
+            --insideLADSPACallback;
+            return;
+        }
+
+        const auto sampleRate = hostRate > 0 ? hostRate]=]
+                       _source "${_source}")
+        string(FIND "${_source}" "module, sampleRate)" _call)
+        if (_call LESS 0 OR NOT _source MATCHES "double hostRate" OR NOT _source MATCHES "T3K_LADSPA_HOST_RATE")
+            message(FATAL_ERROR "The JUCE LADSPA adapter changed. Check the sample rate and in-place processing patch.")
+        endif()
+        file(WRITE "${_ladspa}" "${_source}")
+    endif()
+endif()
+
 # iOS: the explicit-rate shortcut skips the normal scan's final rate
 # negotiation/readback. Pimpl starts at 44.1 kHz, so a 48 kHz USB route can
 # leave updateAvailableBufferSizes using a stale rate. Keep that final step

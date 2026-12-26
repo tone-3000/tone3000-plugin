@@ -378,6 +378,47 @@ ChainBlock& TONE3000Processor::placeToneBlock(std::unique_ptr<ChainBlock> block,
   return placed;
 }
 
+std::string TONE3000Processor::addPlugin(HostedPlugin::Ptr plugin, const std::string& targetInsertId) {
+  if (!supportsHostedPlugins() || !plugin || !plugin->ready()) return {};
+  if (std::find(livePlugins.begin(), livePlugins.end(), plugin) != livePlugins.end()) return {};
+
+  // An open browser may outlive its insert (undo, preset switch, mono).
+  // Check before allocating or requesting a fade, then again at the splice.
+  const auto canInsert = [&] {
+    if (targetInsertId.empty())
+      return true;
+    for (const auto side : kChainSides) {
+      const auto& blocks = lane(side);
+      const int slot = slotIndexIn(blocks, targetInsertId);
+      if (slot >= 0)
+        return laneLive(side) && isInsertBlock(blocks[static_cast<size_t>(slot)]);
+    }
+    return false;
+  };
+  {
+    juce::ScopedLock lock(chainMutex);
+    if (!canInsert())
+      return {};
+  }
+
+  const auto id = juce::Uuid().toString().toStdString();
+  auto block = std::make_unique<ChainBlock>(id, ChainBlockType::VST3);
+  block->plugin = plugin;
+  block->loaded = true;
+  block->normalizeEnabled = false;
+  ChainEditFade fade(*this);
+  juce::ScopedLock lock(chainMutex);
+  if (!canInsert())
+    return {};
+  prepareBlockForChainRate(*block);
+  livePlugins.push_back(std::move(plugin));
+  pushChainHistory();
+  placeToneBlock(std::move(block), targetInsertId);
+  refreshEffectTailLength();
+  bumpChainRevision();
+  return id;
+}
+
 std::string TONE3000Processor::loadTone(const juce::String& toneJsonString,
                                         const std::string& targetInsertId) {
   juce::ScopedLock lock(chainMutex);
@@ -411,12 +452,17 @@ std::string TONE3000Processor::landToneBlock(std::unique_ptr<ChainBlock> block,
   alignLaneLengths();
 
   bumpChainRevision();
-  queueActiveModelLoad(*findBlockById(newId));
+  auto& landed = *findBlockById(newId);
+  if (isModel(landed.type))
+    queueActiveModelLoad(landed);
+  else
+    refreshEffectTailLength();
   return newId;
 }
 
-std::string TONE3000Processor::duplicateChainBlock(const std::string& sourceBlockId,
-                                                   const juce::String& side, int index) {
+std::string TONE3000Processor::duplicateChainBlock(std::string sourceBlockId,
+                                                  juce::String side, int index) {
+  if (!capturePluginStates()) return {};
   // Structural like reorder/move (a whole new block splices into the running
   // chain), so mute-splice instead of relying on one block's wet fade.
   ChainEditFade editFade(*this);
@@ -444,12 +490,14 @@ std::string TONE3000Processor::duplicateChainBlock(const std::string& sourceBloc
   const std::string newId = juce::Uuid().toString().toStdString();
   auto clone = std::make_unique<ChainBlock>(newId, source->type);
   applyBlockSettings(*clone, serializeBlockSettings(*source));
-  setToneOnBlock(*clone, source->toneId, source->toneJson, source->toneVar);
-  clone->activeModelId = source->activeModelId;
-  clone->modelCache = source->modelCache;
-  clone->loaded = false;
-  clone->modelLoading = true;
-  clone->applyDefaultMixOnLoad = false;  // the copied mix is a setting, not a default
+  if (isModel(clone->type)) {
+    setToneOnBlock(*clone, source->toneId, source->toneJson, source->toneVar);
+    clone->activeModelId = source->activeModelId;
+    clone->modelCache = source->modelCache;
+    clone->loaded = false;
+    clone->modelLoading = true;
+    clone->applyDefaultMixOnLoad = false;  // the copied mix is a setting, not a default
+  }
 
   landToneBlock(std::move(clone), side, index);
   DBG("Duplicated block " << sourceBlockId << " -> " << newId << " (" << side << " @ " << index
@@ -457,7 +505,8 @@ std::string TONE3000Processor::duplicateChainBlock(const std::string& sourceBloc
   return newId;
 }
 
-bool TONE3000Processor::copyChainBlock(const std::string& blockId) {
+bool TONE3000Processor::copyChainBlock(std::string blockId) {
+  if (!capturePluginStates()) return false;
   juce::ScopedLock lock(chainMutex);
 
   const ChainBlock* source = findBlockById(blockId);
@@ -504,14 +553,16 @@ std::string TONE3000Processor::pasteChainBlock(const juce::String& side, int ind
       chainBlockTypeFromString(blockClipboardSettings.getProperty("type").toString());
   auto block = std::make_unique<ChainBlock>(newId, type);
   applyBlockSettings(*block, blockClipboardSettings);
-  const juce::String toneJson = blockClipboardSettings.getProperty("toneJson").toString();
-  setToneOnBlock(*block, blockClipboardSettings.getProperty("toneId", 0), toneJson,
-                 juce::JSON::parse(toneJson));
-  block->activeModelId = blockClipboardSettings.getProperty("activeModelId", 0);
-  block->modelCache = blockClipboardModelCache;
-  block->loaded = false;
-  block->modelLoading = true;
-  block->applyDefaultMixOnLoad = false;  // the copied mix is a setting, not a default
+  if (isModel(block->type)) {
+    const juce::String toneJson = blockClipboardSettings.getProperty("toneJson").toString();
+    setToneOnBlock(*block, blockClipboardSettings.getProperty("toneId", 0), toneJson,
+                   juce::JSON::parse(toneJson));
+    block->activeModelId = blockClipboardSettings.getProperty("activeModelId", 0);
+    block->modelCache = blockClipboardModelCache;
+    block->loaded = false;
+    block->modelLoading = true;
+    block->applyDefaultMixOnLoad = false;  // the copied mix is a setting, not a default
+  }
 
   landToneBlock(std::move(block), side, index);
   DBG("Pasted clipboard block -> " << newId << " (" << side << " @ " << index << ")");
@@ -522,8 +573,8 @@ bool TONE3000Processor::swapTone(const std::string& blockId, const juce::String&
   juce::ScopedLock lock(chainMutex);
 
   ChainBlock* block = findBlockById(blockId);
-  if (block == nullptr || block->type == ChainBlockType::INSERT) {
-    DBG("swapTone: block not found or is insert block: " << blockId);
+  if (block == nullptr || !isModel(block->type)) {
+    DBG("swapTone: no model at block: " << blockId);
     return false;
   }
 
@@ -581,7 +632,7 @@ bool TONE3000Processor::beginAudition(const juce::String& toneJsonString,
     // Already auditioning: the next tone takes over the same block.
     retoneBlock(*block, parsed);
   } else if (ChainBlock* target = findBlockById(targetId);
-             target != nullptr && target->type != ChainBlockType::INSERT) {
+             target != nullptr && isModel(target->type)) {
     audition = Audition{target->id, detachCommittedTone(*target)};
     retoneBlock(*target, parsed);
     block = target;
@@ -686,7 +737,7 @@ bool TONE3000Processor::refreshToneMetadata(const juce::String& toneJsonString) 
   bool changed = false;
   for (auto& l : lanes) {
     for (auto& block : l) {
-      if (block->type == ChainBlockType::INSERT || block->toneId != toneId)
+      if (!isModel(block->type) || block->toneId != toneId)
         continue;
       // Local tones have no catalog behind them; a same-id API tone is a
       // different thing entirely and must never overwrite one.
@@ -725,7 +776,7 @@ bool TONE3000Processor::switchModel(const std::string& blockId, int modelId,
     return false;
   }
 
-  if (!block->toneVar.isObject()) {
+  if (!isModel(block->type) || !block->toneVar.isObject()) {
     DBG("Block has no parsed tone metadata");
     return false;
   }
@@ -787,11 +838,12 @@ bool TONE3000Processor::switchModel(const std::string& blockId, int modelId,
   return true;
 }
 
-bool TONE3000Processor::removeChainBlock(const std::string& blockId) {
+bool TONE3000Processor::removeChainBlock(std::string blockId) {
+  capturePluginStates();
   // Removal is bypass, so glide the block's wet mix to bypass first; then
   // detaching it is inaudible. Bounded wait (~one fade; skipped when audio
   // is stopped), on the message thread, imperceptible for a click gesture.
-  requestSwapFadeAndWait(blockId);
+  requestSwapFadeAndWait(blockId, false, true);
 
   // Detached under the lock, destroyed after releasing it: engine teardown
   // (NAM graph, convolution state) is heavy and the audio thread may be
@@ -825,6 +877,7 @@ bool TONE3000Processor::removeChainBlock(const std::string& blockId) {
     DBG("Failed to remove chain block: " << blockId << " (not found)");
     return false;
   }
+  if (removed->plugin) triggerAsyncUpdate();
 
   DBG("Removed chain block: " << blockId);
   return true;
@@ -948,7 +1001,7 @@ void TONE3000Processor::markBlockLoadFailed(const std::string& blockId) {
   requestSwapFadeAndWait(blockId);
 
   juce::ScopedLock lock(chainMutex);
-  if (ChainBlock* block = findBlockById(blockId)) {
+  if (ChainBlock* block = findBlockById(blockId); block && isModel(block->type)) {
     juce::Logger::writeToLog("[ModelLoader] Load failed for block " + juce::String(blockId) +
                              ", showing retry");
     block->loaded = false;
@@ -965,7 +1018,7 @@ void TONE3000Processor::markBlockLoadFailed(const std::string& blockId) {
 bool TONE3000Processor::retryModelLoad(const std::string& blockId) {
   juce::ScopedLock lock(chainMutex);
   ChainBlock* block = findBlockById(blockId);
-  if (block == nullptr || block->type == ChainBlockType::INSERT || !block->loadFailed)
+  if (block == nullptr || !isModel(block->type) || !block->loadFailed)
     return false;
 
   block->loadFailed = false;
@@ -980,6 +1033,12 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
                                              const juce::String& modelName, ChainBlockType type) {
   DBG("[Background] Loading tone for block: " << blockId);
 
+  {
+    juce::ScopedLock lock(chainMutex);
+    const auto* block = findBlockById(blockId);
+    if (!block || !isModel(block->type))
+      return;
+  }
   std::vector<uint8_t> modelData = fetchModelFromUrl(modelUrl);
   if (modelData.empty()) {
     DBG("[Background] Failed to fetch model from URL");
@@ -994,7 +1053,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr) {
+    if (block == nullptr || !isModel(block->type)) {
       juce::Logger::writeToLog("[Background] Tone load dropped, block not found: " +
                                juce::String(blockId));
       return;
@@ -1018,7 +1077,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
     juce::ScopedLock lock(chainMutex);
 
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr) {
+    if (block == nullptr || !isModel(block->type)) {
       DBG("[Background] Block not found after prepare: " << blockId);
       return;
     }
@@ -1058,7 +1117,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     juce::ScopedLock lock(chainMutex);
 
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr) {
+    if (block == nullptr || !isModel(block->type)) {
       juce::Logger::writeToLog("[Background] Load dropped, block not found: " + juce::String(blockId));
       return;
     }
@@ -1118,7 +1177,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     juce::ScopedLock lock(chainMutex);
 
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr) {
+    if (block == nullptr || !isModel(block->type)) {
       DBG("[Background] Block was removed during fetch/install");
       return;
     }
@@ -1169,6 +1228,8 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   struct BlockRow {
     juce::String id;
     bool isInsert = false;
+    bool plugin = false;
+    juce::String pluginName, pluginFormat;
     juce::var toneSummary;
     int toneId = 0;
     int activeModelId = 0;
@@ -1248,6 +1309,11 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
           out.push_back(std::move(row));
           continue;
         }
+        if (block->plugin) {
+          row.plugin = true;
+          row.pluginName = block->plugin->title();
+          row.pluginFormat = block->plugin->formatName();
+        }
         row.toneSummary = block->toneSummary;
         row.toneId = block->toneId;
         row.activeModelId = block->activeModelId;
@@ -1325,24 +1391,30 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
         continue;
       }
 
-      item->setProperty("kind", "tone");
+      if (row.plugin) {
+        item->setProperty("kind", "vst3");
+        item->setProperty("pluginName", row.pluginName);
+        item->setProperty("pluginFormat", row.pluginFormat);
+      } else {
+        item->setProperty("kind", "tone");
 
-      // Slim tone summary, nested (not spread) so runtime fields never
-      // collide with tone fields. Built once when the tone was set (see
-      // makeToneSummary) and shipped by reference.
-      juce::var toneVar = row.toneSummary;
-      if (!toneVar.isObject()) {
-        // Corrupt toneJson: emit a minimal stand-in so the UI's `tone`
-        // field is always an object.
-        juce::DynamicObject::Ptr fallback = new juce::DynamicObject();
-        fallback->setProperty("id", row.toneId);
-        fallback->setProperty("title", "Tone " + juce::String(row.toneId));
-        fallback->setProperty("models", juce::Array<juce::var>());
-        toneVar = juce::var(fallback.get());
+        // Slim tone summary, nested (not spread) so runtime fields never
+        // collide with tone fields. Built once when the tone was set (see
+        // makeToneSummary) and shipped by reference.
+        juce::var toneVar = row.toneSummary;
+        if (!toneVar.isObject()) {
+          // Corrupt toneJson: emit a minimal stand-in so the UI's `tone`
+          // field is always an object.
+          juce::DynamicObject::Ptr fallback = new juce::DynamicObject();
+          fallback->setProperty("id", row.toneId);
+          fallback->setProperty("title", "Tone " + juce::String(row.toneId));
+          fallback->setProperty("models", juce::Array<juce::var>());
+          toneVar = juce::var(fallback.get());
+        }
+        item->setProperty("tone", toneVar);
+
+        item->setProperty("activeModelId", row.activeModelId);
       }
-      item->setProperty("tone", toneVar);
-
-      item->setProperty("activeModelId", row.activeModelId);
       item->setProperty("loaded", row.loaded);
       item->setProperty("loadFailed", row.loadFailed);
       item->setProperty("modelLoading", row.modelLoading);
@@ -1744,7 +1816,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
 
   // Validate before recording history, so failed calls never leave an entry.
   const bool isContinuous = param == "inputGain" || param == "outputGain" || param == "mix";
-  const bool isKnown = isContinuous || param == "enabled" || param == "normalize";
+  const bool isKnown = isContinuous || param == "enabled" || (param == "normalize" && !block->plugin);
   if (!isKnown) {
     DBG("setBlockParam: unknown param: " << param);
     return false;
@@ -1756,6 +1828,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
 
   if (param == "enabled") {
     block->enabled = value > 0.5;
+    if (block->plugin) refreshEffectTailLength();
   } else if (param == "normalize") {
     block->normalizeEnabled = value > 0.5;
   } else if (param == "inputGain") {

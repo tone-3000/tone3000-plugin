@@ -6,6 +6,9 @@
 //   eq:    BlockEqView, edge to edge
 //   info:  smaller artwork + ToneMeta with BlockInfoPanel; grows past the
 //          fixed height and the owner scrolls it.
+// A hosted effect (desktop standalone) shows its own editor in the centre
+// column. Oversized editors scroll inside the card so Mix and the level
+// knobs stay put. Closing a detached editor brings it back to the card.
 // Controls hold optimistic values and native converges via chain resyncs
 // (setBlock). Catalog metadata (info panel, favorite, model list) is fetched
 // from TONE3000 through the session and never written into chain state;
@@ -22,6 +25,7 @@
 
 #include "BlockEqView.h"
 #include "ToneMeta.h"
+#include "backend/Backend.h"
 #include "core/AsyncScope.h"
 #include "model/ChainState.h"
 #include "model/Tone.h"
@@ -62,6 +66,7 @@ public:
   // A chain resync: same block, fresher fields.
   void setBlock(const ChainItem& block, bool namDownstream);
   const std::string& blockId() const { return block_.blockId; }
+  bool isPlugin() const { return block_.isPlugin(); }
 
   // Info view open/closed: the owner drops the meter-band pads so the card
   // can scroll to the faceplate, and lets the card grow.
@@ -87,6 +92,12 @@ private:
 
   void buildHeader();
   void buildBody();
+  void buildPluginControls();
+  void syncPluginControls();
+  void togglePluginWindow();
+  PluginView::Place pluginPlace() const;
+  // The tone view shows the vendor editor itself.
+  bool showsPluginView() const;
   void layoutHeader(juce::Rectangle<int> header);
   void layoutToneBody(juce::Rectangle<int> body);
   int layoutInfoBody(juce::Rectangle<int> body);
@@ -104,7 +115,7 @@ private:
   // downloads); a local tone can still be a TONE3000 tone (inCatalog).
   bool isLocal() const { return block_.tone.local; }
   // The tone has a TONE3000 page: info, share and favorite apply.
-  bool inCatalog() const { return block_.tone.inCatalog(); }
+  bool inCatalog() const { return !block_.isPlugin() && block_.tone.inCatalog(); }
   bool authenticated() const { return services_.session.authenticated(); }
   bool modelBusy() const { return block_.modelLoading || (!block_.loaded && !block_.loadFailed); }
   bool showsNormalize() const;
@@ -135,6 +146,9 @@ private:
   std::unique_ptr<SegmentedText> size_;
   int sizeSignature_ = -1;
   std::unique_ptr<Indicator> calibration_;
+  std::unique_ptr<class PillButton> editor_;
+  std::unique_ptr<class PluginPicker> reconnect_;
+  ChromeIconButton popOut_{Icon::ExternalLink, ChromeIconButton::Tone::plain, help::Key::pluginPopOut};
   a11y::AccessibleGroup eqPill_{"EQ"};
   ChromeIconButton eqPower_{Icon::Power, ChromeIconButton::Tone::power, help::Key::eqPower};
   DimGroup preGroup_;
@@ -163,6 +177,7 @@ private:
   ModelSelect select_;
   BusyOverlay infoBusy_{BusyOverlay::Align::centre};
   std::unique_ptr<BlockEqView> eqEditor_;
+  std::unique_ptr<PluginView> pluginView_;  // the vendor editor, where the backend hosts one
 
   // Optimistic UI state
   bool enabled_ = true, normalizeOn_ = true, slimFull_ = false;

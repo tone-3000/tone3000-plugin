@@ -15,6 +15,7 @@
 #include <optional>
 #include <vector>
 
+#include "core/AsyncScope.h"
 #include "core/Result.h"
 #include "model/AudioSearch.h"
 #include "model/Tone.h"
@@ -164,13 +165,15 @@ public:
   // loadable model embedded, and a fresh token pushed to native before the
   // reply.
   virtual void resolveTone(int toneId, Reply<Tone> reply) = 0;
-  // A tone picked in the browser: resolved, then onToneSelected. `done`
-  // reports failure (the card shows a pick error).
-  void selectTone(int toneId, Done done) {
-    resolveTone(toneId, [this, done = std::move(done)](Result<Tone> tone) {
+  // A late reply must never consume the next browser's insert or swap.
+  // Guard the landing and the completion separately: onToneSelected can
+  // itself close the browser that owns the completion.
+  void selectTone(int toneId, const AsyncScope& scope, Done done) {
+    if (done) done = scope.wrap(std::move(done));
+    resolveTone(toneId, scope.wrap([this, done = std::move(done)](Result<Tone> tone) {
       if (tone && onToneSelected) onToneSelected(*tone);
       if (done) done(tone ? juce::String() : tone.error);
-    });
+    }));
   }
 
   // Native downloads

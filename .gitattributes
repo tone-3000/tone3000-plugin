@@ -1,3 +1,6 @@
 # Preset files are magic-prefixed binary ValueTree streams; never diff,
 # merge, or EOL-convert them.
 *.t3kpreset binary
+
+# Keep unified diff context lines intact when git apply runs on Windows.
+cmake/patches/juce-lv2-integer-controls.patch text eol=lf

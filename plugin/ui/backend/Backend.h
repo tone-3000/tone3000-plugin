@@ -10,10 +10,28 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace t3k::ui {
+
+// A hosted effect's own editor inside its block card (Windows standalone).
+// The vendor draws into a native window, so the view clips it to the part
+// of the card the user can see and scrolls an editor that does not fit.
+class PluginView : public juce::Component {
+public:
+  // inside: the editor shows in this view. window: it has its own window.
+  // none: the effect is offline or still loading.
+  enum class Place { inside, window, none };
+  virtual Place place() const = 0;
+  // Move the editor to its own window, or close that window and show it here.
+  virtual void popOut() = 0;
+  virtual void bringBack() = 0;
+  // Only the location of the editor changes the card layout.
+  std::function<void()> onChanged;
+};
 
 class Backend {
 public:
@@ -45,6 +63,14 @@ public:
   // Chain mutations
   // Returns the new block id, "" on failure.
   virtual std::string loadTone(const juce::String& toneJson, const std::string& targetInsertId) = 0;
+  virtual bool supportsHostedPlugins() const { return false; }
+  virtual juce::Array<juce::File> installedPlugins() const { return {}; }
+  virtual std::string addPlugin(const juce::File&, const std::string&, juce::String&) { return {}; }
+  virtual bool reconnectPlugin(const std::string&, const juce::File&, juce::String&) { return false; }
+  virtual bool showPlugin(const std::string&) { return false; }
+  // The block's editor for its card, or null where effects have no inline
+  // editor. The view follows the block through reconnect and undo.
+  virtual std::unique_ptr<PluginView> createPluginView(const std::string&) { return {}; }
   // { blockId } or a user-facing { error }.
   virtual juce::var loadLocalTonePath(const juce::File& source, const std::string& targetInsertId) = 0;
   virtual juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,

@@ -389,6 +389,10 @@ target_sources(${PROJECT_NAME}
         src/PresetManager.cpp
         include/Processor.h
         src/Processor.cpp
+        src/HostedPlugin.cpp
+        include/HostedEditorLayout.h
+        src/HostedEditorLayout.cpp
+        src/ProcessorPlugins.cpp
         include/MidiMapper.h
         src/MidiMapper.cpp
         src/ProcessorChain.cpp
@@ -421,6 +425,8 @@ if (NOT HEADLESS)
         PRIVATE
             ui/backend/ProcessorBackend.h
             ui/backend/ProcessorBackend.cpp
+            ui/backend/HostedPluginView.h
+            ui/backend/HostedPluginView.cpp
             ui/NativeEditor.h
             ui/NativeEditor.cpp
     )
@@ -501,6 +507,20 @@ target_include_directories(${PROJECT_NAME}
 # Defined here too because NAM is linked as a whole-archive flag on
 # macOS/Linux, which doesn't propagate the NAM target's definitions.
 target_compile_definitions(${PROJECT_NAME} PRIVATE NAM_ENABLE_A2_FAST)
+# Only desktop standalone offers inserts. The other wrappers share this
+# target but always restore offline slots (see supportsHostedPlugins).
+if(NOT HEADLESS AND (WIN32 OR CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$"))
+    target_compile_definitions(${PROJECT_NAME} PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_LV2=1)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        target_compile_definitions(${PROJECT_NAME} PRIVATE JUCE_PLUGINHOST_AU=1)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_path(T3K_LADSPA_INCLUDE_DIR ladspa.h)
+        if(T3K_LADSPA_INCLUDE_DIR)
+            target_include_directories(${PROJECT_NAME} PRIVATE ${T3K_LADSPA_INCLUDE_DIR})
+            target_compile_definitions(${PROJECT_NAME} PRIVATE JUCE_PLUGINHOST_LADSPA=1)
+        endif()
+    endif()
+endif()
 
 # JUCE modules used
 target_link_libraries(${PROJECT_NAME}
