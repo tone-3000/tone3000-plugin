@@ -737,7 +737,7 @@ juce::String StandaloneAudioSettings::applyRememberedOrPreferredSetup() {
   if ((!saved.isObject() || !applyRememberedSetup(saved)) && dm->getCurrentAudioDevice() != nullptr)
     applyPreferredSetup();
   repairStereoOutputPair();
-  const auto* device = dm->getCurrentAudioDevice();
+  auto* device = dm->getCurrentAudioDevice();
   if (device == nullptr || !device->isOpen())
     return "The audio device couldn't be opened.";
   return {};
