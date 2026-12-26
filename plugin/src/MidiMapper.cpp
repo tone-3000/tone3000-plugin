@@ -1,5 +1,7 @@
 #include "MidiMapper.h"
 
+#include <utility>
+
 // Audio inserts may receive parameter automation without any MIDI buffer.
 // Off is distinct from 0 so an untouched lane cannot select the first preset
 // or move a mapped gain. Only the host stores these transient commands.
@@ -16,6 +18,7 @@ public:
                               })),
         changed(dirty) {}
 
+  bool isDiscrete() const override { return true; }
   void valueChanged(int) override { changed.store(true); }
 
   // Under mapLock. Hosts may resend a constant value every callback.

@@ -439,6 +439,120 @@ TEST(MidiExpressionTest, SharedHeadHasOneAddressAndRestoresDoNotReplayOldWrites)
   EXPECT_NEAR(map.blockParameter("rightBlock2Mix")->getValue(), 0.75f, 1e-6f);
 }
 
+juce::RangedAudioParameter* hostLane(juce::AudioProcessor& proc, const juce::String& id) {
+  for (auto* p : proc.getParameters())
+    if (auto* lane = dynamic_cast<juce::RangedAudioParameter*>(p); lane && lane->paramID == id)
+      return lane;
+  return nullptr;
+}
+
+TEST(MidiAutomationTest, IndependentLanesDriveRangesAndSwitchesWithoutMidi) {
+  TONE3000Processor proc;
+  auto& map = proc.midiMapper;
+  map.setAdvanced(true);
+  map.setChannelFilter(4);
+  ASSERT_TRUE(map.setExpression("inputLevel", 11, 80, 20));
+  ASSERT_TRUE(map.setCcMapping("outputLevel", 0));
+  ASSERT_TRUE(map.setCcMapping("gateEnabled", 127));
+  auto* pedal = hostLane(proc, "midiCC11");
+  auto* level = hostLane(proc, "midiCC0");
+  auto* gate = hostLane(proc, "midiCC127");
+  ASSERT_NE(pedal, nullptr);
+  ASSERT_NE(level, nullptr);
+  ASSERT_NE(gate, nullptr);
+  EXPECT_EQ(pedal->getText(pedal->getDefaultValue(), 32), "Off");
+  EXPECT_EQ(gate->getVersionHint(), 284);
+  EXPECT_FALSE(map.setCcMapping("midiCC0", 11));  // no feedback loops
+  auto* input = proc.parameters.getParameter("inputLevel");
+  auto* output = proc.parameters.getParameter("outputLevel");
+  ASSERT_NE(output, nullptr);
+  const bool initial = paramValue(proc, "gateEnabled") > 0.5f;
+  map.startLearn("toneBass");
+  pedal->setValueNotifyingHost(pedal->getValueForText("0"));
+  level->setValueNotifyingHost(level->getValueForText("127"));
+  for (int v : {0, 32, 63, 64, 80, 127, 127, 64, 0}) {
+    gate->setValueNotifyingHost(gate->convertTo0to1(static_cast<float>(v)));
+    map.processMidi({});
+  }
+  EXPECT_EQ(map.getState()["learnTargetId"].toString(), "toneBass");
+  EXPECT_NEAR(input->getValue(), 0.8f, 1e-4f);
+  EXPECT_NEAR(output->getValue(), 1.0f, 1e-4f);
+  EXPECT_NE(paramValue(proc, "gateEnabled") > 0.5f, initial);
+  map.cancelLearn();
+  gate->setValueNotifyingHost(1.0f);
+  pedal->setValueNotifyingHost(1.0f);
+  map.processMidi({});
+  EXPECT_EQ(paramValue(proc, "gateEnabled") > 0.5f, initial);
+  EXPECT_NEAR(input->getValue(), 0.2f, 1e-4f);
+  map.processMidi(ccEvent(11, 0, 1));
+  EXPECT_NEAR(input->getValue(), 0.2f, 1e-4f);
+  map.processMidi(ccEvent(11, 0, 4));
+  EXPECT_NEAR(input->getValue(), 0.8f, 1e-4f);
+}
+
+TEST(MidiAutomationTest, AbsolutePowerFollowsEditsUndoAndStoppedSessionRestore) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  seedStereoChains(proc, {"cab"}, {"right"});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  auto* left = hostLane(proc, "blockPower1");
+  auto* right = hostLane(proc, "rightBlockPower1");
+  ASSERT_NE(left, nullptr);
+  ASSERT_NE(right, nullptr);
+  EXPECT_TRUE(left->isBoolean());
+  EXPECT_TRUE(left->isAutomatable());
+  EXPECT_EQ(left->getVersionHint(), 132);
+  EXPECT_FALSE(proc.midiMapper.advancedEnabled());
+  ASSERT_TRUE(proc.setBlockParam("cab", "enabled", 0.0));
+  EXPECT_EQ(left->getValue(), 0.0f);
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_EQ(left->getValue(), 1.0f);
+  juce::AudioBuffer<float> block(2, 512);
+  juce::MidiBuffer empty;
+  for (int i = 0; i < 2; ++i) {
+    block.clear();
+    left->setValueNotifyingHost(0.0f);
+    proc.processBlock(block, empty);
+  }
+  const auto state = proc.getChainState(-1);
+  EXPECT_FALSE(static_cast<bool>((*state["chain"].getArray())[0]["params"]["enabled"]));
+  EXPECT_FALSE(static_cast<bool>(state["canUndo"]));
+  EXPECT_EQ(right->getValue(), 1.0f);
+  right->setValueNotifyingHost(0.0f);
+  juce::MemoryBlock session;
+  proc.getStateInformation(session);
+  left->setValueNotifyingHost(1.0f);
+  proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+  EXPECT_EQ(left->getValue(), 0.0f);
+  EXPECT_EQ(right->getValue(), 0.0f);
+  proc.setStereoMode(false);
+  right->setValueNotifyingHost(1.0f);
+  proc.setStereoMode(true);
+  EXPECT_EQ(right->getValue(), 0.0f);
+}
+
+TEST(MidiAutomationTest, InactiveAndSharedPowerPositionsCannotStealAnotherBlock) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  seedStereoChains(proc, {"head", "left"}, {"right"});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.setChainBranch("left", "head"));
+  auto* shared = hostLane(proc, "rightBlockPower1");
+  auto* second = hostLane(proc, "rightBlockPower2");
+  ASSERT_NE(shared, nullptr);
+  ASSERT_NE(second, nullptr);
+  shared->setValueNotifyingHost(0.0f);
+  second->setValueNotifyingHost(0.0f);
+  juce::MemoryBlock session;
+  proc.getStateInformation(session);
+  const auto state = proc.getChainState(-1);
+  EXPECT_TRUE(static_cast<bool>((*state["chainHead"].getArray())[0]["params"]["enabled"]));
+  EXPECT_FALSE(static_cast<bool>((*state["chainRight"].getArray())[0]["params"]["enabled"]));
+  EXPECT_EQ(shared->getValue(), 1.0f);
+}
+
 TEST(MidiMapperTest, ProgramChangeDeliversProgramNumber) {
   // Program changes need no mapping. Observe the delivery instead of loading
   // real presets (the processor's hook indexes the on-disk list; the

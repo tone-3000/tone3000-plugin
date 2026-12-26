@@ -381,6 +381,31 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Automate MIDI controls on an audio track
+
+When a host does not send MIDI to an audio insert, use the plug-in's
+automation parameters. In Logic Pro, insert TONE3000 on the audio track,
+press **A** and choose a TONE3000 parameter in the track's automation menu.
+No separate MIDI track is needed for these lanes.
+
+- **MIDI Program** selects a preset in browser order. Use steps, starting
+  at 0 for the first preset. A ramp can select intermediate presets. Allow
+  time for the preset to load before the first note.
+- **MIDI CC 0** through **MIDI CC 127** use the assignments in **Plugin
+  Settings > MIDI Mapping**. For example, assign CC 11 to two knobs and
+  draw a single **MIDI CC 11** curve. Values 0 through 127 follow each
+  knob's range. A switch fires once when the curve rises to 64 or above.
+  Drop below 64 before the next press.
+- **Block 1 Power** through **Block 12 Power** set the on/off state
+  directly. Use **R Block 1 Power** through **R Block 12 Power** for the
+  right path in stereo. Position numbering follows the rules below.
+  Power works with Advanced MIDI Expression off.
+
+Program and CC lanes start at **Off**. Only changes send commands, at most
+one per lane per audio buffer. Return to **Off** before repeating the same
+command. The DAW stores automation. Raw MIDI still depends on host routing.
+Only incoming MIDI messages use the MIDI channel filter and MIDI Learn.
+
 ### Advanced MIDI Expression
 
 Open **Plugin Settings > MIDI Mapping** and turn on **Advanced MIDI Expression**.

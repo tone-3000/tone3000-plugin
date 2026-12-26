@@ -97,6 +97,8 @@ public:
     return text.trim().equalsIgnoreCase("On") || text.getFloatValue() >= 0.5f ? 1.0f : 0.0f;
   }
 
+  void reflect(bool enabled) { mirror.store(enabled); }
+
   bool exchangeWith(bool* target, bool reset) {
     const int value = pending.load() >= 0 ? pending.exchange(-1) : -1;
     const bool changed = !reset && target != nullptr && value >= 0 && *target != (value != 0);

@@ -1609,12 +1609,13 @@ void TONE3000Processor::alignLaneLengths() {
   if (!chainMerge.active) {
     normalizeLaneInserts(left, headColumns);
     normalizeLaneInserts(right, headColumns);
-    return;
+  } else {
+    keepOneSlot(left);
+    keepOneSlot(right);
+    const size_t chainColumns = stereoEnabled.load() ? std::max(left.size(), right.size()) : left.size();
+    normalizeLaneInserts(tail, headColumns + static_cast<int>(chainColumns));
   }
-  keepOneSlot(left);
-  keepOneSlot(right);
-  const size_t chainColumns = stereoEnabled.load() ? std::max(left.size(), right.size()) : left.size();
-  normalizeLaneInserts(tail, headColumns + static_cast<int>(chainColumns));
+  exchangeBlockExpression(BlockSync::mirrorPower);
 }
 
 // Make a routing: stereo mode, on a slot of the Left or the Right chain,
@@ -1769,6 +1770,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
 
   if (param == "enabled") {
     block->enabled = value > 0.5;
+    exchangeBlockExpression(BlockSync::mirrorPower);
   } else if (param == "normalize") {
     block->normalizeEnabled = value > 0.5;
   } else if (param == "inputGain") {
@@ -1860,8 +1862,11 @@ bool TONE3000Processor::setBlockIrStereo(const std::string& blockId, bool stereo
   return true;
 }
 
-void TONE3000Processor::exchangeBlockExpression(bool reset) {
-  if (!reset && !midiMapper.advancedEnabled()) return;
+void TONE3000Processor::exchangeBlockExpression(BlockSync mode) {
+  const bool reset = mode == BlockSync::restore;
+  const bool power = mode != BlockSync::apply || midiMapper.takePowerChanges();
+  const bool expression = reset || (mode == BlockSync::apply && midiMapper.advancedEnabled());
+  if (!power && !expression) return;
 
   // Count positions like block power (head, parallel lane, tail), skipping
   // inserts. A shared block has one owner on the left path. Leave the
@@ -1871,7 +1876,16 @@ void TONE3000Processor::exchangeBlockExpression(bool reset) {
   for (const bool right : {false, true}) {
     int index = 0;
     auto visit = [&](ChainBlock* block) {
-      const auto& slot = midiMapper.blockSlot(right, index++);
+      const int position = index++;
+      if (power) {
+        auto& param = midiMapper.powerSlot(right, position);
+        if (mode == BlockSync::mirrorPower)
+          param.reflect(block == nullptr || block->enabled);
+        else
+          changed |= param.exchangeWith(block ? &block->enabled : nullptr, reset);
+      }
+      if (!expression) return;
+      const auto& slot = midiMapper.blockSlot(right, position);
       changed |= slot[input]->exchangeWith(block ? &block->inputGainNormalized : nullptr, reset);
       changed |= slot[mix]->exchangeWith(block ? &block->mixNormalized : nullptr, reset,
                                          block ? &block->applyDefaultMixOnLoad : nullptr);
@@ -1906,6 +1920,7 @@ bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {
   bool enabled = false;
   {
     juce::ScopedLock lock(chainMutex);
+    exchangeBlockExpression();
     int seen = 0;
     for (const ChainSide side :
          {ChainSide::Head, rightLane ? ChainSide::Right : ChainSide::Left, ChainSide::Tail}) {

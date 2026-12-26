@@ -293,7 +293,7 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // Restores can add/remove/retire IR blocks wholesale (undo/redo, presets,
   // project load), so resync the host-facing tail length.
   refreshIrTailLength();
-  exchangeBlockExpression(true);
+  exchangeBlockExpression(BlockSync::restore);
 
   bumpChainRevision();
   return retired;
