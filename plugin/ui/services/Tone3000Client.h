@@ -19,6 +19,7 @@
 
 #include "HttpClient.h"
 #include "UiPrefs.h"
+#include "core/DelayedCall.h"
 #include "core/Result.h"
 #include "model/ToneQuery.h"
 
@@ -75,7 +76,7 @@ public:
 
   bool authenticated() const { return tokens().has_value(); }
   std::optional<Tokens> tokens() const;
-  void setTokens(const Tokens& tokens);
+  bool setTokens(const Tokens& tokens);
   void clearTokens();
 
   // A valid access token, refreshing first when it is near expiry; concurrent
@@ -144,6 +145,7 @@ public:
 
 private:
   bool fresh(const Tokens& t) const { return now() <= t.expiresAtMs - kRefreshLeadMs; }
+  bool keepRotationIfCurrent();
   void refresh(const juce::String& refreshToken);
   void settleRefresh(Result<juce::String> result);
   void postTokenForm(const juce::StringPairArray& form, Reply<Tokens> reply);
@@ -165,6 +167,14 @@ private:
   juce::String origin_;
   juce::String key_;
   std::vector<Reply<juce::String>> refreshWaiters_;
+  // The server already spent the previous pair. Retry only while the
+  // shared store still holds the exact session that started the refresh.
+  struct Rotation {
+    juce::String previous;
+    Tokens next;
+  };
+  std::optional<Rotation> pendingRotation_;
+  DelayedCall retrySave_;
 
   JUCE_DECLARE_WEAK_REFERENCEABLE(Tone3000Client)
 };

@@ -191,9 +191,13 @@ private:
   void save() {
     const auto name = name_.text().trim();
     if (name.isEmpty()) return;
-    close();
     if (owner_.beforeSave) owner_.beforeSave();
-    if (owner_.services_.presets.save(name)) owner_.services_.toast.show("Preset Saved");
+    if (!owner_.services_.presets.save(name)) {
+      owner_.services_.toast.show("Could not save. Check the preset folder or try again.");
+      return;
+    }
+    close();
+    owner_.services_.toast.show("Preset Saved");
   }
 
   PresetBar& owner_;

@@ -36,16 +36,41 @@ Tone3000Client::Tone3000Client(HttpTransport& http, UiPrefs& prefs, juce::String
                                juce::String publishableKey)
     : http_(http), prefs_(prefs), origin_(std::move(apiOrigin)), key_(std::move(publishableKey)) {}
 
-std::optional<Tokens> Tone3000Client::tokens() const { return Tokens::fromVar(prefs_.getJson(UiPrefs::kTokens)); }
-
-void Tone3000Client::setTokens(const Tokens& tokens) {
-  prefs_.setJson(UiPrefs::kTokens, tokens.toVar());
-  if (onTokensUpdated) onTokensUpdated(tokens);
+std::optional<Tokens> Tone3000Client::tokens() const {
+  if (pendingRotation_ && prefs_.get(UiPrefs::kTokens) == pendingRotation_->previous)
+    return pendingRotation_->next;
+  return Tokens::fromVar(prefs_.getJson(UiPrefs::kTokens));
 }
 
-void Tone3000Client::clearTokens() { prefs_.remove(UiPrefs::kTokens); }
+bool Tone3000Client::setTokens(const Tokens& tokens) {
+  if (!prefs_.setJson(UiPrefs::kTokens, tokens.toVar())) return false;
+  pendingRotation_.reset();
+  if (onTokensUpdated) onTokensUpdated(tokens);
+  return true;
+}
+
+void Tone3000Client::clearTokens() {
+  prefs_.remove(UiPrefs::kTokens);
+  if (prefs_.get(UiPrefs::kTokens).isEmpty()) pendingRotation_.reset();
+}
+
+bool Tone3000Client::keepRotationIfCurrent() {
+  if (!pendingRotation_) return true;
+  const auto rotation = *pendingRotation_;
+  const auto next = juce::JSON::toString(rotation.next.toVar(), true);
+  if (prefs_.replaceIfCurrent(UiPrefs::kTokens, rotation.previous, next)) {
+    pendingRotation_.reset();
+    return true;
+  }
+  // A sign-out or another host's sign-in takes precedence. A busy or
+  // unwritable file instead leaves the rotated pair usable in this editor.
+  if (prefs_.get(UiPrefs::kTokens) == rotation.previous) return true;
+  pendingRotation_.reset();
+  return false;
+}
 
 void Tone3000Client::getAccessToken(Reply<juce::String> reply) {
+  if (pendingRotation_ && refreshWaiters_.empty() && !retrySave_.pending()) keepRotationIfCurrent();
   auto stored = tokens();
   // Near expiry: another host may already have refreshed; take its pair.
   if (stored && !fresh(*stored)) {
@@ -67,13 +92,22 @@ void Tone3000Client::getAccessToken(Reply<juce::String> reply) {
 }
 
 void Tone3000Client::refresh(const juce::String& refreshToken) {
+  // Keep the expected snapshot stable if a 401 forces a second rotation
+  // before the first one has reached disk.
+  retrySave_.cancel();
   juce::StringPairArray form;
   form.set("grant_type", "refresh_token");
   form.set("refresh_token", refreshToken);
   form.set("client_id", key_);
-  postTokenForm(form, [this, refreshToken](Result<Tokens> result) {
+  postTokenForm(form, [this, refreshToken, previous = prefs_.get(UiPrefs::kTokens)](Result<Tokens> result) {
     if (result) {
-      setTokens(*result);
+      pendingRotation_ = Rotation{previous, *result};
+      if (!keepRotationIfCurrent()) return settleRefresh(Result<juce::String>::fail("token_refresh_failed"));
+      if (pendingRotation_) {
+        retrySave_.start(1000, [this] { keepRotationIfCurrent(); });
+        if (prefs_.onWriteFailed) prefs_.onWriteFailed();
+      }
+      if (onTokensUpdated) onTokensUpdated(*result);
       settleRefresh(Result<juce::String>::ok(result->access));
       return;
     }
@@ -241,7 +275,12 @@ void Tone3000Client::fetch(const juce::String& path, const juce::String& method,
         return;
       }
       stored->expiresAtMs = 0;
-      self->setTokens(*stored);
+      if (self->pendingRotation_ && self->prefs_.get(UiPrefs::kTokens) == self->pendingRotation_->previous) {
+        self->pendingRotation_->next = *stored;
+      } else if (!self->setTokens(*stored)) {
+        cb(Result<HttpResponse>::fail("token_refresh_failed"));
+        return;
+      }
       self->getAccessToken([self, path, method, jsonBody, timeoutMs, cb](Result<juce::String> fresh) {
         if (self == nullptr) return;
         if (!fresh) {

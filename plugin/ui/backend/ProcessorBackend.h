@@ -12,6 +12,23 @@
 
 namespace t3k::ui {
 
+// Editors share one copy per process. A transfer worker has a private
+// snapshot. UiPrefs checks for intervening writes under the same lock
+// before saving, so the file must never autosave.
+struct PrefsFile {
+  explicit PrefsFile(bool worker = false) : file([this, worker] {
+    auto options = TONE3000Processor::uiPreferencesOptions();
+    // The worker explicitly acquires a bounded lock around read and
+    // compare-and-replace. Avoid an unbounded lock in the constructor.
+    if (!worker) options.processLock = &lock;
+    options.millisecondsBeforeSaving = -1;
+    return options;
+  }()) {}
+
+  juce::InterProcessLock lock{"TONE3000.ui-preferences"};
+  juce::PropertiesFile file;
+};
+
 class ProcessorBackend : public Backend {
 public:
   // `peerHost` is the editor: its window peer handle is what host-key
@@ -75,7 +92,7 @@ public:
   bool deletePreset(const juce::String& presetId) override;
   bool movePreset(const juce::String& presetId, int delta) override;
 
-  void exportPresetBackup(const juce::File& file, PresetTransferDone done) override;
+  void exportPresetBackup(const juce::File& file, PresetExportDone done) override;
   void importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) override;
 
   juce::var getAudioDeviceState() override;

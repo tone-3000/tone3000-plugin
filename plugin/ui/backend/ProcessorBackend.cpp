@@ -3,8 +3,12 @@
 #include "T3kConfig.h"
 
 #include "WindowKeyEvents.h"
+#include "services/UiPrefs.h"
 
 namespace t3k::ui {
+namespace {
+constexpr auto kLiveSetlists = "t3k.live.setlists";
+}
 
 ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component& peerHost)
     : processor_(processor), peerHost_(peerHost) {
@@ -175,17 +179,30 @@ bool ProcessorBackend::movePreset(const juce::String& presetId, int delta) {
   return processor_.movePreset(presetId, delta);
 }
 
-void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetTransferDone done) {
+void ProcessorBackend::exportPresetBackup(const juce::File& file, PresetExportDone done) {
   // The worker owns a file-store copy, never an editor or processor pointer.
-  juce::Thread::launch([store = processor_.presetStoreForTransfer(), file, done = std::move(done)] {
-    const auto result = store.exportBackup(file);
-    juce::MessageManager::callAsync([done, result] { done(result); });
+  processor_.queuePresetTransfer([store = processor_.presetStoreForTransfer(), file, done = std::move(done)] {
+    // A worker must not consume change notifications from the editors'
+    // shared copy. They will pick up external changes at their next sync.
+    PrefsFile local(true);
+    UiPrefs prefs(&local.file, &local.lock);
+    juce::String sets, warning;
+    const bool read = prefs.readCurrent(kLiveSetlists, sets);
+    const auto result = store.exportBackup(file, sets, &warning);
+    if (!read) {
+      if (warning.isEmpty()) warning = "Exported presets only.";
+      if (!warning.endsWithChar('.')) warning += ".";
+      warning += " Setlists unavailable.";
+    }
+    juce::MessageManager::callAsync([done, result, warning] { done(result, warning); });
   });
 }
 
 void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetTransferDone done) {
-  juce::WeakReference<ProcessorBackend> self(this);
-  juce::Thread::launch([store = processor_.presetStoreForTransfer(), urls, self, done = std::move(done)] {
+  // The processor drains its own worker before destruction, independently
+  // of whether the editor that started the import still exists.
+  processor_.queuePresetTransfer([store = processor_.presetStoreForTransfer(), urls, owner = &processor_,
+                                  done = std::move(done)] {
     // Keep the bookmarked URLs alive and open them through URL, not File: on
     // iOS an iCloud/Files document may be outside the app's sandbox.
     const auto result = [&]() -> juce::Result {
@@ -193,23 +210,39 @@ void ProcessorBackend::importPresets(const juce::Array<juce::URL>& urls, PresetT
       juce::OwnedArray<juce::TemporaryFile> copies;
       juce::Array<juce::File> files;
       for (const auto& url : urls) {
+        if (juce::ThreadPoolJob::getCurrentThreadPoolJob()->shouldExit())
+          return juce::Result::fail("Import cancelled.");
         auto input = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
         if (!input) return juce::Result::fail("Could not open " + url.getFileName());
         const auto local = copies.add(new juce::TemporaryFile())->getFile();
         juce::FileOutputStream output(local);
         if (!output.openedOk()) return juce::Result::fail("Could not create the import file.");
-        const auto size = output.writeFromInputStream(*input, maxBytes + 1);
+        juce::int64 size = 0;
+        while (size <= maxBytes && !input->isExhausted()) {
+          if (juce::ThreadPoolJob::getCurrentThreadPoolJob()->shouldExit())
+            return juce::Result::fail("Import cancelled.");
+          const auto count = output.writeFromInputStream(*input, std::min<juce::int64>(1024 * 1024, maxBytes + 1 - size));
+          if (count <= 0) break;
+          size += count;
+        }
         output.flush();
         if (size > maxBytes || output.getStatus().failed())
           return juce::Result::fail(url.getFileName() + " is too large or could not be read.");
         files.add(local);
       }
-      return store.importPresets(files);
+      PrefsFile local(true);
+      UiPrefs prefs(&local.file, &local.lock);
+      PresetManager::Setlists sets;
+      const bool read = prefs.readCurrent(kLiveSetlists, sets.snapshot);
+      if (read)
+        sets.replace = [&](const juce::String& next) {
+          return prefs.replaceIfCurrent(kLiveSetlists, sets.snapshot, next);
+        };
+      return store.importPresets(files, sets);
     }();
-    juce::MessageManager::callAsync([self, done, result] {
-      if (self != nullptr && result.wasOk()) self->processor_.presetsImported();
-      done(result);
-    });
+    // A concurrent refresh may have observed additions subsequently rolled back.
+    owner->presetsImported();
+    juce::MessageManager::callAsync([done, result] { done(result); });
   });
 }
 

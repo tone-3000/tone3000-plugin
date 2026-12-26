@@ -93,6 +93,7 @@ void Tone3000Session::logout() {
   // browser's own tone3000.com session is the user's, and stays.)
   cancelFlow();
   client_.clearTokens();
+  if (client_.authenticated()) return;  // preference write failed, keep the current session intact
   pkce_.reset();
   lastIntent_ = LoginIntent::plain;
   prefs_.remove(UiPrefs::kCachedUser);
@@ -394,7 +395,10 @@ void Tone3000Session::finishSignIn(const Tokens& tokens) {
   pkce_.reset();
   stopDeviceFlow();
   appSignInPoll_.cancel();
-  client_.setTokens(tokens);
+  if (!client_.setTokens(tokens)) {
+    setFlow(AuthFlow::Phase::error, "Could not save your sign-in. Check the settings folder and try again.");
+    return;
+  }
   settleSignIn();
 }
 

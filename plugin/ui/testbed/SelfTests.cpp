@@ -854,6 +854,55 @@ struct Tone3000ClientTests : juce::UnitTest {
     expect(http.sent[0].body.contains("grant_type=refresh_token") && http.sent[0].body.contains("refresh_token=R1"));
     expectEquals(client.tokens()->access, juce::String("A2"));
 
+    beginTest("a rotated pair survives a busy preferences store and is saved when it recovers");
+    {
+      juce::TemporaryFile file(".xml"), aside(".xml");
+      juce::InterProcessLock lock("TONE3000.ui-preferences.test");
+      UiPrefsTests::Host editor(file.getFile(), lock);
+      ScriptedHttp transport;
+      Tone3000Client rotating(transport, editor.prefs, "https://api.test", "pk_test");
+      rotating.now = client.now;
+      expect(rotating.setTokens({"old", "spent", 0}));
+      juce::String native, received;
+      rotating.onTokensUpdated = [&](const Tokens& t) { native = t.access; };
+      transport.answer = [&](const HttpRequest&) {
+        // Make the initial compare-and-save fail without depending on lock timing.
+        expect(file.getFile().moveFileTo(aside.getFile()));
+        return jsonResponse(200, R"({"access_token":"new","refresh_token":"rotated","expires_in":3600})");
+      };
+      auto receive = [&](Result<juce::String> r) { received = r ? *r : juce::String(); };
+      rotating.getAccessToken(receive);
+      expect(received == "new" && native == "new");
+      expect(rotating.authenticated() && rotating.tokens()->refresh == "rotated");
+      expect(!file.getFile().exists() && !editor.props.needsToBeSaved());
+      expect(aside.getFile().moveFileTo(file.getFile()));
+      received.clear();
+      rotating.getAccessToken(receive);
+      expect(received == "new" && transport.sent.size() == 1);
+      for (int waited = 0; waited < 3000; waited += 10) {
+        if (editor.prefs.getJson(UiPrefs::kTokens)["access_token"].toString() == "new") break;
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+      }
+      UiPrefsTests::Host other(file.getFile(), lock);
+      expectEquals(other.prefs.getJson(UiPrefs::kTokens)["refresh_token"].toString(), juce::String("rotated"));
+    }
+
+    beginTest("a late successful refresh cannot undo a sign-out");
+    {
+      UiPrefs shared;
+      ScriptedHttp transport;
+      Tone3000Client rotating(transport, shared, "https://api.test", "pk_test");
+      rotating.setTokens({"old", "spent", 0});
+      transport.answer = [&](const HttpRequest&) {
+        rotating.clearTokens();
+        return jsonResponse(200, R"({"access_token":"new","refresh_token":"rotated","expires_in":3600})");
+      };
+      bool failed = false;
+      rotating.getAccessToken([&](Result<juce::String> r) { failed = !r; });
+      expect(failed && !rotating.authenticated());
+      expect(shared.get(UiPrefs::kTokens).isEmpty());
+    }
+
     beginTest("401 refreshes once and retries with the new token");
     http.sent.clear();
     int calls = 0;
@@ -1164,6 +1213,25 @@ struct Tone3000SessionTests : juce::UnitTest {
     approved = true;
     pump(1500);
     expect(desktop.authenticated() && fallback.phase == Phase::idle);
+
+    beginTest("a failed preference store does not publish an unsaved sign-in");
+    {
+      juce::TemporaryFile temp(".xml");
+      juce::PropertiesFile::Options options;
+      options.doNotSave = true;
+      options.millisecondsBeforeSaving = -1;
+      juce::PropertiesFile readOnly(temp.getFile(), options);
+      UiPrefs prefs(&readOnly);
+      MockBackend isolated(scenario->data.clone());
+      Tone3000Session failed(isolated, prefs, http, config);
+      bool opened = false;
+      failed.onAuthenticated = [&] { opened = true; };
+      failed.login(ToneSession::LoginIntent::browse);
+      pump(1500);
+      expect(!opened && !failed.authenticated());
+      expect(failed.authFlow().phase == Phase::error);
+      expect(failed.authFlow().error.contains("save"));
+    }
 
     session.removeListener(&ears);
     file.deleteFile();
