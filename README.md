@@ -54,6 +54,13 @@ API](https://www.tone3000.com/api).
    [Ableton's Windows guide](https://help.ableton.com/hc/en-us/articles/209071729-Using-VST-plug-ins-on-Windows)
    explains the scan settings.
 
+**If Smart App Control blocks setup (error 4551)**, leave protection on.
+In Event Viewer, open **Applications and Services Logs → Microsoft →
+Windows → CodeIntegrity → Operational**. Look for [event 3077](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control#checking-event-logs)
+at the time of the error. Email [support@tone3000.com](mailto:support@tone3000.com)
+with the installer version, Windows version and blocked file name. Omit
+the full path and any personal information.
+
 ## Prerequisites
 
 - [CMake](https://cmake.org/download/) 3.22+ and Git
