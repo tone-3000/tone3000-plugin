@@ -1,7 +1,7 @@
 // Plugin Settings (Settings.tsx pluginTab): one scrollable page of options
 // that work in every build: Show Info Bar, Show Gate / Show Pitch Shift
-// (which of the two the faceplate shows), NAM A2 size default, the per-block
-// size / normalization controls, calibration (with its dBu field),
+// (which of the two the faceplate shows), Show Recorder, NAM A2 size default,
+// the per-block size / normalization controls, calibration (with its dBu field),
 // oversampling (with its rate), multi-core, MIDI Mapping, Presets (export /
 // import the user presets, open their folder), diagnostics, the signed-in
 // account's links (AccountSection), and the version / update footer.
@@ -35,9 +35,11 @@ private:
   class DbuField;
 
   void prefChanged(const juce::String& key) override;
+  void sharedPrefsChanged() override { syncRecorderPref(); }
   void chainChanged(const ChainState& state) override;
   void updateNoticeChanged() override { syncFooter(); }
   void syncPrefs();
+  void syncRecorderPref();
   void syncParams();
   void syncFooter();
   // Settings-page parameter edits also become the machine-wide default.
@@ -59,6 +61,7 @@ private:
   // View-only toggles for the faceplate's gate / pitch groups; the
   // Faceplate shows a powered effect regardless.
   ToggleRow showGate_, showPitch_;
+  ToggleRow showRecorder_;
   FieldRow namSize_;
   RadioOption lite_, full_;
   ToggleRow blockSize_;

@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <vector>
@@ -16,7 +17,7 @@
  * in hosts (the DAW hands us the buffer). The map serializes with plugin
  * state (getStateInformation), so it travels with DAW sessions.
  *
- * Targets come in five kinds:
+ * Targets:
  *   - APVTS parameters ("gateThreshold").
  *   - Positional block powers ("block1Power" = the first tone block in the
  *     Left lane, "rightBlock1Power" = the first in the Right lane; stereo
@@ -30,20 +31,24 @@
  *     CC / note buttons instead of program changes.
  *   - Tuner ("tuner"): opens / closes the tuner screen. The screen is the
  *     editor's, so this does nothing while the editor is closed.
+ *   - Recorder ("recorderStart" / "recorderSave"): editor-only commands.
+ *     Note-ons and CC values crossing up to 64 fire once. Identical high
+ *     messages count as separate presses for switches without a release.
+ *     Once a held CC varies, it must drop below 64 before it can fire again.
  *
  * Model: one source per target (mapping identity == targetId); one physical
  * control may drive any number of targets. A global channel filter (omni by
  * default) gates everything, program changes included. Behavior is derived
  * from the pairing instead of configured:
  *   - CC on a continuous parameter → absolute (value/127 → normalized).
- *   - CC on any toggle/trigger target (boolean parameter, block power,
+ *   - CC on other toggle/trigger targets (boolean parameter, block power,
  *     stereo mode, preset step) → fires once per press. Press detection
  *     (see applyEvent): value ≥ 64 fires; a value < 64 also fires unless it
  *     follows a ≥ 64 value from the same control (a momentary switch's
  *     release). Covers momentary pedals (127 then 0), latching values, and
  *     footswitches that only ever send low values; a plain ≥ 64 gate would
  *     drop that last kind entirely.
- *   - Note-on on any target → toggle (continuous flips 0 ↔ 1).
+ *   - Note-on → trigger or toggle (continuous flips 0 ↔ 1).
  *   - Program change n → onProgramChange(n), no mapping needed (the
  *     processor loads the nth preset in list order). Only raw-MIDI formats
  *     deliver PC here (Standalone, AU, LV2, CLAP): VST3 strips PC from the
@@ -111,10 +116,13 @@ public:
   /** A mapped tuner control fired (net of parity coalescing). Set by the
       editor, which owns the tuner screen. */
   std::function<void()> onTunerToggle;
+  /** Bind or detach the editor's recorder. A new editor must not receive
+      pending commands from an earlier editor or while it was closed. */
+  void setRecorderCallbacks(std::function<void()> start, std::function<void()> save);
 
 private:
   enum class Source : int { cc = 0, note = 1 };
-  enum class Kind : int { parameter = 0, blockPower = 1, stereoMode = 2, presetStep = 3, tuner = 4 };
+  enum class Kind { parameter, blockPower, stereoMode, presetStep, tuner, recorderStart, recorderSave };
 
   /** Virtual target id for the chain's stereo on/off (chain state, not an
       APVTS parameter; the UI catalog uses the same id). */
@@ -125,6 +133,8 @@ private:
   static constexpr const char* kPresetNextTarget = "presetNext";
   /** Virtual target id for the tuner screen (the UI catalog uses the same id). */
   static constexpr const char* kTunerTarget = "tuner";
+  static constexpr const char* kRecorderStartTarget = "recorderStart";
+  static constexpr const char* kRecorderSaveTarget = "recorderSave";
 
   struct Mapping {
     juce::String targetId;
@@ -141,9 +151,6 @@ private:
     int lastCcValue = -1;
   };
 
-  static Source sourceFromString(const juce::String& s) {
-    return s == "note" ? Source::note : Source::cc;
-  }
   static const char* sourceToString(Source s) { return s == Source::note ? "note" : "cc"; }
 
   /** Parsed block-power target: index -1 for anything else. */
@@ -159,11 +166,12 @@ private:
   bool isValidTarget(const juce::String& targetId) const {
     return blockPowerTargetFor(targetId).index >= 0 || targetId == kStereoTarget ||
            targetId == kPresetPrevTarget || targetId == kPresetNextTarget ||
-           targetId == kTunerTarget || parameters.getParameter(targetId) != nullptr;
+           targetId == kTunerTarget || targetId == kRecorderStartTarget ||
+           targetId == kRecorderSaveTarget || parameters.getParameter(targetId) != nullptr;
   }
 
   Mapping makeMapping(const juce::String& targetId, Source source, int number) const;
-  void applyEvent(Mapping& mapping, const juce::MidiMessage& msg);
+  void applyEvent(Mapping& mapping, const juce::MidiMessage& msg, bool rising);
 
   /** All deferred work lands here on the message thread: commit a pending
       learn capture, deliver program changes and block toggles, and fire
@@ -178,15 +186,24 @@ private:
   mutable juce::SpinLock mapLock;
   std::vector<Mapping> mappings;
 
-  std::atomic<int> channelFilter{0};  // 0 = omni
+  int channelFilter = 0;  // 0 = omni
 
-  // Learn handshake. The audio thread disarms on first capture and records
-  // the source into the atomics; handleAsyncUpdate turns them into a mapping.
-  // learnTargetId is message-thread-only (set before arming, read on commit).
-  std::atomic<bool> learnArmed{false};
-  std::atomic<int> capturedSource{0};
-  std::atomic<int> capturedNumber{-1};  // -1 = nothing captured
+  // Under mapLock, so a restore also cancels a Learn awaiting commit.
   juce::String learnTargetId;
+  Source capturedSource = Source::cc;
+  int capturedNumber = -1;
+
+  // First high value per CC and channel, including during Learn. A moving
+  // pedal cannot be a fixed-value switch until it sends a release.
+  static constexpr juce::uint8 kMovingCc = 128;
+  std::array<std::array<juce::uint8, 16>, 128> recorderPressValues{};
+  // Both actions are idempotent. Keep the first press of each in arrival order.
+  struct RecorderCommands {
+    Kind actions[2]{};
+    int count = 0;
+  } pendingRecorder;
+  std::function<void()> onRecorderStart;
+  std::function<void()> onRecorderSave;
 
   // Audio → message thread deliveries (see class comment).
   std::atomic<int> pendingProgram{-1};  // last PC wins

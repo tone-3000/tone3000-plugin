@@ -97,6 +97,33 @@ public:
   // Reorders presets_ within the preset's section like the real store, and
   // records the call so self-tests can check what the browser asked for.
   bool movePreset(const juce::String& presetId, int delta) override;
+
+  // The testbed has no audio device. Exercise arming, the empty ring and
+  // dismissal without opening a native picker or touching the filesystem.
+  juce::Result startRecording(int seconds) override {
+    recordingWindow = seconds;
+    recordedMs = 0;
+    return juce::Result::ok();
+  }
+  int recordingMilliseconds() const override { return recordingWindow > 0 ? recordedMs : -1; }
+  juce::Result startBarRecording(const BarTake& plan) override {
+    barTake = plan;
+    position = {plan.countIn * plan.numerator, 0, 0, false};
+    recordingWindow = plan.bars;
+    recordedMs = 0;
+    return juce::Result::ok();
+  }
+  BarPosition barPosition() const override { return position; }
+  BarTake barTake;
+  BarPosition position{};
+  void clearRecording() override { recordingWindow = 0; }
+  TakeWriter freezeRecording() override {
+    clearRecording();
+    position = {};
+    return {};
+  }
+  int recordingWindow = 0;
+  int recordedMs = 0;
   struct Move {
     juce::String id;
     int delta{0};
