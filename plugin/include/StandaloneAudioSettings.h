@@ -20,10 +20,10 @@ class TONE3000Processor;
  * - First contact with a device: request 48 kHz / 128 samples when the device
  *   lists them, and default to a single mono input channel (guitar in input
  *   1). Requests are wishes; the UI always renders the readback values.
- * - Returning device: restore its remembered setup verbatim (rate, buffer,
+ * - Returning device: restore its remembered setup (rate, buffer,
  *   channel masks are persisted per type+input+output combination in the
- *   standalone holder's settings file). Preferences never override a user's
- *   saved config.
+ *   standalone holder's settings file). On two-output devices, restore
+ *   both sides of the only selectable pair.
  * - Monitoring: unless the user has toggled Hear Yourself themselves, input
  *   mute follows the feedback-risk heuristic (built-in mic feeding speakers),
  *   so interface users hear themselves immediately and laptop users don't
@@ -131,9 +131,10 @@ private:
   void markAudioInitClean();
 
   // Auto-setup building blocks (see class comment).
-  void applyRememberedOrPreferredSetup();
+  juce::String applyRememberedOrPreferredSetup();
   void applyPreferredSetup();
   bool applyRememberedSetup(const juce::var& saved);
+  bool repairStereoOutputPair();
   void rememberCurrentSetup();
 
   /** iOS: hold the audio session in Measurement mode, without the Bluetooth
