@@ -10,8 +10,17 @@ namespace t3k::ui {
 
 AddTile::AddTile(Services& services, std::string blockId, int size)
     : GalleryTile(services, std::move(blockId), size) {
-  setHelpText(help::text(help::Key::addTile));
-  setTitle("Add Tone");
+  services.prefs.addListener(this);
+  prefChanged(UiPrefs::kShowChainEffects);
+}
+
+AddTile::~AddTile() { services().prefs.removeListener(this); }
+
+void AddTile::prefChanged(const juce::String& key) {
+  if (key != UiPrefs::kShowChainEffects) return;
+  const bool effects = services().prefs.getBool(key, false);
+  setHelpText(help::text(effects ? help::Key::addTileWithEffects : help::Key::addTile));
+  setTitle(effects ? "Add Tone or Effect" : "Add Tone");
 }
 
 void AddTile::setRouting(Routing routing) {

@@ -22,10 +22,10 @@ void ChainStore::refresh(bool force) {
 }
 
 juce::String ChainStore::loadingFeedback(const ChainState& before, const ChainState& after) {
-  // Failures each get their own message (each needs its own Retry); loads
-  // and finished loads name the tone when there is one, and count them when
-  // several land at once (a preset), so the reader is not tied up for long.
+  // Failures each get their own Retry message. For a preset, announce a
+  // count instead of reading every title. Built-in effects load immediately.
   juce::StringArray failures, loading, loaded;
+  bool loadedEffect = false;
   const auto status = [](const ChainItem& item) {
     return item.loadFailed ? 2 : (item.modelLoading || !item.loaded ? 0 : 1);
   };
@@ -40,7 +40,10 @@ juce::String ChainStore::loadingFeedback(const ChainState& before, const ChainSt
       const auto label = item.tone.title + ", " + where + "position " + juce::String(static_cast<int>(i) + 1);
       if (status(item) == 2) failures.add("Could not load " + label + ". Use Retry load to try again.");
       else if (status(item) == 0) loading.add(label);
-      else loaded.add(label);
+      else {
+        loaded.add(label);
+        loadedEffect = loadedEffect || item.isEffect();
+      }
     }
   };
   // A lane is only worth naming while there is more than one.
@@ -48,14 +51,14 @@ juce::String ChainStore::loadingFeedback(const ChainState& before, const ChainSt
     if (after.live(side))
       inspect(after.lane(side),
               after.severalLanes() ? laneName(side, after.live(ChainSide::right)).toLowerCase() + ", " : juce::String());
-  const auto summary = [](const juce::String& verb, const juce::StringArray& labels) -> juce::String {
+  const auto summary = [](const juce::String& verb, const juce::StringArray& labels, bool hasEffect) -> juce::String {
     if (labels.isEmpty()) return {};
     if (labels.size() == 1) return verb + " " + labels[0];
-    return verb + " " + juce::String(labels.size()) + " tones";
+    return verb + " " + juce::String(labels.size()) + (hasEffect ? " blocks" : " tones");
   };
   juce::StringArray messages;
   messages.addArray(failures);
-  for (const auto& m : {summary("Loading", loading), summary("Loaded", loaded)})
+  for (const auto& m : {summary("Loading", loading, false), summary("Loaded", loaded, loadedEffect)})
     if (m.isNotEmpty()) messages.add(m);
   return messages.joinIntoString(". ");
 }
@@ -79,6 +82,10 @@ juce::String ChainStore::localLoadResult(const juce::var& res) {
 
 std::string ChainStore::loadTone(const juce::String& toneJson, const std::string& targetInsertId) {
   return run([&] { return backend_.loadTone(toneJson, targetInsertId); });
+}
+
+std::string ChainStore::addEffect(ChainEffect effect, const std::string& targetInsertId) {
+  return run([&] { return backend_.addEffect(effect, targetInsertId); });
 }
 
 juce::String ChainStore::loadLocalTonePath(const juce::File& source, const std::string& targetId) {

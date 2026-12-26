@@ -48,6 +48,12 @@ public:
   bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
 
   void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+  using juce::AudioProcessor::processBlockBypassed;
+  void processBlockBypassed(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) override {
+    resetEffects.store(true);
+    juce::AudioProcessor::processBlockBypassed(audio, midi);
+  }
+  void reset() override { resetEffects.store(true); }
   using AudioProcessor::processBlock;
 
   juce::AudioProcessorEditor* createEditor() override;
@@ -81,6 +87,9 @@ public:
   MidiMapper midiMapper{parameters};
 
   // Chain management methods
+  // Built-ins have no model file. Reject a stale explicit destination so
+  // a delayed browser click cannot modify a different lane.
+  std::string addEffect(ChainEffect effect, const std::string& targetInsertId = {});
   // Load a tone into an insert slot. `targetInsertId` is the insert block the
   // user clicked (the UI remembers it across the tone-select flow); the new
   // tone block takes that slot's position. When the id is absent or
@@ -728,10 +737,13 @@ private:
       term while the dry share of the user's mix holds, right for engine
       swaps, whose dry input was never audible (at 100% mix the bypass fade
       would blast the un-processed signal, e.g. a raw amp head with no cab).
+      Only removal may fade a native effect. A late model job can refer to
+      an id that now belongs to a different block after a restore.
       Returns immediately when the block isn't audibly processing or no
       audio callbacks are running (the change is inaudible then anyway).
       Must be called WITHOUT holding chainMutex. */
-  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false);
+  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false,
+                              bool removingBlock = false);
 
   /** Same idea for structural edits that can't be expressed as one block's
       wet fade (reorder, cross-lane move): glide the whole chain output to
@@ -767,8 +779,12 @@ private:
       p.requestChainEditFadeAndWait();
     }
     ~ChainEditFade() {
-      if (!deferred)
+      // An entire move can fit between callbacks. Never send a repeat from
+      // the old signal path through the newly ordered blocks.
+      if (!deferred) {
+        p.resetEffects.store(true);
         p.chainEditFadePending.store(false);
+      }
     }
     void releaseWhenChainLoadsSettle() {
       deferred = true;
@@ -796,7 +812,8 @@ private:
   // When a NAM follows in a later lane (namFollows) every NAM here is
   // mid-chain and takes the calibrated hand-off, so parallel paths reach
   // the next NAM under the same level convention.
-  void processLane(ChainSide side, juce::AudioBuffer<float>& buffer);
+  // Carry stereo effect returns across lane boundaries on the single-chain path.
+  bool processLane(ChainSide side, juce::AudioBuffer<float>& buffer, bool stereoFx = false);
 
   // Run the two chains, Right on an RtWorkerPool thread and Left on the
   // calling (audio) thread, when this callback forked (rtParallelLanes);
@@ -863,7 +880,7 @@ private:
   // default 48 kHz inside an oversampled chain and every band lands at
   // freq × factor (issue #212). Resets the filters' state and the analyzer's
   // history. Caller holds chainMutex.
-  void prepareBlockForChainRate(ChainBlock& block);
+  void prepareBlockForChainRate(ChainBlock& block, bool preparingLane = false);
 
   // Recompute the longest loaded IR across all lanes into irTailBaseSamples
   // (base-rate samples; IRs always convolve at the base rate, see
@@ -872,6 +889,8 @@ private:
   // hold chainMutex; getTailLengthSeconds reads the atomic lock-free.
   void refreshIrTailLength();
   std::atomic<int> irTailBaseSamples{0};
+  void refreshEffectTailLength();
+  std::atomic<float> effectTailSeconds{0.0f};
 
   // The chain the UI edits/adds to right now (Left in mono mode, or the active side in stereo).
   std::vector<std::unique_ptr<ChainBlock>>& activeChain();
@@ -1015,6 +1034,7 @@ private:
   // slots skipped). Positional so mappings survive tone swaps and preset
   // loads. No-op when the lane is shorter than N, and for the Right lane
   // outside stereo mode, so an inert lane is never edited invisibly.
+  ChainBlock* blockAtPosition(int position, bool rightLane);  // requires chainMutex
   bool toggleBlockPower(int position, bool rightLane);
 
   // Preset internals (ProcessorPresets.cpp).
@@ -1162,6 +1182,13 @@ private:
   // output discarded), so a reverb in it rings out under the mute instead
   // of swallowing the sweep and playing it back after the unmute.
   bool rtMergeProbeBypass = false;
+  // Resolve once before dispatch to either lane. A dormant lane must also
+  // forget old audio when it next runs after a bypass or muted interval.
+  std::atomic<bool> resetEffects{false};
+  uint64_t rtEffectGeneration = 1;
+  bool rtSkipEffects = false;
+  bool needsEffectTempo = false;  // protected by chainMutex
+  double rtHostBpm = 0;          // read-only while the two lanes run
   juce::AudioBuffer<float> mergeProbeTailScratch;
 
   // Global chain-edit fade (see ChainEditFade / requestChainEditFadeAndWait).
@@ -1195,9 +1222,8 @@ private:
   // audio threads on any target.
   // ##########
 
-  // One engine of a staged switch, keyed by the snapshot block it is for:
-  // the identity it was built against, the bytes to build from, and the
-  // result once built.
+  // One engine of a staged switch, keyed by the snapshot block it is for.
+  // Models build from bytes. Native effects only need their delay lines.
   struct StagedEngine {
     ChainBlockType type = ChainBlockType::NAM;
     int toneId = 0;
@@ -1205,6 +1231,7 @@ private:
     double slimSize = 0.0;
     std::vector<uint8_t> bytes;
     PreparedBlockModel prepared;
+    std::unique_ptr<TimeEffects> effect;
   };
   struct StagedPreset {
     int generation = 0;
@@ -1230,7 +1257,8 @@ private:
   void applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
                    StagedPreset* staged = nullptr);
   /** Restore hook (reconcileChainFromTree): install the engine staged for
-      `block`. False when none fits, and the block loads in the background. */
+      `block`. If none fits, models load in the background and effects
+      allocate on prepare. */
   bool installStagedEngine(ChainBlock& block);
   /** Set every preset-managed parameter from `params` (a preset's Params
       tree); ids it doesn't carry land on their defaults. */
@@ -1276,6 +1304,8 @@ private:
   // so the UI can cheaply skip resyncs when nothing changed. Mutable + const:
   // getChainState() promotes settled gesture edits into a bump (see below).
   mutable std::atomic<juce::uint32> chainRevision{1};
+  mutable std::atomic<bool> pitchPedalChanged{false};
+  mutable std::atomic<juce::uint32> lastPedalUpdateMs{0};
   void bumpChainRevision() const { chainRevision.fetch_add(1); }
 
   // Deferred revision bump for continuous gestures (knob/EQ drags). Bumping
@@ -1338,6 +1368,7 @@ private:
   // The rig can reproduce stereo this callback (see processBlock); a merged
   // chain's bus is stereo only then.
   bool rtStereoRig = true;
+  bool rtStereoFx = false;  // single-chain stereo return for post-Spread
   bool rtStereoChains = false;
   // Dual Mono input mode in effect for this callback: dualMonoEngaged() on
   // a stereo buffer, resolved once at the top of processBlock (before the

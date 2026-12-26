@@ -36,12 +36,13 @@ enum class Key {
   // Sign-in screen
   signInBack, signInCopyLink, signInPhone, signInNewCode, signInRetry, signInDismiss,
   // Chain gallery
-  addTile, closeToneBrowser, copyBlock, pasteBlock, loadFileTile, loadFolderTile, blockPower,
+  addTile, addTileWithEffects, closeToneBrowser, copyBlock, pasteBlock, loadFileTile, loadFolderTile, blockPower,
   retryLoad, swapTone, removeBlock, panLeft, panRight, panLink, monoSum, panMonoSum, soloLeft,
   soloRight, invertLeft, invertRight, swapChains, routingGap, branchJunction, mergeJunction,
   branchHere, mergeHere, mergedSum, panMerged, alignDeckMerged,
   // Block card
   blockIn, blockOut, blockOutIr, blockMix, blockNormalize, blockNormalizeOverridden, blockSize,
+  fxAdvanced, fxTimeSynced,
   irStereo, irMonoUser, irMonoFile, irMonoNamAfter, irMonoStereoChains, irMonoDualMono, irMonoOutput,
   irMonoSpread,
   blockSizeChip, blockCalibrated, blockUncalibrated, eqToggle, toneInfo, toneInfoLogin, viewOnT3k,
@@ -58,8 +59,11 @@ enum class Key {
 // The (touch-reworded when applicable) copy for a key.
 const juce::String& text(Key key);
 
-// Gallery tile: leads with the tone's own name.
-juce::String toneTile(const juce::String& title);
+// Effect descriptions live with their parameter ranges in ChainEffect.h.
+juce::String effectKnob(const char* label, const char* hint);
+
+// Gallery tile: leads with the block's own name.
+juce::String toneTile(const juce::String& title, bool effect);
 // Curve-type selector buttons in the EQ editor.
 juce::String bandType(const juce::String& label);
 

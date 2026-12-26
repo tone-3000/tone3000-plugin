@@ -1018,6 +1018,9 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     double namSlimSize) {
   PreparedBlockModel out;
 
+  if (!isModel(type))
+    return out;
+
   if (modelData.empty()) {
     DBG("Cannot prepare empty model data");
     return out;
@@ -1269,7 +1272,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
+void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly,
+                                               bool removingBlock) {
   // No callbacks running → nothing audible; the change can apply directly
   // (and a click gesture on the message thread shouldn't stall on the
   // timeout below).
@@ -1279,12 +1283,15 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr)
+    // An old model job can finish after a restore gave its id to an effect.
+    // Only explicit removal should ever fade such a block out.
+    if (block == nullptr || (!removingBlock && !isModel(block->type)))
       return;
     // Nothing audible to fade: fresh block, failed/unloaded block, powered
     // off, or no engine yet. The change can splice in directly.
     const bool audible = block->loaded && block->enabled &&
-                         (block->namEngine != nullptr || block->convolverMono != nullptr);
+                         (block->namEngine != nullptr || block->convolverMono != nullptr ||
+                          block->effect != nullptr);
     if (!audible)
       return;
     block->swapMuteWet.store(muteWetOnly);
@@ -1359,12 +1366,14 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
   // a fast cached load could land before the job's first scan, and its
   // splice-in entry still needs the grace period below.
   bool loadsQueued = false;
+  bool hasEffects = false;
   {
     juce::ScopedLock lock(chainMutex);
     for (const auto& l : lanes)
-      for (const auto& b : l)
-        if (b->modelLoading)
-          loadsQueued = true;
+      for (const auto& b : l) {
+        loadsQueued |= b->modelLoading;
+        hasEffects |= b->effect != nullptr;
+      }
   }
 
   struct ReleaseJob : public juce::ThreadPoolJob {
@@ -1420,8 +1429,16 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
       if (loadsQueued)
         juce::Thread::sleep(60);
 
+      release(processor, generation, loadsQueued);
+      return jobHasFinished;
+    }
+
+    static void release(TONE3000Processor& processor, int generation, bool loadsQueued) {
       juce::ScopedLock lock(processor.chainMutex);
       if (processor.chainEditFadeHoldGeneration.load() == generation) {
+        // The host may already render during its program-change notification.
+        // Reset before releasing this rig, never after its first note.
+        processor.resetEffects.store(true);
         processor.chainEditFadePending.store(false);
         // Request-to-release time of this restore's mute (see
         // getLastChainEditMute).
@@ -1432,15 +1449,23 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
         juce::Logger::writeToLog("[ChainEdit] Output muted for " + juce::String(mutedMs) +
                                  " ms" + (loadsQueued ? " (waited on model loads)" : ""));
       }
-      return jobHasFinished;
     }
   };
 
-  loadingThreadPool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
+  // A prepared effect needs no loader. Otherwise a host rendering immediately
+  // after setStateInformation can advance a variable number of muted buffers
+  // before the worker releases the edit and the LFOs start their clocks.
+  if (hasEffects && !loadsQueued)
+    ReleaseJob::release(*this, generation, false);
+  else
+    loadingThreadPool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
 }
 
 void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,
                                                        PreparedBlockModel& prepared) {
+  if (!isModel(block.type) || !isModel(newType))
+    return;
+
   // Loaded state is part of what getChainState reports, so any outcome here
   // must wake up the UI's revision-gated poll.
   bumpChainRevision();
@@ -1608,6 +1633,8 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   block.inputGainSmoother.reset(chainSampleRate(), 0.05f);
   block.outputGainSmoother.reset(chainSampleRate(), 0.05f);
   block.mixSmoother.reset(chainSampleRate(), 0.05f);
+  block.fxInputWidth.reset(chainSampleRate(), kWetFadeSeconds);
+  block.fxInputWidth.setCurrentAndTargetValue(0.0f);
   block.mixSmoother.setCurrentAndTargetValue(block.mixNormalized);
 
   // Splice-in fade: the new engine enters from silence instead of jumping

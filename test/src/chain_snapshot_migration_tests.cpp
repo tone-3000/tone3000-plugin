@@ -3,6 +3,7 @@
 // they are restored (ChainSnapshotMigration.h). These tests pin the
 // conversion itself, on bare trees, and the restore path that applies it.
 #include <gtest/gtest.h>
+#include <limits>
 
 #include "ChainSnapshotMigration.h"
 #include "chain_test_helpers.h"
@@ -53,6 +54,63 @@ TEST(ChainSnapshotMigration, CurrentSnapshotsPassThroughUntouched) {
   current.appendChild(juce::ValueTree("HeadChainBlocks"), nullptr);
   const auto out = chain_snapshot::migrated(current);
   EXPECT_TRUE(out == current);  // the same tree, not a copy
+}
+
+TEST(ChainSnapshotMigration, EffectTypesOnlyUpgradeRecognizedInsertSlots) {
+  for (const auto* kind : {"delay", "flanger"}) {
+    auto slot = block("fx", "insert");
+    slot.setProperty("effectType", kind, nullptr);
+    EXPECT_EQ(chain_snapshot::blockType(slot), kind);
+    EXPECT_EQ(slot.getProperty("type").toString(), "insert");  // old readers see a free slot
+    EXPECT_EQ(chain_snapshot::blockType(block("fx", kind)), kind);  // undo
+  }
+
+  auto future = block("fx", "insert");
+  future.setProperty("effectType", "unknown", nullptr);
+  EXPECT_EQ(chain_snapshot::blockType(future), "insert");
+  auto model = block("cab", "ir");
+  model.setProperty("effectType", "delay", nullptr);
+  EXPECT_EQ(chain_snapshot::blockType(model), "ir");
+}
+
+TEST(ChainSnapshotMigration, ReusedEffectIgnoresModelDataAndDefaultsMissingOrInvalidSettings) {
+  juce::ValueTree snapshot("ChainSnapshot"), left("ChainBlocks");
+  auto fx = makeIrBlockTree("fx", 1, 100);
+  fx.setProperty("type", "insert", nullptr);
+  fx.setProperty("effectType", "delay", nullptr);
+  fx.setProperty("fxTime", 123, nullptr);
+  fx.setProperty("fxFeedback", 0.6, nullptr);
+  fx.setProperty("mix", 1.0, nullptr);
+  left.appendChild(fx, nullptr);
+  snapshot.appendChild(left, nullptr);
+
+  ChainTestProcessor proc;
+  proc.restoreFromTree(snapshot);
+  const auto initial = proc.getChainState(-1)["chain"][0];
+  ASSERT_EQ(initial["effect"].toString(), "delay");
+  EXPECT_TRUE(static_cast<bool>(initial["loaded"]));
+  EXPECT_FALSE(static_cast<bool>(initial["modelLoading"]));
+  EXPECT_FLOAT_EQ(static_cast<float>(initial["params"]["fxTime"]), 123.0f);
+
+  fx.removeProperty("fxTime", nullptr);
+  fx.setProperty("fxFeedback", "invalid", nullptr);
+  fx.setProperty("mix", std::numeric_limits<double>::quiet_NaN(), nullptr);
+  proc.restoreFromTree(snapshot);
+  juce::MemoryBlock saved;
+  proc.getStateInformation(saved);
+  ASSERT_GT(saved.getSize(), 4u);
+  const auto root = juce::ValueTree::readFromData(static_cast<const char*>(saved.getData()) + 4,
+                                                  saved.getSize() - 4);
+  const auto slot = root.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks").getChild(0);
+  EXPECT_EQ(slot.getProperty("type").toString(), "insert");
+  EXPECT_EQ(slot.getProperty("effectType").toString(), "delay");
+  EXPECT_FALSE(slot.hasProperty("toneJson"));
+  EXPECT_FALSE(slot.hasProperty("activeModelId"));
+  EXPECT_FALSE(slot.getChildWithName("ModelCache").isValid());
+  const auto defaults = defaultEffectParams(ChainEffect::delay);
+  EXPECT_FLOAT_EQ(static_cast<float>(slot["fxTime"]), defaults.fxTime);
+  EXPECT_FLOAT_EQ(static_cast<float>(slot["fxFeedback"]), defaults.fxFeedback);
+  EXPECT_FLOAT_EQ(static_cast<float>(slot["mix"]), defaultEffectMix(ChainEffect::delay));
 }
 
 TEST(ChainSnapshotMigration, TrunkBlocksUpToTheTapBecomeTheHead) {

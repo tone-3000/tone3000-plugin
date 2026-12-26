@@ -53,6 +53,9 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
 }
 
 void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
+  if (!isModel(block.type))
+    return;
+
   // Every bail below leaves the block unloadable, so flag it so the UI shows
   // the retry affordance instead of a loader that can never resolve, and log
   // at release level (these paths are the needle for "stuck loading after
@@ -127,8 +130,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       continue;
 
     const std::string blockId = blockState.getProperty("id").toString().toStdString();
-    const ChainBlockType type =
-        chainBlockTypeFromString(blockState.getProperty("type").toString());
+    const ChainBlockType type = chainBlockTypeFromString(chain_snapshot::blockType(blockState));
     const int toneId = blockState.getProperty("toneId", 0);
 
     // Reusable when identity matches: same block, same type, same tone. A
@@ -140,11 +142,15 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       existing.erase(it);
     } else {
       block = std::make_unique<ChainBlock>(blockId, type);
+      // Take the preallocated history before applyBlockSettings prepares it
+      // at the live rate. No staged build is needed for a reused effect.
+      if (isEffect(type))
+        installStagedEngine(*block);
     }
 
     applyBlockSettings(*block, blockState);
 
-    if (type == ChainBlockType::INSERT) {
+    if (!isModel(type)) {
       target.push_back(std::move(block));
       continue;
     }
@@ -233,6 +239,9 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   if (!stored.isValid())
     return retired;
   const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
+  // A move awaiting render belonged to the old rig, even if the new
+  // snapshot happens to have a pedal at the same position.
+  midiMapper.discardPendingPedals([](const auto&) { return true; });
   // The restored chain is the whole truth: an audition ends here, its block
   // reconciled like any other the snapshot does not hold.
   audition.reset();
