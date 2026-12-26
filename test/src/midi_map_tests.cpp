@@ -490,6 +490,33 @@ TEST(MidiAutomationTest, IndependentLanesDriveRangesAndSwitchesWithoutMidi) {
   EXPECT_NEAR(input->getValue(), 0.8f, 1e-4f);
 }
 
+TEST(MidiAutomationTest, StoppedFlushAndRestoreAgreeWithRenderingAnEmptyChain) {
+  TONE3000Processor proc;
+  auto* program = hostLane(proc, "midiProgram");
+  auto* cc = hostLane(proc, "midiCC127");
+  auto* unused = hostLane(proc, "rightBlockPower2");
+  ASSERT_NE(program, nullptr);
+  ASSERT_NE(cc, nullptr);
+  ASSERT_NE(unused, nullptr);
+  int recalls = 0;
+  proc.midiMapper.onProgramChange = [&](int) { ++recalls; };
+  program->setValueNotifyingHost(0.5f);
+  cc->setValueNotifyingHost(1.0f);
+  unused->setValueNotifyingHost(0.0f);
+  EXPECT_EQ(unused->getValue(), unused->getDefaultValue());
+  juce::MemoryBlock session;
+  proc.getStateInformation(session);
+  program->setValueNotifyingHost(0.0f);
+  cc->setValueNotifyingHost(0.0f);
+  proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+  EXPECT_EQ(program->getValue(), 0.5f);
+  EXPECT_EQ(cc->getValue(), 1.0f);
+  proc.midiMapper.processMidi({});
+  pumpMessages();
+  EXPECT_EQ(recalls, 0);
+  EXPECT_EQ(unused->getValue(), unused->getDefaultValue());
+}
+
 TEST(MidiAutomationTest, ChasingASavedHighCcDoesNotPressTheSwitchAgain) {
   TONE3000Processor proc;
   ASSERT_TRUE(proc.midiMapper.setCcMapping("gateEnabled", 25));

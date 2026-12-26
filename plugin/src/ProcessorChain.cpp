@@ -1900,7 +1900,7 @@ juce::RangedAudioParameter* TONE3000Processor::exchangeBlockExpression(
       if (power) {
         auto& param = midiMapper.powerSlot(right, position);
         if (mode == BlockSync::mirrorPower) {
-          param.reflect(block == nullptr || block->enabled, edited == nullptr);
+          param.reflect(block ? &block->enabled : nullptr, edited == nullptr);
           if (block != nullptr && block == edited) feedback = &param;
         } else {
           powerChanged |= param.exchangeWith(block ? &block->enabled : nullptr, reset);

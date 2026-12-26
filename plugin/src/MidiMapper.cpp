@@ -5,7 +5,7 @@
 // Audio inserts may receive parameter automation without any MIDI buffer.
 // Off is distinct from 0 so an untouched lane cannot select the first preset
 // or move a mapped gain. The host owns the curves. Remember the last
-// consumed values so restoring a project won't replay a switch press.
+// host values so restoring a project won't replay a switch press.
 class MidiMapper::AutomationLane final : public juce::AudioParameterInt {
 public:
   AutomationLane(juce::ParameterID id, const juce::String& name, std::atomic<bool>& dirty)
@@ -29,7 +29,8 @@ public:
     return std::exchange(previous, value) == value ? -1 : value;
   }
   void save(juce::ValueTree& tree) const {
-    if (previous >= 0) tree.setProperty(paramID, previous, nullptr);
+    // CLAP can flush parameters and request a snapshot before processBlock.
+    if (const int value = get(); value >= 0) tree.setProperty(paramID, value, nullptr);
   }
   void restore(const juce::ValueTree& tree) {
     const auto value = tree.getProperty(paramID);

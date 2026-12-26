@@ -88,7 +88,9 @@ public:
     return (value < 0 ? mirror.load() : value != 0) ? 1.0f : 0.0f;
   }
   void setValue(float value) override {
-    if (!std::isfinite(value)) return;
+    // A stopped host can flush a write and read it back without rendering.
+    // Reject empty positions now, just as a render would discard them.
+    if (!occupied.load() || !std::isfinite(value)) return;
     pending.store(value >= 0.5f ? 1 : 0);
     powerDirty.store(true);
   }
@@ -97,7 +99,9 @@ public:
     return text.trim().equalsIgnoreCase("On") || text.getFloatValue() >= 0.5f ? 1.0f : 0.0f;
   }
 
-  void reflect(bool enabled, bool structuralEdit) {
+  void reflect(const bool* target, bool structuralEdit) {
+    occupied.store(target != nullptr);
+    const bool enabled = target == nullptr || *target;
     if (mirror.exchange(enabled) != enabled)
       notify.store(structuralEdit);
   }
@@ -112,6 +116,7 @@ public:
     if (value >= 0) cancelNotification();
     const bool changed = !reset && target != nullptr && value >= 0 && *target != (value != 0);
     if (changed) *target = value != 0;
+    occupied.store(target != nullptr);
     mirror.store(target == nullptr || *target);
     return changed;
   }
@@ -119,6 +124,7 @@ public:
 private:
   const juce::NormalisableRange<float> range{0.0f, 1.0f, 1.0f};
   std::atomic<bool>& powerDirty;
+  std::atomic<bool> occupied{false};
   std::atomic<bool> mirror{true};
   std::atomic<bool> notify{false};
   std::atomic<int> pending{-1};
