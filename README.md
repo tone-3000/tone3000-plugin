@@ -39,6 +39,28 @@ resampling from **AudioDSPTools** (all three are git submodules under
 `plugin/`), and tone browsing/loading from the [TONE3000
 API](https://www.tone3000.com/api).
 
+## Using the Windows installer with a DAW
+
+1. Close the DAW. Run the [Windows installer](https://www.tone3000.com/plugin/download)
+   and select **VST3 plug-in**. For just the plug-in, choose **Custom
+   installation** and clear the other components.
+2. Leave the complete `TONE3000.vst3` bundle in
+   `C:\Program Files\Common Files\VST3\`. The app folder can contain an
+   uninstaller even when **Standalone application** is off. There is no
+   VST2 `.dll` to copy.
+3. Open the DAW and scan the system VST3 folder. In Ableton Live 11, open
+   **Preferences → Plug-Ins**, enable **Use VST3 Plug-In System Folder**,
+   then rescan and search for TONE3000 in the browser.
+   [Ableton's Windows guide](https://help.ableton.com/hc/en-us/articles/209071729-Using-VST-plug-ins-on-Windows)
+   explains the scan settings.
+
+**If Smart App Control blocks setup (error 4551)**, leave protection on.
+In Event Viewer, open **Applications and Services Logs → Microsoft →
+Windows → CodeIntegrity → Operational**. Look for [event 3077](https://learn.microsoft.com/en-us/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control#checking-event-logs)
+at the time of the error. Email [support@tone3000.com](mailto:support@tone3000.com)
+with the installer version, Windows version and blocked file name. Omit
+the full path and any personal information.
+
 ## Prerequisites
 
 - [CMake](https://cmake.org/download/) 3.22+ and Git
