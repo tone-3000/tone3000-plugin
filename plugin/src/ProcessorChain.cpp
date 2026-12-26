@@ -576,6 +576,8 @@ bool TONE3000Processor::beginAudition(const juce::String& toneJsonString,
   if (!parsed.valid)
     return false;
 
+  // Pending host writes address the positions before this audition.
+  exchangeBlockExpression();
   ChainBlock* block = audition ? findBlockById(audition->blockId) : nullptr;
   if (block != nullptr) {
     // Already auditioning: the next tone takes over the same block.
@@ -635,6 +637,7 @@ bool TONE3000Processor::cancelAudition() {
     juce::ScopedLock lock(chainMutex);
     if (!audition || audition->blockId != blockId)
       return false;  // a restore ended it meanwhile
+    exchangeBlockExpression();
     Audition ended = std::move(*audition);
     audition.reset();
     bumpChainRevision();
@@ -1152,6 +1155,20 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 // check converges everyone on the final values with a single full resync.
 // Called by the editor's push timer and by getChainState.
 juce::uint32 TONE3000Processor::getCurrentChainRevision() const {
+  if (midiMapper.hasPowerChanges()) {
+    juce::ScopedLock lock(chainMutex);
+    exchangeBlockExpression();
+  }
+  if (expressionDirty.load()) {
+    // Keep clock reads off the render path. A write during the quiet period
+    // remains pending so the last pedal position always reaches the UI.
+    const auto now = juce::Time::getMillisecondCounter();
+    const auto last = lastExpressionBumpMs.load();
+    if ((last == 0 || now - last >= 100) && expressionDirty.exchange(false)) {
+      lastExpressionBumpMs.store(now);
+      bumpChainRevision();
+    }
+  }
   if (const auto pendingAt = pendingParamBumpAt.load(); pendingAt != 0 &&
       juce::Time::currentTimeMillis() - pendingAt >= kGestureSettleMs) {
     pendingParamBumpAt.store(0);
@@ -1562,7 +1579,7 @@ void TONE3000Processor::setStereoMode(bool enabled) {
 //    an empty slot dragged in stays where it was dropped.
 //
 // Pure bookkeeping: callers own history/revision/fade.
-void TONE3000Processor::alignLaneLengths() {
+void TONE3000Processor::alignLaneLengths(bool notifyPower) {
   Lane& head = lane(ChainSide::Head);
   Lane& left = lane(ChainSide::Left);
   Lane& right = lane(ChainSide::Right);
@@ -1596,12 +1613,16 @@ void TONE3000Processor::alignLaneLengths() {
   if (!chainMerge.active) {
     normalizeLaneInserts(left, headColumns);
     normalizeLaneInserts(right, headColumns);
-    return;
+  } else {
+    keepOneSlot(left);
+    keepOneSlot(right);
+    const size_t chainColumns = stereoEnabled.load() ? std::max(left.size(), right.size()) : left.size();
+    normalizeLaneInserts(tail, headColumns + static_cast<int>(chainColumns));
   }
-  keepOneSlot(left);
-  keepOneSlot(right);
-  const size_t chainColumns = stereoEnabled.load() ? std::max(left.size(), right.size()) : left.size();
-  normalizeLaneInserts(tail, headColumns + static_cast<int>(chainColumns));
+  if (notifyPower) {
+    exchangeBlockExpression(BlockSync::mirrorPower);
+    midiMapper.deferPowerFeedback();
+  }
 }
 
 // Make a routing: stereo mode, on a slot of the Left or the Right chain,
@@ -1756,6 +1777,17 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
 
   if (param == "enabled") {
     block->enabled = value > 0.5;
+    auto* power = exchangeBlockExpression(BlockSync::mirrorPower, block);
+    bumpChainRevision();
+    if (power != nullptr) {
+      // Only a user edit is a gesture. Never call back into a host under
+      // the chain lock or echo an automation write during rendering.
+      juce::ScopedUnlock unlock(chainMutex);
+      power->beginChangeGesture();
+      power->sendValueChangedMessageToListeners(power->getValue());
+      power->endChangeGesture();
+    }
+    return true;
   } else if (param == "normalize") {
     block->normalizeEnabled = value > 0.5;
   } else if (param == "inputGain") {
@@ -1764,6 +1796,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
     block->outputGainNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
   } else if (param == "mix") {
     block->mixNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
+    block->applyDefaultMixOnLoad = false;
   }
 
   // Continuous drags settle into one bump after the gesture ends; discrete
@@ -1846,6 +1879,57 @@ bool TONE3000Processor::setBlockIrStereo(const std::string& blockId, bool stereo
   return true;
 }
 
+juce::RangedAudioParameter* TONE3000Processor::exchangeBlockExpression(
+    BlockSync mode, const ChainBlock* edited) const {
+  const bool reset = mode == BlockSync::restore;
+  const bool power = mode != BlockSync::apply || midiMapper.takePowerChanges();
+  const bool expression = reset || (mode == BlockSync::apply && midiMapper.advancedEnabled());
+  if (!power && !expression) return nullptr;
+
+  // Count positions like block power (head, parallel lane, tail), skipping
+  // inserts. A shared block has one owner on the left path. Leave the
+  // matching right positions empty so two automation lanes cannot fight.
+  using namespace t3k::expression;
+  juce::RangedAudioParameter* feedback = nullptr;
+  bool powerChanged = false;
+  bool changed = false;
+  for (const bool right : {false, true}) {
+    int index = 0;
+    auto visit = [&](ChainBlock* block) {
+      const int position = index++;
+      if (power) {
+        auto& param = midiMapper.powerSlot(right, position);
+        if (mode == BlockSync::mirrorPower) {
+          param.reflect(block ? &block->enabled : nullptr, edited == nullptr);
+          if (block != nullptr && block == edited) feedback = &param;
+        } else {
+          powerChanged |= param.exchangeWith(block ? &block->enabled : nullptr, reset);
+        }
+      }
+      if (!expression) return;
+      const auto& slot = midiMapper.blockSlot(right, position);
+      changed |= slot[input]->exchangeWith(block ? &block->inputGainNormalized : nullptr, reset);
+      changed |= slot[mix]->exchangeWith(block ? &block->mixNormalized : nullptr, reset,
+                                         block ? &block->applyDefaultMixOnLoad : nullptr);
+      changed |= slot[output]->exchangeWith(block ? &block->outputGainNormalized : nullptr, reset);
+    };
+    if (!right || stereoEnabled.load()) {
+      for (const auto side : {ChainSide::Head, right ? ChainSide::Right : ChainSide::Left, ChainSide::Tail}) {
+        for (const auto& block : lane(side)) {
+          if (index >= kPositions) break;
+          if (block->type != ChainBlockType::INSERT)
+            visit(right && side != ChainSide::Right ? nullptr : block.get());
+        }
+      }
+    }
+    while (index < kPositions) visit(nullptr);
+  }
+  if (powerChanged) bumpChainRevision();
+  if (changed) expressionDirty.store(true);
+  if (reset) expressionDirty.store(false);  // the restore publishes its own revision
+  return feedback;
+}
+
 bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {
   // The Right chain only processes in stereo mode; a mapped right-block
   // stomp outside it must not edit chain state the user can't see.
@@ -1860,6 +1944,7 @@ bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {
   bool enabled = false;
   {
     juce::ScopedLock lock(chainMutex);
+    exchangeBlockExpression();
     int seen = 0;
     for (const ChainSide side :
          {ChainSide::Head, rightLane ? ChainSide::Right : ChainSide::Left, ChainSide::Tail}) {

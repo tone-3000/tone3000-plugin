@@ -1,4 +1,5 @@
 #include "MockBackend.h"
+#include "core/MidiCatalog.h"
 
 #include <cmath>
 
@@ -124,7 +125,7 @@ MockBackend::MockBackend(const juce::var& scenario)
       chain_(scenario["chain"].isObject() ? scenario["chain"] : defaultChain()),
       device_(scenario["device"]),
       midiMap_(scenario["midiMap"].isObject()
-                   ? scenario["midiMap"]
+                   ? scenario["midiMap"].clone()
                    : obj({{"channel", 0}, {"learnTargetId", ""}, {"mappings", juce::Array<juce::var>()}})),
       presets_(scenario["presets"].isArray() ? scenario["presets"] : juce::var(juce::Array<juce::var>())),
       meters_(scenario["meters"]),
@@ -457,10 +458,29 @@ bool MockBackend::removeMidiMapping(const juce::String& targetId) {
   return true;
 }
 
+void MockBackend::setMidiAdvanced(bool enabled) {
+  midiMap_.getDynamicObject()->setProperty("advanced", enabled);
+  notifyMidiMapChanged();
+}
+
+bool MockBackend::setMidiExpression(const juce::String& targetId, int cc, int start, int end) {
+  const auto* target = midi::targetById(targetId);
+  if (!static_cast<bool>(midiMap_["advanced"]) || target == nullptr ||
+      target->kind != midi::TargetKind::continuous || cc < 0 || cc > 127 ||
+      start < 0 || start > 100 || end < 0 || end > 100) return false;
+  return assignCc(targetId, cc, start, end);
+}
+
 // As MidiMapper::setCcMapping: replace any mapping for the target, and a
 // typed number supersedes a learn armed for the same target.
 bool MockBackend::setMidiCcMapping(const juce::String& targetId, int cc) {
   if (cc < 0 || cc > 127) return false;
+  const auto state = MidiMapState::parse(midiMap_);
+  const auto* previous = state.mappingFor(targetId);
+  return assignCc(targetId, cc, previous ? previous->start : 0, previous ? previous->end : 100);
+}
+
+bool MockBackend::assignCc(const juce::String& targetId, int cc, int start, int end) {
   juce::Array<juce::var> kept;
   for (const auto& m : *midiMap_["mappings"].getArray())
     if (m["targetId"].toString() != targetId)
@@ -469,6 +489,8 @@ bool MockBackend::setMidiCcMapping(const juce::String& targetId, int cc) {
   mapping->setProperty("targetId", targetId);
   mapping->setProperty("source", "cc");
   mapping->setProperty("number", cc);
+  mapping->setProperty("start", start);
+  mapping->setProperty("end", end);
   kept.add(juce::var(mapping));
   auto* map = midiMap_.getDynamicObject();
   map->setProperty("mappings", kept);

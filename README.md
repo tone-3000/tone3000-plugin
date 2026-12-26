@@ -381,6 +381,74 @@ Meters tap the signal after input gain (input meters, pre-gate), after each
 block's In Gain plus its PRE-position EQ and after its final stage (block
 LEDs), and after output gain (output meters).
 
+### Automate MIDI controls on an audio track
+
+When a host does not send MIDI to an audio insert, use the plug-in's
+automation parameters. In Logic Pro, insert TONE3000 on the audio track,
+press **A** and choose a TONE3000 parameter in the track's automation menu.
+No separate MIDI track is needed for these lanes.
+
+- **MIDI Program** selects a preset in browser order. Use steps, starting
+  at 0 for the first preset. A ramp can select intermediate presets. Allow
+  time for the preset to load before the first note.
+- **MIDI CC 0** through **MIDI CC 127** use the assignments in **Plugin
+  Settings > MIDI Mapping**. For example, assign CC 11 to two knobs and
+  draw a single **MIDI CC 11** curve. Values 0 through 127 follow each
+  knob's range. A switch fires once when the curve rises to 64 or above.
+  Drop below 64 before the next press.
+- **Block 1 Power** through **Block 12 Power** set the on/off state
+  directly. Use **R Block 1 Power** through **R Block 12 Power** for the
+  right path in stereo. Position numbering follows the rules below.
+  Power works with Advanced MIDI Expression off.
+
+Program and CC lanes start at **Off**. Only changes send commands, at most
+one per lane per audio buffer. Return to **Off** before repeating the same
+command. The DAW stores automation curves. The plug-in remembers the last
+values so reopening the session does not repeat a switch press.
+Raw MIDI still depends on host routing.
+Only incoming MIDI messages use the MIDI channel filter and MIDI Learn.
+
+### Advanced MIDI Expression
+
+Open **Plugin Settings > MIDI Mapping** and turn on **Advanced MIDI Expression**.
+The switch starts off. It travels with the MIDI map in the project or standalone
+session and stays put when you change presets.
+
+1. Right-click a supported knob, hold its face on a touchscreen, or focus it
+   and press Shift+F10. Choose **MIDI Learn** and move your controller within
+   ten seconds. The first CC or note on the selected MIDI channel is saved.
+   You can also type a CC number from 0 to 127 and choose **Apply**.
+2. Set **Start** and **End** to the knob positions you want at CC values 0
+   and 127. Use whole percentages of the knob's travel. **Reverse** swaps
+   the two values. Choose **Apply** to save. You can edit the same endpoints
+   with **Range** in MIDI Mapping.
+3. Repeat with the same CC on another knob. For example, assign CC 11 to
+   Block 1 In from 40% to 65% and Block 2 Mix from 85% to 15%. As your pedal
+   adds drive, it blends in more dry signal from the second block.
+
+Each target has one source. Learning a different CC keeps that knob's range.
+Notes toggle between the two extremes. **Remove** clears only that target.
+Turning the switch off pauses custom ranges and block expression while ordinary
+full-range mappings, power switches and preset controls keep working.
+Older versions skip restricted and reversed mappings, even when they know
+the target knob. Saving in an older version drops those mappings. Keep a
+copy of the original session if you need to go back.
+Shift+right-click or **Open controls** takes you to the usual Gate, Pitch,
+Spread or Align panel. Setup controls such as Pitch Window stay outside Learn.
+
+**DAW automation.** The host lists fixed In, Mix and Out parameters for the
+first 12 tone positions on each signal path. Turn on the same switch to use
+them. Block 1 is the first tone on the mono or left path. R Block 1 refers to
+the right path in stereo. Empty insert tiles do not count. Shared blocks
+before a split or after a merge use only the left address, though they count
+toward both paths' numbering. Writes to empty or inactive positions have no
+effect. When you reorder tones or change presets, automation follows the
+position. Check your gain ranges after moving blocks.
+
+Automation and MIDI use the last value per audio buffer and the existing
+block smoothing. Live automation leaves the chain undo history alone.
+Editing a block knob by hand still creates one undoable gesture.
+
 ### Settings and where they live
 
 Every setting belongs to exactly one of these stores, which decides what

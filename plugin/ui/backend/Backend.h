@@ -138,6 +138,8 @@ public:
   virtual void cancelMidiLearn() = 0;
   virtual bool removeMidiMapping(const juce::String& targetId) = 0;
   virtual bool setMidiCcMapping(const juce::String& targetId, int cc) = 0;
+  virtual void setMidiAdvanced(bool enabled) = 0;
+  virtual bool setMidiExpression(const juce::String& targetId, int cc, int start, int end) = 0;
 
   // Meters / tuner / auto-measure
   virtual juce::var getMeterLevels() = 0;

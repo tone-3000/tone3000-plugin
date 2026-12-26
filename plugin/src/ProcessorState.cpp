@@ -305,6 +305,7 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
 
   {
     juce::ScopedLock lock(chainMutex);
+    exchangeBlockExpression();
     state.setProperty("activePresetId", activePresetId, nullptr);
     state.setProperty("activePresetName", activePresetName, nullptr);
     // The same ChainSnapshot tree that undo and presets use, with the
@@ -396,7 +397,8 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   {
     juce::ScopedLock lock(chainMutex);
 
-    retired = restoreChainSnapshot(snapshot);  // updates latency, bumps revision
+    // Host-driven restores must not send automation back into the AU.
+    retired = restoreChainSnapshot(snapshot, /*notifyPower=*/false);
 
     pendingAddSide = ChainSide::Left;
     activePresetId = state.getProperty("activePresetId").toString();

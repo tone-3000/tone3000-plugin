@@ -114,6 +114,36 @@ TEST(AuditionTest, PlaysOnAnInsertSlotWithoutJoiningTheChain) {
   EXPECT_FALSE(proc.cancelAudition());
 }
 
+TEST(MidiExpressionTest, AuditionDrainsPendingWritesBeforePositionsChange) {
+  ChainTestProcessor proc;
+  juce::ValueTree state("ChainSnapshot"), left("ChainBlocks"), slot("ChainBlock");
+  slot.setProperty("id", "before", nullptr);
+  slot.setProperty("type", "insert", nullptr);
+  left.appendChild(slot, nullptr);
+  left.appendChild(makeIrBlockTree("cab", kOwnTone, kOwnModel), nullptr);
+  state.appendChild(left, nullptr);
+  proc.restoreFromTree(state);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  proc.midiMapper.setAdvanced(true);
+  auto* first = proc.midiMapper.blockParameter("block1Mix");
+  auto* second = proc.midiMapper.blockParameter("block2Mix");
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+
+  // The host is stopped, so no callback drains the writes between edits.
+  first->setValueNotifyingHost(0.2f);
+  ASSERT_TRUE(proc.beginAudition(auditionTone(7), "before"));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_NEAR(static_cast<float>(blockOf(proc.getChainState(-1), "cab")["params"]["mix"]), 0.2f, 1e-6f);
+
+  first->setValueNotifyingHost(0.8f);  // audition only
+  second->setValueNotifyingHost(0.4f);  // cab
+  ASSERT_TRUE(proc.cancelAudition());
+  juce::MemoryBlock saved;
+  proc.getStateInformation(saved);
+  EXPECT_NEAR(static_cast<float>(blockOf(proc.getChainState(-1), "cab")["params"]["mix"]), 0.4f, 1e-6f);
+}
+
 TEST(AuditionTest, CommitKeepsTheToneAsOneUndoStep) {
   ChainTestProcessor proc;
   seedMonoChain(proc, "blk-a");

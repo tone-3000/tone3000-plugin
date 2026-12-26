@@ -91,6 +91,9 @@ juce::var TONE3000Processor::savePreset(const juce::String& rawName) {
 
   {
     juce::ScopedLock lock(chainMutex);
+    // The host can write a block control while playback is stopped.
+    // Save that value even if no render callback has consumed it yet.
+    exchangeBlockExpression();
     preset.appendChild(captureChainSnapshot(true), nullptr);
   }
 

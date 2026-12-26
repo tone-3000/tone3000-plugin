@@ -112,6 +112,58 @@ TEST(HostProgramTest, SetCurrentProgramLoadsPresetsInListOrder) {
   EXPECT_EQ(proc.getCurrentProgram(), 1);
 }
 
+TEST(HostProgramTest, AudioInsertSelectsProgramZeroWithoutMidiAndIgnoresRepeatedWrites) {
+  TempPresetDir tmp;
+  TONE3000Processor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, 48000, 128);
+  proc.prepareToPlay(48000, 128);
+  savePresetWithBass(proc, "Alpha", 1.0f);
+  savePresetWithBass(proc, "Beta", 9.0f);
+  juce::RangedAudioParameter* program = nullptr;
+  for (auto* p : static_cast<juce::AudioProcessor&>(proc).getParameters())
+    if (auto* lane = dynamic_cast<juce::RangedAudioParameter*>(p); lane && lane->paramID == "midiProgram")
+      program = lane;
+  ASSERT_NE(program, nullptr);
+  EXPECT_EQ(program->getNumSteps(), 129);
+  EXPECT_TRUE(program->isDiscrete());
+  EXPECT_TRUE(program->isAutomatable());
+  juce::AudioBuffer<float> block(2, 128);
+  juce::MidiBuffer empty;
+  auto write = [&](const char* value) {
+    block.clear();
+    program->setValueNotifyingHost(program->getValueForText(value));
+    proc.processBlock(block, empty);
+  };
+  write("Off");
+  pumpMessages();
+  EXPECT_EQ(proc.getCurrentProgram(), 1);
+  write("0");
+  EXPECT_EQ(proc.getCurrentProgram(), 1);  // no preset I/O inside processBlock
+  pumpMessages();
+  EXPECT_NEAR(toneBass(proc), 1.0f, 0.01f);
+  setToneBass(proc, 3.0f);
+  write("0");
+  pumpMessages();
+  EXPECT_NEAR(toneBass(proc), 3.0f, 0.01f);
+  juce::MemoryBlock session;
+  proc.getStateInformation(session);
+  write("1");
+  proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+  pumpMessages();
+  EXPECT_NEAR(toneBass(proc), 3.0f, 0.01f);
+  write("0");  // The host chases its saved automation on reopen.
+  pumpMessages();
+  EXPECT_NEAR(toneBass(proc), 3.0f, 0.01f);
+  write("Off");
+  write("0");
+  pumpMessages();
+  EXPECT_NEAR(toneBass(proc), 1.0f, 0.01f);
+  write("1");
+  pumpMessages();
+  EXPECT_NEAR(toneBass(proc), 9.0f, 0.01f);
+}
+
 TEST(HostProgramTest, ReselectingActiveProgramDoesNotReload) {
   TempPresetDir tmp;
   TONE3000Processor proc;

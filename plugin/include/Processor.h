@@ -274,8 +274,8 @@ public:
   // poll loop stays cheap.
   juce::var getChainState(int knownRevision) const;
   // Current chain revision, promoting any settled continuous-gesture edit
-  // into a real bump first. The UI's ChainStore polls this (an atomic read)
-  // and refetches getChainState only when it moved.
+  // into a real bump first. The UI poll also drains power edits while
+  // playback is stopped. An idle poll only reads atomics.
   juce::uint32 getCurrentChainRevision() const;
   // Single entry point for all per-block user params. Supported params:
   // "enabled" (0/1), "normalize" (0/1), "inputGain", "outputGain", "mix"
@@ -888,7 +888,7 @@ private:
 
   // Post-structural-change bookkeeping: give every lane its shape for the
   // routing (see the definition). Caller holds chainMutex.
-  void alignLaneLengths();
+  void alignLaneLengths(bool notifyPower = true);
 
   // Find a block by id across all lanes (ids are globally unique). Returns nullptr if absent.
   ChainBlock* findBlockById(const std::string& blockId);
@@ -976,7 +976,7 @@ private:
   // never reloads a model); everything else is rebuilt and queued for a
   // background load. Caller must hold chainMutex, and must destroy the
   // returned retired blocks *after* releasing it (engine teardown is heavy).
-  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot);
+  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot, bool notifyPower = true);
   // One lane of a restore. `live` holds the rig's blocks by id, from every
   // lane, so a block the snapshot has in another lane moves there with its
   // engine; each block the lane takes leaves the pool.
@@ -1085,6 +1085,12 @@ private:
   // Set by the UI when an Add starts; not a view mode.
   ChainSide pendingAddSide{ChainSide::Left};
   juce::CriticalSection chainMutex;
+
+  // Caller holds chainMutex. Reconcile one-shot expression writes before
+  // rendering/saving. A restored chain wins over any earlier pending writes.
+  enum class BlockSync { apply, mirrorPower, restore };
+  juce::RangedAudioParameter* exchangeBlockExpression(BlockSync mode = BlockSync::apply,
+                                                      const ChainBlock* edited = nullptr) const;
 
   // Routing state (see the public setChainBranch / setChainMerge), guarded
   // by chainMutex. A shared lane is live while `active`; `home` is the
@@ -1277,6 +1283,11 @@ private:
   // getChainState() promotes settled gesture edits into a bump (see below).
   mutable std::atomic<juce::uint32> chainRevision{1};
   void bumpChainRevision() const { chainRevision.fetch_add(1); }
+
+  // External automation has no local drag feedback. Publish at most ten
+  // full snapshots per second while moving, including a final settled value.
+  mutable std::atomic<bool> expressionDirty{false};
+  mutable std::atomic<juce::uint32> lastExpressionBumpMs{0};
 
   // Deferred revision bump for continuous gestures (knob/EQ drags). Bumping
   // per drag tick would make every 500 ms poll re-serialize and re-ship the

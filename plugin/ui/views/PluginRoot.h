@@ -53,11 +53,13 @@
 #include "services/Services.h"
 #include "widgets/Accessible.h"
 #include "widgets/Popover.h"
+#include "widgets/MidiExpressionPanel.h"
 
 namespace t3k::ui {
 
 class PluginRoot : public juce::Component,
                    public OverlayHost,
+                   public MidiExpressionHost,
                    private HintBus::Listener,
                    private BannerStore::Listener,
                    private ConnectionGate::Listener,
@@ -82,6 +84,7 @@ public:
   int stretch() const { return stretch_; }
 
   Services& services() { return services_; }
+  MidiExpressionPanel& expressionPanel() override { return expressionPanel_; }
   juce::Component& overlayLayer() override { return overlay_; }
   // Everything under the overlay layer, for the modals' blurred scrims.
   juce::Image snapshotBeneathOverlay(float scale);
@@ -201,6 +204,7 @@ private:
   AppBanner banner_;
   juce::Component overlay_;
   ToastView toast_;
+  MidiExpressionPanel expressionPanel_;
   std::unique_ptr<AudioSearchModal> audioSearch_;
   std::unique_ptr<UpdateNotice> updateNotice_;
   std::unique_ptr<ConnectionModal> connectionModal_;
