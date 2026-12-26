@@ -193,8 +193,19 @@ fi
 
 echo "Building component packages..."
 
+# Do not let Installer follow the bundle ID to a developer's build tree
+# (or another copy outside /Applications). Keep pkgbuild's other defaults.
+APP_PLIST="$STAGE/standalone.plist"
+pkgbuild --analyze --root "$STAGE/standalone" "$APP_PLIST"
+if [[ "$(plutil -extract 0.RootRelativeBundlePath raw "$APP_PLIST")" != "Applications/TONE3000.app" ]]; then
+  echo "Expected TONE3000.app in the standalone component." >&2
+  exit 1
+fi
+plutil -replace 0.BundleIsRelocatable -bool NO "$APP_PLIST"
+
 pkgbuild \
   --root "$STAGE/standalone" \
+  --component-plist "$APP_PLIST" \
   --identifier "com.tone3000.standalone" \
   --version "$VERSION" \
   --install-location "/" \
