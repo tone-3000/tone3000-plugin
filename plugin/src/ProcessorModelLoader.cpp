@@ -915,7 +915,6 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   // The TONE3000 API requires a Bearer token on `model_url` requests. The URL
   // comes from a preset or project, so the token goes only to our own API
   // origin; anything else (legacy public storage URLs) is fetched anonymously.
-  // Chain the option builders since `InputStreamOptions` has no copy-assign.
   juce::String token, apiOrigin;
   {
     juce::ScopedLock lock(accessTokenMutex);
@@ -932,16 +931,39 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
                              "auth token: " + url.getOrigin());
   }
 
-  int statusCode = 0;
-  auto options =
-      juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-          .withConnectionTimeoutMs(30000)
-          .withExtraHeaders(extraHeaders)
-          .withStatusCode(&statusCode);
+  return downloadModelBytes(modelUrl, extraHeaders);
+}
 
-  std::unique_ptr<juce::InputStream> stream(url.createInputStream(options));
+std::vector<uint8_t> TONE3000Processor::downloadModelBytes(
+    const juce::String& modelUrl, const juce::String& extraHeaders,
+    const std::function<bool()>& shouldAbort, size_t maxBytes) {
+  juce::WebInputStream stream(juce::URL(modelUrl), false);
+  stream.withConnectionTimeout(30000).withNumRedirectsToFollow(5);
+  if (extraHeaders.isNotEmpty())
+    stream.withExtraHeaders(extraHeaders);
 
-  if (!stream) {
+  // Processor teardown drains both ordinary and search rig loads. A job
+  // blocked in connect or read cannot poll its exit flag until the I/O ends.
+  struct CancelDownload final : juce::Thread::Listener {
+    explicit CancelDownload(juce::WebInputStream& s) : stream(s) {}
+    void exitSignalSent() override { stream.cancel(); }
+    juce::WebInputStream& stream;
+  } cancel(stream);
+  auto* job = juce::ThreadPoolJob::getCurrentThreadPoolJob();
+  if (job != nullptr)
+    job->addListener(&cancel);
+  const juce::ScopeGuard removeListener{[&] {
+    if (job != nullptr)
+      job->removeListener(&cancel);
+  }};
+  const auto aborted = [&] { return (job && job->shouldExit()) || (shouldAbort && shouldAbort()); };
+  if (aborted())
+    return {};
+  const bool connected = stream.connect(nullptr);
+  if (aborted())
+    return {};
+  const int statusCode = stream.getStatusCode();
+  if (!connected || stream.isError()) {
     juce::Logger::writeToLog("[ModelLoader] Failed to open stream for model URL (network down or "
                              "unreachable, last HTTP status " + juce::String(statusCode) +
                              "): " + modelUrl);
@@ -963,19 +985,29 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   // block in the UI). Bound the whole download instead.
   const juce::uint32 readDeadline = juce::Time::getMillisecondCounter() + 120000;
 
-  while (!stream->isExhausted()) {
+  while (!stream.isExhausted()) {
+    if (aborted())
+      return {};
     if (juce::Time::getMillisecondCounter() > readDeadline) {
       juce::Logger::writeToLog("[ModelLoader] Model download timed out: " + modelUrl);
       return {};
     }
-    int bytesRead = stream->read(buffer, blockSize);
+    int bytesRead = stream.read(buffer, blockSize);
     if (bytesRead > 0) {
       memoryBlock.append(buffer, bytesRead);
+      if (maxBytes > 0 && memoryBlock.getSize() > maxBytes) {
+        juce::Logger::writeToLog("[ModelLoader] Model download exceeds " +
+                                 juce::String(static_cast<juce::int64>(maxBytes)) +
+                                 " bytes: " + modelUrl);
+        return {};
+      }
     } else {
       break;
     }
   }
 
+  if (aborted())
+    return {};
   if (memoryBlock.getSize() == 0) {
     juce::Logger::writeToLog("[ModelLoader] Downloaded 0 bytes from model URL: " + modelUrl);
     return {};
@@ -1015,7 +1047,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize,
+    int namVoices) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1046,7 +1079,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // read once here and baked into the engine; the apply path re-queues
       // the build if either requirement moved while it was in flight.
       const int oversampleFactor = chainOversampleFactor.load();
-      const int voices = wantedNamVoices();
+      const int voices = namVoices > 0 ? namVoices : wantedNamVoices();
       const bool phaseSafe = oversampleFactor > 1 && namConfigIsPhaseSafe(config);
       const int phaseCount = phaseSafe ? oversampleFactor : 1;
       const int instanceCount = phaseCount * voices;
