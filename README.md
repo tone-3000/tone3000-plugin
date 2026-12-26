@@ -39,6 +39,21 @@ resampling from **AudioDSPTools** (all three are git submodules under
 `plugin/`), and tone browsing/loading from the [TONE3000
 API](https://www.tone3000.com/api).
 
+## Using the Windows installer with a DAW
+
+1. Close the DAW. Run the [Windows installer](https://www.tone3000.com/plugin/download)
+   and select **VST3 plug-in**. For just the plug-in, choose **Custom
+   installation** and clear the other components.
+2. Leave the complete `TONE3000.vst3` bundle in
+   `C:\Program Files\Common Files\VST3\`. The app folder can contain an
+   uninstaller even when **Standalone application** is off. There is no
+   VST2 `.dll` to copy.
+3. Open the DAW and scan the system VST3 folder. In Ableton Live 11, open
+   **Preferences → Plug-Ins**, enable **Use VST3 Plug-In System Folder**,
+   then rescan and search for TONE3000 in the browser.
+   [Ableton's Windows guide](https://help.ableton.com/hc/en-us/articles/209071729-Using-VST-plug-ins-on-Windows)
+   explains the scan settings.
+
 ## Prerequisites
 
 - [CMake](https://cmake.org/download/) 3.22+ and Git
