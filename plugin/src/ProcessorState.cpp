@@ -397,7 +397,8 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   {
     juce::ScopedLock lock(chainMutex);
 
-    retired = restoreChainSnapshot(snapshot);  // updates latency, bumps revision
+    // Host-driven restores must not send automation back into the AU.
+    retired = restoreChainSnapshot(snapshot, /*notifyPower=*/false);
 
     pendingAddSide = ChainSide::Left;
     activePresetId = state.getProperty("activePresetId").toString();

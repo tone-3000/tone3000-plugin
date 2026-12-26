@@ -1579,7 +1579,7 @@ void TONE3000Processor::setStereoMode(bool enabled) {
 //    an empty slot dragged in stays where it was dropped.
 //
 // Pure bookkeeping: callers own history/revision/fade.
-void TONE3000Processor::alignLaneLengths() {
+void TONE3000Processor::alignLaneLengths(bool notifyPower) {
   Lane& head = lane(ChainSide::Head);
   Lane& left = lane(ChainSide::Left);
   Lane& right = lane(ChainSide::Right);
@@ -1619,7 +1619,10 @@ void TONE3000Processor::alignLaneLengths() {
     const size_t chainColumns = stereoEnabled.load() ? std::max(left.size(), right.size()) : left.size();
     normalizeLaneInserts(tail, headColumns + static_cast<int>(chainColumns));
   }
-  exchangeBlockExpression(BlockSync::mirrorPower);
+  if (notifyPower) {
+    exchangeBlockExpression(BlockSync::mirrorPower);
+    midiMapper.deferPowerFeedback();
+  }
 }
 
 // Make a routing: stereo mode, on a slot of the Left or the Right chain,
@@ -1897,7 +1900,7 @@ juce::RangedAudioParameter* TONE3000Processor::exchangeBlockExpression(
       if (power) {
         auto& param = midiMapper.powerSlot(right, position);
         if (mode == BlockSync::mirrorPower) {
-          param.reflect(block == nullptr || block->enabled);
+          param.reflect(block == nullptr || block->enabled, edited == nullptr);
           if (block != nullptr && block == edited) feedback = &param;
         } else {
           powerChanged |= param.exchangeWith(block ? &block->enabled : nullptr, reset);

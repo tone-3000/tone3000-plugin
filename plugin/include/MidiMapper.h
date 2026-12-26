@@ -81,6 +81,7 @@ public:
   }
   bool hasPowerChanges() const { return powerDirty.load(); }
   bool takePowerChanges() const { return hasPowerChanges() && powerDirty.exchange(false); }
+  void deferPowerFeedback() { triggerAsyncUpdate(); }
   bool advancedEnabled() const { return advanced.load(); }
   void setAdvanced(bool enabled);
 

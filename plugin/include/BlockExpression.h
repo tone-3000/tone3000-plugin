@@ -97,10 +97,19 @@ public:
     return text.trim().equalsIgnoreCase("On") || text.getFloatValue() >= 0.5f ? 1.0f : 0.0f;
   }
 
-  void reflect(bool enabled) { mirror.store(enabled); }
+  void reflect(bool enabled, bool structuralEdit) {
+    if (mirror.exchange(enabled) != enabled)
+      notify.store(structuralEdit);
+  }
+  void publishMirror() {
+    if (notify.exchange(false) && pending.load() < 0)
+      sendValueChangedMessageToListeners(getValue());
+  }
+  void cancelNotification() { notify.store(false); }
 
   bool exchangeWith(bool* target, bool reset) {
     const int value = pending.load() >= 0 ? pending.exchange(-1) : -1;
+    if (value >= 0) cancelNotification();
     const bool changed = !reset && target != nullptr && value >= 0 && *target != (value != 0);
     if (changed) *target = value != 0;
     mirror.store(target == nullptr || *target);
@@ -111,6 +120,7 @@ private:
   const juce::NormalisableRange<float> range{0.0f, 1.0f, 1.0f};
   std::atomic<bool>& powerDirty;
   std::atomic<bool> mirror{true};
+  std::atomic<bool> notify{false};
   std::atomic<int> pending{-1};
 };
 

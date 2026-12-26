@@ -529,17 +529,31 @@ TEST(MidiAutomationTest, AbsolutePowerFollowsEditsUndoAndStoppedSessionRestore) 
   EXPECT_FALSE(proc.midiMapper.advancedEnabled());
   struct Watch : juce::AudioProcessorParameter::Listener {
     int starts = 0, ends = 0, writes = 0;
-    void parameterValueChanged(int, float) override { ++writes; }
+    float last = -1.0f;
+    void parameterValueChanged(int, float v) override { ++writes; last = v; }
     void parameterGestureChanged(int, bool starting) override { starting ? ++starts : ++ends; }
   } watch;
   left->addListener(&watch);
-  ASSERT_TRUE(proc.setBlockParam("cab", "enabled", 0.0));
-  left->removeListener(&watch);
+  EXPECT_TRUE(proc.setBlockParam("cab", "enabled", 0.0));
   EXPECT_EQ(watch.starts, 1);
   EXPECT_EQ(watch.ends, 1);
   EXPECT_EQ(watch.writes, 1);
   EXPECT_EQ(left->getValue(), 0.0f);
-  ASSERT_TRUE(proc.undoChain());
+  EXPECT_TRUE(proc.undoChain());
+  pumpMessages();
+  EXPECT_EQ(watch.writes, 2);
+  EXPECT_EQ(watch.last, 1.0f);
+  EXPECT_TRUE(proc.redoChain());
+  pumpMessages();
+  EXPECT_EQ(watch.writes, 3);
+  EXPECT_EQ(watch.last, 0.0f);
+  EXPECT_TRUE(proc.undoChain());
+  pumpMessages();
+  left->removeListener(&watch);
+  EXPECT_EQ(watch.writes, 4);
+  EXPECT_EQ(watch.last, 1.0f);
+  EXPECT_EQ(watch.starts, 1);
+  EXPECT_EQ(watch.ends, 1);
   EXPECT_EQ(left->getValue(), 1.0f);
   juce::AudioBuffer<float> block(2, 512);
   juce::MidiBuffer empty;

@@ -888,7 +888,7 @@ private:
 
   // Post-structural-change bookkeeping: give every lane its shape for the
   // routing (see the definition). Caller holds chainMutex.
-  void alignLaneLengths();
+  void alignLaneLengths(bool notifyPower = true);
 
   // Find a block by id across all lanes (ids are globally unique). Returns nullptr if absent.
   ChainBlock* findBlockById(const std::string& blockId);
@@ -976,7 +976,7 @@ private:
   // never reloads a model); everything else is rebuilt and queued for a
   // background load. Caller must hold chainMutex, and must destroy the
   // returned retired blocks *after* releasing it (engine teardown is heavy).
-  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot);
+  [[nodiscard]] Lane restoreChainSnapshot(const juce::ValueTree& snapshot, bool notifyPower = true);
   // One lane of a restore. `live` holds the rig's blocks by id, from every
   // lane, so a block the snapshot has in another lane moves there with its
   // engine; each block the lane takes leaves the pool.

@@ -231,7 +231,8 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
   // single insert get padded there.
 }
 
-TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored) {
+TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::ValueTree& stored,
+                                                              bool notifyPower) {
   Lane retired;
   if (!stored.isValid())
     return retired;
@@ -273,7 +274,7 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
 
   // Every lane gets its shape for the restored routing, so the rig comes
   // back exactly as it looked when the snapshot was taken.
-  alignLaneLengths();
+  alignLaneLengths(notifyPower);
   enforceBranchInputMode();
 
   // Mirrors setStereoMode: the right chain's engines must be ready before the

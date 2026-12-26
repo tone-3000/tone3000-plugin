@@ -402,6 +402,12 @@ void MidiMapper::notifyChanged() {
 }
 
 void MidiMapper::handleAsyncUpdate() {
+  // Keep the host's controller cache in sync after a user rearranges the
+  // chain, undoes an edit or selects a preset. No gesture for these mirrors.
+  for (const auto& side : powers)
+    for (auto* power : side)
+      if (power != nullptr) power->publishMirror();
+
   // 1. Commit a pending learn capture.
   const int number = capturedNumber.exchange(-1);
   if (number >= 0 && learnTargetId.isNotEmpty()) {
@@ -517,6 +523,8 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
   {
     const juce::SpinLock::ScopedLockType lock(mapLock);
     if (programLane != nullptr) {
+      for (const auto& side : powers)
+        for (auto* power : side) power->cancelNotification();
       const auto automation = tree.getChildWithName("HostAutomation");
       programLane->restore(automation);
       for (auto* cc : ccLanes) cc->restore(automation);
