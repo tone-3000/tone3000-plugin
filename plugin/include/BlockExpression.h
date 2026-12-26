@@ -100,9 +100,11 @@ public:
   }
 
   void reflect(const bool* target, bool structuralEdit) {
-    occupied.store(target != nullptr);
+    const bool wasOccupied = occupied.exchange(target != nullptr);
     const bool enabled = target == nullptr || *target;
-    if (mirror.exchange(enabled) != enabled)
+    // A stopped controller can cache an ignored Off while a slot is empty.
+    // Refresh it on insertion even if the new block starts at the default.
+    if (mirror.exchange(enabled) != enabled || (!wasOccupied && target != nullptr))
       notify.store(structuralEdit);
   }
   void publishMirror() {

@@ -609,6 +609,19 @@ TEST(MidiAutomationTest, AbsolutePowerFollowsEditsUndoAndStoppedSessionRestore) 
   right->setValueNotifyingHost(1.0f);
   proc.setStereoMode(true);
   EXPECT_EQ(right->getValue(), 0.0f);
+
+  ASSERT_TRUE(proc.setBlockParam("cab", "enabled", 1.0));
+  auto* second = hostLane(proc, "blockPower2");
+  ASSERT_NE(second, nullptr);
+  second->setValueNotifyingHost(0.0f);  // ignored while empty
+  Watch inserted;
+  second->addListener(&inserted);
+  EXPECT_FALSE(proc.duplicateChainBlock("cab", "left", 1).empty());
+  pumpMessages();
+  second->removeListener(&inserted);
+  EXPECT_EQ(inserted.writes, 1);
+  EXPECT_EQ(inserted.last, 1.0f);
+  EXPECT_EQ(inserted.starts, 0);
 }
 
 TEST(MidiAutomationTest, InactiveAndSharedPowerPositionsCannotStealAnotherBlock) {
