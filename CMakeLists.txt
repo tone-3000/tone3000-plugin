@@ -93,21 +93,22 @@ include(cmake/cpm.cmake)
 # from fontconfig's Requires.private is filtered out so neither the system
 # headers nor -lfreetype can reach the link. The library is built with no
 # external dependencies (internal zlib, no PNG/Brotli/bzip2/HarfBuzz: the
-# fonts are embedded TTFs), PIC so it links into the plugin modules, and
-# with FreeType's own hidden visibility so no FT_* symbol is exported from
-# our .so into the host process. 2.13.3 is the bug-fix successor of the
-# 2.13.2 the ubuntu-24.04 CI image was already building against, so glyph
-# rendering is unchanged. Desktop Linux only: HEADLESS builds take the
-# find_package(JUCE) route and macOS / Windows / iOS never touch FreeType.
+# fonts are embedded TTFs) and PIC so it links into the plugin modules.
+# Desktop Linux only: HEADLESS builds take the find_package(JUCE) route.
 if (UNIX AND NOT APPLE AND NOT HEADLESS)
+    # Keep each release in its own directory so a reconfigure cannot reuse
+    # a previous checkout under libs/ or overwrite local changes there.
+    set(T3K_FREETYPE_VERSION 2.15.0)
+    string(REPLACE "." "-" T3K_FREETYPE_TAG "${T3K_FREETYPE_VERSION}")
     CPMAddPackage(
         NAME freetype
         GITHUB_REPOSITORY freetype/freetype
-        GIT_TAG VER-2-13-3
-        VERSION 2.13.3
-        SOURCE_DIR ${LIB_DIR}/freetype
+        GIT_TAG VER-${T3K_FREETYPE_TAG}
+        VERSION ${T3K_FREETYPE_VERSION}
+        SOURCE_DIR "${LIB_DIR}/freetype-${T3K_FREETYPE_VERSION}"
         EXCLUDE_FROM_ALL YES
         OPTIONS
+            "BUILD_SHARED_LIBS OFF"
             "FT_DISABLE_ZLIB ON"
             "FT_DISABLE_BZIP2 ON"
             "FT_DISABLE_PNG ON"
@@ -117,7 +118,7 @@ if (UNIX AND NOT APPLE AND NOT HEADLESS)
     )
     if (NOT TARGET freetype)
         message(FATAL_ERROR "T3K_STATIC_FREETYPE: the freetype target was not created by "
-            "${LIB_DIR}/freetype; its CMake layout likely changed. Update the "
+            "${freetype_SOURCE_DIR}; its CMake layout likely changed. Update the "
             "package block in CMakeLists.txt.")
     endif()
     set_target_properties(freetype PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -147,8 +148,8 @@ if (UNIX AND NOT APPLE AND NOT HEADLESS)
     # each binary that links it, so they are neither exported nor preempted.
     target_link_options(pkgconfig_juce_graphics_LINUX_DEPS INTERFACE
         ${T3K_FONTCONFIG_LDFLAGS_OTHER}
-        "LINKER:--exclude-libs,libfreetype.a")
-    message(STATUS "FreeType 2.13.3 linked statically into the Linux GUI targets (fontconfig stays dynamic)")
+        "LINKER:--exclude-libs,$<TARGET_FILE_NAME:freetype>")
+    message(STATUS "FreeType ${T3K_FREETYPE_VERSION} linked statically into the Linux GUI targets (fontconfig stays dynamic)")
 endif()
 
 # Download JUCE using CPM

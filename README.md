@@ -164,13 +164,11 @@ is needed on an end-user machine). All of these ship with every mainstream
 desktop distribution. The release tarball's `install.sh` checks for them
 (`./install.sh --check` to verify without installing).
 
-FreeType is deliberately not on that list: it is built from source (CPM,
-pinned in the root `CMakeLists.txt`) and linked statically into every Linux
-GUI binary, with its symbols kept local. Plugin hosts that bundle their own
-FreeType (the official Ardour / Mixbus builds ship a Debian-11-era copy in
-`/opt/<host>/lib`) would otherwise resolve our FreeType 2.13 imports against
-that older library and refuse to load the LV2 (`undefined symbol:
-FT_Get_Paint`, issue #181).
+CPM builds FreeType 2.15.0 from source in `libs/freetype-2.15.0`. Reconfigure
+with CMake to pick up the new version. You can leave the old `libs/freetype`
+checkout in place. Every Linux GUI binary links FreeType statically and
+keeps its symbols local. This lets the LV2 load in hosts such as Ardour
+and Mixbus that bundle an older FreeType without `FT_Get_Paint` (issue #181).
 
 Building needs the matching development packages; the list CI installs is
 in `.github/workflows/build.yml` (`libgtk-3-dev`, `libasound2-dev`,
