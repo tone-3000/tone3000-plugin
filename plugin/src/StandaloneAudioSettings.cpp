@@ -295,8 +295,7 @@ juce::var StandaloneAudioSettings::setDeviceType(const juce::String& typeName) {
 
   // The type switch opened its default devices; treat that like a device
   // selection so remembered/preferred setup logic runs.
-  applyRememberedOrPreferredSetup();
-  return finishApply({});
+  return finishApply(applyRememberedOrPreferredSetup());
 }
 
 juce::var StandaloneAudioSettings::setDevice(const juce::String& kind,
@@ -336,9 +335,7 @@ juce::var StandaloneAudioSettings::setDevice(const juce::String& kind,
   setup.bufferSize = 0;
 
   const auto error = dm->setAudioDeviceSetup(setup, true);
-  if (error.isEmpty())
-    applyRememberedOrPreferredSetup();
-  return finishApply(error);
+  return finishApply(error.isEmpty() ? applyRememberedOrPreferredSetup() : error);
 }
 
 // Pin the tracked request into the setup as an explicit request, so a rate-
@@ -731,15 +728,19 @@ void StandaloneAudioSettings::markAudioInitClean() {
   }
 }
 
-void StandaloneAudioSettings::applyRememberedOrPreferredSetup() {
+juce::String StandaloneAudioSettings::applyRememberedOrPreferredSetup() {
   auto* dm = deviceManager();
   if (dm == nullptr || dm->getCurrentAudioDevice() == nullptr)
-    return;
+    return {};  // no active device to configure
 
   const auto saved = getRememberedSetups().getProperty(currentSetupKey(), {});
-  if (!saved.isObject() || !applyRememberedSetup(saved))
+  if ((!saved.isObject() || !applyRememberedSetup(saved)) && dm->getCurrentAudioDevice() != nullptr)
     applyPreferredSetup();
   repairStereoOutputPair();
+  const auto* device = dm->getCurrentAudioDevice();
+  if (device == nullptr || !device->isOpen())
+    return "The audio device couldn't be opened.";
+  return {};
 }
 
 bool StandaloneAudioSettings::repairStereoOutputPair() {
@@ -758,8 +759,11 @@ bool StandaloneAudioSettings::repairStereoOutputPair() {
     setup.inputChannels = explicitInputChannels;
     setup.useDefaultInputChannels = false;
   }
-  const auto error = dm->setAudioDeviceSetup(setup, true);
-  if (error.isNotEmpty()) {
+  auto error = dm->setAudioDeviceSetup(setup, true);
+  device = dm->getCurrentAudioDevice();
+  if (error.isNotEmpty() || device == nullptr || !device->isOpen()) {
+    if (error.isEmpty())
+      error = "The audio device couldn't be opened.";
     // The failed open may already have changed JUCE's default channel count.
     previous.useDefaultOutputChannels = false;
     const auto restoreError = dm->setAudioDeviceSetup(previous, true);

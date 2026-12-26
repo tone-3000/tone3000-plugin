@@ -131,7 +131,7 @@ private:
   void markAudioInitClean();
 
   // Auto-setup building blocks (see class comment).
-  void applyRememberedOrPreferredSetup();
+  juce::String applyRememberedOrPreferredSetup();
   void applyPreferredSetup();
   bool applyRememberedSetup(const juce::var& saved);
   bool repairStereoOutputPair();
