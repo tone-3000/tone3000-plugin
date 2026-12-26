@@ -61,13 +61,19 @@ public:
         midiMap(b),
         autoBalance(b, toast, AutoMeasure::Kind::balance),
         autoAlign(b, toast, AutoMeasure::Kind::align),
+        matchReference(b, toast, AutoMeasure::Kind::matchReference),
+        matchLevel(b, toast, AutoMeasure::Kind::matchLevel),
         localFiles(chain, toast),
         modelLoads(chain, t),
         identity(chain, t),
         connection(t),
         audition(chain, t, toast),
         loadFlow(chain, connection, t, audition, browser),
-        updates(t, prefs, b.pluginVersion(), updateNotice) {}
+        updates(t, prefs, b.pluginVersion(), updateNotice) {
+    // One native measurement serves both: only one of them listens at a time.
+    matchReference.excludes(matchLevel);
+    matchLevel.excludes(matchReference);
+  }
 
   Backend& backend;
   ToneSession& session;
@@ -84,6 +90,10 @@ public:
   Toast toast;
   AutoMeasure autoBalance;
   AutoMeasure autoAlign;
+  // Loudness match: take the playing tone as the reference / level it to
+  // the reference (see AutoMeasure.h).
+  AutoMeasure matchReference;
+  AutoMeasure matchLevel;
   ImageLoader images;
   BrowserState browser;
   LocalFiles localFiles;

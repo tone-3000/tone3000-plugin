@@ -1,6 +1,7 @@
 #include "Processor.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 #include "AppData.h"
@@ -19,6 +20,9 @@ namespace {
 
 constexpr auto kMultiCoreKey = "multiCore";
 constexpr auto kNamSlimSizeDefaultKey = "namSlimSizeDefault";
+// The loudness match reference, in LUFS (see setMatchReference). Also the
+// property name it takes in the project state.
+constexpr auto kMatchReferenceKey = "matchReference";
 
 // Plugin Settings parameters that double as machine-wide defaults (see
 // Processor.h, isMachineDefaultParameter). Each is stored under its
@@ -35,7 +39,7 @@ constexpr char kStateMagic[] = {'T', '3', 'K', 'B'};
 
 // Bump when the TONE3000State tree changes shape. Readers ignore state from a
 // newer schema rather than guessing at it.
-constexpr int kStateSchemaVersion = 1;
+constexpr int kStateSchemaVersion = 2;
 
 juce::PropertiesFile::Options userSettingsOptions() {
   juce::PropertiesFile::Options options;
@@ -158,8 +162,83 @@ void TONE3000Processor::applyMachineDefaultParameters(const juce::PropertySet& s
     p->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, p->convertTo0to1(denormalised)));
     applied << (applied.isEmpty() ? "" : ", ") << id << "=" << settings.getValue(id);
   }
+  // The loudness match reference is the player's listening level, so a new
+  // instance starts from the one in use on this machine. Read strictly: the
+  // file holds text, and a value that is not a level leaves things as they
+  // are (see matchReferenceFrom).
+  if (settings.containsKey(kMatchReferenceKey)) {
+    const juce::String stored = settings.getValue(kMatchReferenceKey);
+    if (const auto reference = matchReferenceFrom(stored)) {
+      setMatchReference(*reference, /*persist=*/false);
+      applied << (applied.isEmpty() ? "" : ", ") << kMatchReferenceKey << "=" << stored;
+    } else {
+      juce::Logger::writeToLog("[Processor] Ignored a loudness match reference that is not a level: \"" +
+                               stored + "\"");
+    }
+  }
   if (applied.isNotEmpty())
     juce::Logger::writeToLog("[Processor] Machine defaults applied: " + applied);
+}
+
+std::optional<double> TONE3000Processor::matchReferenceFrom(const juce::var& stored) {
+  double value = 0.0;
+  if (stored.isDouble() || stored.isInt() || stored.isInt64()) {
+    value = static_cast<double>(stored);
+  } else if (stored.isString()) {
+    // An optional sign, digits with at most one point among them, and
+    // nothing else: String::getDoubleValue alone reads "" as 0 and stops
+    // quietly at the first character it does not like.
+    const juce::String text = stored.toString().trim();
+    const int length = text.length();
+    int at = (length > 0 && (text[0] == '+' || text[0] == '-')) ? 1 : 0;
+    int digits = 0;
+    bool point = false;
+    for (; at < length; ++at) {
+      if (juce::CharacterFunctions::isDigit(text[at]))
+        ++digits;
+      else if (text[at] == '.' && !point)
+        point = true;
+      else
+        return std::nullopt;
+    }
+    if (digits == 0)
+      return std::nullopt;
+    value = text.getDoubleValue();
+  } else {
+    return std::nullopt;
+  }
+  if (!std::isfinite(value) || value < kMatchReferenceMin || value > kMatchReferenceMax)
+    return std::nullopt;
+  return value;
+}
+
+std::optional<double> TONE3000Processor::getMatchReference() const {
+  const double lufs = matchReference.load();
+  return lufs < kNoMatchReference ? std::optional<double>(lufs) : std::nullopt;
+}
+
+void TONE3000Processor::writeMatchReferenceDefault(juce::PropertySet& settings) const {
+  if (const auto lufs = getMatchReference())
+    settings.setValue(kMatchReferenceKey, *lufs);
+  else
+    settings.removeValue(kMatchReferenceKey);
+}
+
+void TONE3000Processor::setMatchReference(std::optional<double> lufs, bool persist) {
+  // A value no loudness can take is no reference at all, not one to chase
+  // with 24 dB of gain.
+  const auto valid = lufs.has_value() ? matchReferenceFrom(*lufs) : std::nullopt;
+  const double next = valid.value_or(kNoMatchReference);
+  const bool changed = matchReference.exchange(next) != next;
+  // The test binary never touches the user's settings file, whichever call
+  // gets here (a finished measurement persists too).
+  if (persist && machineDefaultParametersEnabled.load()) {
+    juce::PropertiesFile settings(userSettingsOptions());
+    writeMatchReferenceDefault(settings);
+    saveSettingsOrLog(settings);
+  }
+  if (changed)
+    bumpChainRevision();
 }
 
 void TONE3000Processor::persistParameterAsMachineDefault(const juce::String& paramId) {
@@ -289,9 +368,12 @@ void TONE3000Processor::serializeChainToTree(
 
 void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   juce::ValueTree state("TONE3000State");
-  state.setProperty("schemaVersion", kStateSchemaVersion, nullptr);
-
-  state.appendChild(parameters.copyState(), nullptr);
+  const auto params = parameters.copyState();
+  // A v1 reader would silently drop an active trim of up to 24 dB.
+  // Use the saved parameter, not a second read racing host automation.
+  const bool matched = params.getChildWithProperty("id", "matchEnabled").getProperty("value");
+  state.setProperty("schemaVersion", matched ? kStateSchemaVersion : 1, nullptr);
+  state.appendChild(params, nullptr);
 
   // Session-only settings. Presets deliberately don't carry these: input
   // mode is I/O routing, editor scale is a workstation preference, and the
@@ -301,6 +383,10 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   state.setProperty("editorScale", editorScale.load(), nullptr);
   state.setProperty("editorStretch", editorStretch.load(), nullptr);
   state.setProperty("editorExtraHeight", editorExtraHeight.load(), nullptr);
+  // The loudness match reference is the player's listening level: with the
+  // session, never with a preset. Written once there is one.
+  if (const auto reference = getMatchReference())
+    state.setProperty(kMatchReferenceKey, *reference, nullptr);
   state.appendChild(midiMapper.toValueTree(), nullptr);
 
   {
@@ -359,6 +445,22 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
       renamed > 0)
     juce::Logger::writeToLog("[Restore] Renamed " + juce::String(renamed) + " legacy parameter ids");
 
+  // Hosts can re-set state mid-playback (DAW preset browsers), so mute-splice
+  // the restore like any structural edit. The mute is held until the restored
+  // chain's models settle (deferred release below); the first audible buffers
+  // are the finished rig gliding in, never the raw dry input of still-loading
+  // blocks.
+  //
+  // Armed ahead of the parameters, not just ahead of the chain: they land
+  // one at a time, and a callback between two of them plays a rig that was
+  // never saved. Harmless for most pairs, not for the Output level and the
+  // loudness match trim, which a state can trade against each other (Output
+  // down 24 dB, the trim up 24 dB): with one restored and the other not yet,
+  // the output is 24 dB hot. Under the mute nobody hears the in-between, and
+  // the output stage comes back up on the finished pair (see processBlock).
+  supersedeStagedPreset();
+  ChainEditFade editFade(*this);
+
   if (parameterState.isValid()) {
     parameters.replaceState(parameterState);
     DBG("Parameters restored from state");
@@ -375,6 +477,14 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   // Default matches the UI's default-visible hint bar (see Processor.h).
   editorExtraHeight.store(static_cast<int>(state.getProperty("editorExtraHeight", 36)));
 
+  // A state that carries a loudness match reference brings it along. One
+  // without (saved before the feature, or before the player set one), or
+  // with something that is not a level in its place, leaves this instance's
+  // as it is, which is the machine-wide one: the level the player's presets
+  // were matched to must not vanish with an older project.
+  if (const auto reference = matchReferenceFrom(state.getProperty(kMatchReferenceKey)))
+    setMatchReference(*reference, /*persist=*/false);
+
   // A missing child clears the map; a project without mappings must not
   // inherit the previous session's.
   midiMapper.restoreFromValueTree(midiState);
@@ -382,16 +492,8 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   // A project load is a reconciling restore: matching blocks keep their
   // loaded engines, everything else decodes its embedded model bytes and
   // loads in the background. No synchronous model prepare under the chain
-  // lock.
-  //
-  // Hosts can re-set state mid-playback (DAW preset browsers), so mute-splice
-  // the restore like any structural edit. The mute is held until the restored
-  // chain's models settle (deferred release below); the first audible buffers
-  // are the finished rig gliding in, never the raw dry input of still-loading
-  // blocks.
-  supersedeStagedPreset();
-  ChainEditFade editFade(*this);
-
+  // lock. (The mute it splices under was armed above, ahead of the
+  // parameters.)
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
@@ -404,6 +506,10 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
     // A project/state load replaces the whole session; undoing across it
     // would resurrect chains the user never saw in this session.
     chainHistory.clear();
+    // Likewise the A/B compare slots: the restored rig is rig A, alone.
+    compareSlots = {};
+    compareLive = 0;
+    comparePending = -1;
   }
 
   editFade.releaseWhenChainLoadsSettle();

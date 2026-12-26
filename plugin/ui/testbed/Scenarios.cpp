@@ -12,6 +12,7 @@
 #include "views/modals/AudioSearchModal.h"
 #include "widgets/DbMeter.h"
 #include "widgets/DragScroller.h"
+#include "widgets/Knob.h"
 
 namespace t3k::ui::testbed {
 
@@ -136,6 +137,16 @@ const std::map<juce::String, Drive>& drives() {
       {"chrome-pitch-deck",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Pitch Shift:", /*right=*/true);
+         wait(200);
+       }},
+      {"chrome-match-deck",
+       [](PluginRoot& root, MockBackend&) {
+         // The knob itself: its dimmed wrapper carries the same hint, and is
+         // what a search by hint would find first.
+         if (auto* knob = find(root, [](juce::Component& c) {
+               return dynamic_cast<Knob*>(&c) != nullptr && c.getTitle() == "Match";
+             }))
+           click(root, *knob, /*right=*/true);
          wait(200);
        }},
       {"chrome-spread-deck",

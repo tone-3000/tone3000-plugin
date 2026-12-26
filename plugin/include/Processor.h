@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include "NAM/dsp.h"
@@ -25,6 +26,7 @@
 #include "RtWorkerPool.h"
 #include "MidiMapper.h"
 #include "NoiseGate.h"
+#include "LoudnessMatch.h"
 #include "PitchShift.h"
 #include "ImageGains.h"
 #include "Spread.h"
@@ -360,7 +362,8 @@ public:
   // Tests: construction seeds from the user's real settings file, which
   // would leak a developer's oversampling choice into every DSP test, so the
   // test binary turns the seeding off process-wide and drives the two halves
-  // above directly.
+  // above directly. The same switch keeps a loudness match reference set
+  // under test out of that file (see setMatchReference).
   static void disableMachineDefaultParametersForTesting();
 
   // All meter levels in one call: { input, output, blocks: { id: { in, out } },
@@ -600,6 +603,64 @@ public:
   void startAutoOffset();
   void cancelAutoOffset();
   juce::var pollAutoOffset();  // { state: "idle"|"listening"|"done"|"timeout", matchedMs?, polarityFlipped?, progress? }
+
+  // Loudness match: level the plugin's actual output from one tone to the
+  // next (LoudnessMatch.h; plugin/docs/loudness-match.md). Opt-in, in two
+  // steps that share one measurement of real playing:
+  //  - Reference: the perceptual loudness (LUFS) of the tone playing now,
+  //    as heard, becomes the level every later match aims for.
+  //  - Match: the tone playing now is measured the same way and the
+  //    matchTrim parameter is set to the static gain that lands it on the
+  //    reference, held back where that gain would clip. matchEnabled is
+  //    switched on with it.
+  // Both parameters are host parameters and tone state: a preset carries
+  // its trim, so matched presets come up level. The reference is the
+  // player's listening level, not tone: it is saved with the project and as
+  // the machine-wide default, never with a preset.
+  enum class MatchMeasure { Reference, Match };
+  // Arms the measurement (restarting one in flight, of either kind). False,
+  // doing nothing, when there is nothing sound to measure: a Match with no
+  // reference to aim for, a model or a staged switch still loading (the rig
+  // about to be heard is not the one playing), or an offline render (a
+  // bounce must not move parameters). Message thread.
+  bool startMatchMeasure(MatchMeasure kind);
+  void cancelMatchMeasure();
+  // Message thread (the UI's poll); a finished measurement is applied here,
+  // to the rig it was taken from: if the chain or any parameter moved since
+  // it was armed (a tone swapped, Output raised before the result was
+  // collected), or the host went offline, the measurement is dropped and
+  // nothing is set.
+  // { state: "idle"|"listening"|"done"|"timeout"|"changed",
+  //   kind: "reference"|"match", progress?,
+  //   loudness? (LUFS: the new reference, or the matched tone's), trimDb?,
+  //   shortDb? (> 0: left that far under the reference),
+  //   limit?: "headroom"|"range",
+  //   clips?: true (the loudest playing heard is over the ceiling even so) }
+  juce::var pollMatchMeasure();
+  // The reference in LUFS; empty until one is set.
+  std::optional<double> getMatchReference() const;
+  // Set or clear it. `persist` also stores it as the machine-wide default
+  // new instances start from (a restore passes false: only the player's own
+  // choice is a default). A value outside what a loudness can be clears it.
+  void setMatchReference(std::optional<double> lufs, bool persist = true);
+  // The machine default over an explicit PropertySet, like
+  // writeMachineDefaultParameter; applyMachineDefaultParameters reads it.
+  void writeMatchReferenceDefault(juce::PropertySet& settings) const;
+
+  // A/B compare: two slots, each a whole rig (the chain with its model
+  // bytes and every preset-managed parameter, the match trim among them, so
+  // two matched rigs flip at equal level). The live rig is always one of
+  // them. A toggle switches to the other through the staged preset switch
+  // (engines built while the current rig keeps playing, one short mute for
+  // the splice); the rig being left is stored in its slot under that mute,
+  // and only if it was touched since the slot last held it, so flipping
+  // back and forth copies nothing. The first toggle has no other rig to
+  // switch to: it stores the rig as it stands and makes the other slot the
+  // live one, silently, so "B" starts as "A" and is where the next edits go.
+  // A toggle while a switch is still building stands that switch down. In
+  // memory only: never saved, and dropped by a project restore. Message
+  // thread.
+  void toggleCompareSlot();
 
   // Location of the on-disk diagnostic log. Single source of truth shared by the
   // FileLogger setup and the UI's "copy/reveal logs" actions so they never drift.
@@ -1210,6 +1271,9 @@ private:
     int generation = 0;
     juce::String presetId;
     juce::ValueTree preset;
+    // The compare slot this switch brings in (see toggleCompareSlot); -1
+    // for a preset load.
+    int compareSlot = -1;
     std::map<std::string, StagedEngine> engines;  // by snapshot block id
     juce::uint32 requestedAtMs = 0;
     int buildMs = 0;
@@ -1224,11 +1288,21 @@ private:
   /** Stage job: build every planned engine, then hand the preset to the
       message thread (handleAsyncUpdate) for the splice. */
   void buildStagedPreset(const std::shared_ptr<StagedPreset>& staged);
+  /** A preset's tree for the rig as it stands: the chain snapshot with its
+      model bytes and the preset-managed parameters. What savePreset writes
+      and what a compare slot holds. */
+  juce::ValueTree capturePresetTree() const;
+  /** Switch to the rig in `preset` (a tree of capturePresetTree's shape),
+      staged whenever the current rig is playing; the body of loadPreset.
+      `compareSlot` names the compare slot the tree is (-1: a preset). */
+  bool switchToPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                      int compareSlot = -1);
   /** The splice: mute over the switch ramp, restore the chain (installing
       `staged`'s engines where it has them), set the faceplate parameters,
-      release. Message thread. */
+      release. Message thread. `compareSlot` stands in for `staged`'s when
+      the switch was not staged. */
   void applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
-                   StagedPreset* staged = nullptr);
+                   StagedPreset* staged = nullptr, int compareSlot = -1);
   /** Restore hook (reconcileChainFromTree): install the engine staged for
       `block`. False when none fits, and the block loads in the background. */
   bool installStagedEngine(ChainBlock& block);
@@ -1256,6 +1330,40 @@ private:
   // The engines the restore in progress may install; set by applyPreset for
   // the span of its restore, under chainMutex.
   std::map<std::string, StagedEngine>* stagedEngines = nullptr;
+
+  // A/B compare (see the public toggleCompareSlot). A slot holds a rig as a
+  // preset tree (the shape capturePresetTree writes, minus folder artwork)
+  // and the preset it was showing; an invalid tree is a slot not stored
+  // yet. `settings` and `params` are the same rig without its model bytes:
+  // what the live rig is checked against, so a rig that was not touched
+  // since it was stored or brought in is not captured again.
+  // `compareLive` is the slot the live rig belongs to, `comparePending` the
+  // one a staged switch is bringing in (-1: none), which any newer owner of
+  // the chain stands down (supersedeStagedPreset). Guarded by chainMutex.
+  struct CompareSlot {
+    juce::ValueTree preset;
+    juce::ValueTree settings;
+    std::vector<float> params;
+    juce::String presetId;
+  };
+  std::array<CompareSlot, 2> compareSlots;
+  int compareLive = 0;
+  int comparePending = -1;
+  // The slot the UI shows: where the rig is heading. Call with chainMutex held.
+  int compareSlotShown() const { return comparePending >= 0 ? comparePending : compareLive; }
+  // The live rig as a slot. Takes chainMutex itself, for the settings
+  // snapshot an undo step takes and one copy of each model's bytes, and
+  // nothing else: the trees those bytes go into are built after it is
+  // released, and no artwork file is read (the session keeps its stash
+  // copy; a slot is never saved).
+  CompareSlot captureCompareSlot() const;
+  // Whether the live rig is still what `slot` holds. Takes chainMutex for
+  // the settings snapshot alone.
+  bool compareSlotIsCurrent(const CompareSlot& slot) const;
+  // The preset-managed parameters, normalised.
+  std::vector<float> presetParameterValues() const;
+  // A preset's Params tree for the parameters as they stand.
+  juce::ValueTree capturePresetParams() const;
 
   // Milliseconds timestamp of the last processBlock, for isAudioActive().
   std::atomic<juce::int64> lastAudioCallbackMs{0};
@@ -1490,6 +1598,8 @@ private:
     std::atomic<float>* pitchTonality = nullptr;
     std::atomic<float>* pitchWindow = nullptr;
     std::atomic<float>* pitchMix = nullptr;
+    std::atomic<float>* matchEnabled = nullptr;
+    std::atomic<float>* matchTrim = nullptr;
   } paramRefs;
   void resolveParamRefs();
 
@@ -1577,6 +1687,11 @@ private:
   float cacheInputCalibrationLevel = 12.0f;
   bool cachePitchEnabled = false;
   PitchShift::Params cachePitch;
+  bool cacheMatchEnabled = false;
+  float cacheMatchTrim = 0.0f;  // dB
+  // The two as the linear gain the output stage multiplies in (unity while
+  // off); recomputed when either moves.
+  float cacheMatchGain = 1.0f;
 
   void updateEqCoefficients();
   void updateCachedParameters();
@@ -1703,6 +1818,36 @@ private:
   // applies the mute stage, and writes the result to the parameters; see
   // the public startAutoOffset/pollAutoOffset above).
   AutoOffset autoOffset;
+
+  // Loudness match (see the public startMatchMeasure). The meter lives in
+  // LoudnessMatch; the processor feeds it the raw input and the output as it
+  // leaves, carries the trim on the output stage's own gain (see
+  // processBlock), and turns a finished reading into the reference or the
+  // trim on the message thread (pollMatchMeasure).
+  LoudnessMatch loudnessMatch;
+  // No reference is any value above the range a loudness can take.
+  static constexpr double kNoMatchReference = 1000.0;
+  static constexpr double kMatchReferenceMin = LoudnessMatch::kAbsoluteGateLufs;
+  static constexpr double kMatchReferenceMax = 12.0;
+  // A reference read back from a project or the settings file: a number in
+  // that range, or text that is nothing but one. Anything else (an empty
+  // value, "-18oops", a hand edit) is no reference, where a lenient parse
+  // would have read 0 or -18 and matched every tone to it.
+  static std::optional<double> matchReferenceFrom(const juce::var& stored);
+  // Atomic: hosts may read the state off the message thread.
+  std::atomic<double> matchReference{kNoMatchReference};
+  // What the measurement in flight is for, and when it was armed (the poll
+  // gives up on a window no audio callback is driving). Message thread.
+  MatchMeasure matchMeasureKind = MatchMeasure::Reference;
+  juce::uint32 matchMeasureStartMs = 0;
+  // The rig a measurement was armed on: the chain revision and every
+  // parameter's value. A reading is only worth applying to the rig it was
+  // taken from, so pollMatchMeasure drops one whose rig has moved since
+  // (a tone swapped, Output raised, a knob nudged). Message thread.
+  juce::uint32 matchMeasureRevision = 0;
+  std::vector<float> matchMeasureParams;
+  std::vector<float> allParameterValues() const;
+  bool matchMeasureDisturbed() const;
 
   // Post-chain image matrix gains (per-chain balance trim × constant-power
   // pan, or the mono fold; see imageMatrixGains in ImageGains.h), smoothed

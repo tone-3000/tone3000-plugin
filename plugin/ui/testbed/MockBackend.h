@@ -141,6 +141,26 @@ public:
   void startAutoOffset() override {}
   void cancelAutoOffset() override {}
   juce::var pollAutoOffset() override { return autoMeasure_; }
+  // Loudness match. A measurement listens until a drive step finishes it
+  // (finishMatchMeasure), which applies the result the way the processor
+  // does: a reference lands in the chain state, a match in the parameters.
+  // A match with no reference in the chain state is refused, as there.
+  bool startMatchMeasure(bool reference) override;
+  void cancelMatchMeasure() override;
+  juce::var pollMatchMeasure() override;
+  // `value`: the reference in LUFS, or the trim in dB. `shortDb` > 0 ends a
+  // match that far under the reference, held back by headroom. `clips`: the
+  // loudest playing heard is over the ceiling even so.
+  void finishMatchMeasure(double value, double shortDb = 0, bool clips = false);
+  // As a measurement nobody played into.
+  void timeOutMatchMeasure();
+  // As the rig moving under a measurement: dropped, nothing set.
+  void disturbMatchMeasure();
+  // false: arming is refused, as while a model is still loading.
+  void setMatchReady(bool ready) { matchReady_ = ready; }
+  // Flips the chain state's `compareSlot`, and counts the calls.
+  void toggleCompareSlot() override;
+  int compareToggles() const { return compareToggles_; }
 
   juce::String pluginVersion() override { return version_; }
   juce::String uniqueDeviceId() override { return "testbed-device"; }
@@ -177,6 +197,11 @@ private:
   juce::var tuner_;
   bool tunerMuted_ = false;
   juce::var autoMeasure_;
+  // What pollMatchMeasure answers; a finished result is handed over once.
+  juce::var matchMeasure_;
+  bool matchMeasureIsReference_ = false;
+  bool matchReady_ = true;
+  int compareToggles_ = 0;
   juce::String version_;
   std::unique_ptr<MockSignal> signal_;
 };

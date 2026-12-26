@@ -200,6 +200,9 @@ ChainState ChainState::parse(const juce::var& v) {
   s.dualMonoActive = boolean(v, "dualMonoActive");
   s.spreadPre = boolean(v, "spreadPre");
   s.stereoIrActive = boolean(v, "stereoIrActive");
+  s.matchReference = optNum(v, "matchReference");
+  s.compareSlot = str(v, "compareSlot", "a") == "b" ? 1 : 0;
+  s.comparePending = boolean(v, "comparePending");
   s.namSlimSizeDefault = num(v, "namSlimSizeDefault", 0);
   s.multiCore = boolean(v, "multiCore", true);
   s.sampleRate = num(v, "sampleRate", 48000);
@@ -309,10 +312,15 @@ AutoMeasureResult AutoMeasureResult::parse(const juce::var& v) {
   a.state = state == "listening" ? State::listening
             : state == "done"    ? State::done
             : state == "timeout" ? State::timeout
+            : state == "changed" ? State::changed
                                  : State::idle;
   a.matchedDb = optNum(v, "matchedDb");
   a.matchedMs = optNum(v, "matchedMs");
   a.polarityFlipped = boolean(v, "polarityFlipped", false);
+  a.loudness = optNum(v, "loudness");
+  a.trimDb = optNum(v, "trimDb");
+  a.shortDb = optNum(v, "shortDb");
+  a.clips = boolean(v, "clips", false);
   a.progress = num(v, "progress", 0);
   return a;
 }

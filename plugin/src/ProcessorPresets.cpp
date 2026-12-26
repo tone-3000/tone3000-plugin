@@ -56,6 +56,10 @@ const std::vector<juce::String>& TONE3000Processor::presetParameterIds() {
       "alignDiffuseEnabled",
       "chainPanLeft",   "chainPanRight",    "chainPanLinked",
       "chainInvertLeft", "chainInvertRight",
+      // The loudness match trim is the tone's own level, so matched presets
+      // come up level with each other. The reference they were matched to
+      // is the player's, and stays out (see setMatchReference).
+      "matchEnabled",   "matchTrim",
   };
   return ids;
 }
@@ -81,19 +85,7 @@ juce::var TONE3000Processor::getPresetList() const {
   return root.get();
 }
 
-juce::var TONE3000Processor::savePreset(const juce::String& rawName) {
-  const juce::String name = rawName.trim();
-  if (name.isEmpty())
-    return {};
-
-  juce::ValueTree preset(PresetManager::kPresetTag);
-  preset.setProperty("schemaVersion", 1, nullptr);
-
-  {
-    juce::ScopedLock lock(chainMutex);
-    preset.appendChild(captureChainSnapshot(true), nullptr);
-  }
-
+juce::ValueTree TONE3000Processor::capturePresetParams() const {
   // Values are stored denormalized (real dB/ratio units), so preset files
   // stay meaningful if a parameter's range is ever retuned.
   juce::ValueTree params("Params");
@@ -106,8 +98,37 @@ juce::var TONE3000Processor::savePreset(const juce::String& rawName) {
       params.appendChild(paramTree, nullptr);
     }
   }
-  preset.appendChild(params, nullptr);
+  return params;
+}
 
+std::vector<float> TONE3000Processor::presetParameterValues() const {
+  std::vector<float> values;
+  values.reserve(presetParameterIds().size());
+  for (const auto& paramId : presetParameterIds())
+    if (auto* p = parameters.getParameter(paramId))
+      values.push_back(p->getValue());
+  return values;
+}
+
+juce::ValueTree TONE3000Processor::capturePresetTree() const {
+  juce::ValueTree preset(PresetManager::kPresetTag);
+  preset.setProperty("schemaVersion", 1, nullptr);
+
+  {
+    juce::ScopedLock lock(chainMutex);
+    preset.appendChild(captureChainSnapshot(true), nullptr);
+  }
+
+  preset.appendChild(capturePresetParams(), nullptr);
+  return preset;
+}
+
+juce::var TONE3000Processor::savePreset(const juce::String& rawName) {
+  const juce::String name = rawName.trim();
+  if (name.isEmpty())
+    return {};
+
+  const juce::ValueTree preset = capturePresetTree();
   const PresetManager::Info info = presetManager.save(name, preset);
   if (info.id.isEmpty())
     return {};
@@ -185,7 +206,11 @@ bool TONE3000Processor::stepPreset(int delta) {
 // has nothing to keep playing and applies at once.
 
 bool TONE3000Processor::loadPreset(const juce::String& presetId) {
-  const juce::ValueTree preset = presetManager.load(presetId);
+  return switchToPreset(presetId, presetManager.load(presetId));
+}
+
+bool TONE3000Processor::switchToPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                                       int compareSlot) {
   const juce::ValueTree snapshot = preset.getChildWithName("ChainSnapshot");
   if (!snapshot.isValid())
     return false;
@@ -194,6 +219,7 @@ bool TONE3000Processor::loadPreset(const juce::String& presetId) {
   staged->generation = supersedeStagedPreset();
   staged->presetId = presetId;
   staged->preset = preset;
+  staged->compareSlot = compareSlot;
   staged->requestedAtMs = juce::Time::getMillisecondCounter();
 
   const bool rigIsPlaying = isAudioActive() && !isNonRealtime() &&
@@ -201,12 +227,18 @@ bool TONE3000Processor::loadPreset(const juce::String& presetId) {
   if (rigIsPlaying) {
     juce::ScopedLock lock(chainMutex);
     staged->engines = planStagedEngines(snapshot);
-    if (!staged->engines.empty())
+    if (!staged->engines.empty()) {
       pendingPresetId = presetId;
+      comparePending = compareSlot;
+      // The slot the rig is heading for is state the UI shows (and its way
+      // to call the switch off again): a poll by revision has to see it.
+      if (compareSlot >= 0)
+        bumpChainRevision();
+    }
   }
 
   if (staged->engines.empty())
-    applyPreset(presetId, preset);  // nothing to build: splice now
+    applyPreset(presetId, preset, nullptr, compareSlot);  // nothing to build: splice now
   else
     presetStagePool.addJob([this, staged] { buildStagedPreset(staged); });
   return true;
@@ -317,25 +349,64 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
 int TONE3000Processor::supersedeStagedPreset() {
   juce::ScopedLock lock(chainMutex);
   pendingPresetId.clear();
+  // A compare switch still staging stands down with it: the live rig stays
+  // the slot it was.
+  if (comparePending >= 0) {
+    comparePending = -1;
+    bumpChainRevision();
+  }
   return presetStageGeneration.fetch_add(1) + 1;
 }
 
 void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
-                                    StagedPreset* staged) {
+                                    StagedPreset* staged, int compareSlot) {
   // The whole chain is replaced and the faceplate parameters jump with it,
   // so the output is muted across the splice.
   ChainEditFade editFade(*this, kSwitchFadeSeconds);
 
+  // The compare slot this rig is, when it is one (see toggleCompareSlot).
+  const int slot = staged != nullptr ? staged->compareSlot : compareSlot;
+
+  // Leaving a compare slot: the rig playing goes back into it first. Here,
+  // under the mute, because the capture copies the rig's model bytes under
+  // chainMutex and this is the one place the audio thread steps round that
+  // lock instead of waiting on it (see processBlock). And only when the rig
+  // was touched since its slot last held it, so flipping back and forth
+  // between two rigs captures nothing.
+  CompareSlot outgoing;
+  bool storeOutgoing = false;
+  if (slot >= 0) {
+    CompareSlot held;
+    {
+      juce::ScopedLock lock(chainMutex);
+      held = compareSlots[static_cast<size_t>(compareLive)];
+    }
+    if (!compareSlotIsCurrent(held)) {
+      outgoing = captureCompareSlot();
+      storeOutgoing = true;
+    }
+  }
+
   Lane retired;  // destroyed after the lock; see restoreChainSnapshot
   {
     juce::ScopedLock lock(chainMutex);
+    // The slot's previous rig ends up in `outgoing` and dies with it, after
+    // the lock: megabytes of model bytes are not freed under it.
+    if (storeOutgoing)
+      std::swap(compareSlots[static_cast<size_t>(compareLive)], outgoing);
     pushChainHistory();
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
     stagedEngines = nullptr;
-    activePresetId = presetId;
+    // A delete during staging already cleared the parked slot's identity.
+    // The staged copy of the id would resurrect the deleted preset.
+    activePresetId = slot >= 0 ? compareSlots[static_cast<size_t>(slot)].presetId : presetId;
     activePresetName = preset.getProperty("name").toString();
     pendingPresetId.clear();
+    // A slot's rig is live now. A preset lands in whichever slot is.
+    if (slot >= 0)
+      compareLive = slot;
+    comparePending = -1;
   }
   retired.clear();
 
@@ -344,7 +415,8 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   applyPresetParameters(preset.getChildWithName("Params"));
 
   juce::Logger::writeToLog(
-      "[Presets] Loaded preset: " + activePresetName +
+      (slot >= 0 ? "[Compare] Switched to rig " + juce::String(slot == 0 ? "A" : "B")
+                 : "[Presets] Loaded preset: " + activePresetName) +
       (staged != nullptr ? " (" + juce::String(static_cast<int>(staged->engines.size())) +
                                " engines built ahead in " + juce::String(staged->buildMs) + " ms)"
                          : juce::String()));
@@ -396,6 +468,10 @@ bool TONE3000Processor::renamePreset(const juce::String& presetId, const juce::S
       activePresetName = newName.trim();
       bumpChainRevision();
     }
+    // The parked A/B rig follows, or the next flip would show the old name.
+    for (auto& slot : compareSlots)
+      if (slot.presetId == presetId)
+        slot.preset.setProperty("name", newName.trim(), nullptr);
   }
   // A rename can reorder the list (name order within a section), moving the
   // active preset's program index.
@@ -414,6 +490,11 @@ bool TONE3000Processor::deletePreset(const juce::String& presetId) {
       activePresetName.clear();
       bumpChainRevision();
     }
+    for (auto& slot : compareSlots)
+      if (slot.presetId == presetId) {
+        slot.presetId.clear();
+        slot.preset.setProperty("name", juce::String(), nullptr);
+      }
   }
   // Every preset after the deleted one shifted down a program slot (and the
   // active one may be gone entirely), so host program state moved.
