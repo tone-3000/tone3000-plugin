@@ -1,5 +1,143 @@
 #include "BlockEq.h"
 #include <cmath>
+#if defined(_M_X64) && !defined(__clang__)
+#include <xmmintrin.h>
+#endif
+
+namespace {
+
+// The channels a pass runs on. A Sample carries one value per channel, and the
+// filter arithmetic in Stage is written once for both.
+struct MonoLane {
+  using Sample = float;
+  static forcedinline Sample broadcast(float v) { return v; }
+  static forcedinline Sample load(const float* left, const float*) { return *left; }
+  static forcedinline void store(Sample v, float* left, float*) { *left = v; }
+};
+
+#if defined(__GNUC__) || defined(__clang__)
+// Use the compiler's vector type so both paths can share the same expressions.
+struct StereoLanes {
+  using Sample = float __attribute__((vector_size(16)));
+  static forcedinline Sample broadcast(float v) { return Sample{v, v, v, v}; }
+  static forcedinline Sample load(const float* left, const float* right) {
+    return Sample{*left, *right, 0.0f, 0.0f};
+  }
+  static forcedinline void store(Sample v, float* left, float* right) {
+    *left = v[0];
+    *right = v[1];
+  }
+};
+#elif defined(_M_X64)
+// MSVC has no built-in vector type with operators, so wrap SSE.
+struct StereoLanes {
+  struct Sample {
+    __m128 v;
+    friend forcedinline Sample operator+(Sample a, Sample b) { return {_mm_add_ps(a.v, b.v)}; }
+    friend forcedinline Sample operator-(Sample a, Sample b) { return {_mm_sub_ps(a.v, b.v)}; }
+    friend forcedinline Sample operator*(Sample a, Sample b) { return {_mm_mul_ps(a.v, b.v)}; }
+  };
+  static forcedinline Sample broadcast(float v) { return {_mm_set1_ps(v)}; }
+  static forcedinline Sample load(const float* left, const float* right) {
+    return {_mm_unpacklo_ps(_mm_load_ss(left), _mm_load_ss(right))};
+  }
+  static forcedinline void store(Sample s, float* left, float* right) {
+    _mm_store_ss(left, s.v);
+    _mm_store_ss(right, _mm_shuffle_ps(s.v, s.v, _MM_SHUFFLE(1, 1, 1, 1)));
+  }
+};
+#else
+// Anything else, such as MSVC on arm64: the same arithmetic on a plain pair.
+struct StereoLanes {
+  struct Sample {
+    float l, r;
+    friend forcedinline Sample operator+(Sample a, Sample b) { return {a.l + b.l, a.r + b.r}; }
+    friend forcedinline Sample operator-(Sample a, Sample b) { return {a.l - b.l, a.r - b.r}; }
+    friend forcedinline Sample operator*(Sample a, Sample b) { return {a.l * b.l, a.r * b.r}; }
+  };
+  static forcedinline Sample broadcast(float v) { return {v, v}; }
+  static forcedinline Sample load(const float* left, const float* right) { return {*left, *right}; }
+  static forcedinline void store(Sample s, float* left, float* right) {
+    *left = s.l;
+    *right = s.r;
+  }
+};
+#endif
+
+// One band's coefficients and delay state, held in locals for a whole pass so
+// the sample loop keeps them in registers.
+template <typename Lanes>
+struct Stage {
+  using Sample = typename Lanes::Sample;
+  Sample b0, b1, b2, a1, a2, z1, z2;
+
+  template <typename Biquad>
+  explicit forcedinline Stage(const Biquad& f)
+      : b0(Lanes::broadcast(f.b0)),
+        b1(Lanes::broadcast(f.b1)),
+        b2(Lanes::broadcast(f.b2)),
+        a1(Lanes::broadcast(f.a1)),
+        a2(Lanes::broadcast(f.a2)),
+        z1(Lanes::load(&f.z1[0], &f.z1[1])),
+        z2(Lanes::load(&f.z2[0], &f.z2[1])) {}
+
+  static forcedinline Sample feedback(Sample product) noexcept {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+    // GCC can fuse the feedback multiply into the vector subtraction on
+    // Arm. The original scalar loop rounds that product first.
+    return __builtin_assoc_barrier(product);
+#else
+    return product;
+#endif
+  }
+
+  forcedinline Sample tick(Sample x) noexcept {
+    const Sample y = b0 * x + z1;
+    z1 = b1 * x - feedback(a1 * y) + z2;
+    z2 = b2 * x - feedback(a2 * y);
+    return y;
+  }
+
+  template <typename Biquad>
+  forcedinline void saveState(Biquad& f) const {
+    Lanes::store(z1, &f.z1[0], &f.z1[1]);
+    Lanes::store(z2, &f.z2[0], &f.z2[1]);
+  }
+};
+
+// Runs 1 to 3 consecutive bands in one pass over the block. Each band waits on
+// its own previous sample, so the CPU can overlap bands that share a pass.
+// Groups of three limit register pressure on x86-64.
+template <typename Lanes, int kStages, typename Biquad>
+void processPass(Biquad* const* f, float* left, float* right, int numSamples) {
+  static_assert(kStages >= 1 && kStages <= 3);
+  Stage<Lanes> first(*f[0]), second(*f[kStages > 1 ? 1 : 0]), third(*f[kStages > 2 ? 2 : 0]);
+  for (int i = 0; i < numSamples; ++i) {
+    auto x = first.tick(Lanes::load(left + i, right + i));
+    if constexpr (kStages > 1)
+      x = second.tick(x);
+    if constexpr (kStages > 2)
+      x = third.tick(x);
+    Lanes::store(x, left + i, right + i);
+  }
+  first.saveState(*f[0]);
+  if constexpr (kStages > 1)
+    second.saveState(*f[1]);
+  if constexpr (kStages > 2)
+    third.saveState(*f[2]);
+}
+
+template <typename Lanes, typename Biquad>
+void processCascade(Biquad* const* f, int count, float* left, float* right, int numSamples) {
+  for (; count >= 3; f += 3, count -= 3)
+    processPass<Lanes, 3>(f, left, right, numSamples);
+  if (count == 2)
+    processPass<Lanes, 2>(f, left, right, numSamples);
+  else if (count == 1)
+    processPass<Lanes, 1>(f, left, right, numSamples);
+}
+
+}  // namespace
 
 std::array<BlockEq::Band, BlockEq::kNumBands> BlockEq::defaultBands() {
   return {{
@@ -95,16 +233,20 @@ void BlockEq::process(juce::AudioBuffer<float>& buffer) {
   const int numSamples = buffer.getNumSamples();
   const int numChannels = juce::jmin(buffer.getNumChannels(), 2);
 
-  for (int b = 0; b < kNumBands; ++b) {
-    if (!bandActive[static_cast<size_t>(b)])
-      continue;
-    auto& filter = filters[static_cast<size_t>(b)];
-    for (int ch = 0; ch < numChannels; ++ch) {
-      auto* data = buffer.getWritePointer(ch);
-      for (int i = 0; i < numSamples; ++i)
-        data[i] = filter.processSample(data[i], ch);
-    }
-  }
+  std::array<Biquad*, kNumBands> active{};
+  int numActive = 0;
+  for (size_t b = 0; b < filters.size(); ++b)
+    if (bandActive[b])
+      active[static_cast<size_t>(numActive++)] = &filters[b];
+  if (numActive == 0 || numChannels == 0)
+    return;
+
+  float* left = buffer.getWritePointer(0);
+  if (numChannels == 2)
+    processCascade<StereoLanes>(active.data(), numActive, left, buffer.getWritePointer(1),
+                                numSamples);
+  else  // Mono never touches the right pointer.
+    processCascade<MonoLane>(active.data(), numActive, left, left, numSamples);
 }
 
 bool BlockEq::isBandActive(const Band& band) {

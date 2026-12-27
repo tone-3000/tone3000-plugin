@@ -107,13 +107,6 @@ private:
   struct Biquad {
     float b0{1.0f}, b1{0.0f}, b2{0.0f}, a1{0.0f}, a2{0.0f};  // normalized (a0 == 1)
     float z1[2]{0.0f, 0.0f}, z2[2]{0.0f, 0.0f};              // TDF2 state per channel
-
-    inline float processSample(float x, int ch) noexcept {
-      const float y = b0 * x + z1[ch];
-      z1[ch] = b1 * x - a1 * y + z2[ch];
-      z2[ch] = b2 * x - a2 * y;
-      return y;
-    }
     void resetState() { z1[0] = z1[1] = z2[0] = z2[1] = 0.0f; }
   };
 
