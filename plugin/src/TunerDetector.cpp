@@ -1,12 +1,19 @@
 #include "TunerDetector.h"
 #include <cmath>
 
+namespace {
+// Neighboring lags share the current sample. Keep the accumulators small enough
+// for the compiler to vectorize the inner loop across independent differences.
+constexpr int kLagGroup = 32;
+}
+
 TunerDetector::TunerDetector() {
   ring.resize(kRingSize, 0.0f);
   // Sized for the largest decimation up front so prepare() never
   // reallocates under the message thread's analyze().
   rawWindow.resize(kWindowSize * kMaxDecimation, 0.0f);
-  window.resize(kWindowSize, 0.0f);
+  // Pad the last group so all lanes can read a full integration window.
+  window.resize(kWindowSize + kLagGroup - 1, 0.0);
   yin.resize(kWindowSize / 2, 0.0f);
 }
 
@@ -86,28 +93,36 @@ void TunerDetector::analyze() {
   const int integrationLength = kWindowSize - tauMax;
   yin[0] = 1.0f;
   double runningSum = 0.0;
-  for (int tau = 1; tau <= tauMax; ++tau) {
-    double diff = 0.0;
-    for (int i = 0; i < integrationLength; ++i) {
-      const double delta = static_cast<double>(window[static_cast<size_t>(i)]) -
-                           static_cast<double>(window[static_cast<size_t>(i + tau)]);
-      diff += delta * delta;
-    }
-    runningSum += diff;
-    yin[static_cast<size_t>(tau)] =
-        runningSum > 0.0 ? static_cast<float>(diff * tau / runningSum) : 1.0f;
-  }
-
-  // Absolute-threshold step: first tau under threshold, refined to its local minimum.
   int bestTau = -1;
-  for (int tau = tauMin; tau <= tauMax; ++tau) {
-    if (yin[static_cast<size_t>(tau)] < kYinThreshold) {
-      while (tau + 1 <= tauMax && yin[static_cast<size_t>(tau + 1)] < yin[static_cast<size_t>(tau)])
-        ++tau;
-      bestTau = tau;
-      break;
+  for (int first = 1; first <= tauMax && bestTau < 0; first += kLagGroup) {
+    // Independent lags can run in parallel without reordering the sum for any lag.
+    double diff[kLagGroup]{};
+    for (int i = 0; i < integrationLength; ++i) {
+      const double sample = window[static_cast<size_t>(i)];
+      const auto* delayed = window.data() + i + first;
+      for (int j = 0; j < kLagGroup; ++j) {
+        const double delta = sample - delayed[j];
+        diff[j] += delta * delta;
+      }
+    }
+
+    const int count = juce::jmin(kLagGroup, tauMax - first + 1);
+    for (int j = 0; j < count; ++j) {
+      const int tau = first + j;
+      runningSum += diff[j];
+      const float value = runningSum > 0.0 ? static_cast<float>(diff[j] * tau / runningSum) : 1.0f;
+      yin[static_cast<size_t>(tau)] = value;
+
+      // The next point confirms the first dip and supplies its interpolation neighbor.
+      const float previous = yin[static_cast<size_t>(tau - 1)];
+      if (tau > tauMin && previous < kYinThreshold && value >= previous) {
+        bestTau = tau - 1;
+        break;
+      }
     }
   }
+  if (bestTau < 0 && tauMax >= tauMin && yin[static_cast<size_t>(tauMax)] < kYinThreshold)
+    bestTau = tauMax;
 
   if (bestTau < 0) {
     // Fall back to the global minimum if it is at least somewhat periodic.
