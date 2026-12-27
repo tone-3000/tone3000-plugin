@@ -75,3 +75,32 @@ if(WIN32 AND CMAKE_CONFIGURATION_TYPES)
         RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>"
         OUTPUT_NAME "TunerBloodBench-$<CONFIG>")
 endif()
+
+# Standalone measurements only. No Rust toolchain or control library in the plug-in.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    option(T3K_YIN_CONTROLS "Compare the same search in C++ and Rust" OFF)
+    if(T3K_YIN_CONTROLS)
+        find_program(RUSTC rustc REQUIRED)
+        set(rust_lib "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}t3k_rust_yin${CMAKE_SHARED_LIBRARY_SUFFIX}")
+        if(WIN32)
+            set(rust_import "${rust_lib}.lib")
+        endif()
+        add_custom_command(
+            OUTPUT "${rust_lib}" ${rust_import}
+            COMMAND "${RUSTC}" --edition 2024 --crate-type cdylib --crate-name t3k_rust_yin
+                    -C panic=abort -C opt-level=3 -o "${rust_lib}" "${CMAKE_CURRENT_SOURCE_DIR}/control.rs"
+            DEPENDS control.rs
+            VERBATIM)
+        add_custom_target(rust_yin_build DEPENDS "${rust_lib}" ${rust_import})
+        add_library(rust_yin SHARED IMPORTED)
+        set_target_properties(rust_yin PROPERTIES IMPORTED_LOCATION "${rust_lib}"
+                              IMPORTED_NO_SONAME TRUE)
+        if(WIN32)
+            set_target_properties(rust_yin PROPERTIES IMPORTED_IMPLIB "${rust_import}")
+        endif()
+        add_dependencies(TunerBloodBench rust_yin_build)
+        target_sources(TunerBloodBench PRIVATE control.cpp)
+        target_compile_definitions(TunerBloodBench PRIVATE T3K_YIN_CONTROLS=1)
+        target_link_libraries(TunerBloodBench PRIVATE rust_yin)
+    endif()
+endif()

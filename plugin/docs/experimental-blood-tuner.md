@@ -24,6 +24,7 @@ still needs a CPU that can run the Blood compiler.
 Use a JUCE 9.0.7 checkout. From the repository root, run
 
 ```sh
+set -e
 (cd experimental/blood/tuner && blood pkg fetch)
 export CC=clang-18 CXX=clang++-18 BLOOD_CC=clang-18
 cmake -G Ninja -S experimental/blood/tuner -B build-tuner \
@@ -103,6 +104,36 @@ JUCE result object. Warm-up, display drawing and idle ticks are excluded.
 Measure on the same machine and repeat the executable at least three times.
 Do not infer a change to the audio buffer deadline or the overall plugin CPU
 percentage from the detector speedup.
+
+## Compare the search algorithm
+
+The standalone target can run the same 32-lag search in Blood, C++ and Rust.
+Each comparison with the original detector measures 32-lag batching and
+early exit together. Batching can help even when there is no early exit.
+Install a Rust 2024 toolchain and add
+`-DT3K_YIN_CONTROLS=ON` to the standalone CMake configuration above.
+Rebuild the same target. It links a Rust shared library from the build
+directory. Keep this library next to the executable on Windows.
+
+Run the executable with one argument, `blood`, `cpp` or `rust`. Without
+an argument it uses Blood. Each invocation compares one implementation
+against the original C++ detector. Unknown or disabled choices exit with
+status 2. Run each choice first, second and third once to vary process order.
+
+```sh
+set -e
+for backend in blood cpp rust cpp rust blood rust blood cpp; do
+  ./build-tuner/TunerBloodBench "$backend"
+done
+rustc --edition 2024 --test experimental/blood/tuner/control.rs -o build-tuner/test-yin
+./build-tuner/test-yin
+```
+
+For baseline x64 comparisons omit `-march=native` on Linux. Compile the C++
+control and the original detector with the same flags. The Rust control
+uses rustc's default CPU target and Blood uses its generic target.
+The C++ control is compiled into the executable. Rust crosses a shared
+library boundary. No control runs in a shipping plug-in or on the audio thread.
 
 ## Blood verification
 

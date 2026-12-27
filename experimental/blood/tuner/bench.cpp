@@ -3,6 +3,14 @@
 #endif
 #include "../benchmark.h"
 #include "tuner_ffi.h"
+#include <string_view>
+
+#ifdef T3K_YIN_CONTROLS
+extern "C" size_t rust_yin(const float*, size_t, float*, size_t, size_t, size_t, double);
+size_t cpp_yin(const float*, size_t, float*, size_t, size_t, size_t, double);
+enum class Search { blood, cpp, rust };
+static Search search = Search::blood;
+#endif
 
 // A trap must never look like a fast, correct result via the C++ fallback.
 static bool forceFailure = false;
@@ -14,7 +22,13 @@ static auto checkedYin(auto samples, auto length, auto yin, auto count, auto... 
         std::fill_n(yin, count, 0.0f);
         return decltype(t3k_yin(samples, length, yin, count, args...)){0};
     }
-    const auto lag = t3k_yin(samples, length, yin, count, args...);
+    // Keep both controls behind the same failure injection and parity checks.
+    const auto lag =
+#ifdef T3K_YIN_CONTROLS
+        search == Search::cpp ? cpp_yin(samples, length, yin, count, args...) :
+        search == Search::rust ? rust_yin(samples, length, yin, count, args...) :
+#endif
+        t3k_yin(samples, length, yin, count, args...);
     if (!lag)
         std::abort();
     return lag;
@@ -122,7 +136,22 @@ void measure(int rate, const std::vector<float>& input) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::string_view backend = argc == 1 ? "blood" : argv[1];
+    if (argc > 2)
+        return 2;
+#ifdef T3K_YIN_CONTROLS
+    if (backend == "cpp")
+        search = Search::cpp;
+    else if (backend == "rust")
+        search = Search::rust;
+    else
+#endif
+    if (backend != "blood") {
+        std::fprintf(stderr, "Unknown or disabled YIN backend: %s\n", argv[1]);
+        return 2;
+    }
+    std::printf("BACKEND,%s\n", backend.data());
     for (bool failure : {true, false}) {
         forceFailure = failure;
         for (int rate : rates) {
