@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/Design.h"
 #include "core/Help.h"
 
 namespace t3k::ui {
@@ -94,15 +95,26 @@ void BlockDetail::layout() {
   const int x = (getWidth() - BlockCard::kWidth) / 2;
   // The back link keeps its place under the header; the card fills the
   // design column exactly, so a stretched column (PluginRoot::setStretch)
-  // centres it in the room below the link. Info view: the pads live in the
-  // scroll content; otherwise the column is pinned under the shared pad and
-  // never scrolls.
-  back_->setTopLeftPosition(x, kPadY);
-  const int cardTop = back_->getBottom() + kBackGap;
-  const int room = getHeight() - cardTop - kPadY - card_->getHeight();
+  // centres it in the room below the link. A squeezed column gives up the
+  // pads and gap first; if even those are spent, the whole column scrolls.
+  const int minContent = back_->getHeight() + card_->getHeight();
+  int topPad = kPadY, gap = kBackGap, bottomPad = kPadY;
+  if (!infoOpen_ && getHeight() < design::kColumnHeight) {
+    const int slack = std::max(0, getHeight() - minContent);
+    constexpr int kPadsTotal = kPadY + kBackGap + kPadY;
+    if (slack < kPadsTotal) {
+      topPad = slack * kPadY / kPadsTotal;
+      gap = slack * kBackGap / kPadsTotal;
+      bottomPad = slack - topPad - gap;
+    }
+  }
+  back_->setTopLeftPosition(x, topPad);
+  const int cardTop = back_->getBottom() + gap;
+  const int room = getHeight() - cardTop - bottomPad - card_->getHeight();
   card_->setTopLeftPosition(x, cardTop + std::max(0, room) / 2);
-  column_.setSize(getWidth(), infoOpen_ ? std::max(card_->getBottom() + kPadY, getHeight()) : getHeight());
-  if (!infoOpen_) scroller_->setViewPosition(0, 0);
+  const bool scrolls = infoOpen_ || card_->getBottom() + bottomPad > getHeight();
+  column_.setSize(getWidth(), scrolls ? std::max(card_->getBottom() + bottomPad, getHeight()) : getHeight());
+  if (!scrolls) scroller_->setViewPosition(0, 0);
 }
 
 }  // namespace t3k::ui

@@ -110,7 +110,7 @@ void ScaledHost::resized() {
   root->setTransform(juce::AffineTransform::scale(static_cast<float>(fit.scale)));
   root->setTopLeftPosition(juce::roundToInt((getWidth() - design::kWidth * fit.scale) / 2), 0);
   services.zoom.set(fit.scale);
-  bounds_.updateLimitsFor(getWidth());
+  bounds_.updateLimits();
 }
 
 }  // namespace t3k::ui::testbed

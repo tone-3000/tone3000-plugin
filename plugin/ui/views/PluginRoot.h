@@ -9,9 +9,12 @@
 // WindowFit): the content column between header and faceplate grows by it,
 // and the screens in the column keep their titles under the header and
 // centre what is below them in the room (the chain lanes, a block's card)
-// or fill it (the tone browser, Settings, the tuner). Header, faceplate and
-// chrome strips keep their heights, so at stretch 0 nothing differs from
-// the fixed design.
+// or fill it (the tone browser, Settings, the tuner). A maximized or
+// fullscreen window modestly shorter than the aspect-locked minimum gives
+// back some of that room (negative stretch, down to -kMaxSqueeze) so it can
+// still fill the width; the screens give up their padding first. Header,
+// faceplate and chrome strips keep their heights, so at stretch 0 nothing
+// differs from the fixed design.
 //
 // The chrome strips grow the window instead of squishing the 578px core, so
 // the banner's arrival is choreographed against the window resize
@@ -76,8 +79,9 @@ public:
   // strips show.
   int designHeight() const { return getHeight(); }
 
-  // Design px the content column grows by beyond the core height (see the
-  // header). The shell sets it from the window it has; 0 is the design.
+  // Design px the content column grows by beyond (or gives up from, when
+  // negative) the core height (see the header). The shell sets it from the
+  // window it has; 0 is the design.
   void setStretch(int px);
   int stretch() const { return stretch_; }
 

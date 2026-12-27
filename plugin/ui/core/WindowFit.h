@@ -6,14 +6,19 @@
 // minimum (the design box at that scale): the surplus, in design px, is the
 // column's stretch (PluginRoot::setStretch), and the window fills top to
 // bottom at every aspect from the plugin's own 1024:578 up to an iPad's 4:3.
-// A box too short for its width (a host that refused a resize, a screen
-// held the other way) scales by height instead and letterboxes
-// horizontally, so the UI is never squished or clipped.
+// A box modestly shorter than the aspect-locked minimum (a maximized or
+// fullscreen 16:9 display, whose chrome eats a little height) gives up that
+// room from the content column instead and still fills the width. Past
+// kMaxSqueeze, or when the width itself cannot fit, it scales by height and
+// letterboxes horizontally, so the UI is never squished or clipped.
 //
-// FitConstrainer is the matching resize policy for a window the user drags:
-// the width within the scale range, and a height no less than the minimum
-// for that width (JUCE's own constrainer only knows fixed limits or a fixed
-// aspect; neither says "the minimum height follows the width").
+// FitConstrainer is the matching resize policy for a desktop window. It
+// holds the design box as the minimum (1x wide, whole design tall) and
+// leaves the height free above that minimum at any width: maximize and
+// fullscreen hand us a wide, short box, which fit() squeezes or letterboxes
+// instead of scaling or clipping. The maximum is only a sanity ceiling well
+// past any display (8K/16K), so window managers can maximize or fullscreen
+// on large monitors instead of being clamped to the 2x persisted-scale range.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -22,7 +27,7 @@ namespace t3k::ui::design {
 
 struct Fit {
   double scale = 1.0;  // uniform; what the root's transform and Services::zoom carry
-  int stretch = 0;     // design px added to the content column, 0 when letterboxing
+  int stretch = 0;     // design px added to (or, below zero, taken from) the content column
 };
 
 // `minDesignHeight` is the design box at the current chrome (kHeight plus
@@ -32,23 +37,13 @@ Fit fit(int boxWidth, int boxHeight, int minDesignHeight);
 
 class FitConstrainer : public juce::ComponentBoundsConstrainer {
 public:
-  // The design box the limits follow; re-set whenever the chrome changes.
+  // The design box's minimum height; re-set whenever the chrome changes.
   void setMinDesignHeight(int designHeight);
   int minDesignHeight() const { return minDesignHeight_; }
 
-  // The height range at a width: the aspect-locked minimum up to kMaxStretch
-  // more design px, both at that width's scale.
-  int minHeightFor(int width) const;
-  int maxHeightFor(int width) const;
-
-  // Hosts that read limits rather than asking (the VST3 wrapper) see the
-  // range for `width`; checkBounds enforces it for whatever width a drag
-  // proposes.
-  void updateLimitsFor(int width);
-
-  void checkBounds(juce::Rectangle<int>& bounds, const juce::Rectangle<int>& previousBounds,
-                   const juce::Rectangle<int>& limits, bool isStretchingTop, bool isStretchingLeft,
-                   bool isStretchingBottom, bool isStretchingRight) override;
+  // Publish the current min/max limits. Called when the chrome changes and
+  // by hosts that read static limits rather than asking (VST3, CLAP).
+  void updateLimits();
 
 private:
   int minDesignHeight_ = 0;

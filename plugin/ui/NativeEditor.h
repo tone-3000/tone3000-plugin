@@ -7,8 +7,8 @@
 // The root is laid out in design space and scaled with one AffineTransform
 // (core/WindowFit.h): the width picks the scale, a taller box stretches the
 // content column, and the root sits top-anchored and horizontally centred in
-// whatever box the host actually gives us, so a refused resize letterboxes
-// instead of squishing.
+// whatever box the host actually gives us: a modestly short wide box squeezes
+// the column, while an extreme aspect or refused resize letterboxes instead.
 //
 // Two window regimes. A hosted editor (every desktop format, the iOS AUv3)
 // is resizable within the design's range and asks the host for its size;
@@ -122,8 +122,8 @@ private:
   // constructor, which lands in setExtraContentHeight.
   int extraContentHeight_ = 0;
   // The resize policy (desktop only; installed over JUCE's default
-  // constrainer, which can't express a minimum height that follows the
-  // width). Its limits track the chrome and the current width.
+  // constrainer). Its minimum tracks the chrome and its maximum covers
+  // maximized/fullscreen displays.
   design::FitConstrainer bounds_;
   // Guards resized() against persisting a size we didn't choose (see
   // parentHierarchyChanged).
