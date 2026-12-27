@@ -2,7 +2,11 @@
 #define NOMINMAX
 #endif
 #include "../benchmark.h"
+#ifdef T3K_COMPACT_CPP
+#include "compact.h"
+#else
 #include "adapter.h"
+#endif
 #include "ChainDomain.h"
 
 #include <array>
@@ -11,6 +15,16 @@
 #include <utility>
 
 namespace {
+#ifdef T3K_COMPACT_CPP
+using Candidate = resampling::CompactBoundary;
+constexpr auto candidateName = "compact_cpp";
+constexpr auto casePrefix = "compact_cpp/";
+#else
+using Candidate = resampling::BloodBoundary;
+constexpr auto candidateName = "blood";
+constexpr auto casePrefix = "";
+#endif
+
 constexpr int maxBlock = 8192;
 constexpr std::array rates{44100, 48000, 88200, 96000, 176400, 192000};
 using Stereo = std::array<std::vector<float>, 2>;
@@ -22,7 +36,7 @@ void identity(float** in, float** out, int frames) {
 }
 
 // Production drops the boundary at 48 kHz. Both paths call the same chain
-// function directly at that rate. There is no Blood DSP in the bypass row.
+// function directly at that rate. The bypass row runs no converter.
 struct Reference {
     ChainBoundaryResampler boundary{kChainBaseSampleRate};
     bool bypass = false;
@@ -80,7 +94,7 @@ int peak(const std::vector<float>& y) {
 
 bool check(int rate) {
     Reference reference;
-    resampling::BloodBoundary candidate;
+    Candidate candidate;
     reference.Reset(rate, maxBlock);
     candidate.Reset(rate, maxBlock);
     if (reference.GetLatency() != candidate.GetLatency())
@@ -155,14 +169,15 @@ bool check(int rate) {
     if (!compare(silence, false) || b != silence || !compare(block, true))
         return false;
 
-    std::printf("CHECK,resampling/stereo,%d,frames=%d,prefill=%d,peak=%d,mid_abs=%.8g,max_abs=%.8g\n",
-                rate, checked, candidate.GetLatency(), delay, middleWorst, worst);
+    std::printf("CHECK,%sresampling/stereo,%d,frames=%d,prefill=%d,peak=%d,mid_abs=%.8g,max_abs=%.8g\n",
+                casePrefix, rate, checked, candidate.GetLatency(), delay, middleWorst, worst);
     // Both wrappers exist even for the bypass control. No dynamic buffers
     // are allocated there. Shared table storage is counted once per binary.
     constexpr auto tableBytes = 2 * 8193 * 24 * sizeof(float);
-    std::printf("RESOURCE,resampling/stereo,%d,max_frames=%d,cpp_instance_bytes=%zu,blood_instance_bytes=%zu,"
-                "cpp_shared_table_bytes=%zu,blood_shared_table_bytes=0\n",
-                rate, maxBlock, reference.instanceBytes(rate), candidate.instanceBytes(), tableBytes);
+    std::printf("RESOURCE,resampling/stereo,%d,max_frames=%d,cpp_instance_bytes=%zu,%s_instance_bytes=%zu,"
+                "cpp_shared_table_bytes=%zu,%s_shared_table_bytes=0\n",
+                rate, maxBlock, reference.instanceBytes(rate), candidateName, candidate.instanceBytes(),
+                tableBytes, candidateName);
     return worst <= 2.e-6f && middleWorst <= 2.e-6f;
 }
 
@@ -195,16 +210,16 @@ bool checkFold(int rate) {
         return 2 * std::hypot(re, im) / 4096;
     };
     Reference ref;
-    resampling::BloodBoundary candidate;
+    Candidate candidate;
     const auto a = measure(ref), b = measure(candidate);
-    std::printf("FOLD,%d,cpp_amplitude=%.8g,blood_amplitude=%.8g\n", rate, a, b);
+    std::printf("FOLD,%d,cpp_amplitude=%.8g,%s_amplitude=%.8g\n", rate, a, candidateName, b);
     return a >= 0 && b >= 0 && std::abs(a - b) <= 2.e-6;
 }
 
 void measure(int rate, int frames, bool inPlace) {
     auto input = noise(64 * frames);
     Reference reference;
-    resampling::BloodBoundary candidate;
+    Candidate candidate;
     Stereo output{std::vector<float>(frames), std::vector<float>(frames)};
     const ChainBoundaryResampler::BlockProcessFunc process = identity;
     auto run = [&](auto& boundary, int index) {
@@ -222,7 +237,7 @@ void measure(int rate, int frames, bool inPlace) {
     // configurations leave enough room for that even at a 64-frame callback.
     const int prepared = inPlace ? 512 : maxBlock;
     const std::string name = rate == 48000 ? "bypass" : "stereo";
-    bench::compare(name + (inPlace ? "/in-place" : "/separate"), frames, rate,
+    bench::compare(casePrefix + name + (inPlace ? "/in-place" : "/separate"), frames, rate,
                    [&] { reference.Reset(rate, prepared); },
                    [&] { candidate.Reset(rate, prepared); },
                    [&](int i) { return run(reference, i); },
@@ -231,12 +246,16 @@ void measure(int rate, int frames, bool inPlace) {
 } // namespace
 
 int main() {
-    if (resampling::BloodBoundary::supports(48001) || resampling::BloodBoundary::supports(45024) ||
-        resampling::BloodBoundary::supports(44100.75))
+    if (Candidate::supports(48001) || Candidate::supports(45024) ||
+        Candidate::supports(44100.75))
         return 1;
     for (int rate : rates)
         if (!check(rate)) {
+#ifdef T3K_COMPACT_CPP
+            std::fprintf(stderr, "Compact C++ resampling check failed at %d Hz\n", rate);
+#else
             std::fprintf(stderr, "Resampling check failed at %d Hz (trap %d)\n", rate, blood_last_trap_code());
+#endif
             return 1;
         }
     for (int rate : {88200, 96000, 176400, 192000})

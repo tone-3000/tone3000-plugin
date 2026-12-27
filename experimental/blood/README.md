@@ -12,6 +12,26 @@ the phases reachable at the selected rate. A dot product uses three groups of
 eight floats. The timing includes crossing the C ABI in each direction.
 This measures an algorithm, data layout and compiler change together.
 
+## Compact C++ control
+
+The standalone build also produces `resampling_cpp_bench`. Both executables
+check their own candidate against the stock converter. The C++ control
+uses the same 24 taps at every phase, including integer positions, and
+the same fixed-point schedule. It uses native vector instructions when
+available, sizes scratch buffers at preparation and writes callback output
+directly into the return converter. Blood copies that output into its fixed
+storage. The timings include these differences and the Blood ABI boundary.
+
+For the C++ control alone, initialize the submodule and run the following
+commands. No Blood compiler or runtime is needed in this configuration.
+
+```sh
+git submodule update --init plugin/AudioDSPTools
+cmake -S experimental/blood -B build-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DWITH_BLOOD=OFF
+cmake --build build-cpp
+ctest --test-dir build-cpp -V
+```
+
 ## Run on a native Linux host
 
 Install the [Blood 0.0.23 toolchain](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
@@ -29,8 +49,8 @@ ctest --test-dir build-rates -V
 ```
 
 Omit `-march=native` to test the default Clang target. Record the CPU, compiler
-and build flags. Run the executable five times on an idle machine to check
-repeatability. The test stops on an invalid result. No model or audio files
+and build flags. Run each executable five times on an idle machine and alternate
+which one runs first. The test stops on an invalid result. No model or audio files
 are needed.
 
 ## Reading the results
@@ -40,17 +60,19 @@ are needed.
   blocks from 1 to 8,192 frames across multiple history wraps. Warm-up counts
   differ from the physical peak delay. The plugin measures the latter.
 - `FOLD` measures the 18 kHz component inside the chain for a 30 kHz input.
-  Both implementations let this tone fold through at close to unit amplitude.
+  All three implementations pass the folded tone at close to unit amplitude.
   Matching samples provides no evidence of improved stopband rejection.
 - `RESOURCE` estimates per-instance storage at 8,192 prepared frames from
   object sizes, capacity and WDL's page rounding. The reference table is
   shared. Exclude it from per-instance savings. These estimates omit allocator
   overhead, library code and runtime state. Both bypass wrappers exist for
   measurement. The actual plugin creates no boundary at 48 kHz.
-- `RESULT` fields are case, Hz, frames, median batch time per call (C++, Blood),
-  individual p50 and p99 (each C++, Blood), median, p10 and p90 paired speedup,
-  and two consumed output sums. All times are nanoseconds. Speedup is C++ time
-  divided by Blood time. Above 1 favors Blood.
+- `RESULT` fields are case, Hz, frames, median batch time per call, individual
+  p50, individual p99, median, p10 and p90 paired speedup, and two consumed
+  output sums. Each time pair is stock then candidate, in nanoseconds.
+  Speedup is stock time divided by candidate time. Values above 1 favor
+  the candidate. A `compact_cpp/` prefix identifies the C++ control.
+  Unprefixed rows use Blood. Exclude both bypass rows from speedup claims.
 
 Each of 20 pairs alternates which implementation runs first. After reset and
 at least 8,192 warm-up frames, the benchmark times 256 callbacks together,
