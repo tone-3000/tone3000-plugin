@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 #include <juce_events/juce_events.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -404,6 +405,26 @@ TEST_F(SearchRigTest, StaleRevisionIsRejectedWithoutFetching) {
   expectRigUntouched(before, false);
 }
 
+TEST_F(SearchRigTest, SettledFaceplateEditWhileResolvingCatalogKeepsApproval) {
+  seedMonoRig(proc);
+  proc.setSearchRigFetcherForTesting(fetcherFor(fullCatalog()));
+  const int revision = revisionOf(proc);
+  const auto approval = proc.approveSearchRig(revision);
+  auto* output = proc.parameters.getParameter("outputLevel");
+  ASSERT_NE(output, nullptr);
+  const float value = output->getValue() < 0.5f ? 0.65f : 0.35f;
+  output->setValueNotifyingHost(value);
+  pumpMessages(450);
+  ASSERT_NE(revisionOf(proc), revision);
+
+  Answer answer;
+  proc.loadSearchRig({threeToneRig()[1]}, approval, answer.callback());
+  ASSERT_TRUE(answer.wait());
+  EXPECT_EQ(answer.text(), "");
+  EXPECT_EQ(toneIdsOf(proc.getChainState(-1)), std::vector<int>{502});
+  EXPECT_NEAR(output->getValue(), value, 1e-4f);
+}
+
 TEST_F(SearchRigTest, MixEditWhileResolvingCatalogInvalidatesApprovalBeforeFetching) {
   seedMonoRig(proc);
   auto catalog = fullCatalog();
@@ -548,6 +569,40 @@ TEST_F(SearchRigTest, PresetLoadOrUndoWhileLoadingCancels) {
   pumpMessages(300);
   EXPECT_EQ(*answer.calls, 1);
   EXPECT_EQ(toneIdsOf(proc.getChainState(-1)), (std::vector<int>{1, 2}));
+}
+
+TEST_F(SearchRigTest, CancelledDownloadsCannotHoldSettingsUndoMuted) {
+  seedMonoRig(proc);
+  ASSERT_TRUE(proc.setBlockParam("old-cab", "enabled", 0.0));
+  auto started = std::make_shared<juce::WaitableEvent>();
+  auto release = std::make_shared<juce::WaitableEvent>(true);
+  const juce::ScopeGuard unblock{[&] { release->signal(); }};
+  proc.setSearchRigFetcherForTesting([started, release](const juce::String&) {
+    started->signal();
+    release->wait(10000);
+    return std::vector<uint8_t>{};
+  });
+  for (int i = 0; i < 3; ++i) {
+    Answer answer;
+    proc.loadSearchRig({threeToneRig()[1]}, revisionOf(proc), answer.callback());
+    // Fill both download slots. On a shared three-worker pool the third
+    // fetch would also start, leaving no worker to release the mute.
+    if (i < 2) {
+      ASSERT_TRUE(started->wait(2000));
+    } else {
+      started->wait(100);
+    }
+    proc.cancelSearchRig();
+    ASSERT_TRUE(answer.wait(2000));
+    ASSERT_EQ(answer.text(), "Cancelled.");
+  }
+
+  ASSERT_TRUE(proc.undoChain());
+  ASSERT_TRUE(waitForChainLoaded(proc, 1000));
+  EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
+  const auto audio = processStereo(proc, makeSine(8192, 220.0, 0.25f));
+  EXPECT_TRUE(std::any_of(audio.first.begin() + 4096, audio.first.end(),
+                          [](float x) { return std::abs(x) > 1e-4f; }));
 }
 
 TEST_F(SearchRigTest, CancelAndHostResetDropThePendingLoad) {

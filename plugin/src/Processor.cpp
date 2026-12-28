@@ -34,10 +34,7 @@ TONE3000Processor::TONE3000Processor()
       bassFilter(juce::dsp::IIR::Coefficients<float>::makeLowShelf(48000, 150.0f, 0.707f, 1.0f)),
       midFilter(juce::dsp::IIR::Coefficients<float>::makePeakFilter(48000, 425.0f, 0.7f, 1.0f)),
       trebleFilter(juce::dsp::IIR::Coefficients<float>::makeHighShelf(48000, 1800.0f, 0.707f, 1.0f)),
-      // 2 threads for background loading, +1 so a chain-edit-fade release
-      // waiter (releaseChainEditFadeWhenLoadsSettle) never serializes the
-      // very loads it is waiting on.
-      loadingThreadPool(3),
+      loadingThreadPool(2),
       presetStagePool(juce::ThreadPoolOptions{}
                           .withThreadName("Preset Stage")
                           .withNumberOfThreads(1)
@@ -572,6 +569,7 @@ TONE3000Processor::~TONE3000Processor() {
     pendingSearchRigDone = nullptr;
     supersedeStagedPreset();
   }
+  fadeReleasePool.removeAllJobs(true, -1);
   loadingThreadPool.removeAllJobs(true, -1);
   presetStagePool.removeAllJobs(true, -1);
   cancelPendingUpdate();

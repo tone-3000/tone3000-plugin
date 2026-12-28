@@ -277,7 +277,6 @@ public:
   struct SearchRigApproval {
   private:
     friend class TONE3000Processor;
-    int revision = 0;
     int generation = 0;
     juce::ValueTree baseline;
   };
@@ -1540,6 +1539,9 @@ private:
   
   // Thread pool for background model loading
   juce::ThreadPool loadingThreadPool;
+  // Model downloads can block even after cancellation. Always leave a
+  // worker available to release a restore's mute, including on timeout.
+  juce::ThreadPool fadeReleasePool{1};
   // Staged preset builds (see "Gapless preset switching" above).
   juce::ThreadPool presetStagePool;
 

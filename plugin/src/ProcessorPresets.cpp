@@ -376,7 +376,7 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
 // machinery:
 //
 //   1. loadSearchRig (message thread) validates the tones, checks the
-//      approved revision and writes the new rig as a chain snapshot.
+//      approved snapshot and writes the new rig as a chain snapshot.
 //   2. The processor's loading pool downloads every model. Cancellation
 //      stops further reads and teardown waits for the worker to return.
 //   3. presetStagePool builds every engine and checks it (engine type, NAM
@@ -461,7 +461,6 @@ TONE3000Processor::SearchRigApproval TONE3000Processor::approveSearchRig(int exp
   JUCE_ASSERT_MESSAGE_THREAD
   juce::ScopedLock lock(chainMutex);
   SearchRigApproval approval;
-  approval.revision = expectedRevision;
   approval.generation = searchRigGeneration.load();
   if (static_cast<int>(getCurrentChainRevision()) == expectedRevision)
     approval.baseline = captureChainSnapshot();
@@ -548,8 +547,9 @@ void TONE3000Processor::loadSearchRig(const juce::StringArray& toneJsons,
 
   {
     juce::ScopedLock lock(chainMutex);
+    // Approval checked the revision before catalog lookup. A faceplate
+    // gesture may have settled since then without editing the chain.
     if (!approval.baseline.isValid() || approval.generation != searchRigGeneration.load() ||
-        static_cast<int>(getCurrentChainRevision()) != approval.revision ||
         !captureChainSnapshot().isEquivalentTo(approval.baseline)) {
       reject("The rig changed. Review the search rig again.");
       return;

@@ -1469,7 +1469,7 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
     }
   };
 
-  loadingThreadPool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
+  fadeReleasePool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
 }
 
 void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,
