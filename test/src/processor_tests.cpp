@@ -107,6 +107,27 @@ TEST(ProcessorTest, InputProbeMeasuresRawReferenceAcrossHostRatesWithoutChanging
   }
 }
 
+TEST(ProcessorTest, InputProbeUsesOnlyVerifiedWindowsForReferenceLevel) {
+  constexpr int rate = 22050, frames = 3 * rate;
+  auto signal = makeSine(frames, 1000, 0.01f, rate);
+  InputProbe probe;
+  probe.prepare(rate);
+  probe.start(true);
+  probe.push(signal.data(), nullptr, false, frames);
+  const auto clean = probe.read();
+  ASSERT_TRUE(clean);
+  EXPECT_NEAR(clean->sine, 0.01, 0.000001);
+
+  // The last 1073 frames don't fill another 1103-sample window.
+  std::fill(signal.end() - 1073, signal.end(), 0.8f);
+  probe.start(true);
+  probe.push(signal.data(), nullptr, false, frames);
+  const auto dirty = probe.read();
+  ASSERT_TRUE(dirty);
+  EXPECT_DOUBLE_EQ(dirty->sine, clean->sine);
+  EXPECT_FLOAT_EQ(dirty->peak, 0.8f);
+}
+
 TEST(ProcessorTest, InputProbeChecksSelectedChannelsBeforeFoldAndDiscardsOldTakes) {
   TONE3000Processor proc;
   constexpr int block = 256;

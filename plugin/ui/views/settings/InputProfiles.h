@@ -63,7 +63,27 @@ private:
   AlertCard warning_{AlertVariant::warn, {}};
   FormButton apply_{"Apply", FormButton::cta()};
   FormBox applyBox_{apply_, static_cast<float>(apply_.preferredHeight())};
-  FormButton delete_{"Delete profile", FormButton::text(form::kBodyPx, false, theme::kLinkBlue)};
+  // The same focused button asks for and confirms deletion.
+  struct DeleteButton final : FormButton {
+    using FormButton::FormButton;
+    bool keyPressed(const juce::KeyPress& key) override {
+      if (key.isKeyCode(juce::KeyPress::returnKey)) {
+        if (held) return true;
+        held = true;
+      }
+      return FormButton::keyPressed(key);
+    }
+    bool keyStateChanged(bool) override {
+      if (!juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::returnKey)) held = false;
+      return false;
+    }
+    void focusLost(FocusChangeType cause) override {
+      held = false;
+      FormButton::focusLost(cause);
+    }
+    bool held = false;
+  };
+  DeleteButton delete_{"Delete profile", FormButton::text(form::kBodyPx, false, theme::kLinkBlue)};
   FormBox deleteBox_{delete_, static_cast<float>(delete_.preferredHeight())};
 };
 

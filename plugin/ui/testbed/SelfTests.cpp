@@ -3859,9 +3859,22 @@ struct InputProfileTests : juce::UnitTest {
     click("Input profiles");
     expect(options->options().size() == 4);
     options->onChange("#0");
-    click("Delete profile");
-    click("Confirm deletion");
-    expect(options->options().size() == 3);
+    beginTest("holding Enter cannot confirm profile deletion");
+    auto* remove = drive::buttonNamed(root, "Delete profile");
+    expect(remove != nullptr);
+    if (!remove) return;
+    live.focus(*remove);
+    expect(live.key(KP::returnKey));
+    expect(live.until([&] { return drive::buttonNamed(root, "Confirm deletion") == remove; }));
+    expect(live.key(KP::returnKey));
+    auto drained = std::make_shared<bool>(false);
+    juce::MessageManager::callAsync([drained] { *drained = true; });
+    expect(live.until([&] { return *drained; }));
+    expect(options->options().size() == 4);
+    live.peer->handleKeyUpOrDown(false);
+    expect(live.key(KP::returnKey));
+    expect(live.until([&] { return options->options().size() == 3; }));
+    live.peer->handleKeyUpOrDown(false);
     expectWithinAbsoluteError(value("inputCalibrationLevel"), 0.6f, 0.0001f);
 
     beginTest("only a verified reference can convert a known analog level into a full-scale profile");

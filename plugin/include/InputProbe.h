@@ -69,8 +69,10 @@ public:
     }
     take_.frames += n;
     if (take_.frames < length_ && !take_.reading.clipped) return;
-    if (take_.checkSine && !take_.reading.clipped && take_.frames > 0)
-      take_.reading.sine = std::sqrt(2 * take_.sumSquares / take_.frames);
+    // Rounding the window length can leave an unverified tail (e.g. at 22.05 kHz).
+    const int verified = take_.frames - take_.samples;
+    if (take_.checkSine && !take_.reading.clipped && verified > 0)
+      take_.reading.sine = std::sqrt(2 * take_.sumSquares / verified);
     result_ = take_.reading;
     completed_.store(request, std::memory_order_release);
   }
@@ -85,8 +87,8 @@ private:
     t.y2 = t.y1;
     t.y1 = next;
     t.energy += sample * sample;
-    t.sumSquares += sample * sample;
     if (++t.samples < window_) return;
+    t.sumSquares += t.energy;
     const double tone = 2 * (t.y1 * t.y1 + t.y2 * t.y2 - coefficient_ * t.y1 * t.y2) / window_;
     if (t.firstEnergy == 0) t.firstEnergy = t.energy;
     t.checkSine = t.energy > 0.0000005 * window_ && tone >= 0.99 * t.energy &&
