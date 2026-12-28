@@ -187,6 +187,13 @@ public:
 
     // Only the immutable weights travel to the worker. No live DSP access.
     bool prepare();
+#ifdef T3K_TEST_FILES_DIR
+    inline static thread_local bool failNextPreparation = false;
+#endif
+    bool matches(const TierChange& required) const {
+      return weights && weights == required.weights && bank.size() == required.count &&
+             frames == required.frames && weights->lite(target) == weights->lite(required.target);
+    }
   };
   TierChange planTier(double size) const;
   bool setSlimmableSize(double val, TierChange* prepared = nullptr);

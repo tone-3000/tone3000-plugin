@@ -3,6 +3,7 @@
 #include "RtWorkerPool.h"
 #include "StageProfiler.h"
 #include <atomic>
+#include <new>
 #include <stdexcept>
 
 NamEngine::NamEngine(std::vector<std::unique_ptr<nam::DSP>> modelInstances, int factor,
@@ -101,6 +102,12 @@ bool NamEngine::TierChange::prepare() {
   if (!weights)
     return true;
   try {
+#ifdef T3K_TEST_FILES_DIR
+    if (failNextPreparation) {
+      failNextPreparation = false;
+      throw std::bad_alloc();
+    }
+#endif
     bank = weights->make(count, target, frames);
     return true;
   } catch (const std::exception&) {
@@ -115,9 +122,7 @@ bool NamEngine::setSlimmableSize(double val, TierChange* prepared) {
     // even the last voice cannot be allocated. No change to phaseOffset.
     if (prepared) {
       // A newer model or device prepare can invalidate an in-flight plan.
-      if (prepared->weights != tiers || prepared->bank.size() != instances.size() ||
-          prepared->frames != (isPrepared ? primary().GetMaxBufferSize() : 0) ||
-          tiers->lite(prepared->target) != tiers->lite(size))
+      if (!prepared->matches(planTier(size)))
         return false;
       instances.swap(prepared->bank);
       prepared->weights.reset();  // one use, even if the player switches back

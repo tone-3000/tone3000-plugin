@@ -2,6 +2,7 @@
 #include "ChainSnapshotMigration.h"
 
 #include "LegacyParamIds.h"
+#include <optional>
 
 #if JUCE_LINUX
 #include <sys/resource.h>
@@ -206,14 +207,13 @@ bool TONE3000Processor::loadPreset(const juce::String& presetId) {
   }
 
   if (staged->engines.empty())
-    applyPreset(presetId, preset);  // nothing to build: splice now
-  else
-    presetStagePool.addJob([this, staged] { buildStagedPreset(staged); });
+    return applyPreset(presetId, preset, staged.get());
+  presetStagePool.addJob([this, staged] { buildStagedPreset(staged); });
   return true;
 }
 
 std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planStagedEngines(
-    const juce::ValueTree& stored) const {
+    const juce::ValueTree& stored, const StagedPreset* staged) const {
   std::map<std::string, StagedEngine> engines;
   const juce::ValueTree snapshot = chain_snapshot::migrated(stored);
 
@@ -233,7 +233,7 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
         continue;
       StagedEngine engine;
       engine.type = chainBlockTypeFromString(blockState.getProperty("type").toString());
-      if (engine.type == ChainBlockType::INSERT)
+      if (engine.type == ChainBlockType::INSERT || (staged && engine.type != ChainBlockType::NAM))
         continue;
       engine.toneId = blockState.getProperty("toneId", 0);
       engine.modelId = blockState.getProperty("activeModelId", 0);
@@ -249,12 +249,20 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId) {
         // Even when the model ID stays the same, a different A2 tier needs
         // new histories. Share the live weights without reparsing the preset.
-        if (kept->namEngine && kept->namEngine->needsTierSwitch(engine.slimSize)) {
+        if (!kept->modelLoading && kept->namEngine &&
+            kept->namEngine->needsTierSwitch(engine.slimSize)) {
           engine.tier = kept->namEngine->planTier(engine.slimSize);
+          if (staged) {
+            const auto it = staged->engines.find(blockId);
+            if (it != staged->engines.end() && it->second.tier.matches(engine.tier))
+              continue;
+          }
           engines[blockId] = std::move(engine);
         }
         continue;
       }
+      if (staged)
+        continue;
 
       // Bytes in hand: embedded in the preset, else cached on the kept block.
       for (const auto& cached : blockState.getChildWithName("ModelCache"))
@@ -332,33 +340,63 @@ int TONE3000Processor::supersedeStagedPreset() {
   return presetStageGeneration.fetch_add(1) + 1;
 }
 
-void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
+bool TONE3000Processor::applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
                                     StagedPreset* staged) {
-  if (staged) {
-    for (const auto& entry : staged->engines) {
-      const auto& tier = entry.second.tier;
-      if (tier.weights && tier.bank.empty()) {
-        // Allocation failed. Never label the playing tier as the new preset.
-        supersedeStagedPreset();
-        juce::Logger::writeToLog("[Presets] Could not prepare the new A2 size.");
-        return;
+  const auto failed = [this, staged] {
+    juce::ScopedLock lock(chainMutex);
+    if (staged->generation == presetStageGeneration.load())
+      pendingPresetId.clear();
+    juce::Logger::writeToLog("[Presets] Could not prepare the new A2 size.");
+    return false;
+  };
+  for (const auto& entry : staged->engines) {
+    const auto& tier = entry.second.tier;
+    if (tier.weights && tier.bank.empty())
+      return failed();  // Do not retry a worker allocation failure on the message thread.
+  }
+
+  // Prepare missing tiers before the fade. A load can land during the
+  // ramp, so recheck under the splice lock and prepare any new tier
+  // outside the lock without starting a second fade.
+  const auto snapshot = preset.getChildWithName("ChainSnapshot");
+  std::optional<ChainEditFade> editFade;
+  Lane retired;  // destroyed after the lock; see restoreChainSnapshot
+  for (;;) {
+    std::map<std::string, StagedEngine> missing;
+    {
+      juce::ScopedLock lock(chainMutex);
+      if (staged->generation != presetStageGeneration.load())
+        return false;
+      missing = planStagedEngines(snapshot, staged);
+      if (editFade && missing.empty()) {
+        pushChainHistory();
+        stagedEngines = &staged->engines;
+        retired = restoreChainSnapshot(snapshot);
+        stagedEngines = nullptr;
+        activePresetId = presetId;
+        activePresetName = preset.getProperty("name").toString();
+        pendingPresetId.clear();
+        break;
       }
     }
-  }
-  // The whole chain is replaced and the faceplate parameters jump with it,
-  // so the output is muted across the splice.
-  ChainEditFade editFade(*this, kSwitchFadeSeconds);
 
-  Lane retired;  // destroyed after the lock; see restoreChainSnapshot
-  {
-    juce::ScopedLock lock(chainMutex);
-    pushChainHistory();
-    stagedEngines = staged != nullptr ? &staged->engines : nullptr;
-    retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
-    stagedEngines = nullptr;
-    activePresetId = presetId;
-    activePresetName = preset.getProperty("name").toString();
-    pendingPresetId.clear();
+    for (auto& [id, engine] : missing) {
+      if (!engine.tier.prepare()) {
+        if (editFade)
+          editFade->releaseWhenChainLoadsSettle();
+        return failed();
+      }
+      staged->engines[id].tier = std::move(engine.tier);
+    }
+    if (!editFade) {
+      if (staged->generation != presetStageGeneration.load())
+        return false;
+      editFade.emplace(*this, kSwitchFadeSeconds);
+#ifdef T3K_TEST_FILES_DIR
+      if (onPresetFadeForTesting)
+        onPresetFadeForTesting();
+#endif
+    }
   }
   retired.clear();
 
@@ -368,9 +406,9 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
 
   juce::Logger::writeToLog(
       "[Presets] Loaded preset: " + activePresetName +
-      (staged != nullptr ? " (" + juce::String(static_cast<int>(staged->engines.size())) +
-                               " engines built ahead in " + juce::String(staged->buildMs) + " ms)"
-                         : juce::String()));
+      (staged->buildMs > 0 ? " (" + juce::String(static_cast<int>(staged->engines.size())) +
+                                 " engines built ahead in " + juce::String(staged->buildMs) + " ms)"
+                           : juce::String()));
 
   // Tell hosts the current program moved so their program parameter/menus
   // follow (the VST3 wrapper syncs its program parameter off this; its echo
@@ -380,7 +418,8 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   // Immediate when every engine was staged. Blocks the restore had to queue
   // hold the mute until they land (bounded), so the chain never comes back
   // up on unloaded pass-through blocks.
-  editFade.releaseWhenChainLoadsSettle();
+  editFade->releaseWhenChainLoadsSettle();
+  return true;
 }
 
 void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {

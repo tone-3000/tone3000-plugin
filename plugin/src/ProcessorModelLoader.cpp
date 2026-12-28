@@ -1099,6 +1099,10 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       engine->prepare(domainBlockSize);
 
       out.namEngine = std::move(engine);
+#ifdef T3K_TEST_FILES_DIR
+      if (onNamPreparedForTesting)
+        onNamPreparedForTesting();
+#endif
       juce::Logger::writeToLog(
           "[ModelLoader] NAM model prepared, model sample rate: " +
           juce::String(out.namEngine->getModelSampleRate()) +
@@ -1291,6 +1295,10 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
                          (block->namEngine != nullptr || block->convolverMono != nullptr);
     if (!audible)
       return;
+#ifdef T3K_TEST_FILES_DIR
+    if (muteWetOnly)
+      ++wetSwapFadesForTesting;
+#endif
     block->swapMuteWet.store(muteWetOnly);
     block->swapFadeDone.store(false);
     block->swapFadePending.store(true);

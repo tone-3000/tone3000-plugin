@@ -975,6 +975,25 @@ bool TONE3000Processor::retryModelLoad(const std::string& blockId) {
   return true;
 }
 
+// The choice may have changed during a download or build. Retier the private
+// engine off the lock, before muting the old one. Apply still checks for a
+// change during the fade.
+void TONE3000Processor::updatePreparedTier(const std::string& blockId, int modelId,
+                                           PreparedBlockModel& prepared) {
+  if (!prepared.namEngine)
+    return;
+  double size;
+  {
+    juce::ScopedLock lock(chainMutex);
+    const auto* block = findBlockById(blockId);
+    if (!block || block->activeModelId != modelId)
+      return;
+    size = block->namSlimSize;
+  }
+  if (prepared.namEngine->needsTierSwitch(size))
+    prepared.success = prepared.namEngine->setSlimmableSize(size);
+}
+
 void TONE3000Processor::loadToneInBackground(const std::string& blockId, int firstModelId,
                                              const juce::String& modelUrl,
                                              const juce::String& modelName, ChainBlockType type) {
@@ -1005,6 +1024,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
   }
 
   PreparedBlockModel prepared = prepareBlockModelOffThread(type, modelData, filename, namSlimSize);
+  updatePreparedTier(blockId, firstModelId, prepared);
   const bool applied = prepared.success;
 
   // A swapped tone's previous engine may still be audibly processing; let
@@ -1023,7 +1043,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
       return;
     }
 
-    if (!applied)
+    if (!applied && !prepared.namEngine)
       block->modelCache.erase(firstModelId);
 
     if (block->activeModelId != firstModelId) {
@@ -1104,6 +1124,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 
   PreparedBlockModel prepared =
       prepareBlockModelOffThread(blockTypeForPrepare, modelData, filename, namSlimSize);
+  updatePreparedTier(blockId, modelId, prepared);
   const bool applied = prepared.success;
 
   // The outgoing model keeps processing until this moment; fade it out on
@@ -1124,7 +1145,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     }
 
     // States saved before the HTTP status check carry cached error bodies.
-    if (!applied)
+    if (!applied && !prepared.namEngine)
       block->modelCache.erase(modelId);
     else if (needsFetch)
       block->modelCache[modelId] = modelData;

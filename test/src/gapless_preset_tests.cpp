@@ -196,6 +196,128 @@ TEST(GaplessPresetTest, LiveSwitchMutesOnlyForTheSplice) {
   EXPECT_GT(*std::min_element(tail.begin(), tail.end()), 1e-4f);
 }
 
+TEST(GaplessPresetTest, StoppedTierAllocationFailureLeavesThePresetAndProgramRetryable) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  const auto lite = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+  auto* level = proc.parameters.getParameter("inputLevel");
+  ASSERT_NE(level, nullptr);
+  const float original = level->getValue();
+  ASSERT_TRUE(proc.setBlockSlimSize("amp-A", 1.0));
+  level->setValueNotifyingHost(0.25f);
+  const auto full = proc.savePreset("Full")["id"].toString();
+  ASSERT_TRUE(full.isNotEmpty());
+  const int program = proc.getCurrentProgram();
+  ASSERT_TRUE(proc.loadPreset(lite));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const int liteProgram = proc.getCurrentProgram();
+  ASSERT_NE(liteProgram, program);
+
+  {
+    juce::ScopedValueSetter<bool> fail(NamEngine::TierChange::failNextPreparation, true);
+    EXPECT_FALSE(proc.loadPreset(full));
+    EXPECT_FALSE(NamEngine::TierChange::failNextPreparation);
+  }
+  EXPECT_EQ(proc.getCurrentProgram(), liteProgram);
+  EXPECT_EQ(activePresetId(proc), lite);
+  EXPECT_FLOAT_EQ(level->getValue(), original);
+  EXPECT_EQ(static_cast<double>(proc.getChainState(-1)["chain"][0]["params"]["slimSize"]), 0.0);
+  EXPECT_FALSE(proc.isChainEditFadeHeld());
+
+  proc.setCurrentProgram(program);
+  EXPECT_EQ(activePresetId(proc), full);
+  EXPECT_EQ(static_cast<double>(proc.getChainState(-1)["chain"][0]["params"]["slimSize"]), 1.0);
+  EXPECT_NEAR(level->getValue(), 0.25f, 1e-5f);
+}
+
+TEST(GaplessPresetTest, ModelLandingDuringPresetFadeUsesTheRequestedTier) {
+  TempPresetDir tmp;
+  juce::WaitableEvent resume;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(makeNamBlockTree("amp", 1, 100), nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.restoreFromTree(snapshot);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.setBlockSlimSize("amp", 1.0));
+  const auto full = proc.savePreset("Full")["id"].toString();
+  ASSERT_TRUE(full.isNotEmpty());
+
+  // Reload Lite from the session. Let the worker publish it after the
+  // preset's first plan, before the splice checks the retained engine.
+  proc.restoreFromTree(juce::ValueTree("ChainSnapshot"));
+  proc.onNamPreparedForTesting = [&] { EXPECT_TRUE(resume.wait(10000)); };
+  proc.restoreFromTree(snapshot);
+  proc.onPresetFadeForTesting = [&] {
+    resume.signal();
+    const auto deadline = juce::Time::getMillisecondCounter() + 10000;
+    while (static_cast<bool>(proc.getChainState(-1)["chain"][0]["modelLoading"]) &&
+           juce::Time::getMillisecondCounter() < deadline)
+      juce::Thread::sleep(5);
+    const auto block = proc.getChainState(-1)["chain"][0];
+    ASSERT_TRUE(static_cast<bool>(block["loaded"]));
+    ASSERT_EQ(static_cast<double>(block["params"]["slimSize"]), 0.0);
+  };
+  ASSERT_TRUE(proc.loadPreset(full));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_EQ(activePresetId(proc), full);
+  EXPECT_EQ(static_cast<double>(proc.getChainState(-1)["chain"][0]["params"]["slimSize"]), 1.0);
+}
+
+TEST(GaplessPresetTest, SizeChangeDuringLiveModelBuildNeedsOneBuildAndOneWetMute) {
+  juce::WaitableEvent prepared, resume;
+  std::atomic<int> builds{0};
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  auto amp = makeNamBlockTree("amp", 1, 100);
+  const auto other = makeNamBlockTree("amp", 1, 101, "a2-am-test-2.nam");
+  auto tone = juce::JSON::parse(amp["toneJson"].toString());
+  const auto model = juce::JSON::parse(other["toneJson"].toString())["models"][0];
+  tone["models"].getArray()->add(model);
+  amp.setProperty("toneJson", juce::JSON::toString(tone), nullptr);
+  amp.getChildWithName("ModelCache").appendChild(
+      other.getChildWithName("ModelCache").getChild(0).createCopy(), nullptr);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(amp, nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.restoreFromTree(snapshot);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  proc.onNamPreparedForTesting = [&] {
+    if (++builds == 1) {
+      prepared.signal();
+      EXPECT_TRUE(resume.wait(10000));
+    }
+  };
+  AudioRunner audio(proc);
+  const auto start = juce::Time::getMillisecondCounter();
+  while (audio.blockCount() < 10 && juce::Time::getMillisecondCounter() - start < 10000)
+    juce::Thread::sleep(5);
+  ASSERT_GE(audio.blockCount(), 10u);
+  ASSERT_TRUE(proc.switchModel("amp", 101, model));
+  const bool ready = prepared.wait(10000);
+  const bool changed = ready && proc.setBlockSlimSize("amp", 1.0);
+  resume.signal();
+  ASSERT_TRUE(changed);
+  const auto deadline = juce::Time::getMillisecondCounter() + 10000;
+  while (static_cast<bool>(proc.getChainState(-1)["chain"][0]["modelLoading"]) &&
+         juce::Time::getMillisecondCounter() < deadline)
+    juce::Thread::sleep(5);
+  const auto block = proc.getChainState(-1)["chain"][0];
+  ASSERT_FALSE(static_cast<bool>(block["modelLoading"]));
+  ASSERT_TRUE(static_cast<bool>(block["loaded"]));
+  EXPECT_EQ(static_cast<int>(block["activeModelId"]), 101);
+  EXPECT_EQ(static_cast<double>(block["params"]["slimSize"]), 1.0);
+  EXPECT_EQ(builds.load(), 1);
+  EXPECT_EQ(proc.wetSwapFadesForTesting.load(), 1);
+}
+
 TEST(GaplessPresetTest, TierPlanSurvivesADeviceRestartBeforeDelivery) {
   TempPresetDir tmp;
   ChainTestProcessor proc;

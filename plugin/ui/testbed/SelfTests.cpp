@@ -4559,13 +4559,22 @@ struct BlockSizeToggleTests : juce::UnitTest {
   }
 
   void runTest() override {
+    beginTest("the toggle appears with the per-block setting");
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* scenario = fixtures.find("main-detail");
     if (scenario == nullptr) {
       expect(false, "main-detail scenario missing");
       return;
     }
-    MockBackend backend(scenario->data);
+    struct SizeBackend : MockBackend {
+      using MockBackend::MockBackend;
+      bool rejectNext = false;
+      bool setBlockSlimSize(const std::string& id, double size) override {
+        if (!rejectNext) return MockBackend::setBlockSlimSize(id, size);
+        rejectNext = false;
+        return false;
+      }
+    } backend(scenario->data);
     juce::DocumentWindow window("block size", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
     window.setContentNonOwned(&host, true);
@@ -4581,7 +4590,6 @@ struct BlockSizeToggleTests : juce::UnitTest {
       return -1.0;
     };
 
-    beginTest("the toggle appears with the per-block setting");
     expect(cell(root, "FULL") == nullptr);
     root.services().prefs.setBool(UiPrefs::kShowBlockSizeControl, true);
     pump(30);
@@ -4590,6 +4598,15 @@ struct BlockSizeToggleTests : juce::UnitTest {
     expect(full != nullptr && lite != nullptr);
     if (full == nullptr || lite == nullptr) return;
     juce::Component::SafePointer<SegmentedText> toggle(full->findParentComponentOfClass<SegmentedText>());
+    expect(toggle->isOn(0) && !toggle->isOn(1));
+
+    beginTest("a rejected FULL change leaves LITE selected without a revision bump");
+    backend.rejectNext = true;
+    const auto revision = backend.chainRevision();
+    click(*peer, *full);
+    expect(!backend.rejectNext && backend.chainRevision() == revision);
+    expect(toggle != nullptr);
+    if (toggle == nullptr) return;
     expect(toggle->isOn(0) && !toggle->isOn(1));
 
     beginTest("a click on FULL selects it, reaches the backend and keeps the toggle alive");

@@ -129,6 +129,26 @@ TEST(NamTierTest, PreparedTierRequiresTheSameEngineAndBufferAndIsConsumedOnce) {
   ASSERT_TRUE(a && b);
   a->prepare(64);
   b->prepare(64);
+  // A failed switch must preserve the current signal history too.
+  constexpr int frames = 4096;
+  juce::AudioBuffer<float> actual(1, frames), expected(1, frames);
+  const auto compare = [&](unsigned seed) {
+    actual.copyFrom(0, 0, makeNoise(frames, seed, 0.25f).data(), frames);
+    expected.copyFrom(0, 0, actual, 0, 0, frames);
+    a->process(actual);
+    b->process(expected);
+    EXPECT_GT(expected.getMagnitude(0, 0, frames), 1.0e-5f);
+    EXPECT_EQ(std::memcmp(actual.getReadPointer(0), expected.getReadPointer(0),
+                          frames * sizeof(float)), 0);
+  };
+  compare(9);
+  {
+    juce::ScopedValueSetter<bool> fail(NamEngine::TierChange::failNextPreparation, true);
+    ASSERT_FALSE(a->setSlimmableSize(1.0));
+  }
+  ASSERT_EQ(a->getSlimmableSize(), 0.0);
+  compare(10);
+
   auto plan = a->planTier(1.0);
   EXPECT_FALSE(a->setSlimmableSize(1.0, &plan));  // unfinished
   ASSERT_TRUE(plan.prepare());
