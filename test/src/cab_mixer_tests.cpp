@@ -244,6 +244,101 @@ TEST(CabMixerTest, HistoryClipboardAndPresetCarryBothIRsAndEveryControl) {
   temp.getFile().deleteRecursively();
 }
 
+TEST(CabMixerTest, ImmediateSavesDuringCabRecoveryReopenWithoutTheStash) {
+  juce::TemporaryFile folder;
+  ASSERT_TRUE(folder.getFile().createDirectory().wasOk());
+  const juce::ScopeGuard cleanup{[&] { folder.getFile().deleteRecursively(); }};
+  auto proc = rig();
+  proc->setPresetStoreForTesting(folder.getFile());
+  ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+  ASSERT_TRUE(ready(*proc));
+  ASSERT_TRUE(proc->setBlockParam("cab", "cabBlend", 0.75));
+  juce::MemoryBlock wav;
+  ASSERT_TRUE(testFile("cab-ir-test-2.wav").loadFileAsData(wav));
+  const auto cachedB = [](const juce::ValueTree& snapshot) {
+    return snapshot.getChildWithName("ChainBlocks").getChild(0).getChildWithName("ModelCache")
+        .getChildWithProperty("modelId", t3k::CabSource::cacheId);
+  };
+  juce::ValueTree damaged;
+  for (const bool corrupt : {false, true}) {
+    SCOPED_TRACE(corrupt);
+    ASSERT_TRUE(proc->clearCabB("cab"));
+    juce::MemoryBlock state;
+    juce::String presetId;
+    {
+      // Neither worker can repair the cache before these saves.
+      juce::ScopedLock hold(CabMixerTestAccess::mutex(*proc));
+      if (corrupt) {
+        proc->restoreFromTree(damaged);
+      } else {
+        ASSERT_TRUE(proc->undoChain());
+      }
+      const auto& cab = CabMixerTestAccess::block(*proc);
+      ASSERT_TRUE(cab.cabLoad != nullptr);
+      ASSERT_EQ(cab.modelCache.count(t3k::CabSource::cacheId), corrupt ? 1u : 0u);
+      proc->getStateInformation(state);
+      presetId = proc->savePreset("Restoring B")["id"].toString();
+    }
+    ASSERT_GT(state.getSize(), 4u);
+    ASSERT_TRUE(presetId.isNotEmpty());
+    const auto project = juce::ValueTree::readFromData(static_cast<const char*>(state.getData()) + 4,
+                                                       state.getSize() - 4);
+    const auto preset = PresetManager(folder.getFile()).load(presetId);
+    if (!corrupt) {
+      // Keep the content-addressed URL and byte count, damage only the WAV.
+      damaged = project.getChildWithName("ChainSnapshot").createCopy();
+      ASSERT_TRUE(cachedB(damaged).isValid());
+      cachedB(damaged).setProperty("data", juce::var(juce::MemoryBlock(wav.getSize(), true)), nullptr);
+    }
+    for (const auto& saved : {project, preset}) {
+      const auto snapshot = saved.getChildWithName("ChainSnapshot");
+      const auto data = cachedB(snapshot).getProperty("data");
+      ASSERT_NE(data.getBinaryData(), nullptr);
+      EXPECT_TRUE(*data.getBinaryData() == wav);
+      // Remove the local fallback from this saved copy only.
+      snapshot.getChildWithName("ChainBlocks").getChild(0).getChildWithName("CabMixer")
+          .setProperty("url", "urn:missing", nullptr);
+      auto other = rig();
+      other->restoreFromTree(snapshot);
+      ASSERT_TRUE(waitForChainLoaded(*other));
+      ASSERT_TRUE(ready(*other));
+      EXPECT_FLOAT_EQ(float(mixer(*other)["cabBlend"]), 0.75f);
+    }
+    ASSERT_TRUE(ready(*proc));
+  }
+}
+
+TEST(CabMixerTest, BadEmbeddedBRecoversTheLocalWavAndResavesIt) {
+  auto proc = rig();
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks"), settings("CabMixer");
+  auto block = makeIrBlockTree("cab", 1, 100);
+  juce::TemporaryFile local(".wav");
+  const auto& file = local.getFile();
+  ASSERT_TRUE(testFile("cab-ir-test-2.wav").copyFileTo(file));
+  settings.setProperty("url", juce::URL(file).toString(false), nullptr);
+  block.appendChild(settings, nullptr);
+  juce::ValueTree bad("CachedModel");
+  bad.setProperty("modelId", t3k::CabSource::cacheId, nullptr);
+  bad.setProperty("data", juce::var(juce::MemoryBlock("bad", 3)), nullptr);
+  block.getChildWithName("ModelCache").appendChild(bad, nullptr);
+  lane.appendChild(block, nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc->restoreFromTree(snapshot);
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  ASSERT_TRUE(ready(*proc));
+  juce::MemoryBlock state, wav;
+  ASSERT_TRUE(file.loadFileAsData(wav));
+  proc->getStateInformation(state);
+  ASSERT_GT(state.getSize(), 4u);
+  const auto saved = juce::ValueTree::readFromData(static_cast<const char*>(state.getData()) + 4,
+                                                   state.getSize() - 4);
+  const auto data = saved.getChildWithName("ChainSnapshot").getChildWithName("ChainBlocks")
+                        .getChild(0).getChildWithName("ModelCache")
+                        .getChildWithProperty("modelId", t3k::CabSource::cacheId).getProperty("data");
+  ASSERT_NE(data.getBinaryData(), nullptr);
+  EXPECT_TRUE(*data.getBinaryData() == wav);
+}
+
 TEST(CabMixerTest, PostSpreadCentresHardPansAndReportsTheEffectiveRoute) {
   auto proc = rig();
   ASSERT_TRUE(proc->loadCabB("cab", {}));

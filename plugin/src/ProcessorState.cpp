@@ -252,7 +252,7 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
 
 void TONE3000Processor::serializeChainToTree(
     const std::vector<std::unique_ptr<ChainBlock>>& blocks, juce::ValueTree& chainState,
-    bool includeModelData) const {
+    std::vector<juce::ValueTree>* pendingCabs) const {
   for (const auto& live : blocks) {
     // An auditioned tone is not part of the chain: its position stores what
     // it stands in for.
@@ -261,7 +261,7 @@ void TONE3000Processor::serializeChainToTree(
       continue;
     juce::ValueTree blockState = serializeBlockSettings(*block);
 
-    if (includeModelData && block->type != ChainBlockType::INSERT) {
+    if (pendingCabs != nullptr && block->type != ChainBlockType::INSERT) {
       juce::ValueTree cacheState("ModelCache");
       for (const auto& [modelId, modelData] : block->modelCache) {
         // Only models the block's tone still references are persisted: the
@@ -287,6 +287,11 @@ void TONE3000Processor::serializeChainToTree(
         cacheState.appendChild(cachedModel, nullptr);
       }
       blockState.appendChild(cacheState, nullptr);
+      if (block->cabSource.present()) {
+        const auto b = block->modelCache.find(t3k::CabSource::cacheId);
+        if (!block->cabMixer || b == block->modelCache.end() || b->second.empty())
+          pendingCabs->push_back(blockState);
+      }
 
       // A local folder's artwork rides along the same way. Reading it is a
       // use, so the stash GC's liveness stamp is refreshed too.
@@ -320,6 +325,7 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   state.setProperty("editorExtraHeight", editorExtraHeight.load(), nullptr);
   state.appendChild(midiMapper.toValueTree(), nullptr);
 
+  std::vector<juce::ValueTree> pendingCabs;
   {
     juce::ScopedLock lock(chainMutex);
     state.setProperty("activePresetId", activePresetId, nullptr);
@@ -327,8 +333,9 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
     // The same ChainSnapshot tree that undo and presets use, with the
     // referenced models' bytes embedded so the project reopens offline
     // (see serializeChainToTree for what qualifies).
-    state.appendChild(captureChainSnapshot(true), nullptr);
+    state.appendChild(captureChainSnapshot(&pendingCabs), nullptr);
   }
+  recoverCabWavs(pendingCabs);
 
   // Magic-prefixed binary ValueTree stream. Binary rather than XML so the
   // embedded model bytes go out verbatim; Base64 in XML costs 100+ ms per

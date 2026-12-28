@@ -120,6 +120,7 @@ void CabMixerView::sync(const ChainItem& block, bool spread) {
       auto& knob = row.knobs[static_cast<size_t>(j)];
       knob->setValue(settings_.strips[i][j]);
       knob->setEnabled(active_);
+      knob->setInterceptsMouseClicks(active_, active_);
       knob->setAlpha(active_ ? 1.0f : theme::kDisabledOpacity);
     }
     row.invert.setArmed(settings_.strips[i][CabSettings::invert] > 0.5f);
@@ -127,6 +128,7 @@ void CabMixerView::sync(const ChainItem& block, bool spread) {
   }
   blend_.setValue(settings_.blend);
   blend_.setEnabled(active_);
+  blend_.setInterceptsMouseClicks(active_, active_);
   blend_.setAlpha(active_ ? 1.0f : theme::kDisabledOpacity);
   load_.setEnabled(!block.modelLoading && !loading_);
   copy_.setEnabled(load_.isEnabled());

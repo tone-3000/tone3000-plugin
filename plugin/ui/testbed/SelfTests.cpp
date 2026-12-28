@@ -4719,7 +4719,7 @@ struct CabMixerTests : juce::UnitTest {
     juce::DocumentWindow window("Dual Cab", juce::Colours::black, 0);
     ScaledHost host(backend, *scenario, fixtures.root);
     window.setContentNonOwned(&host, true);
-    window.setVisible(true);
+    showTestWindow(window);
     drive::wait(400);
     auto& root = host.pluginRoot();
     auto& chain = root.services().chain;
@@ -4737,9 +4737,34 @@ struct CabMixerTests : juce::UnitTest {
     expect(!blend->isEnabled());
     expect(drive::buttonNamed(root, "LOAD WAV") != nullptr);
 
+    beginTest("Disabled cab knobs ignore drags and wheel events");
+    auto* peer = host.getPeer();
+    expect(peer != nullptr);
+    if (!peer) return;
+    auto* level = dynamic_cast<Knob*>(drive::find(root, [](juce::Component& c) {
+      return c.getName() == "cabALevel" && c.isShowing();
+    }));
+    expect(level != nullptr);
+    if (!level) return;
+    using Type = juce::MouseInputSource::InputSourceType;
+    auto now = juce::Time::currentTimeMillis();
+    for (auto* knob : {blend, level}) {
+      const auto face = knob->faceBounds().getCentre();
+      const auto pos = peer->getComponent().getLocalPoint(knob, face.toFloat());
+      expect(!knob->hitTest(face.x, face.y));
+      peer->handleMouseEvent(Type::mouse, pos, juce::ModifierKeys::leftButtonModifier, 0.0f, 0.0f, ++now);
+      peer->handleMouseEvent(Type::mouse, pos.translated(0, -20), juce::ModifierKeys::leftButtonModifier,
+                             0.0f, 0.0f, ++now);
+      peer->handleMouseEvent(Type::mouse, pos.translated(0, -20), {}, 0.0f, 0.0f, ++now);
+      expectWithinAbsoluteError(knob->value(), 0.5f, 1.0e-5f);
+      peer->handleMouseWheel(Type::mouse, pos, ++now, {0.0f, 0.5f, false, false, false});
+      expectWithinAbsoluteError(knob->value(), 0.5f, 1.0e-5f);
+    }
+
     beginTest("Pinning A enables both strips and the blend. The new settings survive resync.");
     click("COPY A");
     expect(blend->isEnabled());
+    expect(blend->hitTest(blend->getWidth() / 2, blend->getHeight() / 2));
     expectWithinAbsoluteError(blend->value(), 0.5f, 1.0e-5f);
     expect(blend->keyPressed(juce::KeyPress(juce::KeyPress::endKey)));
     click("cabBInvert");

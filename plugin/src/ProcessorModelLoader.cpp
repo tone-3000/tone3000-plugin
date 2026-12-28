@@ -1328,6 +1328,36 @@ void TONE3000Processor::installCabB(ChainBlock& block, std::unique_ptr<t3k::CabM
   refreshIrTailLength();
 }
 
+void TONE3000Processor::recoverCabWavs(const std::vector<juce::ValueTree>& pendingCabs) {
+  const auto stashFor = [](const juce::MemoryBlock& wav) {
+    return stashFile(fnv1a64(wav.getData(), wav.getSize()), wav.getSize(), "wav");
+  };
+  for (const auto& block : pendingCabs) {
+    // Undo may have restored only the URL, or the worker may still be
+    // recovering corrupt embedded bytes. Repair only this save's copy.
+    const auto source = t3k::CabSource::read(block);
+    auto cache = block.getChildWithName("ModelCache");
+    auto cached = cache.getChildWithProperty("modelId", t3k::CabSource::cacheId);
+    if (const auto* data = cached["data"].getBinaryData(); data && data->getSize() > 0 &&
+        stashFor(*data).getFileName() == localFileNameFromUrl(juce::URL(source.url)))
+      continue;
+
+    // Only the matching content-addressed WAV in our own stash qualifies.
+    const auto file = resolveLocalModelFile(localModelsDir(), source.url);
+    juce::MemoryBlock wav;
+    if (!file.isAChildOf(localModelsDir()) || !file.hasFileExtension("wav") ||
+        file.getSize() > kMaxLocalFileBytes || !file.loadFileAsData(wav) || wav.getSize() == 0 ||
+        file != stashFor(wav))
+      continue;
+    if (!cached.isValid()) {
+      cached = juce::ValueTree("CachedModel");
+      cached.setProperty("modelId", t3k::CabSource::cacheId, nullptr);
+      cache.appendChild(cached, nullptr);
+    }
+    cached.setProperty("data", juce::var(wav), nullptr);
+  }
+}
+
 void TONE3000Processor::restoreCabB(ChainBlock& block) {
   if (!block.cabSource.present() || block.cabMixer || block.cabLoad) return;
   if (stagedEngines) {
@@ -1371,10 +1401,7 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
             if (it != current->modelCache.end()) bytes = it->second;
           }
         }
-        if (token->restoring) {
-          if (bytes.empty() && juce::URL(source.url).isLocalFile())
-            bytes = fetchModelFromUrl(source.url);
-        } else {
+        if (!token->restoring) {
           // Both entry points get a local, content-addressed copy. Undo can
           // then recover B even after A has switched to another catalog tone.
           juce::MemoryOutputStream data;
@@ -1405,6 +1432,12 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
         }
 
         auto mixer = prepareCabB(source, bytes);
+        // A corrupt embedded WAV should recover just like a missing one.
+        const bool retryLocal = token->restoring && !mixer && juce::URL(source.url).isLocalFile();
+        if (retryLocal) {
+          bytes = fetchModelFromUrl(source.url);
+          mixer = prepareCabB(source, bytes);
+        }
         juce::ScopedLock lock(chainMutex);
         auto* current = findBlockById(id);
         if (!current || current->cabLoad != token) return;
@@ -1436,7 +1469,7 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
           if (token->restoring && audition && audition->blockId == id &&
               audition->committed && audition->committed->cabSource.url == source.url) {
             auto& saved = audition->committed->modelCache[t3k::CabSource::cacheId];
-            if (saved.empty()) saved = bytes;
+            if (saved.empty() || retryLocal) saved = bytes;
           }
           current->cabSource = source;
           current->modelCache[t3k::CabSource::cacheId].swap(bytes);

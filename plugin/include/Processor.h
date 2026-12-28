@@ -916,7 +916,7 @@ private:
   // serializeBlockSettings/applyBlockSettings cover everything user-editable
   // on a block (identity, tone refs, gains, mix, EQ): the single source of
   // truth shared by plugin state persistence and undo/redo snapshots. Model
-  // bytes are only included when `includeModelData` is set (project files).
+  // bytes are only included for full saves (see captureChainSnapshot).
   static juce::ValueTree serializeBlockSettings(const ChainBlock& block);
   void applyBlockSettings(ChainBlock& block, const juce::ValueTree& blockState);
   // Set a block's tone identity in one place: raw JSON, parsed var, and the
@@ -929,7 +929,7 @@ private:
   // waste.
   static juce::var makeToneSummary(const juce::var& toneVar);
   void serializeChainToTree(const std::vector<std::unique_ptr<ChainBlock>>& blocks,
-                            juce::ValueTree& chainState, bool includeModelData) const;
+                            juce::ValueTree& chainState, std::vector<juce::ValueTree>* pendingCabs) const;
 
   // The audition in progress, if any (see beginAudition). `committed` is
   // what the chain holds at the auditioning block's position as far as
@@ -963,10 +963,11 @@ private:
                              std::unique_ptr<ChainBlock>* displaced = nullptr);
 
   // Undo/redo internals (ProcessorHistory.cpp).
-  // Snapshot every lane, the routing and the stereo mode as a ValueTree. History snapshots stay
-  // settings-only; presets embed the model bytes so they load offline.
-  // Caller must hold chainMutex.
-  juce::ValueTree captureChainSnapshot(bool includeModelData = false) const;
+  // History snapshots store settings only. Full saves pass pendingCabs to
+  // embed model bytes and collect blocks whose B is still unverified.
+  // Capture under chainMutex, then recover those WAVs after releasing it.
+  juce::ValueTree captureChainSnapshot(std::vector<juce::ValueTree>* pendingCabs = nullptr) const;
+  static void recoverCabWavs(const std::vector<juce::ValueTree>& pendingCabs);
   // Record the pre-mutation state before a chain edit. `coalesceKey` groups a
   // continuous gesture (knob/EQ drags) into a single undo step; pass an empty
   // string for discrete edits. Caller must hold chainMutex.
