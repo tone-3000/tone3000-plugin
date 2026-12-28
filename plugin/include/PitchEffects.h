@@ -109,6 +109,16 @@ public:
     }
   }
 
+  // Use the rendered ramps, not the knob targets. A pedal gliding back
+  // to unison still has a shifted tail until the crossfade finishes.
+  bool isAtUnison() const noexcept {
+    const auto second = level.getCurrentValue();
+    const bool firstDry = voices[0].shifted.getCurrentValue() == 0;
+    if (kind == ChainEffect::harmonizer)
+      return (second == 1 || firstDry) && (second == 0 || voices[1].shifted.getCurrentValue() == 0);
+    return firstDry && second == 0;
+  }
+
 private:
   static double limit(float x, double lo, double hi) noexcept {
     return juce::jlimit(lo, hi, std::isfinite(x) ? static_cast<double>(x) : 0.0);
@@ -141,7 +151,7 @@ private:
   }
 
   // Compare the channels as a pair so anti-phase stereo still has a useful
-  // match. Sample a 16 ms template at a fixed cost even in a 16x chain.
+  // match. Sample a 16 ms template at a fixed cost even when oversampling.
   struct Search {
     int reference = 0, next = 0, last = 0, best = 0, candidates = 0, credit = 0;
     double score = -1.0;

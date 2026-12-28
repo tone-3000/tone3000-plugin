@@ -50,10 +50,10 @@ public:
   void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
   using juce::AudioProcessor::processBlockBypassed;
   void processBlockBypassed(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) override {
-    resetEffects.store(true);
+    reset();
     juce::AudioProcessor::processBlockBypassed(audio, midi);
   }
-  void reset() override { resetEffects.store(true); }
+  void reset() override { resetTransport.store(true); }
   using AudioProcessor::processBlock;
 
   juce::AudioProcessorEditor* createEditor() override;
@@ -1185,6 +1185,7 @@ private:
   // Resolve once before dispatch to either lane. A dormant lane must also
   // forget old audio when it next runs after a bypass or muted interval.
   std::atomic<bool> resetEffects{false};
+  std::atomic<bool> resetTransport{false};  // also flush audio queued upstream of the effects
   uint64_t rtEffectGeneration = 1;
   bool rtSkipEffects = false;
   bool needsEffectTempo = false;  // protected by chainMutex
@@ -1333,6 +1334,7 @@ private:
   // rate; created/reset in prepareToPlay, so the audio thread never sees it
   // change.
   std::unique_ptr<ChainBoundaryResampler> chainBoundary;
+  int chainBoundaryCapacity = 0;  // includes the prefill for small host buffers
   // Chain oversampler (see ChainOversampler.h).
   // Raises the chain rate to kChainBaseSampleRate × factor inside the
   // boundary. Factor 1 = transparent passthrough. The factor atomic is the

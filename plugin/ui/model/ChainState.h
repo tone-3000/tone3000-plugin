@@ -204,7 +204,7 @@ struct ChainState {
   // Spread's placement on a mono chain: before the chain (each side of the
   // double runs the chain on its own voice) or after it.
   bool spreadPre = false;
-  // An enabled IR block is running in true stereo, so the output is stereo
+  // An enabled IR or effect creates a stereo image, so the output is stereo
   // even on a mono chain. The output meter splits while this is set.
   bool stereoIrActive = false;
   double namSlimSizeDefault = 0;

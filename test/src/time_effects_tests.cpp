@@ -64,7 +64,7 @@ TEST(ChainEffectTest, EditsRejectUnknownControlsAndClampOnlyFiniteValues) {
 TEST(TimeEffectsTest, DottedEighthAt120BpmRepeatsOnGridWithoutStereoBleed) {
   // 375 ms at 44.1 kHz falls halfway between samples. Round to the
   // nearest sample once and preserve that interval on every repeat.
-  for (double hz : {1234.5678, 44100.0, 48000.0, 96000.0, 192000.0, 768000.0}) {
+  for (double hz : {1234.5678, 44100.0, 48000.0, 96000.0, 192000.0, 384000.0, 768000.0}) {
     SCOPED_TRACE(hz);
     TimeEffects fx;
     fx.prepare(ChainEffect::delay, hz);
@@ -82,6 +82,35 @@ TEST(TimeEffectsTest, DottedEighthAt120BpmRepeatsOnGridWithoutStereoBleed) {
       EXPECT_EQ(audio.getSample(0, repeat * beat), 1.0f / (1 << (repeat - 1)));
     }
     EXPECT_EQ(audio.getSample(0, 0), 0.0f);
+  }
+}
+
+TEST(TimeEffectsTest, OnlyPreNeedsBothSidesOfAPitchOrInPhaseTremoloGlide) {
+  for (auto kind : {ChainEffect::whammy, ChainEffect::harmonizer, ChainEffect::octaver, ChainEffect::tremolo}) {
+    SCOPED_TRACE(effectTitle(kind));
+    TimeEffects fx;
+    fx.prepare(kind, 48000);
+    auto active = defaultEffectParams(kind);
+    active.fxPedal = 1;
+    auto dry = active;
+    dry.fxPedal = dry.fxSemitones = dry.fxOctave = dry.fxDepth = 0;
+    Audio block(2, 128);
+    block.clear();
+    fx.process(block, active);
+    ASSERT_TRUE(fx.needsStereoFeed(true));
+    EXPECT_FALSE(fx.needsStereoFeed(false));
+    fx.process(block, dry);
+    EXPECT_TRUE(fx.needsStereoFeed(true)) << "the old return is still fading";
+    for (int i = 0; i < 24; ++i) fx.process(block, dry);
+    EXPECT_FALSE(fx.needsStereoFeed(true));
+    block.setSample(0, 0, 0.25f);
+    fx.process(block, dry);
+    EXPECT_EQ(block.getSample(0, 0), 0.25f);
+    if (kind == ChainEffect::tremolo) {
+      active.fxStereo = 180;
+      fx.process(block, active);
+      EXPECT_TRUE(fx.needsStereoFeed(false));
+    }
   }
 }
 

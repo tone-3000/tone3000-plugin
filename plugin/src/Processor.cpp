@@ -973,12 +973,12 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     // samples per stage. Work back from one host output, even for tiny blocks.
     const int warmup =
         static_cast<int>(std::ceil(1.0 + (kBoundaryFilterSize + 2) * (1.0 + ratio)));
-    const int capacity = juce::jmax(samplesPerBlock, warmup);
+    chainBoundaryCapacity = juce::jmax(samplesPerBlock, warmup);
     // GetLatency omits the Lanczos group delay. Use the same safe scratch
     // size for the impulse probe and the live resampler.
-    chainBoundaryLatency = measureChainBoundaryLatency(sampleRate, capacity);
+    chainBoundaryLatency = measureChainBoundaryLatency(sampleRate, chainBoundaryCapacity);
     chainBoundary = std::make_unique<ChainBoundaryResampler>(kChainBaseSampleRate);
-    chainBoundary->Reset(sampleRate, capacity);
+    chainBoundary->Reset(sampleRate, chainBoundaryCapacity);
   } else {
     chainBoundaryLatency = 0;
   }
@@ -1398,7 +1398,11 @@ bool TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       // running so a fully wet effect cannot leak dry audio on resume.
       if (!rtSkipEffects) {
         block->effect->process(buffer, block->effectParams, rtHostBpm, rtDualMono || !rtStereoRig);
-        if (numChannels == 2 && (block->mixNormalized > 0 || block->mixSmoother.getCurrentValue() > 0))
+        // Moving a pitch pedal must not switch a stereo cab's Post source
+        // from left to mid. Keep any earlier stereo return intact.
+        if (!stereoFx && numChannels == 2 &&
+            (block->mixNormalized > 0 || block->mixSmoother.getCurrentValue() > 0) &&
+            block->effect->needsStereoFeed(rtSpreadPre))
           stereoFx = true;
       }
     } else if (block->type == ChainBlockType::NAM) {
@@ -2147,6 +2151,12 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   }
   gateWasEnabled = cacheGateEnabled;
 
+  // Even at zero Mix the powered pitch shifter delays the dry signal.
+  // Clear it before the first post-reset input can reach a fresh delay.
+  const bool transport = resetTransport.load() && resetTransport.exchange(false);
+  if (transport)
+    pitchShift.reset();
+
   // Pitch shift (PitchShift.h): shifts the instrument before the chain, so
   // the amp sees a down-tuned (or whammy-bent) guitar. After the gate so it
   // decides on the real transients; before the auto-align probe below,
@@ -2187,8 +2197,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   const bool wasMuted = outputGainSmoother.getCurrentValue() == 0.0f;
   const bool splicing = chainEditFadePending.load() && chainEditFadeDone.load();
   rtSkipEffects = measuring;
-  const bool requestedReset = resetEffects.load() && resetEffects.exchange(false);
-  if (requestedReset || wasMuted || measuring || splicing)
+  if (wasMuted || measuring || splicing)
     ++rtEffectGeneration;
 
   // MODULAR CHAIN PROCESSING (chain domain: 48 kHz × OS factor, see ChainDomain.h)
@@ -2214,6 +2223,22 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       numChannels >= 2 && stereoOutputDetected.load(std::memory_order_relaxed);
 
   const auto runChainStage = [&] {
+    const bool edited = resetEffects.load() && resetEffects.exchange(false);
+    if (transport) {
+      chainOversampler.reset();
+      for (const auto& blocks : lanes)
+        for (const auto& block : blocks)
+          if (block->type == ChainBlockType::IR) {
+            block->irBaseRateIsland.reset();
+            block->resetIr();
+          }
+      // With the exact prepared dimensions Reset only clears buffers.
+      if (chainBoundary)
+        chainBoundary->Reset(hostSampleRate, chainBoundaryCapacity);
+    }
+    if (transport || edited)
+      ++rtEffectGeneration;
+
     // Stereo chains follow the mode alone: on a mono rig both lanes still
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.
@@ -2297,6 +2322,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     if (tryLock.isLocked()) {
       runChainStage();
     } else if (chainEditFadePending.load() && chainEditFadeDone.load()) {
+      // The skipped chain still needs its transport reset on the next render.
+      if (transport)
+        resetTransport.store(true);
       // A splice owns the lock and the output is held at silence: hand the
       // downstream stages a cleared buffer instead of raw input (the tap
       // would zero it anyway, but the DC blocker sits before the tap).

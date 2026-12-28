@@ -1255,7 +1255,7 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   std::vector<BlockRow> left, right, head, tail;
   bool stereo = false, canUndo = false, canRedo = false, branched = false, merged = false,
        mergeMono = false;
-  bool canPaste = false, atDefault = false, stereoIr = false;
+  bool canPaste = false, atDefault = false, stereoReturn = false;
   std::string auditionBlockId;
   juce::String presetId, presetName, activeSide;
 
@@ -1327,7 +1327,21 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
         row.irLong = block->type == ChainBlockType::IR && block->irIsLong;
         if (block->type == ChainBlockType::IR && block->loaded && block->convolverMono != nullptr) {
           row.irImage = irImageOf(*block, i < lastNamIndex, onChain);
-          stereoIr = stereoIr || (block->enabled && row.irImage == "stereo");
+          stereoReturn = stereoReturn || (block->enabled && row.irImage == "stereo");
+        } else if (block->type == ChainBlockType::NAM && block->loaded && block->enabled &&
+                   block->mixNormalized == 1.0f) {
+          // As in processLane, a partially dry amp still passes the stereo return.
+          stereoReturn = false;
+        } else if (block->effect && block->loaded && block->enabled && block->mixNormalized > 0 &&
+                   stereoOut && !onChain && !dualMono) {
+          // Phase is only exposed on modulation effects. Pitch and tape
+          // echo preserve an existing image but cannot widen a mono source.
+          const auto& p = row.effectParams;
+          if (row.effect == ChainEffect::reverb)
+            stereoReturn = p.fxWidth > 0 || (stereoReturn && block->mixNormalized < 1.0f);
+          else if ((row.effect == ChainEffect::delay && p.fxPingPong > 0) ||
+                   (p.fxStereo > 0 && p.fxDepth > 0))
+            stereoReturn = true;
         }
         // NAM calibration metadata off the loaded engine, absent when the
         // model carries none. Non-finite values never ship: the DSP rejects
@@ -1517,9 +1531,8 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   // Spread's placement on a mono chain: before the chain (two voices, one
   // per side of the double) or after it (see setSpreadPre).
   state->setProperty("spreadPre", isSpreadPre());
-  // True while an enabled IR block runs in true stereo, so a mono chain puts
-  // two different channels out. The UI shows stereo output meters.
-  state->setProperty("stereoIrActive", stereoIr);
+  // Keep the existing meter key for both stereo IR and effect returns.
+  state->setProperty("stereoIrActive", stereoReturn);
   // Machine-wide settings ride this payload because they change together
   // with a revision bump, like everything else Settings displays.
   state->setProperty("namSlimSizeDefault", namSlimSizeDefault.load());

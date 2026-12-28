@@ -7,7 +7,7 @@
 
 // Wet only. The first reflection follows predelay by 2 ms. Separate stereo
 // all-pass cascades supply the early field and feed an eight-line feedback
-// delay network (FDN). Only prepare() allocates, even at 16x chain rate.
+// delay network (FDN). Only prepare() allocates, even when oversampling.
 class ReverbEffect {
 public:
   void prepare(double rate) {

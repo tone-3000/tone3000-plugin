@@ -49,21 +49,26 @@ public:
     stopThread(2000);
   }
 
-  void reset() {
-    claim(true);
-    convolver->reset();
-    output.clear();
-    written.store(0, std::memory_order_relaxed);
-    mixed.store(0, std::memory_order_relaxed);
-    consumed = 0;
-    ready.store(kIrTailSplit, std::memory_order_relaxed);
-    release();
+  // Keep the ring positions monotonic. A transport reset must not wait
+  // for a worker that's still finishing a pre-reset chunk.
+  void reset() noexcept {
+    resetAt.store(written.load(std::memory_order_relaxed));
   }
 
   void push(const juce::dsp::AudioBlock<float>& block, bool threaded) noexcept {
     threadedTail.store(threaded, std::memory_order_relaxed);
     const int n = static_cast<int>(block.getNumSamples());
     const juce::int64 w = written.load(std::memory_order_relaxed);
+    // Repeated resets can skip every mix while the worker still reads an
+    // old chunk. Never wrap onto it. If busy, drop this tail input only.
+    if (w + n > ready.load(std::memory_order_acquire) - kIrTailSplit + kRing) {
+      if (!claim(false)) {
+        reset();
+        return;
+      }
+      processChunk();  // consume the reset when the worker is asleep or offline
+      release();
+    }
     channels.store(static_cast<int>(block.getNumChannels()), std::memory_order_relaxed);
     for (size_t ch = 0; ch < block.getNumChannels(); ++ch)
       forRing(w, n, [&](int at, int off, int count) {
@@ -79,6 +84,13 @@ public:
   void addTo(const juce::dsp::AudioBlock<float>& block) noexcept {
     const int n = static_cast<int>(block.getNumSamples());
     const juce::int64 r = mixed.load(std::memory_order_relaxed);
+    // Before the new tail starts, no worker output can be audible.
+    const auto first = resetAt.load(std::memory_order_relaxed) + kIrTailSplit;
+    const int skip = static_cast<int>(std::clamp<juce::int64>(first - r, 0, n));
+    if (skip == n) {
+      mixed.store(written.load(std::memory_order_relaxed), std::memory_order_relaxed);
+      return;
+    }
     // The thread is behind: finish here, after any chunk it has in flight.
     if (ready.load(std::memory_order_acquire) < r + n) {
       claim(true);
@@ -87,8 +99,8 @@ public:
       release();
     }
     for (size_t ch = 0; ch < block.getNumChannels(); ++ch)
-      forRing(r, n, [&](int at, int off, int count) {
-        juce::FloatVectorOperations::add(block.getChannelPointer(ch) + off,
+      forRing(r + skip, n - skip, [&](int at, int off, int count) {
+        juce::FloatVectorOperations::add(block.getChannelPointer(ch) + skip + off,
                                          output.getReadPointer(int(std::min<size_t>(ch, 1)), at),
                                          count);
       });
@@ -102,7 +114,8 @@ private:
       const juce::int64 seen = written.load();
       // A chunk the audio thread is about to need is left to the audio thread.
       while (threadedTail.load(std::memory_order_relaxed) &&
-             ready.load(std::memory_order_acquire) - mixed.load(std::memory_order_relaxed) >=
+             std::max(ready.load(std::memory_order_acquire), resetAt.load() + kIrTailSplit)
+                     - mixed.load(std::memory_order_relaxed) >=
                  2 * kIrTailChunk &&
              claim(false)) {
         const bool more = processChunk();
@@ -139,7 +152,16 @@ private:
   void release() noexcept { busy.store(false, std::memory_order_release); }
 
   bool processChunk() noexcept {
-    if (written.load(std::memory_order_acquire) - consumed < kIrTailChunk)
+    // Acquire the input first so a chunk containing new audio always sees
+    // the reset published before push(). Only the chunk owner touches DSP.
+    const auto end = written.load(std::memory_order_acquire);
+    const auto start = resetAt.load(std::memory_order_relaxed);
+    if (start != lastReset) {
+      consumed = lastReset = start;
+      ready.store(consumed + kIrTailSplit, std::memory_order_release);
+      convolver->reset();
+    }
+    if (end - consumed < kIrTailChunk)
       return false;
     const int numChannels = channels.load(std::memory_order_relaxed);
     for (int ch = 0; ch < numChannels; ++ch)
@@ -158,9 +180,9 @@ private:
 
   std::unique_ptr<juce::dsp::Convolution> convolver;
   juce::AudioBuffer<float> input{2, kRing}, output{2, kRing}, chunk{2, kIrTailChunk};
-  std::atomic<juce::int64> written{0}, mixed{0}, ready{kIrTailSplit};
+  std::atomic<juce::int64> written{0}, mixed{0}, ready{kIrTailSplit}, resetAt{0};
   std::atomic<int> channels{2};
   std::atomic<bool> busy{false}, threadedTail{false}, sleeping{false};
   IrTailWake wake;
-  juce::int64 consumed = 0;
+  juce::int64 consumed = 0, lastReset = 0;
 };

@@ -439,6 +439,13 @@ void PitchShift::prepare(double sampleRate, int maxBlockSamples) {
   s.reset();
 }
 
+void PitchShift::reset() noexcept {
+  impl_->reset();
+  impl_->wetLowpass.reset();
+  impl_->dryHighpass.reset();
+  impl_->dryAllpass.reset();
+}
+
 void PitchShift::setEnabled(bool on) {
   auto& s = *impl_;
   if (on == s.enabled) return;

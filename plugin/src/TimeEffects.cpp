@@ -107,6 +107,18 @@ void TimeEffects::process(juce::AudioBuffer<float>& buffer, const EffectParams& 
   }
 }
 
+bool TimeEffects::needsStereoFeed(bool spreadPre) const noexcept {
+  if (!engine)
+    return false;
+  // Pitch shifts both sides together. Only Pre can supply two different
+  // takes to the shifter before a mono amp.
+  if (const auto* pitch = std::get_if<PitchEffects>(&engine->dsp))
+    return spreadPre && !pitch->isAtUnison();
+  if (const auto* modulation = std::get_if<ModulationEffects>(&engine->dsp))
+    return modulation->needsStereoFeed(spreadPre);
+  return true;
+}
+
 double TimeEffects::tailSeconds(ChainEffect kind, const EffectParams& p) noexcept {
   const auto repeats = [&] {
     const double feedback = std::abs(p.fxFeedback);

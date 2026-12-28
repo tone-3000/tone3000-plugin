@@ -51,6 +51,11 @@ public:
     }
   }
 
+  bool needsStereoFeed(bool spreadPre) const noexcept {
+    return kind != ChainEffect::tremolo ||
+           (depth.getCurrentValue() > 0 && (spreadPre || stereo.getCurrentValue() > 0));
+  }
+
 private:
   using Ramp = juce::LinearSmoothedValue<double>;
   using FastMath = juce::dsp::FastMathApproximations;

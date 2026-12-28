@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -112,6 +113,12 @@ TEST(TimeEffectsProcessorTest, StereoBounceFeedsBothRepeatsToASingleAmpVoice) {
       std::swap(order.at(0), order.at(1));
       EXPECT_TRUE(proc.reorderChainBlocks(order));
     }
+    EXPECT_EQ(static_cast<bool>(proc.getChainState(-1)["stereoIrActive"]), !beforeAmp && bounce > 0);
+    if (beforeAmp && bounce > 0) {
+      EXPECT_TRUE(proc.setBlockParam("amp", "mix", 0.5));
+      EXPECT_TRUE(static_cast<bool>(proc.getChainState(-1)["stereoIrActive"]));
+      EXPECT_TRUE(proc.setBlockParam("amp", "mix", 1));
+    }
     std::vector<float> phrase(32768);
     const auto attack = makeSine(960, 440.0, 0.25f);
     std::copy(attack.begin(), attack.end(), phrase.begin() + 8192);
@@ -123,6 +130,38 @@ TEST(TimeEffectsProcessorTest, StereoBounceFeedsBothRepeatsToASingleAmpVoice) {
   EXPECT_LT(settledMaxChannelDiff(bounced.first, plain.first, 8192), 1.0e-5f);
   EXPECT_LT(settledMaxChannelDiff(bounced.second, plain.second, 8192), 1.0e-5f);
   EXPECT_GT(settledMaxChannelDiff(wide.first, wide.second, 8192), 0.01f);
+}
+
+TEST(TimeEffectsProcessorTest, OutputMeterFollowsTheWetStereoReturn) {
+  ChainTestProcessor proc;
+  prepare(proc);
+  const auto stereoMeter = [&] { return static_cast<bool>(proc.getChainState(-1)["stereoIrActive"]); };
+  const auto room = proc.addEffect(ChainEffect::reverb);
+  ASSERT_FALSE(room.empty());
+  EXPECT_TRUE(stereoMeter());
+  ASSERT_TRUE(proc.setBlockParam(room, "fxWidth", 0));
+  EXPECT_FALSE(stereoMeter());
+  ASSERT_TRUE(proc.setBlockParam(room, "fxWidth", 1));
+  ASSERT_TRUE(proc.setBlockParam(room, "mix", 0));
+  EXPECT_FALSE(stereoMeter());
+  ASSERT_TRUE(proc.setBlockParam(room, "mix", 0.25));
+  ASSERT_TRUE(proc.setBlockParam(room, "enabled", 0));
+  EXPECT_FALSE(stereoMeter());
+  ASSERT_FALSE(proc.addEffect(ChainEffect::whammy).empty());
+  EXPECT_FALSE(stereoMeter());
+  ASSERT_FALSE(proc.addEffect(ChainEffect::rotary).empty());
+  EXPECT_TRUE(stereoMeter());
+  const auto monoRoom = proc.addEffect(ChainEffect::reverb);
+  ASSERT_TRUE(proc.setBlockParam(monoRoom, "fxWidth", 0));
+  ASSERT_TRUE(proc.setBlockParam(monoRoom, "mix", 1));
+  EXPECT_FALSE(stereoMeter());
+  ASSERT_TRUE(proc.setBlockParam(monoRoom, "mix", 0.5));
+  EXPECT_TRUE(stereoMeter());  // The dry path still carries Rotary.
+  proc.setInputMode(TONE3000Processor::InputMode::DualMono);
+  EXPECT_FALSE(stereoMeter());  // Dual Mono already has two meters.
+  proc.setInputMode(TONE3000Processor::InputMode::Stereo);
+  prepare(proc, 512, 1);
+  EXPECT_FALSE(stereoMeter());
 }
 
 TEST(TimeEffectsProcessorTest, RepeatedPrepareStartsThePitchTrackerAtTheSameResamplerPhase) {
@@ -606,6 +645,95 @@ TEST(TimeEffectsProcessorTest, ResetHostBypassBlockPowerAndTuningFlushOldNotes) 
     const int hit = action == Interrupt::tune ? 64 : block;
     fresh[hit] = 0.5f;
     expectHit(processStereo(proc, fresh, block).first, hit + 4800);
+  }
+}
+
+TEST(TimeEffectsProcessorTest, ResetCannotFeedTheLastSampleBackIntoDelay) {
+  for (const auto& [rate, pitch] : {std::pair{48000, false}, std::pair{44100, false}, std::pair{48000, true}}) {
+    SCOPED_TRACE(rate);
+    SCOPED_TRACE(pitch);
+    // At 44.1 kHz this is smaller than the resampler's prefill.
+    constexpr int block = 16;
+    ChainTestProcessor proc;
+    proc.parameters.getParameter("osEnabled")->setValueNotifyingHost(1);
+    proc.parameters.getParameter("osFactor")->setValueNotifyingHost(0);  // 2x
+    proc.parameters.getParameter("pitchEnabled")->setValueNotifyingHost(pitch ? 1 : 0);
+    proc.parameters.getParameter("pitchMix")->setValueNotifyingHost(0);
+    prepare(proc, block, 2, rate);
+    delay(proc, 50);
+    std::vector<float> note(8192);
+    note.back() = 0.5f;
+    processStereo(proc, note, block);
+    proc.reset();
+    const std::vector<float> silence(4096);
+    const auto cleared = processStereo(proc, silence, block);
+    EXPECT_EQ(cleared.first, silence);
+    EXPECT_EQ(cleared.second, silence);
+    // The same impulse still reaches the delay when there is no reset.
+    processStereo(proc, note, block);
+    const auto ringing = processStereo(proc, silence, block);
+    EXPECT_GT(settledMaxChannelDiff(ringing.first, silence, 0), 0.05f);
+  }
+}
+
+TEST(TimeEffectsProcessorTest, ResetDropsTheUpstreamIrTailAndKeepsTheNextNote) {
+  // Reset partway through a 128-frame chunk. The new tail starts mid-block.
+  constexpr int block = 96;
+  for (const bool offline : {false, true}) {
+    SCOPED_TRACE(offline);
+    ChainTestProcessor proc;
+    proc.setNonRealtime(offline);
+    proc.parameters.getParameter("osEnabled")->setValueNotifyingHost(1);
+    proc.parameters.getParameter("osFactor")->setValueNotifyingHost(0);
+    prepare(proc, block);
+    juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks");
+    left.appendChild(makeIrBlockTree("room", 1, 100, "reverb-ir-stereo-test.wav"), nullptr);
+    rig.appendChild(left, nullptr);
+    proc.restoreFromTree(rig);
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    delay(proc, 50);
+
+    // Both the head and the worker have audio queued. Nothing has reached
+    // the output yet because the fully wet delay holds it for 2400 frames.
+    std::vector<float> note(97 * block);
+    note[note.size() - 1400] = note.back() = 0.5f;
+    processStereo(proc, note, block);
+    proc.reset();
+    const std::vector<float> silence(80 * block);
+    const auto cleared = processStereo(proc, silence, block);
+    EXPECT_EQ(cleared.first, silence);
+    EXPECT_EQ(cleared.second, silence);
+
+    proc.reset();
+    auto fresh = silence;
+    fresh.front() = 0.5f;
+    const auto ringing = processStereo(proc, fresh, block);
+    EXPECT_GT(settledMaxChannelDiff(ringing.first, silence, 2400 + 2 * kIrTailSplit), 1.0e-4f);
+  }
+}
+
+TEST(TimeEffectsProcessorTest, OfflineTailSurvivesRingWrapAfterRepeatedResets) {
+  using Conv = juce::dsp::Convolution;
+  auto convolver = std::make_unique<Conv>();
+  juce::AudioBuffer<float> impulse(1, 1);
+  impulse.setSample(0, 0, 1.0f);
+  convolver->loadImpulseResponse(std::move(impulse), 48000, Conv::Stereo::no, Conv::Trim::no,
+                                 Conv::Normalise::no);
+  convolver->prepare({48000, kIrTailChunk, 1});
+  IrTail tail(std::move(convolver));
+  constexpr int n = 256;
+  juce::AudioBuffer<float> data(1, n);
+  juce::dsp::AudioBlock<float> block(data);
+  // The last reset is one callback before the input ring wraps. Only
+  // this note should reach the delayed output, exactly one split later.
+  for (int i = n - IrTail::kRing; i <= kIrTailSplit; i += n) {
+    if (i <= 0) tail.reset();
+    data.clear();
+    if (i == 0) data.setSample(0, 0, 0.5f);
+    tail.push(block, false);
+    data.clear();
+    tail.addTo(block);
+    EXPECT_NEAR(data.getSample(0, 0), i == kIrTailSplit ? 0.5f : 0.0f, 1.0e-5f) << i;
   }
 }
 

@@ -23,7 +23,7 @@ public:
       case ChainEffect::chorus: maxMs = kMaxChorusMs; break;
       default: break;
     }
-    // Reject invalid sizes before narrowing to int. A 16x chain runs at 768 kHz.
+    // Reject invalid sizes before narrowing to int.
     if (maxMs == 0.0 || !(rate >= 10.0 && rate <= 768000.0)) {
       kind = ChainEffect::none;
       history.setSize(0, 0);

@@ -13,6 +13,7 @@ public:
   void reset() noexcept;
   void process(juce::AudioBuffer<float>&, const EffectParams&, double hostBpm = 0,
                bool dualMono = false) noexcept;
+  bool needsStereoFeed(bool spreadPre) const noexcept;
   static double tailSeconds(ChainEffect kind, const EffectParams&) noexcept;
 
 private:

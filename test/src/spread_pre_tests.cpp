@@ -404,12 +404,60 @@ TEST(SpreadPreTest, PostSourceIsUnchangedWithADryEffectAfterAStereoIr) {
   EXPECT_LT(settledDiff(plain.second, withFx.second), 1.0e-5f);
 }
 
+TEST(SpreadPreTest, PitchPedalBetweenAmpAndStereoCabKeepsThePostSource) {
+  const auto render = [](const juce::ValueTree& state, bool spread = true) {
+    auto proc = makeRig(state);
+    if (state.getChildWithName("ChainBlocks").getNumChildren() == 3)
+      EXPECT_EQ(proc->getChainState(-1)["chain"][1]["effect"].toString(), "whammy");
+    proc->setNonRealtime(true);
+    setParam(*proc, "spreadCrossoverEnabled", 0);
+    setSpread(*proc, spread, 0.5f);
+    processStereo(*proc, std::vector<float>(96 * kBlock), kBlock);
+    return processStereo(*proc, take());
+  };
+  const auto state = makeAmpCabState(false, "reverb-ir-stereo-test.wav");
+  const auto plain = render(state);
+  ASSERT_GT(settledPeak(plain.first), 0.001f);
+  auto rig = state.createCopy();
+  juce::ValueTree pedal("ChainBlock");
+  pedal.setProperty("id", "pedal", nullptr);
+  pedal.setProperty("type", "insert", nullptr);
+  pedal.setProperty("effectType", "whammy", nullptr);
+  rig.getChildWithName("ChainBlocks").addChild(pedal, 1, nullptr);
+  for (const auto& [enabled, mix] : {std::pair{false, 1.0}, std::pair{true, 0.0}, std::pair{true, 1.0}}) {
+    SCOPED_TRACE(enabled ? (mix == 0 ? "dry" : "wet") : "bypassed");
+    pedal.setProperty("enabled", enabled, nullptr);
+    pedal.setProperty("mix", mix, nullptr);
+    const auto withFx = render(rig);
+    EXPECT_LT(settledDiff(plain.first, withFx.first), 1.0e-5f);
+    EXPECT_LT(settledDiff(plain.second, withFx.second), 1.0e-5f);
+  }
+
+  // With the crossover off and offset centred, both sides must be the
+  // shifted cab's left channel. Averaging the two would change its tone.
+  pedal.setProperty("enabled", true, nullptr);
+  pedal.setProperty("mix", 1.0, nullptr);
+  pedal.setProperty("fxPedal", 1.0, nullptr);
+  const auto shifted = render(rig, false);
+  ASSERT_GT(settledDiff(shifted.first, shifted.second), 1.0e-3f);
+  ASSERT_GT(settledDiff(plain.first, shifted.first), 1.0e-3f);
+  const auto doubled = render(rig);
+  EXPECT_LT(settledDiff(shifted.first, doubled.first), 1.0e-5f);
+  EXPECT_LT(settledDiff(shifted.first, doubled.second), 1.0e-5f);
+}
+
 TEST(SpreadPreTest, MonoAmpEndsTheStereoReturnBeforeAStereoCab) {
   const auto state = makeAmpCabState(false, "reverb-ir-stereo-test.wav");
   auto reference = makeRig(state);
   auto pre = makeRig(state);
-  const auto id = pre->addEffect(ChainEffect::whammy);  // unison, fully wet
+  // A real stereo return: Bounce sends twice the mono signal to the
+  // left only. Its mid is exactly the input delayed by 32 ms.
+  const auto id = pre->addEffect(ChainEffect::delay);
   ASSERT_FALSE(id.empty());
+  ASSERT_TRUE(pre->setBlockParam(id, "mix", 1));
+  ASSERT_TRUE(pre->setBlockParam(id, "fxTime", 32));
+  ASSERT_TRUE(pre->setBlockParam(id, "fxFeedback", 0));
+  ASSERT_TRUE(pre->setBlockParam(id, "fxPingPong", 1));
   const auto rig = pre->getChainState(-1);
   std::vector<std::string> order{id};
   for (const auto& item : *rig["chain"].getArray()) {
@@ -420,10 +468,14 @@ TEST(SpreadPreTest, MonoAmpEndsTheStereoReturnBeforeAStereoCab) {
   ASSERT_TRUE(pre->reorderChainBlocks(order));
   for (auto* proc : {reference.get(), pre.get()}) {
     proc->setNonRealtime(true);
+    setParam(*proc, "gateEnabled", 0);
     setSpread(*proc, true, 0.5f);
     processStereo(*proc, std::vector<float>(96 * kBlock), kBlock);
   }
-  const auto plain = processStereo(*reference, take());
+  auto delayed = take();
+  delayed.insert(delayed.begin(), 32 * 48, 0.0f);
+  delayed.resize(take().size());
+  const auto plain = processStereo(*reference, delayed);
   const auto withFx = processStereo(*pre, take());
   EXPECT_GT(settledPeak(plain.first), 0.001f);
   EXPECT_LT(settledDiff(plain.first, withFx.first), 1.0e-5f);
