@@ -147,6 +147,38 @@ TEST(IrLoadTest, ShortStereoKeepsBothKernelsAfterHostBlockSizeChange) {
   EXPECT_GT(*std::max_element(monoL.begin() + 16384, monoL.end()), 1e-4f);
 }
 
+TEST(IrLoadTest, ExtraFileChannelsAffectNormalizationButNotTheStereoKernels) {
+  auto in = makeNoise(32768, 61, 0.2f);
+  std::fill_n(in.begin(), 16384, 0.0f);  // let the dry-to-wet entry fade finish in silence
+  std::vector<float> stereoLeft, stereoRight;
+  for (int channels : {2, 3}) {
+    ChainTestProcessor proc;
+    proc.setPlayConfigDetails(2, 2, kFs, 64);
+    proc.prepareToPlay(kFs, 64);
+    juce::AudioBuffer<float> taps(channels, 128);
+    taps.clear();
+    taps.setSample(0, 0, 0.75f);
+    taps.setSample(1, 16, 0.75f);
+    // Eight equal taps instead of two quadruple energy and halve gain.
+    if (channels == 3)
+      for (int i = 1; i <= 6; ++i)
+        taps.setSample(2, i, 0.75f);
+    ASSERT_NO_FATAL_FAILURE(restoreIr(proc, taps, kFs));
+    const auto [left, right] = processStereo(proc, in, 64);
+    if (channels == 2) {
+      ASSERT_GT(*std::max_element(left.begin() + 16384, left.end()), 1e-4f);
+      ASSERT_EQ(bestCorrelationLag(right, left, 16384, 8192, 32), 16);
+      stereoLeft = left;
+      stereoRight = right;
+    } else {
+      for (size_t i = 16384; i < left.size(); ++i) {
+        ASSERT_NEAR(left[i], 0.5f * stereoLeft[i], 1e-6f);
+        ASSERT_NEAR(right[i], 0.5f * stereoRight[i], 1e-6f);
+      }
+    }
+  }
+}
+
 TEST(IrLoadTest, CapsAtTenFileSecondsBeforeTrimAndResampling) {
   constexpr int rate = 22050;
   juce::AudioBuffer<float> taps(1, 11 * rate);
