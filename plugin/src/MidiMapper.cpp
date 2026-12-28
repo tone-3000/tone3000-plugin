@@ -34,6 +34,7 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
     return;  // rare contended edit: drop one buffer of MIDI, never block audio
 
   const bool learning = learnTargetId.isNotEmpty() && capturedNumber < 0;
+  const bool offline = parameters.processor.isNonRealtime();
   for (const auto metadata : midi) {
     const auto msg = metadata.getMessage();
     if (channelFilter != 0 && msg.getChannel() != channelFilter)
@@ -53,8 +54,9 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
     if (!juce::isPositiveAndBelow(number, 128))
       continue;
 
+    // A bounce must neither operate the live recorder nor change its pedal state.
     bool rising = true;
-    if (msg.isController()) {
+    if (!offline && msg.isController()) {
       auto& held = recorderPressValues[static_cast<size_t>(number)][static_cast<size_t>(msg.getChannel() - 1)];
       const auto value = static_cast<juce::uint8>(msg.getControllerValue());
       rising = value >= 64 && (held == 0 || value == held);
@@ -74,9 +76,12 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
       }
       continue;
     }
-    for (auto& mapping : mappings)
-      if (mapping.source == source && mapping.number == number)
-        applyEvent(mapping, msg, rising);
+    for (auto& mapping : mappings) {
+      if (mapping.source != source || mapping.number != number) continue;
+      if (offline && (mapping.kind == Kind::recorderStart || mapping.kind == Kind::recorderSave))
+        continue;
+      applyEvent(mapping, msg, rising);
+    }
   }
 }
 

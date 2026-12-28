@@ -345,6 +345,40 @@ TEST(MidiMapperTest, RestoredRecorderCommandsRunOnceInPressOrderOnTheMessageThre
   EXPECT_EQ(actions, (std::vector<std::string>{"start", "save"}));
 }
 
+TEST(MidiMapperTest, OfflineMidiAutomatesParametersWithoutOperatingTheLiveRecorder) {
+  TONE3000Processor proc;
+  proc.setPlayConfigDetails(2, 2, 48000, 256);
+  proc.prepareToPlay(48000, 256);
+  auto& mapper = proc.midiMapper;
+  ASSERT_TRUE(mapper.setCcMapping("recorderStart", 25));
+  ASSERT_TRUE(mapper.setCcMapping("inputLevel", 25));
+  learn(proc, "recorderSave", noteOnEvent(51));
+  mapper.setRecorderCallbacks([&] { EXPECT_TRUE(proc.recorder.start(15).wasOk()); },
+                              [&] { EXPECT_NE(proc.freezeRecording(), nullptr); });
+  juce::AudioBuffer<float> audio(2, 256);
+  const auto render = [&](juce::MidiBuffer midi, bool offline) {
+    audio.clear();
+    proc.setNonRealtime(offline);
+    proc.processBlock(audio, midi);
+    proc.setNonRealtime(false);  // An offline command could still be waiting for delivery.
+    pumpMessages();
+  };
+  render(ccEvent(25, 100), true);
+  EXPECT_FALSE(proc.recorder.recording());
+  EXPECT_NEAR(proc.parameters.getParameter("inputLevel")->getValue(), 100.0f / 127, 0.001f);
+  // A different high value is a fresh press only if the bounce left no held CC.
+  render(ccEvent(25, 127), false);
+  ASSERT_TRUE(proc.recorder.recording());
+  render({}, false);
+  const int elapsed = proc.recorder.milliseconds();
+  ASSERT_GT(elapsed, 0);
+  render(noteOnEvent(51), true);
+  EXPECT_TRUE(proc.recorder.recording());
+  EXPECT_EQ(proc.recorder.milliseconds(), elapsed);
+  render(noteOnEvent(51), false);
+  EXPECT_FALSE(proc.recorder.recording());
+}
+
 TEST(MidiMapperTest, RecorderRequestsCannotLeakAcrossEditorsOrProjectRestores) {
   TONE3000Processor proc;
   auto& mapper = proc.midiMapper;
