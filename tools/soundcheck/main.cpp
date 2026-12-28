@@ -152,6 +152,8 @@ struct Rehearsal final : private juce::Timer {
     proc.prepareToPlay(rate, block);
     const auto store = proc.presetStoreForTransfer();
     for (size_t i = 0; i < cues.size(); ++i) {
+      if (cues[i].error.isNotEmpty())
+        continue;
       try {
         stage(cues[i], store, int(i + 1));
       } catch (const std::exception& e) {
@@ -377,21 +379,31 @@ void selfTest(const File& root) {
   const auto scratch = t3k::appdata::root();
   const auto missing = scratch.getChildFile("missing.t3kpreset");
   const auto broken = scratch.getChildFile("broken.t3kpreset");
+  damaged.setProperty("id", "duplicate", nullptr);
   model.removeProperty("data", nullptr);
   require(t3k::presetfile::write(missing, damaged), "Could not write missing model case.");
   model.setProperty("data", juce::var(juce::MemoryBlock("bad", 3)), nullptr);
   require(t3k::presetfile::write(broken, damaged), "Could not write invalid model case.");
+  const auto a = t3k::presetfile::readHeader(missing), b = t3k::presetfile::readHeader(broken);
+  require(a.valid && b.valid && a.id == "duplicate" && b.id == a.id, "Expected duplicate preset headers.");
 
   const auto json = scratch.getChildFile("sets.json");
   const auto demo = scratch.getChildFile("demo.t3kpreset");
   auto example = original.createCopy();
   example.setProperty("id", "example", nullptr);
   require(t3k::presetfile::write(demo, example) &&
-              json.replaceWithText(R"([{"name":"Gig","slots":[{"id":"user:example","name":"A"},{"id":"user:gone","name":"B"},{"id":"user:example","name":"A"}]}])"),
+              json.replaceWithText(R"([{"name":"Gig","slots":[{"id":"user:example","name":"A"},
+                  {"id":"user:gone","name":"B"},{"id":"user:duplicate","name":"C"},
+                  {"id":"user:example","name":"A"}]}])"),
           "Could not write example setlist.");
-  const auto list = liveSet(json, "Gig", scratch);
-  require(list.size() == 3 && list[0].file == demo && list[1].error.isNotEmpty() && list[2].file == demo,
+  auto list = liveSet(json, "Gig", scratch);
+  require(list.size() == 4 && list[0].file == demo && list[1].error.isNotEmpty() && list[3].file == demo,
           "Live order and missing slots must be preserved.");
+  {
+    Rehearsal staged(list, 128);
+    require(list[2].error.contains("ambiguous") && list[3].playbackId.isNotEmpty(),
+            "Staging must preserve duplicate ID errors and prepare the following cue.");
+  }
 
   std::vector<Cue> cues{{first, "A"}, {missing, "Expected missing model"}, {broken, "Expected invalid model"},
                         {scratch.getChildFile("absent.t3kpreset"), "Expected missing file"}, {second, "B"}, {first, "A"}};
