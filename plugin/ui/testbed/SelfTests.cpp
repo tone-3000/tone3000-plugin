@@ -2321,7 +2321,7 @@ struct LiveScenario {
     peer->grabFocus();
     for (int i = 0; i < 20 && !peer->isFocused(); ++i) pump(50);
     ok = peer->isFocused();
-    if (!ok) test.logMessage("the window could not take OS focus here; " + scenarioId + " not exercised");
+    if (!ok) test.logMessage("OS focus unavailable for " + scenarioId + ". Skipping native keyboard checks.");
   }
 
   PluginRoot& root() { return host->pluginRoot(); }
@@ -3253,17 +3253,30 @@ struct ToneInfoKeyboardTests : juce::UnitTest {
     beginTest("More and Less keep focus through both description layouts");
     {
       LiveScenario live(*this, "main-detail-info");
-      if (live.ok) {
+      if (live.host) {
         live.drive();
         auto* more = drive::buttonNamed(live.root(), "More");
         expect(more != nullptr);
         if (more != nullptr) {
-          LiveScenario::focus(*more);
+          // A transient hide drops focus. Detect it even when the OS won't focus the test window.
+          struct Visibility : juce::ComponentListener {
+            bool hidden = false;
+            void componentVisibilityChanged(juce::Component& c) override {
+              if (!c.isVisible()) hidden = true;
+            }
+          } visibility;
+          more->addComponentListener(&visibility);
+          if (live.ok) LiveScenario::focus(*more);
           for (const auto* label : {"Less", "More"}) {
-            expect(live.key(juce::KeyPress::returnKey));
+            if (live.ok)
+              expect(live.key(juce::KeyPress::returnKey));
+            else
+              more->triggerClick();
             expect(LiveScenario::until([&] { return more->getButtonText() == label; }));
-            expect(more->hasKeyboardFocus(false));
+            expect(!visibility.hidden);
+            if (live.ok) expect(more->hasKeyboardFocus(false));
           }
+          more->removeComponentListener(&visibility);
         }
       }
     }
