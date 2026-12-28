@@ -234,14 +234,16 @@ void TONE3000Processor::queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSetting
           if (!prepared.success) {
             live->setModelRequest(0);
             live->dynamicError = error;
+            // A retry can reuse the captures that prepared, including
+            // those fetched by an unsuccessful first Enable.
+            for (int i = 0; i < ready; ++i) {
+              const int id = layout.id(i);
+              live->modelCache.try_emplace(id, std::move(bytes.at(id)));
+            }
             if (mode != BankLoad::Edit) {
               // A restore can keep an audition or outgoing tone audible
               // until handover. Only an explicit retry knows that the
               // loaded engine is already this bank's anchor.
-              for (int i = 0; i < ready; ++i) {
-                const int id = layout.id(i);
-                live->modelCache.try_emplace(id, std::move(bytes.at(id)));
-              }
               // The ordinary loader checks the anchor on its own. Evict a
               // bad embedded extra so that Retry can fetch a fresh copy.
               if (ready < layout.bank.count && ready != layout.anchor)

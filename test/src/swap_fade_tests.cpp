@@ -147,6 +147,23 @@ TEST(SwapFadeTest, LiveIrModelSwitchNeverExposesDryInput) {
       << "model switch leaked the block's dry input (un-cabbed signal burst)";
 }
 
+TEST(SwapFadeTest, LatePreparedBytesOnlyFillAnUnusedSlotOnTheirOwnTone) {
+  ChainBlock block("blk", ChainBlockType::NAM);
+  block.toneId = 7;
+  block.activeModelId = 102;
+  block.setModelRequest(2);
+  ASSERT_TRUE(block.beginSwapFade(2, true));
+  block.keepSupersededModel(7, 101, ChainBlockType::NAM, {1});
+  block.keepSupersededModel(7, 101, ChainBlockType::NAM, {2});  // already cached
+  block.keepSupersededModel(7, 102, ChainBlockType::NAM, {3});  // active target
+  block.keepSupersededModel(8, 103, ChainBlockType::NAM, {4});  // different tone
+  block.keepSupersededModel(7, 104, ChainBlockType::IR, {5});   // incomplete WAV
+  ASSERT_EQ(block.modelCache.size(), 1u);
+  EXPECT_EQ(block.modelCache.at(101), std::vector<uint8_t>({1}));
+  EXPECT_EQ(block.modelRequest, 2u);
+  EXPECT_TRUE(block.swapFadePending.load());
+}
+
 TEST(SwapFadeTest, KnobUndoKeepsThePlayingEngineDuringAnOrdinaryModelSwitch) {
   for (const bool nam : {false, true}) {
     SCOPED_TRACE(nam ? "NAM" : "IR");

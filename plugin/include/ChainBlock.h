@@ -3,6 +3,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -185,6 +186,22 @@ struct ChainBlock {
         if (static_cast<int>(model["id"]) == modelId)
           return true;
     return false;
+  }
+
+  // A late success is useful on a later pick, never as a replacement for
+  // another request's bytes. Local folders all use tone id zero.
+  void keepSupersededModel(int sourceTone, int modelId, ChainBlockType sourceType,
+                           std::vector<uint8_t>&& bytes) {
+    if (toneId != sourceTone || activeModelId == modelId || dynamicLoading ||
+        dynamicSettings.references(modelId) || (toneId == 0 && !referencesModel(modelId)))
+      return;
+    // A truncated WAV can still prepare, unlike an incomplete NAM JSON.
+    if (sourceType == ChainBlockType::IR &&
+        (bytes.size() < 12 || std::memcmp(bytes.data(), "RIFF", 4) != 0 ||
+         std::memcmp(bytes.data() + 8, "WAVE", 4) != 0 ||
+         juce::ByteOrder::littleEndianInt(bytes.data() + 4) != bytes.size() - 8))
+      return;
+    modelCache.try_emplace(modelId, std::move(bytes));
   }
 
   // State flags

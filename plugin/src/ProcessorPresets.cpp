@@ -246,8 +246,11 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
+      // Matching settings can also describe a fallback anchor that still
+      // needs the preset's complete bank built before the splice.
       if (kept != nullptr && kept->loaded && !kept->modelLoading &&
-          kept->activeModelId == engine.modelId && kept->dynamicSettings.matches(blockState))
+          kept->activeModelId == engine.modelId && kept->dynamicSettings.matches(blockState) &&
+          (kept->dynamicAmp != nullptr) == (kept->dynamicSettings.layout != nullptr))
         continue;
 
       juce::String error;

@@ -990,22 +990,6 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
 }
 
 
-int TONE3000Processor::chainBaseBlockSize() const noexcept {
-  // Before prepareToPlay has reported the real host config (state-restore
-  // loads race it at launch), assume a conservatively large host block so
-  // engines prepared early can absorb whatever the device settles on.
-  // prepareChain / applyPreparedModelToChainBlock re-prepare on drift.
-  const int knownHostBlock = juce::jmax(maxBlockSize, getBlockSize());
-  const int hostBlockSize = knownHostBlock > 0 ? knownHostBlock : 4096;
-  const double sr = hostSampleRate > 0.0 ? hostSampleRate : kChainBaseSampleRate;
-  // Upsampling hosts below 48k (e.g. 44.1k) yield MORE frames per boundary
-  // callback than the host block size; never go below the host size either,
-  // since the direct path (48k host) hands host-sized blocks straight through.
-  const int baseFrames =
-      static_cast<int>(std::ceil(static_cast<double>(hostBlockSize) * kChainBaseSampleRate / sr));
-  return juce::jmax(hostBlockSize, baseFrames);
-}
-
 int TONE3000Processor::chainDomainBlockSize() const noexcept {
   // The oversampler hands the chain stage exactly factor× the base frames.
   return chainBaseBlockSize() * chainOversampleFactor.load(std::memory_order_relaxed);

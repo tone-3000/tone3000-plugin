@@ -657,9 +657,13 @@ private:
 
   /** Largest frame count the chain stage can see per boundary callback at the
       base rate: the host max block size converted to 48 kHz frames (and never
-      below the host size, so the direct 48k path is covered too). Floors at 1
-      to avoid prepare(0). */
-  int chainBaseBlockSize() const noexcept;
+      below the host size, so the direct 48k path is covered too). */
+  int chainBaseBlockSize() const noexcept {
+    return baseBlockCapacity.load(std::memory_order_relaxed);
+  }
+  // Restore jobs can start before prepareToPlay. The install path checks
+  // the live capacity again under chainMutex.
+  std::atomic<int> baseBlockCapacity{4096};
 
   /** Largest frame count the chain domain can see per callback: the base
       block size times the current oversampling factor. */

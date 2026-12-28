@@ -959,6 +959,13 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   // domain block size depends on the host rate/block size).
   {
     juce::ScopedLock lock(chainMutex);
+    // Loaders can be building a bank during a device change. Publish the
+    // derived capacity so they never read a mix of old and new host settings.
+    const int reported = juce::jmax(samplesPerBlock, getBlockSize());
+    const int frames = reported > 0 ? reported : 4096;
+    const double rate = sampleRate > 0.0 ? sampleRate : kChainBaseSampleRate;
+    const int converted = static_cast<int>(std::ceil(frames * kChainBaseSampleRate / rate));
+    baseBlockCapacity.store(juce::jmax(frames, converted), std::memory_order_relaxed);
     chainOversampleFactor.store(resolvedOversampleFactor());
     chainOversampler.prepare(chainOversampleFactor.load(), juce::jmax(1, chainBaseBlockSize()));
     DBG("Chain oversampling ×" << chainOversampleFactor.load() << " (chain rate: "

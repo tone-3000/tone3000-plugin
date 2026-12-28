@@ -3392,7 +3392,7 @@ struct DynamicAmpTests : juce::UnitTest {
 
     beginTest("All measured controls have named sliders, keyboard input and MIDI targets");
     const auto* channelTarget = midi::targetById("dynamicChannel");
-    expect(channelTarget && channelTarget->kind == midi::TargetKind::continuous);
+    expect(channelTarget && channelTarget->kind == midi::TargetKind::dynamicAmp);
     expect(midi::behaviorLabel({"dynamicChannel", MidiSource::note}) == "Next");
     expect(midi::behaviorLabel({"dynamicChannel", MidiSource::cc}) == "Absolute");
     for (size_t i = 0; i < loaded.axes.size(); ++i) {
@@ -3402,7 +3402,8 @@ struct DynamicAmpTests : juce::UnitTest {
       }));
       expect(knob != nullptr, axis.label);
       const auto* target = midi::targetById("dynamic" + axis.label);
-      expect(target && target->kind == midi::TargetKind::continuous);
+      expect(target && target->kind == midi::TargetKind::dynamicAmp);
+      if (target) expect(midi::behaviorLabel({target->id, MidiSource::cc}) == "Absolute");
       if (!knob) continue;
       auto handler = knob->createAccessibilityHandler();
       expect(handler && handler->getRole() == juce::AccessibilityRole::slider && handler->getTitle() == axis.label);

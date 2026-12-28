@@ -16,7 +16,8 @@ namespace t3k::ui::midi {
 
 // Drives the behaviour display: continuous knobs are absolute via CC,
 // toggles flip on/off, triggers fire an action once per press.
-enum class TargetKind { continuous, toggle, trigger };
+// Amp dials take absolute CC values directly, without a ranged parameter.
+enum class TargetKind { continuous, toggle, trigger, dynamicAmp };
 
 struct MappableTarget {
   // APVTS parameter id, positional block power ("block1Power"), or a

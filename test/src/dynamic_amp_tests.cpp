@@ -1124,6 +1124,79 @@ TEST_F(DynamicAmpTest, RecoversHiddenInputDriveOnBothTiersAndPreservesEndpoints)
   EXPECT_DOUBLE_EQ(static_cast<double>(restored["axes"][0]["value"]), 0.5);
 }
 
+TEST_F(DynamicAmpTest, NormalizeOverrideRequiresCalibrationOnEveryCapture) {
+  for (const bool both : {false, true}) {
+    SCOPED_TRACE(both);
+    auto block = fixture(0.5);
+    auto cache = block.getChildWithName("ModelCache");
+    for (int i = 0; i < (both ? 2 : 1); ++i) {
+      auto model = nlohmann::json::parse(scaledCapture(i == 0 ? 1.0 : 0.5));
+      model["metadata"]["output_level_dbu"] = 12.0;
+      const auto bytes = model.dump();
+      cache.getChild(i).setProperty("data", juce::MemoryBlock(bytes.data(), bytes.size()), nullptr);
+    }
+    ChainTestProcessor rig;
+    juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+    lane.appendChild(block, nullptr);
+    lane.appendChild(makeNamBlockTree("downstream", 8, 200), nullptr);
+    snapshot.appendChild(lane, nullptr);
+    rig.setPlayConfigDetails(2, 2, kFs, 512);
+    rig.prepareToPlay(kFs, 512);
+    rig.restoreFromTree(snapshot);
+    ASSERT_TRUE(loaded(rig));
+    ASSERT_TRUE(rig.getChainState(-1)["chain"][0].hasProperty("outputLevelDbu"));
+    const auto captures = juce::JSON::parse(block["toneJson"].toString())["models"];
+    ASSERT_TRUE(rig.setDynamicAmp("amp", captures, ""));
+    ASSERT_TRUE(loaded(rig));
+    ASSERT_TRUE(static_cast<bool>(bank(rig)["enabled"]));
+    EXPECT_EQ(rig.getChainState(-1)["chain"][0].hasProperty("outputLevelDbu"), both);
+    auto* calibration = rig.parameters.getParameter("calibrateInput");
+    ASSERT_NE(calibration, nullptr);
+    calibration->setValueNotifyingHost(1.0f);
+    ASSERT_TRUE(rig.setDynamicAmpAxis("amp", "gain", 1.0));  // only the second capture
+    const auto noise = makeNoise(65536, 149, 0.03f);
+    const auto normalized = processStereo(rig, noise).first;
+    ASSERT_TRUE(rig.setBlockParam("amp", "normalize", 0.0));
+    const auto bypassed = processStereo(rig, noise).first;
+    const float difference = settledMaxChannelDiff(normalized, bypassed);
+    if (both)
+      EXPECT_LT(difference, 1.0e-4f);
+    else
+      EXPECT_GT(difference, 1.0e-4f);
+  }
+}
+
+TEST_F(DynamicAmpTest, FailedEnableKeepsOnlyCapturesThatPrepared) {
+  ImportedBank files(false);  // also removes the stash copy healed on retry
+  ASSERT_TRUE(files.local.createDirectory().wasOk());
+  const auto& second = files.files[0];
+  const auto& third = files.files[1];
+  ASSERT_TRUE(testFile("a2-amp-test.nam").copyFileTo(second));
+  ASSERT_TRUE(third.replaceWithText("{"));
+  auto block = fixture(0.5);
+  block.getChildWithName("ModelCache").removeChild(1, nullptr);
+  restoreBlock(proc, block);
+  ASSERT_TRUE(loaded(proc));
+  models = juce::JSON::parse(R"([
+    {"id":100,"name":"Atlas Gain 2"},
+    {"id":101,"name":"Atlas Gain 5"},
+    {"id":102,"name":"Atlas Gain 8"}
+  ])");
+  models[1].getDynamicObject()->setProperty("model_url", juce::URL(second).toString(false));
+  models[2].getDynamicObject()->setProperty("model_url", juce::URL(third).toString(false));
+  ASSERT_TRUE(proc.setDynamicAmp("amp", models, ""));
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_FALSE(static_cast<bool>(bank(proc)["enabled"]));
+  ASSERT_TRUE(bank(proc)["error"].toString().isNotEmpty());
+
+  // Only the failed file is available on the second attempt.
+  ASSERT_TRUE(second.deleteFile());
+  ASSERT_TRUE(testFile("a2-amp-test.nam").copyFileTo(third));
+  ASSERT_TRUE(proc.setDynamicAmp("amp", models, ""));
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_TRUE(static_cast<bool>(bank(proc)["enabled"])) << bank(proc)["error"].toString();
+}
+
 TEST_F(DynamicAmpTest, SilentCaptureFailsWithoutDroppingThePlayingEngine) {
   ASSERT_NO_FATAL_FAILURE(load(0.0));
   EXPECT_FALSE(static_cast<bool>(bank(proc)["enabled"]));
@@ -1198,6 +1271,53 @@ TEST_F(DynamicAmpTest, StaleFailureCannotStartBypassFadeOrDisturbBankSwap) {
   ASSERT_TRUE(proc.undoChain());
   ASSERT_TRUE(loaded(proc));
   EXPECT_TRUE(static_cast<bool>(bank(proc)["enabled"]));
+  EXPECT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
+  EXPECT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.75));
+}
+
+TEST_F(DynamicAmpTest, RestoringBankSurvivesALargerResampledHostBlock) {
+  ImportedBank imported(true);
+  proc.setPlayConfigDetails(2, 2, kFs, 64);
+  proc.prepareToPlay(kFs, 64);
+  proc.restoreFromTree(imported.snapshot);
+  // Change devices without waiting for the bank. At 44.1 kHz a full
+  // callback needs more than 512 frames inside the 48 kHz chain.
+  proc.setPlayConfigDetails(2, 2, 44100.0, 512);
+  proc.prepareToPlay(44100.0, 512);
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
+  ASSERT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.75));
+  processStereo(proc, makeNoise(16384, 32, 0.01f));
+  EXPECT_TRUE(static_cast<bool>(proc.getChainState(-1)["chain"][0]["loaded"]));
+}
+
+TEST_F(DynamicAmpTest, CompletePresetStagesOverItsPlayingFallbackAnchor) {
+  ImportedBank imported(true);
+  proc.setPresetStoreForTesting(imported.temp);
+  juce::ValueTree preset(PresetManager::kPresetTag);
+  preset.setProperty("schemaVersion", 1, nullptr);
+  preset.appendChild(imported.snapshot, nullptr);
+  preset.appendChild(juce::ValueTree("Params"), nullptr);
+  const auto saved = proc.presetStoreForTransfer().save("Complete", preset);
+  ASSERT_TRUE(saved.id.isNotEmpty());
+  auto incomplete = imported.snapshot.createCopy();
+  incomplete.getChildWithName("ChainBlocks").getChild(0).getChildWithName("ModelCache")
+      .removeChild(1, nullptr);
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  proc.restoreFromTree(incomplete);
+  ASSERT_TRUE(loaded(proc));
+  ASSERT_TRUE(static_cast<bool>(bank(proc)["unavailable"]));
+
+  auto* messages = juce::MessageManager::getInstance();
+  processStereo(proc, makeNoise(512, 32, 0.01f));
+  ASSERT_TRUE(proc.loadPreset(saved.id));
+  ASSERT_NE(proc.getChainState(-1)["preset"]["id"].toString(), saved.id);
+  for (int i = 0; i < 1000 && proc.getChainState(-1)["preset"]["id"].toString() != saved.id; ++i)
+    messages->runDispatchLoopUntil(10);
+  ASSERT_EQ(proc.getChainState(-1)["preset"]["id"].toString(), saved.id);
+  ASSERT_TRUE(loaded(proc));
+  EXPECT_FALSE(proc.getLastChainEditMute().waitedOnLoads);
   EXPECT_FALSE(static_cast<bool>(bank(proc)["unavailable"]));
   EXPECT_TRUE(proc.setDynamicAmpAxis("amp", "gain", 0.75));
 }

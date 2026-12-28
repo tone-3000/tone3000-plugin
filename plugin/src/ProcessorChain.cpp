@@ -931,9 +931,10 @@ void TONE3000Processor::loadModelInBackground(const std::string& blockId, juce::
                                               int modelId, const juce::String& modelUrl,
                                               const juce::String& modelName) {
   // A new tone, switch, restore or removal can reuse both block and model
-  // ids. Only this request's token can authorize a fade or cache mutation.
+  // ids. Only this request's token can authorize a fade or engine swap.
   std::vector<uint8_t> modelData;
   bool needsFetch = false;
+  int toneId = 0;
   ChainBlockType blockTypeForPrepare = ChainBlockType::NAM;
   double namSlimSize = 0.0;
 
@@ -955,6 +956,7 @@ void TONE3000Processor::loadModelInBackground(const std::string& blockId, juce::
     // Key the prepare off the *tone's* format, not block->type: during an
     // in-flight tone swap the block keeps its previous type (that engine is
     // still processing) while this job builds the new tone's engine.
+    toneId = block->toneId;
     blockTypeForPrepare = toneEngineType(block->toneVar, block->type);
     namSlimSize = block->namSlimSize;
     auto cacheIt = block->modelCache.find(modelId);
@@ -995,8 +997,13 @@ void TONE3000Processor::loadModelInBackground(const std::string& blockId, juce::
     juce::ScopedLock lock(chainMutex);
 
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr || block->modelRequest != request)
+    if (block == nullptr)
       return;
+    if (block->modelRequest != request) {
+      if (applied && needsFetch)
+        block->keepSupersededModel(toneId, modelId, blockTypeForPrepare, std::move(modelData));
+      return;
+    }
 
     // States saved before the HTTP status check carry cached error bodies.
     if (!applied) {
@@ -1149,8 +1156,11 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
             row.hasInputDbu = true;
             row.inputDbu = block->namEngine->getInputLevel();
           }
+          // BlockCard uses this field to disable Normalize. The anchor
+          // alone cannot establish hand-off for a mixed bank.
           if (block->namEngine->hasOutputLevel() &&
-              std::isfinite(block->namEngine->getOutputLevel())) {
+              std::isfinite(block->namEngine->getOutputLevel()) &&
+              (!block->dynamicAmp || block->dynamicAmp->extrasHaveOutputLevels())) {
             row.hasOutputDbu = true;
             row.outputDbu = block->namEngine->getOutputLevel();
           }

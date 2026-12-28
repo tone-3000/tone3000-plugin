@@ -70,6 +70,17 @@ public:
   void setPosition(const DynamicAmpSettings& settings, bool snap = false);
   int warmupFrames() const;
   bool matchesDrive() const { return matched; }
+  // Only a bank whose every capture supports calibrated hand-off can
+  // disable Normalize. The caller checks the separately owned anchor.
+  bool extrasHaveOutputLevels() const {
+    for (const auto& engine : engines) {
+      if (!engine) continue;
+      if (!engine->hasOutputLevel()) return false;
+      const auto dbu = static_cast<float>(engine->getOutputLevel());
+      if (!std::isfinite(dbu) || std::abs(dbu) > 60.0f) return false;
+    }
+    return true;
+  }
 
   // Loader diagnostics only. A negative setting means no independent check.
   struct BlendCheck {
