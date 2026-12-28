@@ -313,6 +313,34 @@ void selfTest(const File& fixtures) {
   const auto quiet = difference(full.audio, sameLevel);
   check(quiet.relative < 1e-6 && std::abs(quiet.levelDb + 20) < 1e-5,
         "Matching should remove pure gain while recording the actual level change.");
+  {
+    auto pair = choices({true});
+    auto& x = pair.front().audio;
+    auto& y = pair.back().audio;
+    x.setSize(2, 5 * rate);
+    x.clear();
+    for (int i = 0; i < rate; ++i)
+      x.setSample(0, 4 * rate + i, float(0.25 * std::sin(juce::MathConstants<double>::twoPi * 440 * i / rate)));
+    y.makeCopyOf(x);
+    for (float scale : {1.0f, 0.5f}) {
+      y.applyGain(scale);
+      const auto passage = difference(x, y);
+      const auto preview = listeningClips(x, y, passage);
+      check(passage.relative == 0 && energy(preview.first) > 1 && energy(preview.second) > 1,
+            "Tied residuals selected leading silence.");
+    }
+
+    // Both renders are valid, but no three-second passage contains both tones.
+    y.clear();
+    y.copyFrom(0, 0, x, 0, 4 * rate, rate);
+    pair.back().sound = difference(x, y);
+    const auto out = test.dir.getChildFile("NoPreview");
+    Json info = {{"frames", x.getNumSamples()}, {"residual", pair.back().sound.relative}};
+    check(refused([&] { writeComparison(out, info, pair, 1); }) &&
+              Json::parse(out.getChildFile("results.json").loadFileAsString().toStdString()) == info &&
+              out.getNumberOfChildFiles(File::findFilesAndDirectories) == 1,
+          "A failed audition lost measurements or left an incomplete preview.");
+  }
   Audio a(2, 9600), b(2, 9600);
   for (int c = 0; c < 2; ++c)
     for (int i = 0; i < 9600; ++i) {

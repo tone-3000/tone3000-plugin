@@ -439,18 +439,27 @@ Difference difference(const Audio& original, const Audio& trial) {
   const int length = std::min(n, 3 * rate);
   std::vector<double> residual(size_t(n) + 1, 0.0);
   int start = 0;
-  double peak = -1;
+  double peak = -1, shared = 0, bestShared = 0;
   for (int i = 0; i < n; ++i) {
     double sum = 0;
     for (int c = 0; c < original.getNumChannels(); ++c) {
       const auto delta = original.getSample(c, i) - gain * trial.getSample(c, i);
       sum += delta * delta;
+      // On equal residuals prefer a passage with signal in both takes.
+      // Identical renders otherwise always select the first three seconds.
+      const auto overlap = [&](int j) {
+        return std::abs(double(original.getSample(c, j)) * trial.getSample(c, j));
+      };
+      shared += overlap(i);
+      if (i >= length)
+        shared -= overlap(i - length);
     }
     residual[size_t(i + 1)] = residual[size_t(i)] + sum;
     if (i + 1 >= length) {
       const auto window = residual[size_t(i + 1)] - residual[size_t(i + 1 - length)];
-      if (window > peak) {
+      if (window > peak || (window == peak && shared > bestShared)) {
         peak = window;
+        bestShared = shared;
         start = i + 1 - length;
       }
     }
@@ -590,6 +599,28 @@ void saveCopy(const Rig& rig, const Plan& plan, const File& out) {
 #include "Optimizer.h"
 #include "Report.h"
 
+void writeComparison(const File& out, Json& info, const std::vector<Trial>& trials, size_t index) {
+  const bool swap = index != 0 && juce::Random::getSystemRandom().nextBool();
+  if (index == 0) {
+    info["alternative"] = nullptr;
+  } else {
+    info["alternative"] = index;
+    info["original"] = swap ? "B" : "A";
+    info["start_frame"] = trials[index].sound.start;
+    info["length"] = trials[index].sound.length;
+  }
+  // Keep the measurements even if a silent excerpt or WAV error prevents listening.
+  claim(out);
+  check(out.getChildFile("results.json").replaceWithText(String(info.dump(2))), "Could not write measurements.");
+  if (index == 0)
+    return;
+
+  const auto clips = listeningClips(trials.front().audio, trials[index].audio, trials[index].sound);
+  writeWav(out.getChildFile(swap ? "B.wav" : "A.wav"), clips.first, 24);
+  writeWav(out.getChildFile(swap ? "A.wav" : "B.wav"), clips.second, 24);
+  writeReport(out, info, trials);
+}
+
 void compare(const Rig& rig, const Audio& di, int blockSize, const File& out,
              std::optional<Limits> limits = {}) {
   auto trials = limits ? allChoices(savedPlan(rig)) : choices(savedPlan(rig));
@@ -638,34 +669,16 @@ void compare(const Rig& rig, const Audio& di, int blockSize, const File& out,
   }
   const auto pick = limits ? optimize(trials, deadline, *limits, info) : choose(trials, deadline);
   info["decision"] = pick.reason.toStdString();
-  const auto results = out.getChildFile("results.json");
+  writeComparison(out, info, trials, pick.index);
   if (pick.index == 0) {
-    info["alternative"] = nullptr;
-    claim(out);
-    check(results.replaceWithText(String(info.dump(2))), "Could not write measurements.");
     std::cout << pick.reason << " See results.json for the measurements.\n";
     return;
   }
-  const auto& alternative = trials[pick.index];
-  const auto& sound = alternative.sound;
-  const bool swap = juce::Random::getSystemRandom().nextBool();
-  info["alternative"] = pick.index;
-  info["original"] = swap ? "B" : "A";
-  info["start_frame"] = sound.start;
-  info["length"] = sound.length;
-
-  const auto clips = listeningClips(original.audio, alternative.audio, sound);
-  claim(out);
-  writeWav(out.getChildFile(swap ? "B.wav" : "A.wav"), clips.first, 24);
-  writeWav(out.getChildFile(swap ? "A.wav" : "B.wav"), clips.second, 24);
-
-  check(results.replaceWithText(String(info.dump(2))), "Could not write measurements.");
-  writeReport(out, info, trials);
   std::cout << "Open listen.html in the new folder. Listen first, then reveal the two settings.\n"
                "Type SAVE to keep a separate copy of the alternative, or press Enter to finish.\n" << std::flush;
   std::string answer;
   if (std::getline(std::cin, answer) && answer == "SAVE") {
-    saveCopy(rig, alternative.plan, out);
+    saveCopy(rig, trials[pick.index].plan, out);
     std::cout << "Saved Variant/Performance.t3kpreset. The original is unchanged.\n";
   }
 }
