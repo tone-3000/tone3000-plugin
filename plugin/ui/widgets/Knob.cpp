@@ -402,9 +402,9 @@ bool Knob::keyPressed(const juce::KeyPress& key) {
                      : key.getModifiers().isShiftDown() ? kKeyStep / kFineFactor
                                                         : kKeyStep;
   if (key.isKeyCode(KP::upKey) || key.isKeyCode(KP::rightKey)) {
-    nudgeTo(live_ + step);
+    nudgeTo(emitted_ + step);
   } else if (key.isKeyCode(KP::downKey) || key.isKeyCode(KP::leftKey)) {
-    nudgeTo(live_ - step);
+    nudgeTo(emitted_ - step);
   } else if (key.isKeyCode(KP::homeKey)) {
     nudgeTo(options_.min);
   } else if (key.isKeyCode(KP::endKey)) {

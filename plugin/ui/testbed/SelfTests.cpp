@@ -1524,8 +1524,8 @@ struct KnobWheelTests : juce::UnitTest {
       expectWithinAbsoluteError(k.value(), 0.5f + direction * 0.01f, 1.0e-6f);
     }
 
-    beginTest("a coarse drag still sticks at centre and the wheel starts from that value");
-    {
+    beginTest("the wheel and arrow keys start at the centre displayed after a coarse drag");
+    for (bool keyboard : {false, true}) {
       Knob k(balanceOptions());
       k.setValue(0.5f);
       const auto now = juce::Time::getCurrentTime();
@@ -1538,7 +1538,10 @@ struct KnobWheelTests : juce::UnitTest {
       k.mouseDrag(drag);
       k.mouseUp(drag);
       expectEquals(k.value(), 0.5f);
-      wheelTo(k, at, -kNotch);
+      if (keyboard)
+        expect(k.keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+      else
+        wheelTo(k, at, -kNotch);
       expectWithinAbsoluteError(k.value(), 0.49f, 1.0e-6f);
     }
 
