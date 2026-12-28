@@ -284,6 +284,7 @@ TEST(MidiMapperTest, SceneAndProgramStayPairedAcrossOverlappingPedalPresses) {
   auto& mapper = proc.midiMapper;
   ASSERT_TRUE(mapper.setCcMapping("sceneA", 31));
   ASSERT_TRUE(mapper.setCcMapping("sceneB", 32));
+  ASSERT_TRUE(mapper.setCcMapping("presetNext", 26));
   const auto press = [&](int program, int number) {
     juce::MidiBuffer pedal;
     pedal.addEvent(juce::MidiMessage::programChange(1, program), 0);
@@ -297,9 +298,39 @@ TEST(MidiMapperTest, SceneAndProgramStayPairedAcrossOverlappingPedalPresses) {
     current = program;
     if (program == 1)
       press(2, 32);  // the next buffer arrives while the first program loads
+    if (program == 7)
+      mapper.processMidi(ccEvent(26, 127));
     return true;
   };
+  mapper.onPresetStep = [&](int delta) { current += delta; };
   mapper.onSceneRecall = [&](int index) { recalls.emplace_back(current, index); };
+  mapper.processMidi(ccEvent(31, 127));
+  press(0, -1);
+  pumpMessages();
+  EXPECT_EQ(current, 0);
+  EXPECT_TRUE(recalls.empty());
+  press(6, -1);
+  mapper.processMidi(ccEvent(31, 127));
+  pumpMessages();
+  ASSERT_EQ(recalls.size(), 1u);
+  EXPECT_EQ(recalls.front(), std::make_pair(6, 0));
+  recalls.clear();
+  press(3, 31);
+  mapper.processMidi(ccEvent(26, 127));
+  pumpMessages();
+  EXPECT_EQ(current, 4);
+  EXPECT_TRUE(recalls.empty());
+  mapper.processMidi(ccEvent(26, 127));
+  mapper.processMidi(ccEvent(31, 127));
+  pumpMessages();
+  ASSERT_EQ(recalls.size(), 1u);
+  EXPECT_EQ(recalls.front(), std::make_pair(5, 0));
+  recalls.clear();
+  mapper.processMidi(ccEvent(26, 127));
+  press(7, 31);  // Discard the earlier step. A new one arrives during the load.
+  pumpMessages();
+  EXPECT_EQ(current, 8);
+  EXPECT_TRUE(recalls.empty());
   press(1, 31);
   pumpMessages();
   ASSERT_EQ(recalls.size(), 1u);
@@ -314,6 +345,20 @@ TEST(MidiMapperTest, SceneAndProgramStayPairedAcrossOverlappingPedalPresses) {
   pumpMessages();
   EXPECT_EQ(current, 4);
   EXPECT_EQ(recalls.size(), 1u);
+}
+
+TEST(MidiMapperTest, RejectedProgramKeepsThePreviousStep) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  ASSERT_TRUE(mapper.setCcMapping("presetNext", 26));
+  int steps = 0;
+  mapper.onPresetStep = [&](int delta) { steps += delta; };
+  mapper.onProgramChange = [](int) { return false; };
+  auto midi = ccEvent(26, 127);
+  midi.addEvent(juce::MidiMessage::programChange(1, 127), 1);
+  mapper.processMidi(midi);
+  pumpMessages();
+  EXPECT_EQ(steps, 1);
 }
 
 TEST(MidiMapperTest, ProgramChangeDeliversProgramNumber) {
