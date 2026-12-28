@@ -748,9 +748,6 @@ void TONE3000Processor::updateStereoIoDetection() {
 }
 
 void TONE3000Processor::setInputMode(InputMode mode) {
-  if (mode == getInputMode())
-    return;
-
   // A change into or out of dual mono moves the NAM voice requirement, so
   // the engines rebuild under a held mute (changeVoiceRequirement): the
   // fold, the stereo-IR routing and the Spread gate all flip under it, and
@@ -766,6 +763,10 @@ void TONE3000Processor::setInputMode(InputMode mode) {
       DBG("setInputMode: stereo feed unavailable while the chain is branched");
       return false;
     }
+    // Picking Left explicitly also overrides a branch's automatic fold.
+    compareInput = mode;
+    if (mode == getInputMode())
+      return false;
     inputMode.store(static_cast<int>(mode));
     return true;
   };

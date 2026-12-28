@@ -506,6 +506,7 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
     // A project/state load replaces the whole session; undoing across it
     // would resurrect chains the user never saw in this session.
     chainHistory.clear();
+    parkedChainHistory.clear();
     // Likewise the A/B compare slots: the restored rig is rig A, alone.
     compareSlots = {};
     compareLive = 0;

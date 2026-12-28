@@ -32,20 +32,19 @@ juce::String AutoMeasure::doneMessage(Kind kind, const AutoMeasureResult& result
     if (std::abs(db) < 0.05) return "Balanced";
     return "Balanced" + kSeparator + (db > 0 ? "R" : "L") + " +" + juce::String(std::abs(db), 1) + " dB";
   }
-  // The loudness match's two. `clips`: the loudest playing heard is over the
-  // ceiling even so (a reference taken too hot; a tone the whole trim range
-  // could not pull under), which the player should hear about, not find.
-  const juce::String clipping = result.clips ? kSeparator + "clipping" : juce::String();
+  const auto warning = result.clips ? kSeparator + "clipping"
+                       : result.lowHeadroom ? kSeparator + "low headroom"
+                                            : juce::String();
   if (kind == Kind::matchReference)
-    return "Reference set" + kSeparator + juce::String(result.loudness.value_or(0.0), 1) + " LUFS" + clipping;
+    return "Reference set" + kSeparator + juce::String(result.loudness.value_or(0.0), 1) + " LUFS" + warning;
   if (kind == Kind::matchLevel) {
     // shortDb: how far the trim had to stop from the reference, to keep the
     // loudest playing under the ceiling (or at the end of its own range).
     const double shortDb = result.shortDb.value_or(0.0);
     const auto trim = signedDb(result.trimDb.value_or(0.0)) + " dB";
-    if (std::abs(shortDb) < 0.05) return "Matched" + kSeparator + trim + clipping;
+    if (std::abs(shortDb) < 0.05) return "Matched" + kSeparator + trim + warning;
     return "Limited" + kSeparator + trim + kSeparator + juce::String(std::abs(shortDb), 1) + " dB " +
-           (shortDb > 0 ? "under" : "over") + " reference" + clipping;
+           (shortDb > 0 ? "under" : "over") + " reference" + warning;
   }
   // matchedMs is the measured inter-chain lag (positive = the right chain
   // gets delayed); below the native "already aligned" floor no delay

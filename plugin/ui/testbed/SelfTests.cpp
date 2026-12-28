@@ -6018,6 +6018,10 @@ struct LoudnessMatchUiTests : juce::UnitTest {
     r.clips = true;
     expectEquals(AutoMeasure::doneMessage(Kind::matchReference, r),
                  text("Reference set \xc2\xb7 -0.2 LUFS \xc2\xb7 clipping"));
+    const auto low = AutoMeasureResult::parse(
+        juce::JSON::parse(R"({"state":"done","loudness":-4.2,"lowHeadroom":true})"));
+    expectEquals(AutoMeasure::doneMessage(Kind::matchReference, low),
+                 text("Reference set \xc2\xb7 -4.2 LUFS \xc2\xb7 low headroom"));
 
     beginTest("the reference reads in LUFS, or as not set");
     expectEquals(MatchDeckPanel::referenceText(std::nullopt), juce::String("Not set"));

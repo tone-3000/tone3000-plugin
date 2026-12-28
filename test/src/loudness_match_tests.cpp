@@ -126,12 +126,13 @@ float toneSlope(float level) { return level * static_cast<float>(2.0 * kPi * kTo
 std::optional<LoudnessMatch::Reading> readThrough(LoudnessMatch& meter,
                                                   const std::vector<float>& output,
                                                   const std::vector<float>& input,
-                                                  int channels = 2, float trimInOutput = 1.0f) {
-  juce::AudioBuffer<float> out(channels, kBlock), in(channels, kBlock);
-  for (size_t off = 0; off + kBlock <= output.size(); off += kBlock) {
+                                                  int channels = 2, float trimInOutput = 1.0f,
+                                                  int blockSize = kBlock) {
+  juce::AudioBuffer<float> out(channels, blockSize), in(channels, blockSize);
+  for (size_t off = 0; off + blockSize <= output.size(); off += blockSize) {
     for (int ch = 0; ch < channels; ++ch) {
-      out.copyFrom(ch, 0, output.data() + off, kBlock);
-      in.copyFrom(ch, 0, input.data() + off, kBlock);
+      out.copyFrom(ch, 0, output.data() + off, blockSize);
+      in.copyFrom(ch, 0, input.data() + off, blockSize);
     }
     meter.noteInput(in);
     meter.measure(out, trimInOutput);
@@ -164,6 +165,32 @@ TEST(LoudnessMatchTest, ReadsAStereoToneAtItsBs1770Level) {
     EXPECT_NEAR(reading->loudnessLufs, -23.0, 0.1);
     EXPECT_NEAR(reading->peakDb, -23.0f, 0.1f);
   }
+}
+
+TEST(LoudnessMatchTest, PlayingAndRestsAreIndependentOfCallbackLength) {
+  const auto signal = tone(4 * 48000, 0.1f);
+  const auto shortBlocks = readingOf(signal);
+  ASSERT_TRUE(shortBlocks.has_value());
+  LoudnessMatch meter;
+  meter.prepare(kFs);
+  meter.arm();
+  const auto large = readThrough(meter, signal, signal, 2, 1.0f, 48000);
+  ASSERT_TRUE(large.has_value());
+  EXPECT_NEAR(large->loudnessLufs, shortBlocks->loudnessLufs, 1e-8);
+  EXPECT_FLOAT_EQ(large->peakDb, shortBlocks->peakDb);
+
+  // A note right at the end of each second cannot qualify the preceding
+  // silence. Compare progress with hops that straddle short callbacks.
+  std::vector<float> notes(signal.size());
+  for (size_t i = 47999; i < notes.size(); i += 48000)
+    notes[i] = 0.1f;
+  meter.arm();
+  EXPECT_FALSE(readThrough(meter, signal, notes).has_value());
+  const float partial = meter.progress();
+  EXPECT_GT(partial, 0.0f);
+  meter.arm();
+  EXPECT_FALSE(readThrough(meter, signal, notes, 2, 1.0f, 48000).has_value());
+  EXPECT_FLOAT_EQ(meter.progress(), partial);
 }
 
 // A reference taken on a stereo track has to mean the same on a mono one.
@@ -737,11 +764,16 @@ TEST(LoudnessMatchProcessorTest, AMatchStopsWhereTheOutputWouldClip) {
 
 // A reference taken on a tone that already peaks over the ceiling is one
 // most matches will stop short of: the player is told when it is set.
-TEST(LoudnessMatchProcessorTest, AReferenceOverTheCeilingSaysSo) {
+TEST(LoudnessMatchProcessorTest, AReferenceDistinguishesLowHeadroomFromClipping) {
   MatchRig rig;
-  const juce::var reference = rig.measure(Measure::Reference, 0.99f);
-  ASSERT_EQ(field(reference, "state"), "done");
-  EXPECT_TRUE(static_cast<bool>(reference["clips"]));
+  for (const float peakDb : {-1.2f, -0.5f, 0.2f}) {
+    SCOPED_TRACE(peakDb);
+    rig.play(0.5, gainOf(peakDb));
+    const juce::var reference = rig.measure(Measure::Reference, gainOf(peakDb));
+    ASSERT_EQ(field(reference, "state"), "done");
+    EXPECT_EQ(static_cast<bool>(reference["lowHeadroom"]), peakDb > -1.0f && peakDb <= 0.0f);
+    EXPECT_EQ(static_cast<bool>(reference["clips"]), peakDb > 0.0f);
+  }
 }
 
 TEST(LoudnessMatchProcessorTest, SilenceTimesOutAndSetsNothing) {
@@ -1201,6 +1233,96 @@ TEST(CompareSlotTest, EachSlotKeepsItsRigAndItsTrim) {
   EXPECT_NEAR(denormalised(proc, "matchTrim"), -2.0f, 0.01f);
 }
 
+TEST(CompareSlotTest, ChainUndoAndRedoFollowTheLiveRig) {
+  MatchRig rig;
+  auto& proc = rig.proc;
+  restoreOneBlockRig(proc, makeIrBlockTree("cab", 1, 100));
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  proc.setStereoMode(true);  // A's last edit before copying it.
+  proc.toggleCompareSlot();
+  EXPECT_FALSE(proc.undoChain());
+  ASSERT_TRUE(proc.removeChainBlock("cab"));
+  proc.setStereoMode(false);  // B's last edit leaves the cab removed.
+  setDenormalised(proc, "matchTrim", -6.0f);
+  proc.toggleCompareSlot();
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  proc.toggleCompareSlot();
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_EQ(compareSlot(proc), "b");
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_TRUE(proc.isStereoMode());
+  EXPECT_EQ(toneCount(proc), 0);
+  EXPECT_NEAR(denormalised(proc, "matchTrim"), -6.0f, 0.01f);
+
+  proc.toggleCompareSlot();
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_EQ(compareSlot(proc), "a");
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_FALSE(proc.isStereoMode());
+  EXPECT_EQ(toneCount(proc), 1);
+  proc.toggleCompareSlot();
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_EQ(compareSlot(proc), "b");
+  ASSERT_TRUE(proc.redoChain());
+  EXPECT_FALSE(proc.isStereoMode());
+  EXPECT_EQ(toneCount(proc), 0);
+}
+
+TEST(CompareSlotTest, BothRigsFollowThePlayersInputChoice) {
+  MatchRig rig;
+  auto& proc = rig.proc;
+  using Input = TONE3000Processor::InputMode;
+  proc.toggleCompareSlot();
+  for (const auto feed : {Input::Left, Input::Right, Input::DualMono, Input::Stereo}) {
+    proc.setInputMode(feed);
+    const auto before = compareSlot(proc);
+    proc.toggleCompareSlot();
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    ASSERT_NE(compareSlot(proc), before);
+    EXPECT_EQ(proc.getInputMode(), feed);
+  }
+}
+
+TEST(CompareSlotTest, BranchedRigDoesNotChangeTheOtherRigsStereoFeed) {
+  MatchRig rig;
+  auto& proc = rig.proc;
+  seedStereoChains(proc, {"cab"}, {});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.setChainBranch("left", "cab"));
+  proc.toggleCompareSlot();
+  ASSERT_TRUE(proc.clearChainBranch());
+  using Input = TONE3000Processor::InputMode;
+  for (const auto feed : {Input::Stereo, Input::DualMono}) {
+    proc.setInputMode(feed);
+    proc.toggleCompareSlot();
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_EQ(proc.getInputMode(), Input::Left);
+    proc.toggleCompareSlot();
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_EQ(proc.getInputMode(), feed);
+  }
+
+  // An explicit choice on the branched rig supersedes its forced Left.
+  for (const auto jack : {Input::Left, Input::Right}) {
+    proc.setInputMode(Input::Stereo);
+    proc.toggleCompareSlot();
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    ASSERT_EQ(proc.getInputMode(), Input::Left);
+    proc.setInputMode(jack);
+    proc.toggleCompareSlot();
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    EXPECT_EQ(proc.getInputMode(), jack);
+  }
+
+  proc.setInputMode(Input::Stereo);
+  proc.toggleCompareSlot();
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  ASSERT_TRUE(proc.clearChainBranch());
+  proc.toggleCompareSlot();
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  EXPECT_EQ(proc.getInputMode(), Input::Stereo);
+}
+
 // Both slots can show the same preset. A rename or a delete reaches the
 // parked one too, so a flip never brings back a name that is gone.
 TEST(CompareSlotTest, TheParkedSlotFollowsARenameAndADelete) {
@@ -1293,6 +1415,7 @@ TEST(CompareSlotTest, ALiveFlipIsStagedAndAFlipBackStandsItDown) {
 
 TEST(CompareSlotTest, AProjectRestoreDropsTheSlots) {
   ChainTestProcessor proc;
+  proc.setStereoMode(true);
   proc.toggleCompareSlot();
   setDenormalised(proc, "matchTrim", 5.0f);
   ASSERT_EQ(compareSlot(proc), "b");
@@ -1306,5 +1429,6 @@ TEST(CompareSlotTest, AProjectRestoreDropsTheSlots) {
   // The old rig A is gone with the session: the next toggle starts over.
   proc.toggleCompareSlot();
   EXPECT_EQ(compareSlot(proc), "b");
+  EXPECT_FALSE(proc.undoChain());
   EXPECT_NEAR(denormalised(proc, "matchTrim"), 5.0f, 0.01f);
 }

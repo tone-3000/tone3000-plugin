@@ -73,7 +73,7 @@ public:
   static constexpr int kBlocksNeeded = 30;
   // Listening time without a reading before the window gives up.
   static constexpr double kTimeoutSeconds = 20.0;
-  static constexpr int kMaxBlocks = 256;  // above kTimeoutSeconds / kHopSeconds
+  static constexpr int kTimeoutHops = static_cast<int>(kTimeoutSeconds / kHopSeconds + 0.5);
   // The instrument counts as playing while its raw peak has passed this
   // (-50 dBFS) within the hold: above a DI's hum, far under a played note.
   static constexpr float kInputFloor = 3.16e-3f;
@@ -199,7 +199,6 @@ private:
   Biquad shelf, highpass;
   int hopSize = 4800;
   int holdSamples = 19200;
-  int timeoutHops = 200;
 
   std::atomic<int> phase_{static_cast<int>(Phase::Idle)};
   std::atomic<int> blocksCollected{0};
@@ -207,13 +206,15 @@ private:
   // The window (audio thread only).
   std::array<Channel, kMaxChannels> channels;
   std::array<Hop, kHopsPerBlock> hops;
-  std::array<double, kMaxBlocks> blocks{};
+  std::array<double, kBlocksNeeded> blocks{};
   int numBlocks = 0;
   int hopsSeen = 0;
   int hopFill = 0;
   double hopEnergy = 0.0;
   float hopPeak = 0.0f;
-  bool hopPlayed = false;
+  // The raw input is overwritten before measure() runs. A single callback
+  // can span any number of hops up to the end of the listening window.
+  std::array<bool, kTimeoutHops> inputPlayed{};
   int inputHold = 0;
   float peak = 0.0f;
   // The trim this window is being read through; 0 until its first samples.

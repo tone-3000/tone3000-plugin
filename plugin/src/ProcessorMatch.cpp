@@ -160,11 +160,12 @@ juce::var TONE3000Processor::pollMatchMeasure() {
     obj->setProperty("loudness", reference);
     // A reference that already peaks over the ceiling is one most matches
     // will have to stop short of. Worth knowing before matching to it.
-    const bool clips = LoudnessMatch::overCeiling(reading.peakDb + trimInForce);
-    if (clips)
-      obj->setProperty("clips", true);
+    const float peakDb = reading.peakDb + trimInForce;
+    const bool overCeiling = LoudnessMatch::overCeiling(peakDb);
+    if (overCeiling)
+      obj->setProperty(peakDb > 0.0f ? "clips" : "lowHeadroom", true);
     juce::Logger::writeToLog("[Match] Reference set to " + juce::String(reference, 1) + " LUFS" +
-                             (clips ? " (its loudest playing is over the ceiling)" : ""));
+                             (overCeiling ? " (its loudest playing is over the ceiling)" : ""));
     return finish("done");
   }
 
@@ -189,10 +190,9 @@ juce::var TONE3000Processor::pollMatchMeasure() {
     obj->setProperty("shortDb", decision.shortfallDb);
     obj->setProperty("limit", decision.headroomLimited ? "headroom" : "range");
   }
-  // The static protection has an end: a tone coming in more than the trim's
-  // whole range over the ceiling still clips. Said, not hidden.
+  // Even the largest cut can leave the peak above the -1 dBFS ceiling.
   if (decision.clips)
-    obj->setProperty("clips", true);
+    obj->setProperty(reading.peakDb + trimDb > 0.0f ? "clips" : "lowHeadroom", true);
   juce::Logger::writeToLog(
       "[Match] Trim " + juce::String(trimDb, 2) + " dB (tone " +
       juce::String(reading.loudnessLufs, 1) + " LUFS, peak " + juce::String(reading.peakDb, 1) +
@@ -340,6 +340,8 @@ void TONE3000Processor::toggleCompareSlot() {
     {
       juce::ScopedLock lock(chainMutex);
       std::swap(compareSlots[static_cast<size_t>(compareLive)], baseline);
+      std::swap(chainHistory, parkedChainHistory);
+      compareInput = getInputMode();
       compareLive = target;
       bumpChainRevision();
     }

@@ -635,7 +635,7 @@ public:
   //   loudness? (LUFS: the new reference, or the matched tone's), trimDb?,
   //   shortDb? (> 0: left that far under the reference),
   //   limit?: "headroom"|"range",
-  //   clips?: true (the loudest playing heard is over the ceiling even so) }
+  //   lowHeadroom?: true (over the advisory ceiling), clips?: true (over full scale) }
   juce::var pollMatchMeasure();
   // The reference in LUFS; empty until one is set.
   std::optional<double> getMatchReference() const;
@@ -1052,6 +1052,9 @@ private:
   void queueActiveModelLoad(ChainBlock& block);
 
   ChainHistory chainHistory;
+  // Flips exchange undo and redo with the other rig. Only chain edits,
+  // including real preset loads, add entries to the live history.
+  ChainHistory parkedChainHistory;
 
   // Block clipboard (see copyChainBlock/pasteChainBlock). `settings` is a
   // serializeBlockSettings tree (invalid = nothing copied); the model bytes
@@ -1347,6 +1350,9 @@ private:
     juce::String presetId;
   };
   std::array<CompareSlot, 2> compareSlots;
+  // One input choice for both rigs. A branch can temporarily force Left
+  // without changing the player's choice for the unbranched rig.
+  InputMode compareInput = InputMode::Stereo;
   int compareLive = 0;
   int comparePending = -1;
   // The slot the UI shows: where the rig is heading. Call with chainMutex held.

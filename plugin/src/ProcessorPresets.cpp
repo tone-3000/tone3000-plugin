@@ -394,7 +394,13 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     // the lock: megabytes of model bytes are not freed under it.
     if (storeOutgoing)
       std::swap(compareSlots[static_cast<size_t>(compareLive)], outgoing);
-    pushChainHistory();
+    if (slot >= 0) {
+      std::swap(chainHistory, parkedChainHistory);
+      // Undo a branch's forced fold before the restore checks voice counts.
+      inputMode.store(static_cast<int>(compareInput));
+    } else {
+      pushChainHistory();
+    }
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
     stagedEngines = nullptr;

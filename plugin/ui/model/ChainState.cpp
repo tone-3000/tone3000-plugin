@@ -321,6 +321,7 @@ AutoMeasureResult AutoMeasureResult::parse(const juce::var& v) {
   a.trimDb = optNum(v, "trimDb");
   a.shortDb = optNum(v, "shortDb");
   a.clips = boolean(v, "clips", false);
+  a.lowHeadroom = boolean(v, "lowHeadroom", false);
   a.progress = num(v, "progress", 0);
   return a;
 }

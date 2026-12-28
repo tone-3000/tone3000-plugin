@@ -295,12 +295,12 @@ struct AutoMeasureResult {
   bool polarityFlipped = false;
   // Loudness match: the level in LUFS (the new reference, or the matched
   // tone's), the trim a match set, and how far under the reference it had
-  // to stop (negative: over it, at the end of the trim's range). `clips`:
-  // the loudest playing heard is over the ceiling even so.
+  // to stop (negative: over it, at the end of the trim's range).
   std::optional<double> loudness;
   std::optional<double> trimDb;
   std::optional<double> shortDb;
   bool clips = false;
+  bool lowHeadroom = false;
   double progress = 0;
 
   static AutoMeasureResult parse(const juce::var& v);

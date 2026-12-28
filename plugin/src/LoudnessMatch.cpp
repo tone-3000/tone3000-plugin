@@ -25,7 +25,6 @@ void LoudnessMatch::prepare(double newSampleRate) {
   sampleRate = newSampleRate > 0.0 ? newSampleRate : 48000.0;
   hopSize = std::max(1, static_cast<int>(std::lround(kHopSeconds * sampleRate)));
   holdSamples = std::max(1, static_cast<int>(std::lround(kInputHoldSeconds * sampleRate)));
-  timeoutHops = static_cast<int>(std::lround(kTimeoutSeconds / kHopSeconds));
 
   {
     const double k = warped(kShelfHz, sampleRate);
@@ -123,7 +122,7 @@ void LoudnessMatch::resetWindow() noexcept {
   hopFill = 0;
   hopEnergy = 0.0;
   hopPeak = 0.0f;
-  hopPlayed = false;
+  inputPlayed.fill(false);
   inputHold = 0;
   peak = 0.0f;
   windowTrim = 0.0f;
@@ -140,11 +139,26 @@ void LoudnessMatch::noteInput(const juce::AudioBuffer<float>& input) noexcept {
     return;
   const int numSamples = input.getNumSamples();
   const int numChannels = juce::jmin(input.getNumChannels(), kMaxChannels);
-  float inputPeak = 0.0f;
-  for (int ch = 0; ch < numChannels; ++ch)
-    inputPeak = std::max(inputPeak, input.getMagnitude(ch, 0, numSamples));
-  if (inputPeak >= kInputFloor)
-    inputHold = holdSamples;
+  int offset = 0;
+  for (int hop = hopsSeen; offset < numSamples && hop < kTimeoutHops; ++hop) {
+    const int chunk = std::min(numSamples - offset, hopSize - (hop == hopsSeen ? hopFill : 0));
+    // Measure the hold from the last played sample, independent of where
+    // the host split this hop across callbacks.
+    int last = -1;
+    for (int ch = 0; ch < numChannels; ++ch) {
+      const auto* x = input.getReadPointer(ch, offset);
+      for (int i = chunk - 1; i > last; --i) {
+        if (std::abs(x[i]) >= kInputFloor) {
+          last = i;
+          break;
+        }
+      }
+    }
+    if (last >= 0 || inputHold > 0)
+      inputPlayed[static_cast<size_t>(hop)] = true;
+    inputHold = std::max(0, (last >= 0 ? last + holdSamples : inputHold) - chunk);
+    offset += chunk;
+  }
 }
 
 void LoudnessMatch::measure(const juce::AudioBuffer<float>& output, float trimInOutput) noexcept {
@@ -189,9 +203,6 @@ void LoudnessMatch::measure(const juce::AudioBuffer<float>& output, float trimIn
       hopEnergy += channelWeight * energy;
       hopPeak = std::max(hopPeak, chunkPeak * static_cast<float>(untrim));
     }
-    if (inputHold > 0)
-      hopPlayed = true;
-    inputHold = std::max(0, inputHold - chunk);
     hopFill += chunk;
     offset += chunk;
     if (hopFill >= hopSize && !finishHop())
@@ -200,7 +211,8 @@ void LoudnessMatch::measure(const juce::AudioBuffer<float>& output, float trimIn
 }
 
 bool LoudnessMatch::finishHop() noexcept {
-  hops[static_cast<size_t>(hopsSeen % kHopsPerBlock)] = {hopEnergy, hopPlayed};
+  hops[static_cast<size_t>(hopsSeen % kHopsPerBlock)] =
+      {hopEnergy, inputPlayed[static_cast<size_t>(hopsSeen)]};
   ++hopsSeen;
   // Every hop's peak counts, played or not: a reverb's late reflection or a
   // long IR's tail peaks after the instrument has gone quiet, and headroom
@@ -208,12 +220,11 @@ bool LoudnessMatch::finishHop() noexcept {
   peak = std::max(peak, hopPeak);
   hopEnergy = 0.0;
   hopPeak = 0.0f;
-  hopPlayed = false;
   hopFill = 0;
 
   // The block ending on this hop counts when the player played through all
   // of it and it clears the absolute gate.
-  if (hopsSeen >= kHopsPerBlock && numBlocks < kMaxBlocks) {
+  if (hopsSeen >= kHopsPerBlock) {
     double energy = 0.0;
     bool played = true;
     for (const auto& hop : hops) {
@@ -231,7 +242,7 @@ bool LoudnessMatch::finishHop() noexcept {
     publish();
     return false;
   }
-  if (hopsSeen >= timeoutHops) {
+  if (hopsSeen >= kTimeoutHops) {
     int running = static_cast<int>(Phase::Listening);
     phase_.compare_exchange_strong(running, static_cast<int>(Phase::TimedOut),
                                    std::memory_order_acq_rel);
