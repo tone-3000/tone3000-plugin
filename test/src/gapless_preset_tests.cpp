@@ -591,7 +591,45 @@ TEST(GaplessPresetTest, LiveCueUsesTheDestinationTierAndRoutingAtTheSplice) {
   EXPECT_FALSE(proc.isSpreadPre());
 }
 
-TEST(GaplessPresetTest, LiveWakesFreshRightGainsWithoutFadingFromZero) {
+TEST(GaplessPresetTest, LiveDoesNotAmplifyAReflectionFromThePreviousCue) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.setNonRealtime(true);
+  proc.prepareToPlay(kFs, kBlock);
+  juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks");
+  left.appendChild(makeIrBlockTree("room", 1, 100, "reverb-ir-mono-test.wav", "space"), nullptr);
+  rig.appendChild(left, nullptr);
+  proc.restoreFromTree(rig);
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+  ASSERT_TRUE(proc.setBlockParam("room", "mix", 1.0f));
+  ASSERT_TRUE(proc.setBlockParam("room", "inputGain", 0.0f));
+  ASSERT_TRUE(proc.setBlockParam("room", "outputGain", 1.0f));
+  const auto target = proc.savePreset("Return")["id"].toString();
+  ASSERT_TRUE(proc.setBlockParam("room", "mix", 0.0f));
+  ASSERT_TRUE(proc.setBlockParam("room", "inputGain", 0.5f));
+  ASSERT_TRUE(proc.setBlockParam("room", "outputGain", 0.5f));
+  ASSERT_TRUE(prepareLive(proc, target).wasOk());
+  std::vector<float> note(32 * kBlock);
+  note.back() = 0.5f;
+  processStereo(proc, note, kBlock);
+  letAudioGoIdle();
+  // The host can echo all the incoming trims before the next callback.
+  // They have not yet been applied to the audio already inside the IR.
+  ASSERT_TRUE(proc.setBlockParam("room", "mix", 1.0f));
+  ASSERT_TRUE(proc.setBlockParam("room", "inputGain", 0.0f));
+  ASSERT_TRUE(proc.setBlockParam("room", "outputGain", 1.0f));
+  ASSERT_TRUE(proc.playLivePreset(target));
+  const auto tail = processStereo(proc, std::vector<float>(96 * kBlock), kBlock).first;
+  float peak = 0;
+  for (size_t i = 32 * kBlock; i < tail.size(); ++i)
+    peak = std::max(peak, std::abs(tail[i]));
+  EXPECT_LT(peak, 1.0e-4f);
+}
+
+void checkLiveRightGains(float inputDb, float outputDb, bool reuse, bool enabled = true) {
   TempPresetDir tmp;
   ChainTestProcessor proc;
   proc.setPresetStoreForTesting(tmp.dir);
@@ -605,17 +643,25 @@ TEST(GaplessPresetTest, LiveWakesFreshRightGainsWithoutFadingFromZero) {
   auto right = snapshot.getChildWithName("RightChainBlocks");
   ASSERT_TRUE(right.isValid());
   auto cab = makeIrBlockTree("right-cab", 8, 800);
-  cab.setProperty("inputGain", 0.6, nullptr);   // +4.8 dB
-  cab.setProperty("outputGain", 0.55, nullptr); // +2.4 dB
-  cab.setProperty("mix", 0.0, nullptr);         // isolate post-mix gain from the IR response
   right.appendChild(cab, nullptr);
+  if (reuse) {
+    const auto unity = store.save("Unity", preset).id;
+    ASSERT_TRUE(prepareLive(proc, unity).wasOk());
+    ASSERT_TRUE(proc.playLivePreset(unity));
+    ASSERT_TRUE(pumpUntilActive(proc, unity));
+    ASSERT_TRUE(proc.isStereoMode());
+  }
+  cab.setProperty("mix", 0.0, nullptr);  // isolate post-mix gain from the IR response
+  cab.setProperty("enabled", enabled, nullptr);
+  cab.setProperty("inputGain", 0.5f + inputDb / 48.0f, nullptr);
+  cab.setProperty("outputGain", 0.5f + outputDb / 48.0f, nullptr);
   const auto stereo = store.save("Stereo", preset).id;
   ASSERT_TRUE(prepareLive(proc, stereo).wasOk());
   ASSERT_TRUE(proc.playLivePreset(stereo));
   ASSERT_TRUE(pumpUntilActive(proc, stereo));
 
-  // Measure before the normal output switch ramp. A zero-start smoother
-  // would cost the first block more than 15 dB at either gain stage.
+  // The block meters precede the output switch ramp. A glide from unity
+  // can expose a cut as a loud burst once the 6 ms fade ends.
   proc.getParameters().getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
   const auto sine = makeSine(kBlock, 250.0, 0.25f);
   juce::AudioBuffer<float> buffer(2, kBlock);
@@ -625,17 +671,21 @@ TEST(GaplessPresetTest, LiveWakesFreshRightGainsWithoutFadingFromZero) {
       buffer.copyFrom(c, 0, sine.data(), kBlock);
     proc.processBlock(buffer, midi);
   };
-  process();
-  const auto first = proc.getMeterLevels()["blocks"]["right-cab"];
-  ASSERT_TRUE(first.isObject());
-  EXPECT_GT(static_cast<float>(first["in"]), -15.0f);
-  EXPECT_GT(static_cast<float>(first["out"]), -15.0f);
-  for (int i = 0; i < 12; ++i)
+  const float sourceDb = juce::Decibels::gainToDecibels(0.25f);
+  for (int i = 0; i < 13; ++i) {
     process();
-  const auto settled = proc.getMeterLevels()["blocks"]["right-cab"];
-  const float inputDb = juce::Decibels::gainToDecibels(0.25f);
-  EXPECT_NEAR(static_cast<float>(settled["in"]), inputDb + 4.8f, 0.1f);
-  EXPECT_NEAR(static_cast<float>(settled["out"]), inputDb + 2.4f, 0.1f);
+    const auto levels = proc.getMeterLevels()["blocks"]["right-cab"];
+    ASSERT_TRUE(levels.isObject());
+    EXPECT_NEAR(static_cast<float>(levels["in"]), enabled ? sourceDb + inputDb : -60.0f, 0.1f) << i;
+    EXPECT_NEAR(static_cast<float>(levels["out"]), enabled ? sourceDb + outputDb : -60.0f, 0.1f) << i;
+  }
+}
+
+TEST(GaplessPresetTest, LiveStartsFreshAndReusedRightBlocksAtSavedTrims) {
+  checkLiveRightGains(4.8f, 2.4f, false);
+  checkLiveRightGains(-12.0f, -24.0f, false);
+  checkLiveRightGains(-12.0f, -24.0f, true);
+  checkLiveRightGains(0.0f, 24.0f, true, false);
 }
 
 // Pause a real model job after it has its result but before it can request
@@ -747,6 +797,70 @@ TEST(GaplessPresetTest, SettingsUndoKeepsThePlayingEngineDuringAModelSwitch) {
   }
   barrier->resume.signal();
   ASSERT_TRUE(waitForChainLoaded(proc));
+}
+
+void checkSupersededCapture(bool firstCapture) {
+  TempPresetDir tmp;
+  ChainTestProcessor proc;
+  proc.setPresetStoreForTesting(tmp.dir);
+  proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+  proc.prepareToPlay(kFs, kBlock);
+  auto tone = juce::JSON::parse(makeIrBlockTree("cab", 2, 101)["toneJson"].toString());
+  auto original = tone["models"][0];
+  const auto initial = tmp.dir.getChildFile("original.wav");
+  ASSERT_TRUE(testFile("cab-ir-test.wav").copyFileTo(initial));
+  original.getDynamicObject()->setProperty("model_url", juce::URL(initial).toString(false));
+  const auto source = tmp.dir.getChildFile("other.wav");
+  ASSERT_TRUE(testFile("cab-ir-test-2.wav").copyFileTo(source));
+  auto other = original.clone();
+  other.getDynamicObject()->setProperty("id", 102);
+  other.getDynamicObject()->setProperty("model_url", juce::URL(source).toString(false));
+
+  std::string blockId;
+  if (firstCapture) {
+    tone.getDynamicObject()->setProperty("models", juce::Array<juce::var>{other});
+  } else {
+    blockId = proc.loadTone(juce::JSON::toString(tone));
+    ASSERT_FALSE(blockId.empty());
+    ASSERT_TRUE(waitForChainLoaded(proc));
+  }
+
+  struct Barrier {
+    juce::WaitableEvent reached, resume{true};
+  };
+  auto barrier = std::make_shared<Barrier>();
+  proc.beforeModelFadeForTesting = [barrier] {
+    barrier->reached.signal();
+    barrier->resume.wait(10000);
+  };
+  const juce::ScopeGuard resume{[&] { barrier->resume.signal(); }};
+  const auto idle = [&] {
+    for (int i = 0; i < 1000 && !proc.loadingPoolIdleForTesting(); ++i)
+      juce::Thread::sleep(10);
+    return proc.loadingPoolIdleForTesting();
+  };
+  if (firstCapture)
+    blockId = proc.loadTone(juce::JSON::toString(tone));
+  else
+    ASSERT_TRUE(proc.switchModel(blockId, 102, other));
+  ASSERT_FALSE(blockId.empty());
+  ASSERT_TRUE(barrier->reached.wait(10000));
+  ASSERT_TRUE(proc.switchModel(blockId, 101, original));
+  barrier->resume.signal();
+  ASSERT_TRUE(idle());
+  EXPECT_EQ(static_cast<int>(proc.getChainState(-1)["chain"][0]["activeModelId"]), 101);
+  ASSERT_TRUE(source.replaceWithText("unreadable as an IR"));
+  ASSERT_TRUE(proc.switchModel(blockId, 102, other));
+  ASSERT_TRUE(idle());
+  const auto active = proc.getChainState(-1)["chain"][0];
+  EXPECT_EQ(static_cast<int>(active["activeModelId"]), 102);
+  EXPECT_TRUE(static_cast<bool>(active["loaded"]));
+  EXPECT_FALSE(static_cast<bool>(active["loadFailed"]));
+}
+
+TEST(GaplessPresetTest, SupersededCaptureStaysCachedForTheSameTone) {
+  checkSupersededCapture(false);
+  checkSupersededCapture(true);
 }
 
 TEST(GaplessPresetTest, LiveSupersedesCachedLoadWithoutReopeningTheCue) {

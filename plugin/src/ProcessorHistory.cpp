@@ -83,7 +83,7 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
       const juce::String modelUrl = modelObj->getProperty("model_url").toString();
       const juce::String modelName = modelObj->getProperty("name").toString();
 
-      // switchModelInBackground prefers the block's in-memory model cache and
+      // loadModelInBackground prefers the block's in-memory model cache and
       // only hits the network when the bytes are gone: ideal for undo/redo.
       queueModelLoad(block, modelUrl, modelName);
       return;
@@ -172,7 +172,17 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     // A settings undo can reuse both the playing engine and its pending
     // replacement. A preset or project owns its own bytes even for the same ids.
     const bool replacePending = block->modelLoading && source != RestoreSource::history;
-    if (modelChanged || !block->loaded || replacePending) {
+    // A gain cut at the input cannot attenuate an old reflection. Use
+    // the staged IR if the incoming settings could expose it at a boost.
+    const auto gain = [](float level) {
+      return juce::Decibels::decibelsToGain((level - 0.5f) * 48.0f);
+    };
+    const bool replaceTail = liveCue && type == ChainBlockType::IR &&
+        (gain(block->inputGainNormalized) < block->inputGainSmoother.getCurrentValue() ||
+         gain(block->outputGainNormalized) > block->outputGainSmoother.getCurrentValue() ||
+         block->mixNormalized > block->mixSmoother.getCurrentValue() ||
+         (block->enabled && block->wetFadeGain.getCurrentValue() < 1.0f));
+    if (modelChanged || !block->loaded || replacePending || replaceTail) {
       block->cancelModelLoad();
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
@@ -225,6 +235,14 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
         queueActiveModelLoad(*block);
     }
 
+    if (liveCue) {
+      // The switch fade is shorter than a knob glide. Reused engines
+      // need the saved trims on the first sample, just like fresh ones.
+      block->inputGainSmoother.setCurrentAndTargetValue(gain(block->inputGainNormalized));
+      block->outputGainSmoother.setCurrentAndTargetValue(gain(block->outputGainNormalized));
+      block->mixSmoother.setCurrentAndTargetValue(juce::jlimit(0.0f, 1.0f, block->mixNormalized));
+      block->wetFadeGain.setCurrentAndTargetValue(block->loaded && block->enabled ? 1.0f : 0.0f);
+    }
     target.push_back(std::move(block));
   }
 
@@ -313,21 +331,8 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // Mirrors setStereoMode: the right chain's engines must be ready before the
   // audio thread starts running them. (The other lanes are always live, so
   // their blocks are prepared as they load, like the Left chain's.)
-  if (snapStereo && !wasStereo) {
-    auto& right = lane(ChainSide::Right);
-    if (!liveCue) {
-      prepareChain(right);
-    } else {
-      // The staged engines are already warm. Match prepareChain's gain
-      // starts so a fresh lane does not ramp up from zero for 50 ms.
-      for (auto& block : right) {
-        if (block->type == ChainBlockType::INSERT)
-          continue;
-        block->inputGainSmoother.setCurrentAndTargetValue(1.0f);
-        block->outputGainSmoother.setCurrentAndTargetValue(1.0f);
-      }
-    }
-  }
+  if (snapStereo && !wasStereo && !liveCue)
+    prepareChain(lane(ChainSide::Right));
 
   // Engines kept by the reconciliation were built for the voice count in
   // force when they loaded. A restore can move the requirement (a stereo

@@ -115,8 +115,15 @@ void UiPrefs::sync() {
 }
 
 juce::StringArray UiPrefs::pullLocked(bool* readFailed) {
-  // Nothing on disk yet (first run): ours is the only copy.
-  if (!file_->getFile().existsAsFile()) return {};
+  // A deleted file cannot confirm an old snapshot. Start ordinary edits
+  // with an empty file so selecting a list cannot restore deleted lists.
+  if (!file_->getFile().existsAsFile()) {
+    const auto removed = file_->getAllProperties().getAllKeys();
+    if (readFailed && !removed.isEmpty()) *readFailed = true;
+    file_->clear();
+    file_->setNeedsToBeSaved(false);
+    return removed;
+  }
   const juce::StringPairArray before = file_->getAllProperties();
   file_->clear();
   if (!file_->reload()) {  // unreadable: keep what we had

@@ -68,6 +68,9 @@ void LiveSet::load() {
         const auto id = slot["id"].toString();
         if (id.isEmpty() || !slot["id"].isString() || !slot["name"].isString()) {
           writable_ = false;
+          // Keep the program number. Only user: and factory: IDs can
+          // resolve, and an empty ID would cancel the preparation.
+          list.slots.push_back({"invalid:", "Invalid preset"});
           continue;
         }
         // A missing file keeps its place and its last known name.

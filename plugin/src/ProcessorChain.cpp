@@ -278,10 +278,7 @@ void TONE3000Processor::queueModelLoad(ChainBlock& block, const juce::String& mo
       ChainBlock::LoadRequest{block.id, block.activeModelId});
   loadingThreadPool.addJob(std::function<void()>(
       [this, load = block.pendingLoad, modelUrl, modelName, newTone] {
-        if (newTone)
-          loadToneInBackground(load, modelUrl, modelName, *newTone);
-        else
-          switchModelInBackground(load, modelUrl, modelName);
+        loadModelInBackground(load, modelUrl, modelName, newTone);
       }));
 }
 
@@ -953,79 +950,16 @@ bool TONE3000Processor::retryModelLoad(const std::string& blockId) {
   return true;
 }
 
-void TONE3000Processor::loadToneInBackground(const ModelLoad& load, const juce::String& modelUrl,
-                                             const juce::String& modelName, ChainBlockType type) {
-  const auto& blockId = load->blockId;
-  const int firstModelId = load->modelId;
-  {
-    juce::ScopedLock lock(chainMutex);
-    if (!findLoadingBlock(load))
-      return;
-  }
-  DBG("[Background] Loading tone for block: " << blockId);
-
-  std::vector<uint8_t> modelData = fetchModelFromUrl(modelUrl);
-  if (modelData.empty()) {
-    DBG("[Background] Failed to fetch model from URL");
-    markBlockLoadFailed(load);
-    return;
-  }
-
-  const juce::String filename =
-      modelName + (type == ChainBlockType::NAM ? ".nam" : ".wav");
-
-  double namSlimSize = 0.0;
-  {
-    juce::ScopedLock lock(chainMutex);
-    ChainBlock* block = findLoadingBlock(load);
-    if (!block)
-      return;
-
-    namSlimSize = block->namSlimSize;
-  }
-
-  PreparedBlockModel prepared = prepareBlockModelOffThread(type, modelData, filename, namSlimSize);
-  const bool applied = prepared.success;
-
-  // A swapped tone's previous engine may still be audibly processing; let
-  // the audio thread fade it out before the outcome is applied. On success
-  // the wet path mutes in place (the dry input is never exposed, see
-  // ChainBlock.h); on failure the block is dropped from processing, so it
-  // glides to bypass, which is what plays afterwards.
-  requestSwapFadeAndWait(blockId, prepared.success, load);
-
-  {
-    juce::ScopedLock lock(chainMutex);
-
-    ChainBlock* block = findLoadingBlock(load);
-    if (!block)
-      return;
-
-    // Commit the bytes with the engine. A superseded or malformed download
-    // must not seed the next cue's offline cache while it is preparing.
-    if (applied)
-      block->modelCache[firstModelId] = std::move(modelData);
-    else
-      block->modelCache.erase(firstModelId);
-
-    applyPreparedModelToChainBlock(*block, type, prepared);
-  }
-  // `prepared` now holds the block's *previous* engines (if any); they are
-  // destroyed here, after the lock; teardown is too heavy to hold it.
-
-  if (applied) {
-    DBG("[Background] Successfully loaded tone for block: " << blockId);
-  }
-}
-
-void TONE3000Processor::switchModelInBackground(const ModelLoad& load, const juce::String& modelUrl,
-                                                const juce::String& modelName) {
+void TONE3000Processor::loadModelInBackground(const ModelLoad& load, const juce::String& modelUrl,
+                                             const juce::String& modelName,
+                                             std::optional<ChainBlockType> newTone) {
   const auto& blockId = load->blockId;
   const int modelId = load->modelId;
-  DBG("[Background] Switching model for block: " << blockId << " to model ID: " << modelId);
+  DBG("[Background] Loading model " << modelId << " for block: " << blockId);
 
   std::vector<uint8_t> modelData;
   bool needsFetch = false;
+  juce::DynamicObject::Ptr sourceTone;
   ChainBlockType blockTypeForPrepare = ChainBlockType::NAM;
   double namSlimSize = 0.0;
 
@@ -1039,15 +973,16 @@ void TONE3000Processor::switchModelInBackground(const ModelLoad& load, const juc
     // Key the prepare off the *tone's* format, not block->type: during an
     // in-flight tone swap the block keeps its previous type (that engine is
     // still processing) while this job builds the new tone's engine.
-    blockTypeForPrepare = toneEngineType(block->toneVar, block->type);
+    blockTypeForPrepare = newTone ? *newTone : toneEngineType(block->toneVar, block->type);
     namSlimSize = block->namSlimSize;
     auto cacheIt = block->modelCache.find(modelId);
 
-    if (cacheIt != block->modelCache.end()) {
+    if (!newTone && cacheIt != block->modelCache.end()) {
       DBG("[Background] Using cached model data");
       modelData = cacheIt->second;
     } else {
       needsFetch = true;
+      sourceTone = block->toneVar.getDynamicObject();
     }
   }
 
@@ -1060,6 +995,13 @@ void TONE3000Processor::switchModelInBackground(const ModelLoad& load, const juc
       markBlockLoadFailed(load);
       return;
     }
+    // Skip a costly prepare if the rig has gone away during the download.
+    juce::ScopedLock lock(chainMutex);
+    auto* current = findBlockById(blockId);
+    if (!current || (current->pendingLoad != load &&
+                     current->toneVar.getDynamicObject() != sourceTone.get()))
+      return;
+    namSlimSize = current->namSlimSize;
   } else {
     // Local-model stash upkeep for cache-hit loads (fetches do their own in
     // fetchModelFromUrl); no-op for catalog URLs.
@@ -1085,14 +1027,23 @@ void TONE3000Processor::switchModelInBackground(const ModelLoad& load, const juc
     juce::ScopedLock lock(chainMutex);
 
     ChainBlock* block = findLoadingBlock(load);
-    if (!block)
+    if (!block) {
+      // Browsing another capture edits this tone in place. A new rig can
+      // reuse both IDs, so only keep valid bytes on the original object.
+      if (applied && sourceTone != nullptr) {
+        auto* current = findBlockById(blockId);
+        if (current && current->activeModelId != modelId &&
+            current->toneVar.getDynamicObject() == sourceTone.get())
+          current->modelCache.try_emplace(modelId, std::move(modelData));
+      }
       return;
+    }
 
     // States saved before the HTTP status check carry cached error bodies.
     if (!applied)
       block->modelCache.erase(modelId);
     else if (needsFetch)
-      block->modelCache[modelId] = modelData;
+      block->modelCache[modelId] = std::move(modelData);
 
     applyPreparedModelToChainBlock(*block, blockTypeForPrepare, prepared);
   }

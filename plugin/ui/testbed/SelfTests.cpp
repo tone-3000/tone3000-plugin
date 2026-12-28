@@ -806,6 +806,17 @@ struct UiPrefsTests : juce::UnitTest {
     a.prefs.set(UiPrefs::kTokens, "B");
     expect(a.heard.isEmpty());
 
+    beginTest("a conditional write cannot recreate deleted preferences from the cache");
+    b.prefs.set("t3k.live.setlists", "[]");
+    expect(file.deleteFile());
+    expect(!a.prefs.replaceIfCurrent(UiPrefs::kTokens, "B", "C"));
+    expect(!file.exists());
+    beginTest("selecting a list after deletion does not restore cached preferences");
+    b.prefs.set("t3k.live.selected", "Friday");
+    Host reopened(file, lock);
+    expectEquals(reopened.prefs.get("t3k.live.selected"), juce::String("Friday"));
+    expect(reopened.prefs.get("t3k.live.setlists").isEmpty());
+    expect(reopened.prefs.get(UiPrefs::kTokens).isEmpty());
     file.deleteFile();
   }
 };
@@ -3463,6 +3474,29 @@ struct LivePerformanceTests : juce::UnitTest {
       expect(!invalid.armed());
       expect(invalid.setTime(0, 100).failed());
       expectEquals(prefs.prefs.get("t3k.live.setlists"), juce::String(bad));
+    }
+
+    beginTest("A malformed slot keeps its program number and fails its offline check");
+    {
+      UiPrefs prefs;
+      prefs.set("t3k.live.selected", "Friday");
+      prefs.set("t3k.live.setlists",
+          R"([{"name":"Friday","programByPosition":true,
+               "slots":[{"id":"factory-1","name":"A"},{},{"id":"user-1","name":"C"}]}])");
+      MockBackend a(live.scenario->data.clone());
+      UiClock clock;
+      ChainStore chain(a, clock);
+      PresetStore bank(a, chain);
+      LiveSet set(a, chain, bank, prefs);
+      expectEquals(set.size(), 3);
+      set.checkAll();
+      expect(LiveScenario::until([&] { return !set.checking() && set.checked() == 3; }));
+      expectEquals(set.failed(), 1);
+      expect(a.liveProgram(1));
+      expect(LiveScenario::until([&] { return set.missed() && set.current() == 0; }));
+      expect(a.liveProgram(2));
+      expect(LiveScenario::until([&] { return set.current() == 2; }));
+      expect(chain.state().preset && chain.state().preset->id == "user-1");
     }
 
     beginTest("An unavailable timed cue leaves the last rig playing and stops the clock");

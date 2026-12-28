@@ -1350,10 +1350,8 @@ private:
   void queueModelLoad(ChainBlock& block, const juce::String& modelUrl,
                       const juce::String& modelName, std::optional<ChainBlockType> newTone = {});
   ChainBlock* findLoadingBlock(const ModelLoad& load);
-  void loadToneInBackground(const ModelLoad& load, const juce::String& modelUrl,
-                            const juce::String& modelName, ChainBlockType type);
-  void switchModelInBackground(const ModelLoad& load, const juce::String& modelUrl,
-                               const juce::String& modelName);
+  void loadModelInBackground(const ModelLoad& load, const juce::String& modelUrl,
+                             const juce::String& modelName, std::optional<ChainBlockType> newTone);
   void markBlockLoadFailed(const ModelLoad& load);
 
   // Chain-domain resampling boundary (see ChainDomain.h).

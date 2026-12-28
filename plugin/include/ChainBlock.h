@@ -205,7 +205,8 @@ struct ChainBlock {
 
   // Each queued job holds its own request until it exits. Block ids and
   // model ids can both recur after a remove, restore or Live cue. Only the
-  // request still attached to this block owns its cache, fade and result.
+  // request still attached to this block owns its fade and result. A late
+  // fetch may only fill a missing cache entry on the same tone object.
   // Read and replace under chainMutex.
   struct LoadRequest {
     std::string blockId;
