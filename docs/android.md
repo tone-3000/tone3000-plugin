@@ -113,6 +113,13 @@ files.
    embedded NAM and IR offline. Test a refused write and verify that no
    success notice appears and a new export can start.
 
+## Saved state
+
+The signal chain on screen is written to the settings file each time the app
+leaves the foreground (`StandaloneStateAutosave`, as on iPad) and read back at
+launch. Android ends an app without telling it, and JUCE's Standalone
+otherwise saves only when a desktop window closes.
+
 ## Audio
 
 Two device types: JUCE's Oboe (AAudio) for everything Android routes, and
