@@ -246,8 +246,14 @@ juce::Result PresetManager::exportBackup(const juce::File& archive, const juce::
         *warning = "Exported. " + plugins.warnings[0];
       else
         *warning = "Exported with warnings. Check plug-in settings.";
-    } else if (warning->length() > 60) {
-      *warning = "Exported with warnings. Check backup.json.";
+    } else {
+      if (warnings.size() > 1) {
+        if (!warning->endsWithChar('.')) *warning += ".";
+        *warning += " See backup.json.";
+      }
+      if (warning->length() > 60)
+        *warning = skippedLists ? "Presets only. Check backup.json for warnings."
+                                : "Exported with warnings. Check backup.json.";
     }
   }
 

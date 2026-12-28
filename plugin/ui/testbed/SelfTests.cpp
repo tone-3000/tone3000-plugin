@@ -901,6 +901,28 @@ struct Tone3000ClientTests : juce::UnitTest {
       expectEquals(other.prefs.getJson(UiPrefs::kTokens)["refresh_token"].toString(), juce::String("rotated"));
     }
 
+    beginTest("refresh tolerates an expiry change and adopts another host's fresh pair");
+    for (bool otherHost : {false, true}) {
+      UiPrefs shared;
+      ScriptedHttp transport;
+      Tone3000Client rotating(transport, shared, "https://api.test", "pk_test");
+      rotating.now = client.now;
+      expect(rotating.setTokens({"old", "spent", 1'000'000}));
+      juce::String native, received;
+      rotating.onTokensUpdated = [&](const Tokens& t) { native = t.access; };
+      transport.answer = [&](const HttpRequest&) {
+        const auto concurrent = otherHost ? Tokens{"other", "winner", 4'600'000} : Tokens{"old", "spent", 0};
+        expect(shared.setJson(UiPrefs::kTokens, concurrent.toVar()));
+        return jsonResponse(200, R"({"access_token":"new","refresh_token":"rotated","expires_in":3600})");
+      };
+      rotating.getAccessToken([&](Result<juce::String> r) { received = r ? *r : juce::String(); });
+      expectEquals(received, juce::String(otherHost ? "other" : "new"));
+      expectEquals(native, received);
+      expectEquals(shared.getJson(UiPrefs::kTokens)["refresh_token"].toString(),
+                   juce::String(otherHost ? "winner" : "rotated"));
+      expectEquals(static_cast<int>(transport.sent.size()), 1);
+    }
+
     beginTest("a late successful refresh cannot undo a sign-out");
     {
       UiPrefs shared;
@@ -931,6 +953,33 @@ struct Tone3000ClientTests : juce::UnitTest {
     expectEquals(static_cast<int>(http.sent.size()), 3);
     expectEquals(http.sent[0].authorization, juce::String("Bearer A2"));
     expectEquals(http.sent[2].authorization, juce::String("Bearer A3"));
+
+    beginTest("a late 401 retries with the pair another editor saved");
+    {
+      juce::TemporaryFile file(".xml");
+      juce::InterProcessLock lock("TONE3000.ui-preferences.test");
+      UiPrefsTests::Host editor(file.getFile(), lock), other(file.getFile(), lock);
+      ScriptedHttp transport;
+      Tone3000Client fetching(transport, editor.prefs, "https://api.test", "pk_test");
+      fetching.now = client.now;
+      expect(fetching.setTokens({"old", "spent", 4'600'000}));
+      juce::String native;
+      fetching.onTokensUpdated = [&](const Tokens& t) { native = t.access; };
+      transport.answer = [&](const HttpRequest& r) {
+        if (transport.sent.size() == 1) {
+          expect(other.prefs.setJson(UiPrefs::kTokens, Tokens{"other", "winner", 4'600'000}.toVar()));
+          return jsonResponse(401, "{}");
+        }
+        return r.headers["Authorization"] == "Bearer other" ? jsonResponse(200, R"({"id":7})")
+                                                             : jsonResponse(400, "{}");
+      };
+      bool received = false;
+      fetching.getUser([&](Result<juce::var> r) { received = r && static_cast<int>((*r)["id"]) == 7; });
+      expect(received && native == "other");
+      expectEquals(static_cast<int>(transport.sent.size()), 2);
+      UiPrefsTests::Host reopened(file.getFile(), lock);
+      expectEquals(reopened.prefs.getJson(UiPrefs::kTokens)["refresh_token"].toString(), juce::String("winner"));
+    }
 
     beginTest("a refresh with no verdict from the server keeps the session");
     {

@@ -462,11 +462,14 @@ TEST(PresetBackupTest, MissingModelAndDeletedSlotKeepTheirPlaceAndWarnWithoutBlo
   juce::String warning;
   ASSERT_TRUE(store.exportBackup(archive, concert(a.id, "user:gone"), &warning).wasOk());
   EXPECT_TRUE(warning.contains("Broken"));
+  EXPECT_TRUE(warning.contains("backup.json"));
+  EXPECT_LE(warning.length(), 60);
   juce::ZipFile zip(archive);
   std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(zip.getIndexOfFileName("backup.json")));
   ASSERT_TRUE(input != nullptr);
   const auto index = juce::JSON::parse(input->readEntireStreamAsString());
   EXPECT_EQ(index["warnings"].size(), 2);
+  EXPECT_TRUE(index["warnings"][0].toString().contains("Broken"));
   EXPECT_TRUE(index["warnings"][1].toString().contains("Festival at position 2"));
   PresetManager dest(tmp.dir.getChildFile("dest"));
   const auto other = dest.save("Chorus", preset(7));
@@ -670,6 +673,11 @@ TEST(PresetBackupTest, PersistentPreferencesRejectConcurrentEditsAndDeletedFiles
     // A different plugin format in this DAW has its own static locks.
     const t3k::StoreLock otherFormat(tmp.dir);
     ASSERT_TRUE(static_cast<bool>(otherFormat));
+    const t3k::StoreLock busy(tmp.dir), notDirectory(path);
+    EXPECT_FALSE(static_cast<bool>(busy));
+    EXPECT_TRUE(busy.retryable());
+    EXPECT_FALSE(static_cast<bool>(notDirectory));
+    EXPECT_FALSE(notDirectory.retryable());
     EXPECT_FALSE(worker.replaceIfCurrent(key, snapshot, "racing edit"));
     EXPECT_EQ(worker.get(key), "old");
   }

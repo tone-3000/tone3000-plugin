@@ -56,17 +56,28 @@ void Tone3000Client::clearTokens() {
 
 bool Tone3000Client::keepRotationIfCurrent() {
   if (!pendingRotation_) return true;
-  const auto rotation = *pendingRotation_;
+  auto rotation = *pendingRotation_;
   const auto next = juce::JSON::toString(rotation.next.toVar(), true);
-  if (prefs_.replaceIfCurrent(UiPrefs::kTokens, rotation.previous, next)) {
-    pendingRotation_.reset();
-    return true;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (prefs_.replaceIfCurrent(UiPrefs::kTokens, rotation.previous, next)) {
+      pendingRotation_.reset();
+      return true;
+    }
+    // A busy store leaves the rotated pair usable in this editor.
+    const auto current = prefs_.get(UiPrefs::kTokens);
+    if (current == rotation.previous) return true;
+    // An older request can mark the same pair expired during refresh.
+    // Retry against that snapshot, still respecting sign-out and other hosts.
+    const auto before = Tokens::fromVar(juce::JSON::parse(rotation.previous));
+    const auto after = Tokens::fromVar(juce::JSON::parse(current));
+    if (!before || !after || before->refresh != after->refresh || before->access != after->access) {
+      pendingRotation_.reset();
+      return false;
+    }
+    rotation.previous = current;
+    pendingRotation_ = rotation;
   }
-  // A sign-out or another host's sign-in takes precedence. A busy or
-  // unwritable file instead leaves the rotated pair usable in this editor.
-  if (prefs_.get(UiPrefs::kTokens) == rotation.previous) return true;
-  pendingRotation_.reset();
-  return false;
+  return true;
 }
 
 void Tone3000Client::getAccessToken(Reply<juce::String> reply) {
@@ -102,7 +113,13 @@ void Tone3000Client::refresh(const juce::String& refreshToken) {
   postTokenForm(form, [this, refreshToken, previous = prefs_.get(UiPrefs::kTokens)](Result<Tokens> result) {
     if (result) {
       pendingRotation_ = Rotation{previous, *result};
-      if (!keepRotationIfCurrent()) return settleRefresh(Result<juce::String>::fail("token_refresh_failed"));
+      if (!keepRotationIfCurrent()) {
+        const auto theirs = tokens();
+        if (!theirs || !fresh(*theirs))
+          return settleRefresh(Result<juce::String>::fail("token_refresh_failed"));
+        if (onTokensUpdated) onTokensUpdated(*theirs);
+        return settleRefresh(Result<juce::String>::ok(theirs->access));
+      }
       if (pendingRotation_) {
         retrySave_.start(1000, [this] { keepRotationIfCurrent(); });
         if (prefs_.onWriteFailed) prefs_.onWriteFailed();
@@ -262,24 +279,34 @@ void Tone3000Client::fetch(const juce::String& path, const juce::String& method,
       return;
     }
     self->bearerRequest(path, method, jsonBody, *token, timeoutMs,
-                        [self, path, method, jsonBody, timeoutMs, cb](HttpResponse first) {
+                        [self, path, method, jsonBody, timeoutMs, sent = *token, cb](HttpResponse first) {
       if (self == nullptr) return;
       if (first.status != 401) {
         cb(Result<HttpResponse>::ok(std::move(first)));
         return;
       }
-      // Retry once: force a refresh by expiring the stored set.
+      // Only expire the rejected token. Another request in this editor
+      // or a different host may already have rotated it.
       auto stored = self->tokens();
       if (!stored) {
         cb(Result<HttpResponse>::ok(std::move(first)));
         return;
       }
-      stored->expiresAtMs = 0;
-      if (self->pendingRotation_ && self->prefs_.get(UiPrefs::kTokens) == self->pendingRotation_->previous) {
-        self->pendingRotation_->next = *stored;
-      } else if (!self->setTokens(*stored)) {
-        cb(Result<HttpResponse>::fail("token_refresh_failed"));
-        return;
+      if (stored->access == sent) {
+        const auto previous = self->prefs_.get(UiPrefs::kTokens);
+        stored->expiresAtMs = 0;
+        if (self->pendingRotation_ && previous == self->pendingRotation_->previous) {
+          self->pendingRotation_->next = *stored;
+        } else if (!self->prefs_.replaceIfCurrent(UiPrefs::kTokens, previous,
+                                                 juce::JSON::toString(stored->toVar(), true))) {
+          if (self->prefs_.get(UiPrefs::kTokens) == previous) {
+            if (self->prefs_.onWriteFailed) self->prefs_.onWriteFailed();
+            cb(Result<HttpResponse>::fail("token_refresh_failed"));
+            return;
+          }
+          const auto current = self->tokens();
+          if (current && self->fresh(*current) && self->onTokensUpdated) self->onTokensUpdated(*current);
+        }
       }
       self->getAccessToken([self, path, method, jsonBody, timeoutMs, cb](Result<juce::String> fresh) {
         if (self == nullptr) return;

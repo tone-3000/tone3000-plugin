@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 #if !JUCE_WINDOWS
+ #include <cerrno>
  #include <fcntl.h>
  #include <sys/file.h>
  #include <unistd.h>
@@ -25,8 +26,10 @@ public:
     if (!dir.isDirectory() && dir.createDirectory().failed()) return;
     fd = ::open(dir.getFullPathName().toRawUTF8(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     held = fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0;
+    if (!held) error = errno;
   }
 
+  bool retryable() const { return error == EWOULDBLOCK || error == EINTR; }
   ~StoreLock() { if (fd >= 0) ::close(fd); }
 #endif
   explicit operator bool() const { return held; }
@@ -36,6 +39,7 @@ private:
   juce::InterProcessLock process;
 #else
   int fd = -1;
+  int error = 0;
 #endif
   bool held = false;
   JUCE_DECLARE_NON_COPYABLE(StoreLock)

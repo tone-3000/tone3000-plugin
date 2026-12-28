@@ -41,7 +41,7 @@ public:
     const auto folder = prefs.file_->getFile().getParentDirectory();
     const auto deadline = juce::Time::getMillisecondCounterHiRes() + kLockTimeoutMs;
     while (!folderLock_.emplace(folder)) {
-      if (juce::Time::getMillisecondCounterHiRes() >= deadline) return;
+      if (!folderLock_->retryable() || juce::Time::getMillisecondCounterHiRes() >= deadline) return;
       juce::Thread::sleep(5);
     }
 #endif
