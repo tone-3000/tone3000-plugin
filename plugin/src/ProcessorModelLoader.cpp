@@ -640,10 +640,19 @@ juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
                                                  const juce::String& firstError, int fileCount,
                                                  const std::string& targetInsertId,
                                                  const juce::File& folder) {
+  if (stashedModels.isEmpty())
+    return localToneError(title, firstError.isNotEmpty() ? firstError : "No loadable files");
+
+  // One block uses a single decoder. Check only files that passed validation
+  // so an unreadable file still doesn't prevent the others from loading.
+  const bool isNam = stashedModels.getReference(0)["model_url"].toString().endsWithIgnoreCase(".nam");
+
   // Identical bytes under two names would collide on the content-derived
   // id (cache key, picker selection); the first name wins.
   juce::Array<juce::var> models;
   for (const auto& model : stashedModels) {
+    if (model["model_url"].toString().endsWithIgnoreCase(".nam") != isNam)
+      return localToneError(title, "Select .nam and .wav files separately.");
     const int modelId = model["id"];
     const bool duplicate =
         std::any_of(models.begin(), models.end(),
@@ -651,13 +660,6 @@ juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
     if (!duplicate)
       models.add(model);
   }
-
-  if (models.isEmpty())
-    return localToneError(title, firstError.isNotEmpty() ? firstError : "No loadable files");
-
-  // Every model in a local tone shares one format (folder loads keep only
-  // the majority extension); the first stash URL names it.
-  const bool isNam = models.getReference(0)["model_url"].toString().endsWithIgnoreCase(".nam");
 
   juce::DynamicObject::Ptr tone = new juce::DynamicObject();
   tone->setProperty("id", 0);

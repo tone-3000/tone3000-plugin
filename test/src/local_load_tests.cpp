@@ -491,6 +491,28 @@ TEST(LocalLoadTest, UrlsLoadMultiSelectInNaturalOrderSkippingBadFiles) {
   dir.deleteRecursively();
 }
 
+TEST(LocalLoadTest, MixedPickerFormatsCannotReplaceThePlayingToneInEitherNameOrder) {
+  TONE3000Processor proc;
+  const auto original = proc.loadLocalTonePath(testFile("a2-amp-cab-test.nam"));
+  const auto id = original["blockId"].toString().toStdString();
+  ASSERT_FALSE(id.empty());
+  ASSERT_TRUE(waitForChainLoaded(proc));
+
+  juce::TemporaryFile temp;
+  const auto dir = temp.getFile();
+  ASSERT_TRUE(dir.createDirectory().wasOk());
+  for (const auto* name : {"amp.nam", "preamp.NAM"}) {
+    const auto nam = dir.getChildFile(name);
+    ASSERT_TRUE(testFile("a2-amp-test.nam").copyFileTo(nam));
+    const auto result = proc.loadLocalToneUrls({juce::URL(nam), juce::URL(testFile("cab-ir-test.wav"))}, id);
+    EXPECT_EQ(result["error"].toString(), "Select .nam and .wav files separately.");
+    const auto block = firstToneBlock(proc);
+    EXPECT_EQ(block["blockId"].toString(), original["blockId"].toString());
+    EXPECT_EQ(block["tone"]["title"].toString(), "a2-amp-cab-test");
+    EXPECT_EQ(block["tone"]["models"].size(), 1);
+  }
+}
+
 TEST(LocalLoadTest, ADelayedDocumentCannotFollowAResetOrReplaceADifferentBlock) {
   TONE3000Processor proc;
   proc.setStereoMode(true);
