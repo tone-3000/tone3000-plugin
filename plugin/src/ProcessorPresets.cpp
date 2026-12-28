@@ -333,14 +333,19 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
     stagedEngines = nullptr;
+    // Keep callbacks from advancing the outgoing trims while the host
+    // handles parameter notifications outside the lock.
+    applyingPresetParameters = true;
     activePresetId = presetId;
     activePresetName = preset.getProperty("name").toString();
     pendingPresetId.clear();
   }
   // Under the mute, after the splice: the outgoing rig never plays with the
   // incoming rig's settings.
+  const float previousInput = paramRefs.inputLevel->load();
+  const float previousOutput = paramRefs.outputLevel->load();
   applyPresetParameters(preset.getChildWithName("Params"));
-  presetGainsPending.store(true);
+  armPresetGains(previousInput, previousOutput);
   // Teardown and host notifications can wait until the rig is audible.
   editFade.releaseWhenChainLoadsSettle();
   retired.clear();

@@ -749,6 +749,7 @@ private:
       shouldn't hold the rig silent), then glides back in on the ready rig.
       Called via ChainEditFade::releaseWhenChainLoadsSettle. */
   void releaseChainEditFadeWhenLoadsSettle();
+  void armPresetGains(float previousInput, float previousOutput);
 
   /** RAII wrapper for the chain-edit fade: fades the chain output to silence
       on construction, lets it glide back on scope exit (after the mutation,
@@ -1169,6 +1170,7 @@ private:
   // smoother is audio-thread-only, the flags are the cross-thread handshake.
   // A preset already fades the whole output. Start its block levels,
   // normalization and master together at their new targets on release.
+  bool applyingPresetParameters = false;  // protected by chainMutex
   std::atomic<bool> presetGainsPending{false};
   float rtInputBeforeHold = -1.0f;  // normalized input before the first muted callback
   bool rtRecallGains = false;  // fixed for the callback, including lane workers

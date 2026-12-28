@@ -719,6 +719,39 @@ static float mainStageGain(float level) {
   return juce::Decibels::decibelsToGain((level - 0.5f) * 48.0f);
 }
 
+void TONE3000Processor::armPresetGains(float previousInput, float previousOutput) {
+  juce::ScopedLock lock(chainMutex);
+  // Walk back from the output. A later boost can amplify an old wet tail
+  // even when a cut before the reverb keeps the new signal at unity.
+  const auto armLane = [&](ChainSide side, bool boosted) {
+    auto& blocks = lane(side);
+    for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+      auto& block = **it;
+      if (block.type == ChainBlockType::INSERT || !block.loaded)
+        continue;
+      const float oldInput = block.inputGainSmoother.getCurrentValue();
+      const float input = mainStageGain(block.inputGainNormalized);
+      const float output = mainStageGain(block.outputGainNormalized);
+      const bool raised = output > block.outputGainSmoother.getCurrentValue();
+      if (block.type == ChainBlockType::IR && (boosted || raised || input < oldInput))
+        block.resetIr();  // A long IR has a worker. Reset off the audio thread.
+      boosted = boosted || (block.enabled && (raised || (block.mixNormalized > 0.0f && input > oldInput)));
+      // Even a muted callback must feed the new levels into cleared IRs.
+      block.inputGainSmoother.setCurrentAndTargetValue(input);
+      block.outputGainSmoother.setCurrentAndTargetValue(output);
+    }
+    return boosted;
+  };
+  const bool master = paramRefs.inputLevel->load() < previousInput ||
+                      paramRefs.outputLevel->load() > previousOutput;
+  const bool tail = armLane(ChainSide::Tail, master);
+  const bool left = armLane(ChainSide::Left, tail);
+  const bool right = armLane(ChainSide::Right, tail);
+  armLane(ChainSide::Head, left || (stereoEnabled.load() && right));
+  applyingPresetParameters = false;
+  presetGainsPending.store(true);
+}
+
 // Stereo input = stereo main bus, minus the standalone case where it isn't
 // really: a mono input device. Pure capability; the input-mode selection
 // doesn't affect it (the UI needs the button to stay visible so the user can
@@ -1929,7 +1962,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // Releasing midway through this callback must never expose an old
   // parameter cache on the new rig. Take the new gains on the next one.
   const bool heldAtEntry = chainEditFadePending.load() && chainEditFadeDone.load();
-  rtRecallGains = !heldAtEntry && presetGainsPending.load() && presetGainsPending.exchange(false);
+  const bool gainsReadyAtEntry = presetGainsPending.load();
+  rtRecallGains = !heldAtEntry && gainsReadyAtEntry && presetGainsPending.exchange(false);
   const float previousInput = cacheInputLevel;
   updateCachedParameters();
   const bool inputCut = cacheInputLevel < previousInput;
@@ -2097,6 +2131,13 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       numChannels >= 2 && stereoOutputDetected.load(std::memory_order_relaxed);
 
   const auto runChainStage = [&] {
+    // A callback already in flight at the splice still has the old input.
+    // Do not feed it into a convolver just cleared for the new preset.
+    if (applyingPresetParameters ||
+        (heldAtEntry && !gainsReadyAtEntry && presetGainsPending.load())) {
+      buffer.clear();
+      return;
+    }
     // Stereo chains follow the mode alone: on a mono rig both lanes still
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.

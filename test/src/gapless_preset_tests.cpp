@@ -429,6 +429,91 @@ TEST(GaplessPresetTest, RecallDoesNotExposeBypassOldBalanceOrAnAmplifiedEqTail) 
   }
 }
 
+TEST(GaplessPresetTest, ReusedWetReverbKeepsItsTailOnlyAtSafeLevels) {
+  for (const juce::String scenario :
+       {"unchanged", "master", "block", "disabled", "downstream", "upstream", "slow host"}) {
+    SCOPED_TRACE(scenario.toStdString());
+    TempPresetDir tmp;
+    ChainTestProcessor proc;
+    proc.setPresetStoreForTesting(tmp.dir);
+    proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+    proc.setNonRealtime(true);
+    proc.prepareToPlay(kFs, kBlock);
+    juce::ValueTree rig("ChainSnapshot"), left("ChainBlocks");
+    // At zero mix only the outer blocks' post-mix trims affect the signal.
+    auto before = makeIrBlockTree("before", 2, 200);
+    auto after = makeIrBlockTree("after", 3, 300);
+    before.setProperty("mix", 0.0f, nullptr);
+    after.setProperty("mix", 0.0f, nullptr);
+    left.appendChild(before, nullptr);
+    left.appendChild(makeIrBlockTree("room", 1, 100, "reverb-ir-mono-test.wav", "space"), nullptr);
+    left.appendChild(after, nullptr);
+    rig.appendChild(left, nullptr);
+    proc.restoreFromTree(rig);
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    proc.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+    const auto setGains = [&](float in, float out) {
+      if (scenario == "master") {
+        proc.parameters.getParameter("inputLevel")->setValueNotifyingHost(in);
+        proc.parameters.getParameter("outputLevel")->setValueNotifyingHost(out);
+      } else if (scenario == "disabled") {
+        EXPECT_TRUE(proc.setBlockParam("room", "enabled", out == 1.0f ? 0.0f : 1.0f));
+        EXPECT_TRUE(proc.setBlockParam("room", "outputGain", out));
+      } else if (scenario == "block") {
+        EXPECT_TRUE(proc.setBlockParam("room", "inputGain", in));
+        EXPECT_TRUE(proc.setBlockParam("room", "outputGain", out));
+      } else if (scenario == "downstream" || scenario == "slow host") {
+        EXPECT_TRUE(proc.setBlockParam("before", "outputGain", in));
+        EXPECT_TRUE(proc.setBlockParam("after", "outputGain", out));
+      } else if (scenario == "upstream") {
+        EXPECT_TRUE(proc.setBlockParam("before", "outputGain", out));
+      }
+    };
+    setGains(0.0f, 1.0f);  // -24 dB in, +24 dB out
+    const auto target = proc.savePreset("Return")["id"].toString();
+    ASSERT_TRUE(target.isNotEmpty());
+    setGains(0.5f, 0.5f);
+    auto* input = proc.parameters.getParameter("inputLevel");
+    if (scenario == "slow host")
+      input->setValueNotifyingHost(0.49f);  // Ensure a notification without a master cut.
+    std::vector<float> excitation(32 * kBlock, 0.0f);
+    excitation.back() = 0.5f;
+    processStereo(proc, excitation, kBlock);
+    letAudioGoIdle();  // Keep the entire impulse response across the splice.
+    struct DuringRecall : juce::AudioProcessorParameter::Listener {
+      explicit DuringRecall(TONE3000Processor& p) : processor(p) {}
+      void parameterGestureChanged(int, bool) override {}
+      void parameterValueChanged(int, float) override {
+        called = true;
+        // More than 50 ms of muted callbacks would finish a knob glide.
+        processStereo(processor, std::vector<float>(12 * kBlock, 0.0f), kBlock);
+      }
+      TONE3000Processor& processor;
+      bool called = false;
+    } listener(proc);
+    if (scenario == "slow host")
+      input->addListener(&listener);
+    const bool loaded = proc.loadPreset(target);
+    if (scenario == "slow host") {
+      input->removeListener(&listener);
+      EXPECT_TRUE(listener.called);
+    }
+    ASSERT_TRUE(loaded);
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    if (scenario == "disabled")
+      ASSERT_TRUE(proc.setBlockParam("room", "enabled", 1.0f));
+    const auto tail = processStereo(proc, std::vector<float>(96 * kBlock, 0.0f), kBlock).first;
+    float peak = 0.0f;
+    // Measure the late reverb after the switch ramp and DC transient.
+    for (size_t i = 32 * kBlock; i < tail.size(); ++i)
+      peak = std::max(peak, std::abs(tail[i]));
+    if (scenario == "unchanged" || scenario == "upstream")
+      EXPECT_GT(peak, 1e-4f);
+    else
+      EXPECT_LT(peak, 1e-4f);
+  }
+}
+
 TEST(GaplessPresetTest, SameRigKeepsTheDcBlockerSettled) {
   TempPresetDir tmp;
   ChainTestProcessor proc;
