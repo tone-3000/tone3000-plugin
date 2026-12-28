@@ -274,7 +274,7 @@ void IrConvolver::reset() noexcept {
     std::fill(channel.spectra.begin(), channel.spectra.end(), 0.0f);
     channel.position = channel.slot = channel.bandsDone = 0;
   }
-  channelsMatch = true;
+  channelsMatch = kernels.size() == 1;
   matchingFrames = 0;
 }
 

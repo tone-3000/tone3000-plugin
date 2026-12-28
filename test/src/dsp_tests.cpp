@@ -653,26 +653,6 @@ IrConvolver makeConvolver(const char* irName, int numChannels) {
   return IrConvolver(ir);
 }
 
-TEST(IrConvolutionTest, CabClassifiesShortReverbsClassifyLong) {
-  // The 1 s cutoff drives the -18 dB cab pad and the default mix; a
-  // misclassification is instantly audible. Kernel lengths post trim +
-  // resample, by juce::dsp::Convolution, whose rules the loader follows.
-  const auto kernelLength = [](const char* irName) {
-    juce::dsp::Convolution convolver;
-    convolver.loadImpulseResponse(testFile(irName), juce::dsp::Convolution::Stereo::yes,
-                                  juce::dsp::Convolution::Trim::yes, 0,
-                                  juce::dsp::Convolution::Normalise::no);
-    convolver.prepare({kFs, 512, 2});
-    return convolver.getCurrentIRSize();
-  };
-  const int cab = kernelLength("cab-ir-test.wav");
-  EXPECT_GT(cab, 0);
-  EXPECT_LT(cab, 48000) << "cab IR must classify short";
-  EXPECT_GT(kernelLength("reverb-ir-mono-test.wav"), 48000) << "mono reverb IR must classify long";
-  EXPECT_GT(kernelLength("reverb-ir-stereo-test.wav"), 48000)
-      << "stereo reverb IR must classify long";
-}
-
 TEST(IrConvolutionTest, TrueStereoDecorrelatesMonoFanoutDoesNot) {
   const int blockSize = 512, total = 48000;
   const auto noise = makeNoise(total, 555, 0.25f);

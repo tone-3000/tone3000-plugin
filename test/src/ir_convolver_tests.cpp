@@ -69,6 +69,7 @@ TEST(IrConvolverTest, MatchesTheDefinitionOfConvolution) {
     const auto out = renderMono(ir, in, 64);
     double worst = 0.0, peak = 0.0;
     for (size_t n = 0; n < in.size(); ++n) {
+      ASSERT_TRUE(std::isfinite(out[n])) << taps << " taps, sample " << n;
       double expected = 0.0;
       for (size_t k = 0; k < std::min(ir.size(), n + 1); ++k)
         expected += static_cast<double>(ir[k]) * in[n - k];
@@ -120,6 +121,8 @@ TEST(IrConvolverTest, StereoIrKeepsItsChannelsApart) {
   const auto out = render(convolver, {in, in}, [] { return 128; });
   EXPECT_EQ(out[0], renderMono(irLeft, in, 128));
   EXPECT_EQ(out[1], renderMono(irRight, in, 128));
+  convolver.reset();
+  EXPECT_EQ(render(convolver, {in, in}, [] { return 73; }), out);
 }
 
 TEST(IrConvolverTest, ResetForgetsEverything) {

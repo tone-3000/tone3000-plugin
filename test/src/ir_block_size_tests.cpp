@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -122,6 +123,42 @@ double fastestOf(int runs, const char* irFile, const juce::String& gear, int pro
 
 }  // namespace
 
+TEST(IrBlockSizeTest, FailedSampleReadNeverInstallsAPartialKernel) {
+  // JUCE's WAV reader zero-pads short files and returns true. Exercise an
+  // actual read failure after a valid header and a usable first tap.
+  struct FailingReader : juce::AudioFormatReader {
+    explicit FailingReader(std::atomic<bool>& called)
+        : AudioFormatReader(nullptr, "test"), readCalled(called) {
+      sampleRate = kFs;
+      lengthInSamples = 64;
+      numChannels = 1;
+    }
+    bool readSamples(int* const* dest, int, int offset, juce::int64, int samples) override {
+      readCalled.store(true);
+      std::fill_n(dest[0] + offset, samples, 0);
+      dest[0][offset] = 1 << 29;
+      return false;
+    }
+    std::atomic<bool>& readCalled;
+  };
+  std::atomic<bool> called{false};
+  ChainTestProcessor proc;
+  proc.irReaderForTesting = std::make_unique<FailingReader>(called);
+  juce::ValueTree snapshot("ChainSnapshot"), lane("ChainBlocks");
+  lane.appendChild(makeIrBlockTree("cab", 1, 100), nullptr);
+  snapshot.appendChild(lane, nullptr);
+  proc.restoreFromTree(snapshot);
+  const auto deadline = juce::Time::getMillisecondCounter() + 10000;
+  while (static_cast<bool>(proc.getChainState(-1)["chain"][0]["modelLoading"]) &&
+         juce::Time::getMillisecondCounter() < deadline)
+    juce::Thread::sleep(5);
+  const auto block = proc.getChainState(-1)["chain"][0];
+  ASSERT_TRUE(called.load());
+  EXPECT_TRUE(static_cast<bool>(block["loadFailed"]));
+  EXPECT_FALSE(static_cast<bool>(block["loaded"]));
+  EXPECT_FALSE(static_cast<bool>(block["modelLoading"]));
+}
+
 TEST(IrBlockSizeTest, IrCpuDoesNotScaleWithPromisedMaxBlockSize) {
   struct Ir {
     const char* file;
@@ -163,8 +200,10 @@ TEST(IrBlockSizeTest, IrSoundIsIndependentOfPromisedAndDeliveredBlockSize) {
     const auto expected = renderLeft(*refProc, in, reference.delivered);
 
     float peak = 0.0f;
-    for (size_t i = settled; i < expected.size(); ++i)
+    for (size_t i = settled; i < expected.size(); ++i) {
+      ASSERT_TRUE(std::isfinite(expected[i])) << irFile << ", reference sample " << i;
       peak = std::max(peak, std::abs(expected[i]));
+    }
     ASSERT_GT(peak, 1e-3f) << irFile << ": reference render is silent";
 
     for (const Host host : others) {
@@ -173,8 +212,10 @@ TEST(IrBlockSizeTest, IrSoundIsIndependentOfPromisedAndDeliveredBlockSize) {
       ASSERT_EQ(actual.size(), expected.size());
 
       float maxDiff = 0.0f;
-      for (size_t i = settled; i < expected.size(); ++i)
+      for (size_t i = settled; i < expected.size(); ++i) {
+        ASSERT_TRUE(std::isfinite(actual[i])) << irFile << ", sample " << i;
         maxDiff = std::max(maxDiff, std::abs(actual[i] - expected[i]));
+      }
       EXPECT_LT(maxDiff, peak * 1e-4f)
           << irFile << ": host promising " << host.promised << " and delivering "
           << host.delivered << " frames renders differently from 64/64 (max diff " << maxDiff
@@ -225,10 +266,14 @@ namespace {
 
 // The left channel a one-IR rig renders against what one
 // juce::dsp::Convolution makes of the same file.
-void expectRenderEqualsJuceConvolution(const char* irFile, const juce::String& gear) {
+void expectRenderEqualsJuceConvolution(const char* irFile, bool expectLong) {
   auto in = makeNoise(2 * static_cast<int>(kFs), 2027, 0.25f);
   in.insert(in.begin(), static_cast<size_t>(kFs), 0.0f);
-  auto proc = makeIrProcessor(irFile, gear, kRealBlock);
+  // Leave gear unset so the real loader must classify the trimmed kernel.
+  auto proc = makeIrProcessor(irFile, {}, kRealBlock);
+  const auto block = proc->getChainState(-1)["chain"][0];
+  ASSERT_TRUE(block.hasProperty("irLong"));
+  EXPECT_EQ(static_cast<bool>(block["irLong"]), expectLong) << irFile;
   proc->parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
   proc->setNonRealtime(true);
   const auto actual = renderLeft(*proc, in, kRealBlock);
@@ -247,10 +292,14 @@ void expectRenderEqualsJuceConvolution(const char* irFile, const juce::String& g
   const size_t settled = static_cast<size_t>(kFs);
   double cross = 0.0, energy = 0.0;
   for (size_t i = settled; i < in.size(); ++i) {
+    ASSERT_TRUE(std::isfinite(actual[i])) << irFile << ", sample " << i;
+    ASSERT_TRUE(std::isfinite(expected[i])) << irFile << ", reference sample " << i;
     cross += double(actual[i]) * expected[i];
     energy += double(expected[i]) * expected[i];
   }
+  ASSERT_GT(energy, 0.0) << irFile;
   const auto gain = static_cast<float>(cross / energy);
+  ASSERT_TRUE(std::isfinite(gain)) << irFile;
   float peak = 0.0f, maxDiff = 0.0f;
   for (size_t i = settled; i < in.size(); ++i) {
     peak = std::max(peak, std::abs(actual[i]));
@@ -263,8 +312,8 @@ void expectRenderEqualsJuceConvolution(const char* irFile, const juce::String& g
 }  // namespace
 
 TEST(IrBlockSizeTest, IrRenderEqualsOneJuceConvolution) {
-  expectRenderEqualsJuceConvolution("reverb-ir-stereo-test.wav", "space");
-  expectRenderEqualsJuceConvolution("cab-ir-test.wav", "cab");
+  expectRenderEqualsJuceConvolution("reverb-ir-stereo-test.wav", true);
+  expectRenderEqualsJuceConvolution("cab-ir-test.wav", false);
 
   // The same cab labelled 44.1 kHz, so that it has to be resampled.
   juce::MemoryBlock wav;
@@ -276,7 +325,7 @@ TEST(IrBlockSizeTest, IrRenderEqualsOneJuceConvolution) {
   wav.copyFrom(&rate, kSampleRateField, sizeof(rate));
   const juce::TemporaryFile resampled("_44k.wav");
   ASSERT_TRUE(resampled.getFile().replaceWithData(wav.getData(), wav.getSize()));
-  expectRenderEqualsJuceConvolution(resampled.getFile().getFullPathName().toRawUTF8(), "cab");
+  expectRenderEqualsJuceConvolution(resampled.getFile().getFullPathName().toRawUTF8(), false);
 }
 
 TEST(IrBlockSizeTest, ReverbTailSurvivesASplitDeviceBuffer) {

@@ -63,6 +63,6 @@ private:
   int partitions = 0;
   std::vector<Kernel> kernels;
   std::array<Channel, 2> channels;
-  bool channelsMatch = true;  // channel 1 is a copy of channel 0 and is not computed
+  bool channelsMatch = kernels.size() == 1;  // only mono kernels can share history
   int matchingFrames = 0;     // while it is computed: how long the inputs have been equal
 };

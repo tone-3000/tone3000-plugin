@@ -423,37 +423,16 @@ juce::var localToneError(const juce::String& title, const juce::String& message)
   return juce::var(err.get());
 }
 
-}  // namespace
-
-float TONE3000Processor::computeIrNormalizationGain(const juce::File& irFile,
-                                                    size_t maxIrFileSamples) {
-  juce::AudioFormatManager formatManager;
-  formatManager.registerBasicFormats();
-  std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(irFile));
-
-  if (!reader || reader->lengthInSamples <= 0 || reader->numChannels <= 0) {
-    return 1.0f;
-  }
-
-  const juce::int64 totalSamples =
-      std::min<juce::int64>(reader->lengthInSamples, static_cast<juce::int64>(maxIrFileSamples));
-  juce::AudioBuffer<float> tmp(static_cast<int>(reader->numChannels),
-                               static_cast<int>(totalSamples));
-  reader->read(&tmp, 0, static_cast<int>(totalSamples), 0, true, true);
-
+// Normalize over all file channels before trim, even though only the first
+// two can feed the convolver. The file-rate length cap has already been applied.
+float computeIrNormalizationGain(const juce::AudioBuffer<float>& fileIr, double fileSampleRate) {
   double sumSquares = 0.0;
-  juce::int64 count = 0;
-  for (int ch = 0; ch < tmp.getNumChannels(); ++ch) {
-    const float* data = tmp.getReadPointer(ch);
-    for (int i = 0; i < tmp.getNumSamples(); ++i) {
+  for (int ch = 0; ch < fileIr.getNumChannels(); ++ch) {
+    const float* data = fileIr.getReadPointer(ch);
+    for (int i = 0; i < fileIr.getNumSamples(); ++i) {
       const float sample = data[i];
       sumSquares += static_cast<double>(sample) * static_cast<double>(sample);
-      ++count;
     }
-  }
-
-  if (count <= 0) {
-    return 1.0f;
   }
 
   // The convolver resamples the IR to the base rate (IR convolution always
@@ -463,8 +442,7 @@ float TONE3000Processor::computeIrNormalizationGain(const juce::File& irFile,
   // fileRate/baseRate. Fold that in so the gain matches what the engine
   // actually convolves regardless of the file's sample rate (a no-op for
   // 48 kHz files).
-  const double rateScale =
-      reader->sampleRate > 0.0 ? reader->sampleRate / kChainBaseSampleRate : 1.0;
+  const double rateScale = fileSampleRate / kChainBaseSampleRate;
   const double l2norm = std::sqrt(sumSquares * rateScale);
   if (!std::isfinite(l2norm) || l2norm <= 0.0) {
     return 1.0f;
@@ -482,6 +460,8 @@ float TONE3000Processor::computeIrNormalizationGain(const juce::File& irFile,
 
   return static_cast<float>(linearClamped);
 }
+
+}  // namespace
 
 juce::var TONE3000Processor::loadLocalTone(const juce::String& title, const juce::var& files,
                                            const std::string& targetInsertId) {
@@ -1124,8 +1104,11 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       juce::AudioFormatManager formatManager;
       formatManager.registerBasicFormats();
       std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(tempFile));
-
-      if (!reader || reader->lengthInSamples <= 0) {
+#ifdef T3K_TEST_FILES_DIR
+      if (irReaderForTesting)
+        reader = std::move(irReaderForTesting);
+#endif
+      if (!reader || reader->lengthInSamples <= 0 || reader->numChannels == 0) {
         juce::Logger::writeToLog("[ModelLoader] Failed to read IR file: " + filename);
         return out;
       }
@@ -1140,8 +1123,14 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       const juce::int64 fileSamplesToLoad = std::min<juce::int64>(
           reader->lengthInSamples, static_cast<juce::int64>(maxIrFileSamples));
       const int irNumChannels = juce::jlimit(1, 2, static_cast<int>(reader->numChannels));
-      juce::AudioBuffer<float> fileIr(irNumChannels, static_cast<int>(fileSamplesToLoad));
-      reader->read(fileIr.getArrayOfWritePointers(), irNumChannels, 0, fileIr.getNumSamples());
+      juce::AudioBuffer<float> fileIr(static_cast<int>(reader->numChannels),
+                                      static_cast<int>(fileSamplesToLoad));
+      if (!reader->read(fileIr.getArrayOfWritePointers(), fileIr.getNumChannels(), 0,
+                        fileIr.getNumSamples())) {
+        juce::Logger::writeToLog("[ModelLoader] Failed to decode IR file: " + filename);
+        return out;
+      }
+      out.irNormalizationGainLinear = computeIrNormalizationGain(fileIr, fileSampleRate);
 
       // A reverb-length IR splits into a head on the audio thread and a tail
       // on its own (IrTail.h). prepare() builds the tail's engine right here
@@ -1201,7 +1190,6 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       out.irNumChannels = irNumChannels;
       out.irLengthBaseSamples = irLengthBaseSamples;
       out.irIsLongByLength = irLengthBaseSamples > kShortIrMaxBaseSamples;
-      out.irNormalizationGainLinear = computeIrNormalizationGain(tempFile, maxIrFileSamples);
 
       juce::Logger::writeToLog(
           "[ModelLoader] IR prepared: " + juce::String(irNumChannels) + " ch, " +

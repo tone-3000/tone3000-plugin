@@ -617,15 +617,15 @@ public:
   // (hint bar, PC numbers, cached session...); see plugin/ui/services/UiPrefs.h.
   static juce::PropertiesFile::Options uiPreferencesOptions();
 
+#ifdef T3K_TEST_FILES_DIR
+  std::unique_ptr<juce::AudioFormatReader> irReaderForTesting;
+#endif
+
 private:
   // One lane of blocks. `lanes` (declared below) holds one per ChainSide.
   using Lane = std::vector<std::unique_ptr<ChainBlock>>;
 
   // Helper methods
-  // Attenuation-only unit-energy gain for an IR file, matched to what the
-  // convolver actually runs (rate-corrected, same length cap). `maxIrFileSamples`
-  // is in the file's own sample rate, like the loader's own cap.
-  float computeIrNormalizationGain(const juce::File& irFile, size_t maxIrFileSamples);
   juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
   
   // Tone loading helpers
