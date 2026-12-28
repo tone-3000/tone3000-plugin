@@ -150,6 +150,13 @@ TEST(MidiMapperTest, NoteOnAlwaysToggles) {
   EXPECT_NE(paramValue(proc, "gateEnabled"), initial);
   proc.midiMapper.processMidi(noteOnEvent(40));
   EXPECT_EQ(paramValue(proc, "gateEnabled"), initial);
+
+  // Notifications run outside the map lock. The second event must still
+  // see the first write when both arrive in one callback.
+  auto pair = noteOnEvent(40);
+  pair.addEvent(juce::MidiMessage::noteOn(1, 40, (juce::uint8)100), 1);
+  proc.midiMapper.processMidi(pair);
+  EXPECT_EQ(paramValue(proc, "gateEnabled"), initial);
 }
 
 TEST(MidiMapperTest, CcOnContinuousParameterIsAbsolute) {
@@ -351,6 +358,36 @@ TEST(MidiExpressionTest, RejectsDamagedRangesAndReadsEarlierSingleEndpointSessio
   range.setProperty("end", 15, nullptr);
   range.setProperty("targetId", "pitchWindow", nullptr);
   expectDropped();
+  for (const char* id : {"block1Power", "dynamicGain"}) {
+    map.setAdvanced(true);
+    EXPECT_FALSE(map.setExpression(id, 11, 40, 65));
+    range.setProperty("targetId", id, nullptr);
+    expectDropped();
+  }
+}
+
+TEST(MidiExpressionTest, CopyCapturesHostWriteBeforeTheNextRender) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  seedStereoChains(proc, {"cab"}, {});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  proc.midiMapper.setAdvanced(true);
+  auto* mix = proc.midiMapper.blockParameter("block1Mix");
+  ASSERT_NE(mix, nullptr);
+  mix->setValueNotifyingHost(0.35f);
+  ASSERT_TRUE(proc.copyChainBlock("cab"));
+  mix->setValueNotifyingHost(0.75f);
+  const auto pasted = proc.pasteChainBlock("left", 1);
+  ASSERT_FALSE(pasted.empty());
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto state = proc.getChainState(-1);
+  const auto* lane = state["chain"].getArray();
+  ASSERT_NE(lane, nullptr);
+  ASSERT_GE(lane->size(), 2);
+  ASSERT_EQ((*lane)[1]["blockId"].toString(), juce::String(pasted));
+  EXPECT_NEAR(static_cast<float>((*lane)[0]["params"]["mix"]), 0.75f, 1e-6f);
+  EXPECT_NEAR(static_cast<float>((*lane)[1]["params"]["mix"]), 0.35f, 1e-6f);
 }
 
 TEST(MidiExpressionTest, RealAudioFollowsBlockMixAndOutputWithoutMessagePump) {
@@ -551,6 +588,99 @@ TEST(MidiAutomationTest, StoppedFlushSurvivesRestoreUntilFirstRender) {
   EXPECT_EQ(unused->getValue(), unused->getDefaultValue());
 }
 
+TEST(MidiAutomationTest, SaveAfterRenderRestoresOnlyUndeliveredHostCommands) {
+  TONE3000Processor proc;
+  auto& map = proc.midiMapper;
+  for (const char* id : {"gateEnabled", "block1Power", "rightBlock2Power", "presetPrevious",
+                         "stereoEnabled", "tuner"})
+    ASSERT_TRUE(map.setCcMapping(id, 25));
+  ASSERT_TRUE(map.setCcMapping("block3Power", 26));
+  auto* program = hostLane(proc, "midiProgram");
+  auto* cc = hostLane(proc, "midiCC25");
+  ASSERT_NE(program, nullptr);
+  ASSERT_NE(cc, nullptr);
+  std::vector<int> programs, steps;
+  std::vector<std::pair<int, bool>> powers;
+  int stereo = 0, tuner = 0;
+  map.onProgramChange = [&](int n) { programs.push_back(n); };
+  map.onBlockPowerToggle = [&](int n, bool right) { powers.emplace_back(n, right); };
+  map.onPresetStep = [&](int delta) { steps.push_back(delta); };
+  map.onStereoToggle = [&] { ++stereo; };
+  map.onTunerToggle = [&] { ++tuner; };
+  auto chase = [&] {
+    program->setValueNotifyingHost(program->getValueForText("5"));
+    cc->setValueNotifyingHost(1.0f);
+    map.processMidi({});
+  };
+  const auto original = paramValue(proc, "gateEnabled");
+  chase();
+  map.processMidi(ccEvent(26, 127));  // a raw stomp must not cross a project restore
+  const auto saved = paramValue(proc, "gateEnabled");
+  ASSERT_NE(saved, original);
+  for (int pass = 0; pass < 2; ++pass) {
+    juce::MemoryBlock session;
+    proc.getStateInformation(session);
+    {
+      const MidiMapper::ScopedAutomationHold hold(map);
+      proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+      pumpMessages();
+      EXPECT_EQ(programs.size(), static_cast<size_t>(pass));
+      EXPECT_EQ(powers.size(), static_cast<size_t>(pass * 2));
+    }
+    chase();
+    pumpMessages();
+    EXPECT_EQ(programs, std::vector<int>({5}));
+    EXPECT_EQ(steps, std::vector<int>({-1}));
+    ASSERT_EQ(powers.size(), 2u);
+    EXPECT_EQ(powers[0], std::make_pair(0, false));
+    EXPECT_EQ(powers[1], std::make_pair(1, true));
+    EXPECT_EQ(stereo, 1);
+    EXPECT_EQ(tuner, 1);
+    EXPECT_EQ(paramValue(proc, "gateEnabled"), saved);
+  }
+}
+
+TEST(MidiAutomationTest, SaveFromFirstPowerListenerKeepsOnlyTheSecondToggle) {
+  ChainTestProcessor proc;
+  proc.setPlayConfigDetails(2, 2, kFs, 512);
+  proc.prepareToPlay(kFs, 512);
+  seedStereoChains(proc, {"first", "second"}, {});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  auto& map = proc.midiMapper;
+  ASSERT_TRUE(map.setCcMapping("block1Power", 25));
+  ASSERT_TRUE(map.setCcMapping("block2Power", 25));
+  auto* lane = hostLane(proc, "midiCC25");
+  ASSERT_NE(lane, nullptr);
+  auto& first = map.powerSlot(false, 0);
+  auto& second = map.powerSlot(false, 1);
+  pumpMessages();
+
+  struct Save : juce::AudioProcessorParameter::Listener {
+    explicit Save(TONE3000Processor& p) : proc(p) {}
+    TONE3000Processor& proc;
+    juce::MemoryBlock session;
+    void parameterValueChanged(int, float) override { proc.getStateInformation(session); }
+    void parameterGestureChanged(int, bool) override {}
+  } save(proc);
+  first.addListener(&save);
+  lane->setValueNotifyingHost(1.0f);
+  map.processMidi({});
+  pumpMessages();
+  first.removeListener(&save);
+  ASSERT_GT(save.session.getSize(), 0u);
+  EXPECT_EQ(first.getValue(), 0.0f);
+  EXPECT_EQ(second.getValue(), 0.0f);
+
+  proc.setStateInformation(save.session.getData(), static_cast<int>(save.session.getSize()));
+  EXPECT_EQ(first.getValue(), 0.0f);
+  EXPECT_EQ(second.getValue(), 1.0f);
+  lane->setValueNotifyingHost(1.0f);  // chase the saved CC
+  map.processMidi({});
+  pumpMessages();
+  EXPECT_EQ(first.getValue(), 0.0f);
+  EXPECT_EQ(second.getValue(), 0.0f);
+}
+
 TEST(MidiAutomationTest, ChasingASavedHighCcDoesNotPressTheSwitchAgain) {
   TONE3000Processor proc;
   ASSERT_TRUE(proc.midiMapper.setCcMapping("gateEnabled", 25));
@@ -679,7 +809,7 @@ TEST(MidiAutomationTest, InactiveAndSharedPowerPositionsCannotStealAnotherBlock)
   EXPECT_EQ(shared->getValue(), 1.0f);
 }
 
-TEST(MidiMapperTest, ProgramChangeDeliversProgramNumber) {
+TEST(MidiMapperTest, LastProgramInTheBufferWins) {
   // Program changes need no mapping. Observe the delivery instead of loading
   // real presets (the processor's hook indexes the on-disk list; the
   // PresetManager tests pin that user presets lead that list).
@@ -688,6 +818,7 @@ TEST(MidiMapperTest, ProgramChangeDeliversProgramNumber) {
   proc.midiMapper.onProgramChange = [&programs](int program) { programs.push_back(program); };
 
   juce::MidiBuffer midi;
+  midi.addEvent(juce::MidiMessage::programChange(1, 3), 0);
   midi.addEvent(juce::MidiMessage::programChange(1, 5), 0);
   proc.midiMapper.processMidi(midi);
   pumpMessages();

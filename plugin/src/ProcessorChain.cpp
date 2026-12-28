@@ -466,6 +466,7 @@ bool TONE3000Processor::copyChainBlock(const std::string& blockId) {
     return false;
   }
 
+  exchangeBlockExpression();  // Include host edits made while transport is stopped.
   // A self-contained snapshot, not a reference: the same per-block tree the
   // undo/preset paths persist, plus the in-memory model bytes so a later
   // paste comes up offline. Copying never touches the chain, so no history
@@ -1536,6 +1537,7 @@ void TONE3000Processor::setStereoMode(bool enabled) {
 
   auto& right = lane(ChainSide::Right);
   stereoEnabled.store(enabled);
+  midiMapper.stereoApplied();
 
   if (!enabled)
     pendingAddSide = ChainSide::Left;
@@ -1776,17 +1778,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
                                 : juce::String());
 
   if (param == "enabled") {
-    block->enabled = value > 0.5;
-    auto* power = exchangeBlockExpression(BlockSync::mirrorPower, block);
-    bumpChainRevision();
-    if (power != nullptr) {
-      // Only a user edit is a gesture. Never call back into a host under
-      // the chain lock or echo an automation write during rendering.
-      juce::ScopedUnlock unlock(chainMutex);
-      power->beginChangeGesture();
-      power->sendValueChangedMessageToListeners(power->getValue());
-      power->endChangeGesture();
-    }
+    setBlockPower(*block, value > 0.5);
     return true;
   } else if (param == "normalize") {
     block->normalizeEnabled = value > 0.5;
@@ -1930,35 +1922,40 @@ juce::RangedAudioParameter* TONE3000Processor::exchangeBlockExpression(
   return feedback;
 }
 
+void TONE3000Processor::setBlockPower(ChainBlock& block, bool enabled) {
+  block.enabled = enabled;
+  auto* power = exchangeBlockExpression(BlockSync::mirrorPower, &block);
+  bumpChainRevision();
+  if (power != nullptr) {
+    // Never call back into a host under the chain lock.
+    juce::ScopedUnlock unlock(chainMutex);
+    power->beginChangeGesture();
+    power->sendValueChangedMessageToListeners(power->getValue());
+    power->endChangeGesture();
+  }
+}
+
 bool TONE3000Processor::toggleBlockPower(int position, bool rightLane) {
+  juce::ScopedLock lock(chainMutex);
+  midiMapper.powerApplied(position, rightLane);
   // The Right chain only processes in stereo mode; a mapped right-block
   // stomp outside it must not edit chain state the user can't see.
   if (rightLane && !isStereoMode())
     return false;
 
-  // Resolve the position to a block id under the lock, then route through
-  // setBlockParam so a MIDI stomp is exactly a UI power click: undoable,
-  // revision-bumped, same validation. Positions count the tone blocks of
-  // that side's signal path: the head, the chain, the tail.
-  std::string blockId;
-  bool enabled = false;
-  {
-    juce::ScopedLock lock(chainMutex);
-    exchangeBlockExpression();
-    int seen = 0;
-    for (const ChainSide side :
-         {ChainSide::Head, rightLane ? ChainSide::Right : ChainSide::Left, ChainSide::Tail}) {
-      for (const auto& block : lane(side)) {
-        if (block->type == ChainBlockType::INSERT || seen++ != position)
-          continue;
-        blockId = block->id;
-        enabled = block->enabled;
-      }
+  exchangeBlockExpression();
+  int seen = 0;
+  for (const ChainSide side :
+       {ChainSide::Head, rightLane ? ChainSide::Right : ChainSide::Left, ChainSide::Tail}) {
+    for (const auto& block : lane(side)) {
+      if (block->type == ChainBlockType::INSERT || seen++ != position)
+        continue;
+      pushChainHistory();
+      setBlockPower(*block, !block->enabled);
+      return true;
     }
   }
-  if (blockId.empty())
-    return false;  // path shorter than the mapped slot
-  return setBlockParam(blockId, "enabled", enabled ? 0.0 : 1.0);
+  return false;  // path shorter than the mapped slot
 }
 
 // ####################

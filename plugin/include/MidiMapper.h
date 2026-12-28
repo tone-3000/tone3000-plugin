@@ -61,7 +61,7 @@
  * changes, preset steps, and block-power / stereo toggles (chain edits take
  * the chain lock and are undoable, so they must never run on the audio
  * thread). Pending toggles are parity-coalesced (XOR per block, a flip
- * counter for stereo, a signed step sum for presets), so two stomps before
+ * bit for stereo, a signed step sum for presets), so two stomps before
  * the async hop still net out to the right state.
  */
 class MidiMapper : private juce::AsyncUpdater {
@@ -108,7 +108,11 @@ public:
   bool setExpression(const juce::String& targetId, int ccNumber, int start, int end);
 
   // Plugin state.
-  juce::ValueTree toValueTree() const;
+  juce::ValueTree toValueTree(int stagedProgram = -1) const;
+  // Commit a deferred edit under the same chain lock used by a project save.
+  void powerApplied(int position, bool right);
+  void stereoApplied();
+  bool presetAccepted();
   /** Replaces the whole map (an invalid/missing tree clears it; a project
       without mappings must not inherit the previous session's). Unknown
       target ids are dropped. Safe off the message thread. */
@@ -123,7 +127,7 @@ public:
     }
     ~ScopedAutomationHold() {
       const juce::SpinLock::ScopedLockType lock(mapper.mapLock);
-      --mapper.automationHolds;
+      if (--mapper.automationHolds == 0) mapper.triggerAsyncUpdate();
     }
   private:
     MidiMapper& mapper;
@@ -206,6 +210,7 @@ private:
   void replaceMapping(Mapping mapping, bool preserveRange);
   void applyEvent(Mapping& mapping, int value, bool fromHost = false);
   void processAutomation();
+  void publishWrites();
 
   /** All deferred work lands here on the message thread: commit a pending
       learn capture, deliver program changes and block toggles, and fire
@@ -233,7 +238,7 @@ private:
   int automationHolds = 0;  // under mapLock
   // Audio-thread scratch. Notify mapped targets after releasing mapLock.
   struct Write { juce::RangedAudioParameter* target; float value; };
-  std::vector<Write> automationWrites;
+  std::vector<Write> writes;
   std::atomic<bool> advanced{false};
   std::atomic<int> channelFilter{0};  // 0 = omni
 
@@ -245,14 +250,16 @@ private:
   std::atomic<int> capturedNumber{-1};  // -1 = nothing captured
   juce::String learnTargetId;
 
-  // Audio → message thread deliveries (see class comment).
-  std::atomic<int> pendingProgram{-1};  // last PC wins
-  // XOR-coalesced block-power toggles, bit = block position, one mask per lane.
-  std::atomic<juce::uint64> pendingBlockToggles{0};
-  std::atomic<juce::uint64> pendingRightBlockToggles{0};
-  std::atomic<int> pendingStereoToggles{0};  // flip count; parity applies
-  std::atomic<int> pendingTunerToggles{0};   // flip count; parity applies
-  std::atomic<int> pendingPresetSteps{0};    // signed sum of ±1 steps
+  // Under mapLock. Only host automation travels with a project. A raw
+  // footswitch press still coalesces with it during live playback.
+  struct Commands {
+    int program = -1;
+    juce::uint64 left = 0, right = 0;  // one power bit per block position
+    bool stereo = false, tuner = false;
+    int steps = 0;
+  };
+  Commands pendingHost, pendingMidi, deliveringHost;
+  bool deliveringSteps = false;  // message thread only
   std::atomic<bool> mapDirty{false};                 // gate for onChanged
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MidiMapper)

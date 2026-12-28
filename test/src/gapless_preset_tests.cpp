@@ -222,6 +222,55 @@ TEST(GaplessPresetTest, LiveSwitchMutesOnlyForTheSplice) {
   EXPECT_GT(*std::min_element(tail.begin(), tail.end()), 1e-4f);
 }
 
+TEST(GaplessPresetTest, SaveWhileHostSelectionBuildsRestoresItsDestination) {
+  for (const bool step : {false, true}) {
+    SCOPED_TRACE(step);
+    TempPresetDir tmp;
+    ChainTestProcessor proc;
+    proc.setPresetStoreForTesting(tmp.dir);
+    proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+    proc.prepareToPlay(kFs, kBlock);
+    const auto a = saveRigAsPreset(proc, "A", 1, "a2-amp-test.nam", "cab-ir-test.wav");
+    const auto b = saveRigAsPreset(proc, "B", 3, "a2-am-test-2.nam", "cab-ir-test-2.wav");
+    ASSERT_TRUE(proc.loadPreset(a));
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    if (step)
+      ASSERT_TRUE(proc.midiMapper.setCcMapping("presetNext", 25));
+    juce::RangedAudioParameter* lane = nullptr;
+    for (auto* p : static_cast<juce::AudioProcessor&>(proc).getParameters())
+      if (auto* param = dynamic_cast<juce::RangedAudioParameter*>(p);
+          param && param->paramID == (step ? "midiCC25" : "midiProgram"))
+        lane = param;
+    ASSERT_NE(lane, nullptr);
+    const auto value = lane->getValueForText(step ? "127" : "1");
+
+    // Take the snapshot just after the real selection, before the message
+    // thread can splice in B, even if its engines finish immediately.
+    juce::MemoryBlock session;
+    auto& handler = step ? proc.midiMapper.onPresetStep : proc.midiMapper.onProgramChange;
+    const auto select = handler;
+    handler = [&](int n) {
+      select(n);
+      EXPECT_EQ(activePresetId(proc), a);
+      proc.getStateInformation(session);
+    };
+    {
+      AudioRunner audio(proc);
+      lane->setValueNotifyingHost(value);
+      ASSERT_TRUE(pumpUntilActive(proc, b));
+    }
+    handler = select;
+    ASSERT_GT(session.getSize(), 0u);
+    proc.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+    ASSERT_EQ(activePresetId(proc), a);
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    lane->setValueNotifyingHost(value);
+    proc.midiMapper.processMidi({});
+    ASSERT_TRUE(pumpUntilActive(proc, b));
+    EXPECT_EQ(proc.getCurrentProgram(), 1);
+  }
+}
+
 TEST(GaplessPresetTest, NewerSwitchSupersedesOneStillBuilding) {
   TempPresetDir tmp;
   ChainTestProcessor proc;

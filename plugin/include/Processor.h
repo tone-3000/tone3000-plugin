@@ -1016,8 +1016,11 @@ private:
   // loads. No-op when the lane is shorter than N, and for the Right lane
   // outside stereo mode, so an inert lane is never edited invisibly.
   bool toggleBlockPower(int position, bool rightLane);
+  // Caller holds chainMutex and has recorded the edit in history.
+  void setBlockPower(ChainBlock& block, bool enabled);
 
   // Preset internals (ProcessorPresets.cpp).
+  bool requestPreset(const juce::String& presetId, int midiIndex);
   // The faceplate parameters a preset carries. Explicitly scoped: rig
   // calibration (calibrateInput, inputCalibrationLevel) and the global
   // loudness target (targetLoudness) describe the user's setup, not the
@@ -1251,6 +1254,7 @@ private:
   // The preset a staged switch is heading for, empty when none is in
   // flight. Guarded by chainMutex, like activePresetId.
   juce::String pendingPresetId;
+  int stagedAutomationProgram = -1;  // host selection waiting for its engines
   // The preset the next relative step or program echo should measure from:
   // the one being switched to, else the active one. Call with chainMutex held.
   const juce::String& targetPresetId() const {

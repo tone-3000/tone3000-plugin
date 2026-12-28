@@ -301,10 +301,10 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   state.setProperty("editorScale", editorScale.load(), nullptr);
   state.setProperty("editorStretch", editorStretch.load(), nullptr);
   state.setProperty("editorExtraHeight", editorExtraHeight.load(), nullptr);
-  state.appendChild(midiMapper.toValueTree(), nullptr);
 
   {
     juce::ScopedLock lock(chainMutex);
+    state.appendChild(midiMapper.toValueTree(stagedAutomationProgram), nullptr);
     exchangeBlockExpression();
     state.setProperty("activePresetId", activePresetId, nullptr);
     state.setProperty("activePresetName", activePresetName, nullptr);

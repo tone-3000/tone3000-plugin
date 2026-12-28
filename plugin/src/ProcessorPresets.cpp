@@ -132,7 +132,7 @@ bool TONE3000Processor::loadPresetAtIndex(int index) {
   const auto presets = presetManager.list();
   if (index < 0 || index >= static_cast<int>(presets.size()))
     return false;  // controller sent a program beyond the list: ignore
-  return loadPreset(presets[static_cast<size_t>(index)].id);
+  return requestPreset(presets[static_cast<size_t>(index)].id, index);
 }
 
 bool TONE3000Processor::stepPreset(int delta) {
@@ -161,7 +161,7 @@ bool TONE3000Processor::stepPreset(int delta) {
   // the last.
   const int next = index < 0 ? (delta > 0 ? 0 : count - 1)
                              : ((index + delta) % count + count) % count;
-  return loadPreset(presets[static_cast<size_t>(next)].id);
+  return requestPreset(presets[static_cast<size_t>(next)].id, next);
 }
 
 // #############################
@@ -188,22 +188,31 @@ bool TONE3000Processor::stepPreset(int delta) {
 // has nothing to keep playing and applies at once.
 
 bool TONE3000Processor::loadPreset(const juce::String& presetId) {
+  return requestPreset(presetId, -1);
+}
+
+bool TONE3000Processor::requestPreset(const juce::String& presetId, int midiIndex) {
   const juce::ValueTree preset = presetManager.load(presetId);
   const juce::ValueTree snapshot = preset.getChildWithName("ChainSnapshot");
   if (!snapshot.isValid())
     return false;
 
   auto staged = std::make_shared<StagedPreset>();
-  staged->generation = supersedeStagedPreset();
   staged->presetId = presetId;
   staged->preset = preset;
   staged->requestedAtMs = juce::Time::getMillisecondCounter();
 
   const bool rigIsPlaying = isAudioActive() && !isNonRealtime() &&
                             juce::MessageManager::getInstanceWithoutCreating() != nullptr;
-  if (rigIsPlaying) {
+  {
     juce::ScopedLock lock(chainMutex);
-    staged->engines = planStagedEngines(snapshot);
+    staged->generation = supersedeStagedPreset();
+    // A mapped step has already resolved its destination. Remember that
+    // program until the new chain replaces the one a save would capture.
+    if (midiIndex >= 0 && midiMapper.presetAccepted())
+      stagedAutomationProgram = midiIndex;
+    if (rigIsPlaying)
+      staged->engines = planStagedEngines(snapshot);
     if (!staged->engines.empty())
       pendingPresetId = presetId;
   }
@@ -320,6 +329,7 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
 int TONE3000Processor::supersedeStagedPreset() {
   juce::ScopedLock lock(chainMutex);
   pendingPresetId.clear();
+  stagedAutomationProgram = -1;
   return presetStageGeneration.fetch_add(1) + 1;
 }
 
@@ -339,6 +349,7 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     activePresetId = presetId;
     activePresetName = preset.getProperty("name").toString();
     pendingPresetId.clear();
+    stagedAutomationProgram = -1;
   }
   retired.clear();
 

@@ -83,8 +83,9 @@ void MidiMapper::installBlockParameters(juce::AudioProcessor& owner) {
     group->addChild(std::move(lane));
   }
   owner.addParameterGroup(std::move(group));
-  // A mapping has one source per target and produces at most one write per buffer.
-  automationWrites.reserve(static_cast<size_t>(owner.getParameters().size()));
+  // One source per target, hence at most one write per parameter per
+  // automation pass or MIDI event.
+  writes.reserve(static_cast<size_t>(owner.getParameters().size()));
 }
 
 juce::RangedAudioParameter* MidiMapper::blockParameter(const juce::String& id) const {
@@ -140,10 +141,7 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
       if (lock.isLocked() && automationHolds == 0 && automationDirty.exchange(false))
         processAutomation();
     }
-    // A listener can synchronously ask for a project snapshot.
-    for (const auto& write : automationWrites)
-      write.target->setValueNotifyingHost(write.value);
-    automationWrites.clear();
+    publishWrites();
   }
   if (midi.isEmpty()) return;
 
@@ -167,37 +165,52 @@ void MidiMapper::processMidi(const juce::MidiBuffer& midi) {
     return;
   }
 
-  const juce::SpinLock::ScopedTryLockType tryLock(mapLock);
-  if (!tryLock.isLocked())
-    return;  // rare contended edit: drop one buffer of MIDI, never block audio
-
-  for (const auto metadata : midi) {
-    const auto msg = metadata.getMessage();
-    if (channel != 0 && msg.getChannel() != channel)
-      continue;
-
-    // Program changes switch presets: always live, no mapping needed.
-    if (msg.isProgramChange()) {
-      pendingProgram.store(msg.getProgramChangeNumber());
-      triggerAsyncUpdate();
-      continue;
+  auto next = midi.begin();
+  while (next != midi.end()) {
+    {
+      const juce::SpinLock::ScopedTryLockType tryLock(mapLock);
+      if (!tryLock.isLocked())
+        return;  // never block audio on a map edit
+      // Keep consecutive deferred events together. Only a parameter write
+      // needs to release the map before processing the next message.
+      while (next != midi.end() && writes.empty()) {
+        const auto msg = (*next).getMessage();
+        ++next;
+        if (channel != 0 && msg.getChannel() != channel)
+          continue;
+        if (msg.isProgramChange()) {
+          pendingHost.program = -1;  // last program wins across both sources
+          pendingMidi.program = msg.getProgramChangeNumber();
+          triggerAsyncUpdate();
+          continue;
+        }
+        if (!msg.isController() && !msg.isNoteOn())
+          continue;
+        const auto source = msg.isController() ? Source::cc : Source::note;
+        const int number = msg.isController() ? msg.getControllerNumber() : msg.getNoteNumber();
+        for (auto& mapping : mappings)
+          if (mapping.source == source && mapping.number == number)
+            applyEvent(mapping, msg.isController() ? msg.getControllerValue() : 0);
+      }
     }
-
-    if (!msg.isController() && !msg.isNoteOn())
-      continue;
-    const auto source = msg.isController() ? Source::cc : Source::note;
-    const int number = msg.isController() ? msg.getControllerNumber() : msg.getNoteNumber();
-    for (auto& mapping : mappings)
-      if (mapping.source == source && mapping.number == number)
-        applyEvent(mapping, msg.isController() ? msg.getControllerValue() : 0);
+    publishWrites();  // the next event may toggle the same parameter
   }
+}
+
+void MidiMapper::publishWrites() {
+  // A listener can synchronously save the chain and map. Never call it
+  // with mapLock held, including for raw MIDI.
+  for (const auto& write : writes)
+    write.target->setValueNotifyingHost(write.value);
+  writes.clear();
 }
 
 void MidiMapper::processAutomation() {
   // Automation has no MIDI channel and must never complete MIDI Learn.
   bool press = false;
   if (const int program = programLane->take(press); program >= 0) {
-    pendingProgram.store(program);
+    pendingMidi.program = -1;
+    pendingHost.program = program;
     triggerAsyncUpdate();
   }
   for (size_t i = 0; i < ccLanes.size(); ++i) {
@@ -217,10 +230,8 @@ void MidiMapper::applyEvent(Mapping& mapping, int ccValue, bool fromHost) {
   if (!advanced.load() && (mapping.positional || mapping.start != 0 || mapping.end != 100))
     return;
   const auto write = [&](float value) {
-    if (!fromHost)
-      mapping.param->setValueNotifyingHost(value);
-    else if (automationWrites.size() < automationWrites.capacity())
-      automationWrites.push_back({mapping.param, value});
+    if (writes.size() < writes.capacity())
+      writes.push_back({mapping.param, value});
   };
   if (mapping.toggle) {
     // Note-ons always fire. For CCs, detect a *press*: any value ≥ 64, or a
@@ -235,29 +246,27 @@ void MidiMapper::applyEvent(Mapping& mapping, int ccValue, bool fromHost) {
       if (!press)
         return;
     }
+    auto& pending = fromHost ? pendingHost : pendingMidi;
     switch (mapping.kind) {
       case Kind::blockPower:
         // Block enable is a locked, undoable chain edit, so hop to the message
         // thread. XOR keeps rapid double-stomps parity-correct if they land
         // before the async update runs.
-        (mapping.rightBlock ? pendingRightBlockToggles : pendingBlockToggles)
-            .fetch_xor(juce::uint64(1) << mapping.blockIndex);
+        (mapping.rightBlock ? pending.right : pending.left) ^= juce::uint64(1) << mapping.blockIndex;
         triggerAsyncUpdate();
         return;
       case Kind::stereoMode:
-        // Same deferral as block powers; a flip counter's parity is the XOR
-        // equivalent for a single toggle.
-        pendingStereoToggles.fetch_add(1);
+        pending.stereo = !pending.stereo;
         triggerAsyncUpdate();
         return;
       case Kind::tuner:
-        pendingTunerToggles.fetch_add(1);
+        pending.tuner = !pending.tuner;
         triggerAsyncUpdate();
         return;
       case Kind::presetStep:
         // Preset loads are heavyweight message-thread work; the signed sum
         // nets rapid prev/next stomps to the right landing spot.
-        pendingPresetSteps.fetch_add(mapping.presetDelta);
+        pending.steps += mapping.presetDelta;
         triggerAsyncUpdate();
         return;
       case Kind::parameter: {
@@ -353,7 +362,7 @@ bool MidiMapper::setExpression(const juce::String& targetId, int ccNumber, int s
       start < 0 || start > 100 || end < 0 || end > 100)
     return false;
   auto mapping = makeMapping(targetId, Source::cc, ccNumber);
-  if (mapping.toggle || !mapping.param->isAutomatable()) return false;
+  if (mapping.toggle || mapping.param == nullptr || !mapping.param->isAutomatable()) return false;
   mapping.start = start;
   mapping.end = end;
   replaceMapping(std::move(mapping), false);
@@ -411,6 +420,22 @@ void MidiMapper::notifyChanged() {
   triggerAsyncUpdate();
 }
 
+void MidiMapper::powerApplied(int position, bool right) {
+  const juce::SpinLock::ScopedLockType lock(mapLock);
+  (right ? deliveringHost.right : deliveringHost.left) &= ~(juce::uint64(1) << position);
+}
+
+void MidiMapper::stereoApplied() {
+  const juce::SpinLock::ScopedLockType lock(mapLock);
+  deliveringHost.stereo = false;
+}
+
+bool MidiMapper::presetAccepted() {
+  const juce::SpinLock::ScopedLockType lock(mapLock);
+  return deliveringSteps ? std::exchange(deliveringHost.steps, 0) != 0
+                         : std::exchange(deliveringHost.program, -1) >= 0;
+}
+
 void MidiMapper::handleAsyncUpdate() {
   // Keep the host's controller cache in sync after a user rearranges the
   // chain, undoes an edit or selects a preset. No gesture for these mirrors.
@@ -430,28 +455,54 @@ void MidiMapper::handleAsyncUpdate() {
   }
 
   // 2. Deliver deferred performance events (presets, block powers).
-  const int program = pendingProgram.exchange(-1);
+  Commands host, midi;
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    if (automationHolds != 0) return;  // final hold release schedules delivery
+    host = std::exchange(pendingHost, {});
+    midi = std::exchange(pendingMidi, {});
+    // A host listener can save synchronously between two edits. Keep the
+    // rest of this batch visible, separate from new audio-thread presses.
+    deliveringHost = host;
+    deliveringHost.left &= ~midi.left;
+    deliveringHost.right &= ~midi.right;
+    if (midi.stereo) deliveringHost.stereo = false;
+    if (midi.tuner) deliveringHost.tuner = false;
+    if (host.steps + midi.steps == 0) deliveringHost.steps = 0;
+  }
+  const int program = host.program >= 0 ? host.program : midi.program;
   if (program >= 0 && onProgramChange)
     onProgramChange(program);
 
-  auto toggles = pendingBlockToggles.exchange(0);
+  auto toggles = host.left ^ midi.left;
   for (int index = 0; toggles != 0; ++index, toggles >>= 1)
     if ((toggles & 1) != 0 && onBlockPowerToggle)
       onBlockPowerToggle(index, false);
 
-  auto rightToggles = pendingRightBlockToggles.exchange(0);
+  auto rightToggles = host.right ^ midi.right;
   for (int index = 0; rightToggles != 0; ++index, rightToggles >>= 1)
     if ((rightToggles & 1) != 0 && onBlockPowerToggle)
       onBlockPowerToggle(index, true);
 
-  if (pendingStereoToggles.exchange(0) % 2 != 0 && onStereoToggle)
+  if (host.stereo != midi.stereo && onStereoToggle)
     onStereoToggle();
 
-  if (pendingTunerToggles.exchange(0) % 2 != 0 && onTunerToggle)
+  if (host.tuner != midi.tuner && onTunerToggle) {
+    if (host.tuner) {
+      const juce::SpinLock::ScopedLockType lock(mapLock);
+      deliveringHost.tuner = false;
+    }
     onTunerToggle();
+  }
 
-  if (const int steps = pendingPresetSteps.exchange(0); steps != 0 && onPresetStep)
+  if (const int steps = host.steps + midi.steps; steps != 0 && onPresetStep) {
+    const juce::ScopedValueSetter<bool> stepping(deliveringSteps, true);
     onPresetStep(steps);
+  }
+  {
+    const juce::SpinLock::ScopedLockType lock(mapLock);
+    deliveringHost = {};
+  }
 
   // 3. Tell the UI, but only when the map/learn state actually moved;
   //    performance events alone shouldn't cause settings re-pulls.
@@ -462,7 +513,7 @@ void MidiMapper::handleAsyncUpdate() {
 //==============================================================================
 // Plugin state
 
-juce::ValueTree MidiMapper::toValueTree() const {
+juce::ValueTree MidiMapper::toValueTree(int stagedProgram) const {
   juce::ValueTree tree("MidiMappings");
   tree.setProperty("channel", channelFilter.load(), nullptr);
   if (advanced.load()) tree.setProperty("advanced", true, nullptr);
@@ -472,6 +523,19 @@ juce::ValueTree MidiMapper::toValueTree() const {
     juce::ValueTree automation("HostAutomation");
     programLane->save(automation);
     for (auto* cc : ccLanes) cc->save(automation);
+    // A rendered CC may also have changed a parameter synchronously.
+    // Save just its undelivered commands, never replay the whole CC.
+    const int program = pendingHost.program >= 0 ? pendingHost.program
+                        : deliveringHost.program >= 0 ? deliveringHost.program : stagedProgram;
+    if (program >= 0) automation.setProperty("pendingProgram", program, nullptr);
+    if (const auto left = pendingHost.left ^ deliveringHost.left)
+      automation.setProperty("pendingLeft", static_cast<juce::int64>(left), nullptr);
+    if (const auto right = pendingHost.right ^ deliveringHost.right)
+      automation.setProperty("pendingRight", static_cast<juce::int64>(right), nullptr);
+    if (pendingHost.stereo != deliveringHost.stereo) automation.setProperty("pendingStereo", true, nullptr);
+    if (pendingHost.tuner != deliveringHost.tuner) automation.setProperty("pendingTuner", true, nullptr);
+    if (const int steps = pendingHost.steps + deliveringHost.steps)
+      automation.setProperty("pendingSteps", steps, nullptr);
     if (automation.getNumProperties() != 0) tree.appendChild(automation, nullptr);
   }
   for (const auto& mapping : mappings) {
@@ -512,7 +576,8 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
         // Never widen a malformed range by clamping it to full travel.
         const auto start = ranged ? child["start"] : child.getProperty("start", 0);
         const auto end = ranged ? child["end"] : child.getProperty("end", 100);
-        if (mapping.toggle || !mapping.param->isAutomatable() || !child["number"].isInt() ||
+        if (mapping.toggle || mapping.param == nullptr || !mapping.param->isAutomatable() ||
+            !child["number"].isInt() ||
             child["source"].toString() != "cc" || !start.isInt() || !end.isInt())
           continue;
         mapping.start = static_cast<int>(start);
@@ -538,12 +603,21 @@ void MidiMapper::restoreFromValueTree(const juce::ValueTree& tree) {
       const auto automation = tree.getChildWithName("HostAutomation");
       programLane->restore(automation);
       for (auto* cc : ccLanes) cc->restore(automation);
-      pendingProgram.store(-1);
-      pendingBlockToggles.store(0);
-      pendingRightBlockToggles.store(0);
-      pendingStereoToggles.store(0);
-      pendingTunerToggles.store(0);
-      pendingPresetSteps.store(0);
+      pendingMidi = {};
+      pendingHost = {};
+      deliveringHost = {};
+      const auto program = automation["pendingProgram"];
+      // Preset steps can reach entries beyond the 128 MIDI program slots.
+      // The processor checks the index against the actual preset list.
+      if (program.isInt() && static_cast<int>(program) >= 0)
+        pendingHost.program = static_cast<int>(program);
+      if (automation["pendingLeft"].isInt64())
+        pendingHost.left = static_cast<juce::uint64>(static_cast<juce::int64>(automation["pendingLeft"]));
+      if (automation["pendingRight"].isInt64())
+        pendingHost.right = static_cast<juce::uint64>(static_cast<juce::int64>(automation["pendingRight"]));
+      pendingHost.stereo = automation["pendingStereo"].isBool() && static_cast<bool>(automation["pendingStereo"]);
+      pendingHost.tuner = automation["pendingTuner"].isBool() && static_cast<bool>(automation["pendingTuner"]);
+      if (automation["pendingSteps"].isInt()) pendingHost.steps = static_cast<int>(automation["pendingSteps"]);
     }
     advanced.store(tree.hasType("MidiMappings") && static_cast<bool>(tree.getProperty("advanced", false)));
     mappings = std::move(restored);
