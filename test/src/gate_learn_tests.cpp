@@ -67,6 +67,20 @@ TEST(GateLearnTest, UpperPercentileTracksRepeatedNoiseButIgnoresIsolatedChanges)
   EXPECT_EQ(measure(noise).floorDb, -60);
 }
 
+TEST(GateLearnTest, IgnoresDcOffsetForBothFloorAndTransientDetection) {
+  auto noise = makeNoise(kFrames, 1517, 0.0001f);
+  const auto clean = measure(noise);
+  ASSERT_EQ(clean.state, State::ready);
+  for (auto& sample : noise) sample += 0.001f;
+  const auto biased = measure(noise);
+  ASSERT_EQ(biased.state, State::ready);
+  EXPECT_EQ(biased.floorDb, clean.floorDb);
+  EXPECT_EQ(biased.thresholdDb, clean.thresholdDb);
+
+  noise.back() = 0.0f;  // A negative transient relative to the window mean.
+  EXPECT_EQ(measure(noise).state, State::unstable);
+}
+
 TEST(GateLearnTest, RejectsSilenceDcNoiseBelowKnobRangeAndSteadyLoudInput) {
   EXPECT_EQ(measure(std::vector<float>(kFrames)).state, State::noSignal);
   EXPECT_EQ(measure(std::vector<float>(kFrames, 0.001f)).state, State::noSignal);

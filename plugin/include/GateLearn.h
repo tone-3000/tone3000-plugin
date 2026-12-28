@@ -101,10 +101,10 @@ public:
           failure_ = State::clipped;
           break;
         }
-        peak_ = std::max(peak_, raw * inputGain);
         window_.left.add(l * inputGain);
         window_.right.add(r * inputGain);
         if (++window_.size == length) {
+          peak_ = std::max({peak_, window_.left.peak(length), window_.right.peak(length)});
           powers_[static_cast<std::size_t>(count++)] =
               std::max(window_.left.power(length), window_.right.power(length));
           window_ = {};
@@ -130,9 +130,16 @@ private:
 
   struct Channel {
     double sum = 0, squares = 0;
+    double minimum = 1, maximum = -1;
     void add(double x) noexcept {
       sum += x;
       squares += x * x;
+      minimum = std::min(minimum, x);
+      maximum = std::max(maximum, x);
+    }
+    double peak(int size) const noexcept {
+      const double mean = sum / size;
+      return std::max(maximum - mean, mean - minimum);
     }
     double power(int size) const noexcept {
       const double mean = sum / size;
@@ -145,7 +152,8 @@ private:
   } window_;
   Request active_ = 0;
   double sampleRate_ = 0;
-  float gain_ = 0, peak_ = 0;
+  float gain_ = 0;
+  double peak_ = 0;
   bool stereo_ = false;
   State failure_ = State::idle;
   std::array<double, kWindows> powers_{};
