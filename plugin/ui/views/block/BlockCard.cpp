@@ -4,7 +4,6 @@
 
 #include <algorithm>
 
-#include "GainLink.h"
 #include "core/CustomIcons.h"
 #include "core/Icons.h"
 #include "core/KnobScale.h"
@@ -229,6 +228,7 @@ void BlockCard::buildBody() {
   body_.addChildComponent(outMeterR_);
 
   gainLink_.onClick = [this] {
+    gainGesture_.reset();
     block_.params.gainLinked = !gainLink_.isOn();
     gainLink_.setOn(block_.params.gainLinked);
     services_.chain.setBlockParam(block_.blockId, "gainLinked", block_.params.gainLinked);
@@ -244,20 +244,21 @@ void BlockCard::buildBody() {
     };
     knob.onChange = [this, &knob, &gesture, input](float v) {
       auto& params = block_.params;
-      if (input && params.gainLinked) {
-        // The processor makes one atomic edit. Mirror it here while the
-        // deferred chain refresh waits for the gesture to settle.
-        params.outputGain = linkedOutputGain(static_cast<float>(params.inputGain),
-                                             static_cast<float>(params.outputGain), v);
-        out_.setValue(static_cast<float>(params.outputGain));
-        in_.showValueBriefly();
-        out_.showValueBriefly();
-      }
-      (input ? params.inputGain : params.outputGain) = v;
       // Repeated arrows use the processor's sliding undo window, even during a wheel burst.
       juce::String id;
       if (params.gainLinked && !knob.isArrowNudge())
         id = gesture.isEmpty() ? juce::Uuid().toString() : gesture;
+      if (input && params.gainLinked) {
+        // The processor makes one atomic edit. Mirror it here while the
+        // deferred chain refresh waits for the gesture to settle.
+        params.outputGain = gainGesture_.outputFor(params.inputGain, params.outputGain, v, id);
+        out_.setLinkedValue(static_cast<float>(params.outputGain));
+        in_.showValueBriefly();
+        out_.showValueBriefly();
+      } else {
+        gainGesture_.reset();
+      }
+      (input ? params.inputGain : params.outputGain) = v;
       services_.chain.setBlockParam(block_.blockId, input ? "inputGain" : "outputGain", static_cast<double>(v), id);
     };
   };
@@ -313,6 +314,10 @@ void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
   // A local file wears the TONE3000 tone it matches, so finding that tone
   // (or losing it at sign-out) is a tone change like any swap.
   const ChainItem block = services_.identity.shown(raw);
+  if (!juce::exactlyEqual(block.params.inputGain, block_.params.inputGain) ||
+      !juce::exactlyEqual(block.params.outputGain, block_.params.outputGain) ||
+      block.params.gainLinked != block_.params.gainLinked)
+    gainGesture_.reset();
   const bool toneChanged = block.tone.id != block_.tone.id || block.tone.local != block_.tone.local;
   block_ = block;
   namDownstream_ = namDownstream;

@@ -4697,6 +4697,38 @@ struct BlockGainLinkTests : juce::UnitTest {
     expect(backend.lastGesture.isNotEmpty() && backend.lastGesture != drag && backend.lastGesture != typed);
     drive::wait(350);
 
+    beginTest("dragging In back from the Out limit restores the original trim");
+    const auto outAt = KnobWheelTests::faceCentre(*out);
+    KnobWheelTests::wheelTo(*out, outAt, -10 * KnobWheelTests::kNotch);
+    check(0.57f, 0.34f);
+    drive::wait(350);
+    in->mouseDown(down);
+    in->mouseDrag(down.withNewPosition(at.translated(0, -65)));
+    check(0.96f, 0.0f);
+    root.services().chain.refresh(true);
+    in->mouseDrag(down);
+    in->mouseUp(mouse(0));
+    check(0.57f, 0.34f);
+    root.services().chain.refresh(true);
+    check(0.57f, 0.34f);
+
+    beginTest("an Out wheel burst continues from a linked keyboard edit");
+    KnobWheelTests::wheelTo(*out, outAt, 10 * KnobWheelTests::kNotch);
+    check(0.57f, 0.44f);
+    in->keyPressed(juce::KeyPress(juce::KeyPress::endKey));
+    check(1.0f, 0.01f);
+    KnobWheelTests::wheelTo(*out, outAt, KnobWheelTests::kNotch);
+    check(1.0f, 0.02f);
+    drive::wait(350);
+    root.services().chain.refresh(true);
+    check(1.0f, 0.02f);
+    const auto* saved = root.services().chain.state().findBlock("blk-2");
+    expect(saved != nullptr);
+    if (saved) {
+      expectWithinAbsoluteError(saved->params.inputGain, 1.0, 1.0e-5);
+      expectWithinAbsoluteError(saved->params.outputGain, 0.02, 1.0e-5);
+    }
+
     beginTest("the EQ panel hides the link and the accessible toggle releases it");
     drive::clickByHelp(root, "EQ:");
     expect(!link->isVisible());
@@ -4706,7 +4738,7 @@ struct BlockGainLinkTests : juce::UnitTest {
     drive::wait(150);
     expect(!handler->getCurrentState().isChecked());
     in->keyPressed(juce::KeyPress(juce::KeyPress::homeKey));
-    check(0.0f, 0.44f);
+    check(0.0f, 0.02f);
   }
 };
 

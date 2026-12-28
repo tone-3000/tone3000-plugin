@@ -126,6 +126,10 @@ juce::Rectangle<int> Knob::labelBounds() const {
 
 void Knob::setValue(float normalised) {
   if (dragging_ || wheelActive_) return;  // the pointer owns the value mid-gesture
+  setLinkedValue(normalised);
+}
+
+void Knob::setLinkedValue(float normalised) {
   const float v = juce::jlimit(options_.min, options_.max, normalised);
   live_ = emitted_ = v;
   if (juce::exactlyEqual(v, value_)) return;

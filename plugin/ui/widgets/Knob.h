@@ -93,6 +93,8 @@ public:
   bool isArrowNudge() const { return arrowNudge_; }
   // External update (parameter echo); ignored mid-drag.
   void setValue(float normalised);
+  // A local linked edit also moves the starting point of an active drag or wheel burst.
+  void setLinkedValue(float normalised);
   // Show the readout for a linked edit, without emitting a gesture.
   void showValueBriefly();
   // Detents on or off at runtime (the pitch deck's STEP toggle). Applies to the

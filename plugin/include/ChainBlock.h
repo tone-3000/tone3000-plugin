@@ -11,6 +11,7 @@
 #include "BlockEq.h"
 #include "BlockSpectrum.h"
 #include "ChainOversampler.h"
+#include "GainLink.h"
 #include "IrTail.h"
 #include "NamEngine.h"
 
@@ -357,6 +358,7 @@ struct ChainBlock {
 
   // Per-block controls (normalized 0..1)
   bool gainLinked{false};  // In moves Out by the opposite dB change. Out remains a manual trim.
+  t3k::LinkedGainGesture gainGesture;  // A MIDI stomp can add undo history during a drag.
   float inputGainNormalized{0.5f};  // 0.5 = unity gain; drives the block harder/softer
   BlockGainSmoother inputGainSmoother;
   float outputGainNormalized{0.5f};  // 0.5 = unity gain

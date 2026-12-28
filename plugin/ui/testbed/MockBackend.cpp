@@ -1,5 +1,4 @@
 #include "MockBackend.h"
-#include "GainLink.h"
 
 #include <cmath>
 
@@ -160,6 +159,7 @@ void MockBackend::notifyMidiMapChanged() {
 }
 
 void MockBackend::setChain(juce::var chain) {
+  gainGestures_.clear();
   chain_ = std::move(chain);
   bumpChain();
 }
@@ -210,21 +210,22 @@ void MockBackend::setNamSlimSizeDefault(double slimSize) {
 }
 
 bool MockBackend::setBlockParam(const std::string& blockId, const juce::String& param,
-                                double value, const juce::String&) {
+                                double value, const juce::String& gestureId) {
   if (param != "inputGain" && param != "outputGain" && param != "gainLinked") return true;
   for (const auto* lane : kLaneKeys) {
     if (auto* blocks = chain_[lane].getArray()) {
       for (auto& block : *blocks) {
         auto* params = block["params"].getDynamicObject();
         if (block["blockId"].toString().toStdString() != blockId || params == nullptr) continue;
+        if (param != "inputGain") gainGestures_.erase(blockId);
         if (param == "gainLinked") {
           params->setProperty(param, value > 0.5);
         } else {
           const auto next = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
           if (param == "inputGain" && static_cast<bool>(params->getProperty("gainLinked"))) {
-            const auto input = static_cast<float>(block["params"].getProperty("inputGain", 0.5f));
-            const auto output = static_cast<float>(block["params"].getProperty("outputGain", 0.5f));
-            params->setProperty("outputGain", linkedOutputGain(input, output, next));
+            const auto input = static_cast<double>(block["params"].getProperty("inputGain", 0.5f));
+            const auto output = static_cast<double>(block["params"].getProperty("outputGain", 0.5f));
+            params->setProperty("outputGain", gainGestures_[blockId].outputFor(input, output, next, gestureId));
           }
           params->setProperty(param, next);
         }

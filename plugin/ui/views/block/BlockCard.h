@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "BlockEqView.h"
+#include "GainLink.h"
 #include "ToneMeta.h"
 #include "core/AsyncScope.h"
 #include "model/ChainState.h"
@@ -153,6 +154,7 @@ private:
   Knob in_, out_, mix_;
   ChromeIconButton gainLink_{Icon::Link, ChromeIconButton::Tone::link, help::Key::blockGainLink};
   juce::String inputGesture_, outputGesture_;
+  LinkedGainGesture gainGesture_;
   juce::Component normalizeWrap_;
   ChromeIconButton normalize_{Icon::Equal, ChromeIconButton::Tone::power, help::Key::blockNormalize};
   std::unique_ptr<IrImageButton> irImage_;

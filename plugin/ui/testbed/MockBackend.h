@@ -4,10 +4,12 @@
 // screens the plugin shows, with no audio engine behind them.
 #pragma once
 
+#include <map>
 #include <memory>
 #include <vector>
 
 #include "MockSignal.h"
+#include "GainLink.h"
 #include "backend/Backend.h"
 
 namespace t3k::ui::testbed {
@@ -168,6 +170,7 @@ private:
   std::unique_ptr<Params> params_;
 
   juce::var chain_;
+  std::map<std::string, LinkedGainGesture> gainGestures_;
   juce::var device_;
   juce::var midiMap_;
   juce::var presets_;

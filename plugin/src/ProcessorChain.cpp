@@ -1,5 +1,4 @@
 #include "Processor.h"
-#include "GainLink.h"
 #include <algorithm>
 #include <cmath>
 
@@ -1766,13 +1765,16 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
   } else if (param == "normalize") {
     block->normalizeEnabled = value > 0.5;
   } else if (param == "gainLinked") {
+    block->gainGesture.reset();
     block->gainLinked = value > 0.5;
   } else if (param == "inputGain") {
     const float next = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
     if (block->gainLinked)
-      block->outputGainNormalized = t3k::linkedOutputGain(block->inputGainNormalized, block->outputGainNormalized, next);
+      block->outputGainNormalized = block->gainGesture.outputFor(
+          block->inputGainNormalized, block->outputGainNormalized, next, gestureId);
     block->inputGainNormalized = next;
   } else if (param == "outputGain") {
+    block->gainGesture.reset();
     block->outputGainNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));
   } else if (param == "mix") {
     block->mixNormalized = juce::jlimit(0.0f, 1.0f, static_cast<float>(value));

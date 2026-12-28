@@ -286,16 +286,59 @@ TEST_F(GainLinkTest, OneUndoPerGestureAndSeparateToggle) {
   expectGains(true, 0.625f, 0.375f);
 }
 
+TEST_F(GainLinkTest, OutLimitDoesNotMoveTheStartingPointDuringOneDrag) {
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "outputGain", 0.25));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 1));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 1.0, "drag"));
+  expectGains(true, 1.0f, 0.0f);
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.5, "drag"));
+  expectGains(true, 0.5f, 0.25f);
+
+  // Releasing at the limit commits that trim for the next drag.
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 1.0, "drag"));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.5, "next"));
+  expectGains(true, 0.5f, 0.5f);
+  ASSERT_TRUE(proc.undoChain());
+  expectGains(true, 1.0f, 0.0f);
+  ASSERT_TRUE(proc.undoChain());
+  expectGains(true, 0.5f, 0.25f);
+}
+
+TEST_F(GainLinkTest, MidiStompDuringADragKeepsTheStartingTrimAndItsOwnUndoStep) {
+  seedStereoChains(proc, {"blk-a"}, {"blk-b"});
+  ASSERT_TRUE(waitForChainLoaded(proc));
+  const auto rightEnabled = [&] {
+    return static_cast<bool>(proc.getChainState(-1)["chainRight"][0]["params"]["enabled"]);
+  };
+  ASSERT_TRUE(rightEnabled());
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "outputGain", 0.25));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 1));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 1.0, "drag"));
+  expectGains(true, 1.0f, 0.0f);
+  proc.midiMapper.onBlockPowerToggle(0, true);
+  ASSERT_FALSE(rightEnabled());
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.5, "drag"));
+  expectGains(true, 0.5f, 0.25f);
+
+  ASSERT_TRUE(proc.undoChain());
+  expectGains(true, 1.0f, 0.0f);
+  EXPECT_FALSE(rightEnabled());
+  ASSERT_TRUE(proc.undoChain());
+  EXPECT_TRUE(rightEnabled());
+  ASSERT_TRUE(proc.undoChain());
+  expectGains(true, 0.5f, 0.25f);
+}
+
 TEST_F(GainLinkTest, ManualTrimClampingAndUnlink) {
   ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.75));
   expectGains(false, 0.75f, 0.5f);
   ASSERT_TRUE(proc.setBlockParam("blk-a", "gainLinked", 1));
   expectGains(true, 0.75f, 0.5f);
-  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 2));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 2, "drag"));
   expectGains(true, 1.0f, 0.25f);  // only the actual +12 dB is offset
   ASSERT_TRUE(proc.setBlockParam("blk-a", "outputGain", 0.875));
   expectGains(true, 1.0f, 0.875f);
-  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.75));
+  ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.75, "drag"));
   expectGains(true, 0.75f, 1.0f);
   ASSERT_TRUE(proc.setBlockParam("blk-a", "outputGain", 0.0625));
   ASSERT_TRUE(proc.setBlockParam("blk-a", "inputGain", 0.875));
