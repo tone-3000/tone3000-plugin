@@ -66,6 +66,37 @@ TEST(PracticeRenderer, TempoChangesDurationAndPitchStaysIndependentAcrossRates) 
   }
 }
 
+TEST(PracticeRenderer, PitchDownKeepsAttacksAtStartSeekAndLoopRestart) {
+  juce::AudioBuffer<float> input(2, 48000);
+  input.clear();
+  for (int start : {0, 6000, 12000})
+    input.setSample(0, start + 240, 1.0f);  // attack 5 ms after the cursor
+  PracticePlayer::Settings s;
+  s.semitones = -12;
+  Renderer renderer;
+  Packet packet;
+  for (double seek : {0.0, 0.125}) {
+    renderer.reset(input, 48000, 48000, s, seek);
+    ASSERT_TRUE(renderer.render(packet));
+    ASSERT_GT(packet.frames, 480);
+    EXPECT_NEAR(packet.audio[0][480], 1.0f, 1e-5f);
+  }
+  s.loop = true;
+  s.a = 0.25;
+  s.b = 0.5;
+  renderer.reset(input, 48000, 48000, s, s.a);
+  int starts = 0;
+  for (int i = 0; i < 40 && starts < 3; ++i) {
+    ASSERT_TRUE(renderer.render(packet));
+    if (packet.start == s.a) {
+      ASSERT_GT(packet.frames, 480);
+      EXPECT_NEAR(packet.audio[0][480], 1.0f, 1e-5f);
+      ++starts;
+    }
+  }
+  EXPECT_EQ(starts, 3);
+}
+
 TEST(PracticeRenderer, LoopContainsNoOutsideAudioAndTrainerStopsAtFullSpeed) {
   auto input = tone(48000, 400);
   input.clear(12000, 24000);
@@ -150,6 +181,35 @@ TEST(PracticePlayer, RejectsBadAudioThenLoadsAiffAndSeeksPastQueuedAudio) {
   EXPECT_EQ(player.state().duration, 0);
 }
 
+TEST(PracticePlayer, PauseFadeSpansShortCallbacksWithoutAdvancingTheTrack) {
+  juce::TemporaryFile track(".wav");
+  juce::WavAudioFormat wav;
+  ASSERT_TRUE(writeTrack(track.getFile(), wav));
+  for (int size : {64, 32, 7}) {
+    SCOPED_TRACE(size);
+    PracticePlayer player;
+    player.prepare(48000);
+    player.setEnabled(true);
+    player.load(track.getFile());
+    ASSERT_TRUE(until([&] { return player.state().ready; }));
+    player.play(true);
+    juce::AudioBuffer<float> lead(2, 256), block(2, size);
+    lead.clear();
+    player.mix(lead, true);
+    const auto last = lead.getSample(0, 255);
+    ASSERT_GT(std::abs(last), 0.05f);
+    player.play(false);
+    const auto position = player.state().position;
+    for (int start = 0; start < 80; start += size) {
+      block.clear();
+      player.mix(block, true);
+      for (int i = 0; i < size; ++i)
+        EXPECT_FLOAT_EQ(block.getSample(0, i), last * std::max(0.0f, 1.0f - (start + i) / 64.0f));
+    }
+    EXPECT_EQ(player.state().position, position);
+  }
+}
+
 TEST(PracticePlayer, DeviceWarningClearsWhenTheDeviceReturns) {
   juce::TemporaryFile track(".wav"), destination(".wav");
   juce::WavAudioFormat wav;
@@ -172,6 +232,64 @@ TEST(PracticePlayer, DeviceWarningClearsWhenTheDeviceReturns) {
   EXPECT_TRUE(player.state().playing);
   EXPECT_TRUE(player.state().message.isEmpty());
   EXPECT_EQ(player.state().name, track.getFile().getFileName());
+}
+
+TEST(PracticePlayer, LateWriteOrFlushFailureKeepsUnverifiedAudioWithoutPublishing) {
+  constexpr int blockFrames = 1024;
+  struct FailingStream final : juce::FileOutputStream {
+    FailingStream(const juce::File& file, bool& failed, std::atomic<bool>& written)
+        : FileOutputStream(file), writeFailed(failed), audioWritten(written) {}
+    bool write(const void* data, size_t count) override {
+      // Reject all writes after the first audio block, including header rewrites.
+      if (audioWritten.load()) {
+        writeFailed = true;
+        return false;
+      }
+      if (!FileOutputStream::write(data, count)) return false;
+      if (count == 6 * blockFrames) audioWritten.store(true);
+      return true;
+    }
+    bool& writeFailed;
+    std::atomic<bool>& audioWritten;
+  };
+  for (bool onFlush : {false, true}) {
+    SCOPED_TRACE(onFlush);
+    juce::TemporaryFile destination(".wav");
+    std::atomic<bool> written{false};
+    PracticePlayer player([&](const juce::File& file, bool& failed) {
+      return std::make_unique<FailingStream>(file, failed, written);
+    });
+    player.prepare(48000);
+    player.setEnabled(true);
+    player.record(destination.getFile());
+    ASSERT_TRUE(until([&] { return player.state().take == Take::recording; }));
+    auto input = tone(48000, 440, true);
+    input.setSize(2, blockFrames, true);
+    player.capture(input, true);
+    ASSERT_TRUE(until([&] { return written.load(); }));
+    if (onFlush)
+      player.stopRecording();
+    else
+      player.capture(input, true);  // the failed second write stops recording
+    ASSERT_TRUE(until([&] { return player.state().take == Take::idle; }));
+    const auto result = player.state();
+    const auto recovery = result.recoveredTake;
+    EXPECT_FALSE(destination.getFile().exists());
+    ASSERT_TRUE(recovery != juce::File() && recovery != destination.getFile());
+    juce::TemporaryFile cleanup(recovery, recovery);
+    EXPECT_EQ(recovery.getParentDirectory(), destination.getFile().getParentDirectory());
+    EXPECT_TRUE(result.message.contains("Unverified") && result.message.contains(recovery.getFileName()));
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(recovery));
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_EQ(reader->lengthInSamples, input.getNumSamples());
+    juce::AudioBuffer<float> decoded(2, input.getNumSamples());
+    ASSERT_TRUE(reader->read(&decoded, 0, decoded.getNumSamples(), 0, true, true));
+    for (int c = 0; c < 2; ++c)
+      for (int i = 0; i < decoded.getNumSamples(); ++i)
+        ASSERT_NEAR(decoded.getSample(c, i), input.getSample(c, i), 1e-6f);
+  }
 }
 
 TEST(PracticePlayer, LateFilenameConflictPreservesTheOtherFileAndTheRecoverableTake) {

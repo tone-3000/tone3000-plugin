@@ -3,6 +3,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace t3k {
@@ -23,7 +24,7 @@ public:
   struct State {
     Settings settings;
     juce::String name, message;
-    juce::File recoveredTake;  // completed WAV kept under a different name
+    juce::File recoveredTake;  // staged WAV, possibly incomplete after a write error
     double duration = 0, position = 0, recorded = 0;
     std::array<float, 180> peaks{};
     bool loading = false, playing = false, ready = false;
@@ -31,6 +32,10 @@ public:
   };
 
   PracticePlayer();
+#if defined(T3K_TEST_FILES_DIR)
+  using OpenStream = std::function<std::unique_ptr<juce::FileOutputStream>(const juce::File&, bool&)>;
+  explicit PracticePlayer(OpenStream openStreamForTesting);
+#endif
   ~PracticePlayer();
   void prepare(double outputRate);
   void setEnabled(bool);

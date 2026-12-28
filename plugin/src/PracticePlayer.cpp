@@ -12,6 +12,7 @@ namespace t3k {
 namespace {
 constexpr int kMaxFrames = 24000000;  // 192 MB, decoded stereo
 constexpr int kPackets = 17;          // 320 ms of look-ahead
+constexpr int kPauseFade = 64;
 constexpr int kRecordFrames = 262144;
 constexpr int kMaxTakeFrames = 300000000;  // 1.8 GB at 24-bit stereo
 constexpr int kDeviceMin = 8000;
@@ -32,8 +33,8 @@ std::filesystem::path nativePath(const juce::File& file) {
 #endif
 }
 
-// The staging file is also the recovery copy if publishing fails. Reserve
-// its name exclusively before giving the empty file to the WAV writer.
+// The staging file is also the recovery copy if writing or publishing fails.
+// Reserve its name exclusively before giving the empty file to the WAV writer.
 bool reserveTake(const juce::File& file) {
   const auto path = nativePath(file);
 #if JUCE_WINDOWS
@@ -45,6 +46,42 @@ bool reserveTake(const juce::File& file) {
   if (!stream) return false;
   std::fclose(stream);
   return true;
+}
+
+// The WAV writer's flush only rewrites the header and seeks. Its destructor
+// writes the header again. Check the underlying file after that final write.
+struct TakeStream final : juce::FileOutputStream {
+  TakeStream(const juce::File& file, bool& failed) : FileOutputStream(file), writeFailed(failed) {}
+  ~TakeStream() override {
+    flush();
+    if (getStatus().failed()) writeFailed = true;
+  }
+  bool& writeFailed;
+};
+
+juce::AudioFormatWriterOptions takeOptions(int rate) {
+  return juce::AudioFormatWriterOptions().withSampleRate(rate).withNumChannels(2).withBitsPerSample(24);
+}
+
+// A failed FileOutputStream can reject even the WAV writer's final header.
+// Rebuild the same header on a fresh stream using only complete frames on disk.
+void repairTakeHeader(const juce::File& file, int rate) {
+  juce::MemoryBlock header;
+  std::unique_ptr<juce::OutputStream> buffer = std::make_unique<juce::MemoryOutputStream>(header, false);
+  if (!juce::WavAudioFormat().createWriterFor(buffer, takeOptions(rate))) return;
+  const int headerSize = static_cast<int>(header.getSize());
+  constexpr int frameSize = 6;  // 24-bit stereo
+  const auto available = file.getSize() - headerSize;
+  if (available < frameSize || available > kMaxTakeFrames * frameSize) return;
+  const int bytes = static_cast<int>(available / frameSize) * frameSize;
+  // JUCE pads the RIFF header, with the data chunk header last.
+  juce::MemoryOutputStream updated(header, true);
+  updated.setPosition(4);
+  updated.writeInt(headerSize - 8 + bytes);
+  updated.setPosition(headerSize - 4);
+  updated.writeInt(bytes);
+  juce::FileOutputStream out(file);
+  if (out.openedOk() && out.setPosition(0)) out.write(updated.getData(), updated.getDataSize());
 }
 }  // namespace
 
@@ -68,6 +105,7 @@ struct PracticePlayer::Worker : juce::Thread {
   juce::AbstractFifo playback{kPackets};
   practice::Packet packets[kPackets];
   int offset = 0;  // audio-thread cursor within the front packet
+  int faded = 0;
   float gain = 0, previous[2]{};
 
   // The recorder is a second SPSC queue in the opposite direction. Its
@@ -83,8 +121,11 @@ struct PracticePlayer::Worker : juce::Thread {
   double sourceRate = 0;
   practice::Renderer renderer;
   juce::File staged;
-  std::unique_ptr<juce::AudioFormatWriter> writer;
   bool writeFailed = false;
+  std::unique_ptr<juce::AudioFormatWriter> writer;
+#if defined(T3K_TEST_FILES_DIR)
+  OpenStream openStream;
+#endif
 
   State snapshot() const {
     State s = view;
@@ -162,10 +203,16 @@ struct PracticePlayer::Worker : juce::Thread {
     const auto candidate = destination.getSiblingFile("T3K-" + juce::Uuid().toString().substring(0, 12) + ".wav");
     if (candidate != destination && !destination.exists() && reserveTake(candidate)) {
       staged = candidate;
-      std::unique_ptr<juce::OutputStream> out = staged.createOutputStream();
-      auto options = juce::AudioFormatWriterOptions().withSampleRate(takeRate)
-                         .withNumChannels(2).withBitsPerSample(24);
-      if (out) writer = juce::WavAudioFormat().createWriterFor(out, options);
+      writeFailed = false;
+      std::unique_ptr<juce::FileOutputStream> stream;
+#if defined(T3K_TEST_FILES_DIR)
+      if (openStream) stream = openStream(staged, writeFailed);
+#endif
+      if (!stream) stream = std::make_unique<TakeStream>(staged, writeFailed);
+      if (stream->openedOk()) {
+        std::unique_ptr<juce::OutputStream> out = std::move(stream);
+        writer = juce::WavAudioFormat().createWriterFor(out, takeOptions(takeRate));
+      }
     }
     if (!writer) {
       if (staged != juce::File()) staged.deleteFile();
@@ -175,7 +222,6 @@ struct PracticePlayer::Worker : juce::Thread {
       take.store(Take::idle);
       return;
     }
-    writeFailed = false;
     auto expected = Take::opening;
     take.compare_exchange_strong(expected, Take::recording);
   }
@@ -195,14 +241,14 @@ struct PracticePlayer::Worker : juce::Thread {
       write(block.startIndex2, block.blockSize2);
     }
     if (!closing) return;
-    const bool complete = writer && !writeFailed && frames.load() > 0 && writer->flush();
+    const bool flushed = writer && !writeFailed && frames.load() > 0 && writer->flush();
     writer.reset();
     // Link creation is one atomic no-replace operation. An existing file or
     // a filesystem without hard links leaves the complete WAV under its
     // original name in the selected directory. Never unlink the destination.
     juce::File recovery;
     juce::String message;
-    if (complete) {
+    if (flushed && !writeFailed) {
       std::error_code error;
       std::filesystem::create_hard_link(nativePath(staged), nativePath(destination), error);
       if (error) {
@@ -211,8 +257,12 @@ struct PracticePlayer::Worker : juce::Thread {
       } else {
         message = shortened.load() ? "Partial take saved (recording limit)." : kPerformanceSaved;
       }
+    } else if (frames.load() > 0 && staged != juce::File()) {
+      repairTakeHeader(staged, takeRate);
+      recovery = staged;
+      message = "Unverified " + staged.getFileName();
     } else {
-      message = frames.load() == 0 ? "No audio recorded." : "Could not save the recording.";
+      message = "No audio recorded.";
     }
     if (recovery == juce::File() && staged != juce::File()) staged.deleteFile();
     staged = juce::File();
@@ -267,6 +317,11 @@ struct PracticePlayer::Worker : juce::Thread {
 };
 
 PracticePlayer::PracticePlayer() : worker(std::make_unique<Worker>()) {}
+#if defined(T3K_TEST_FILES_DIR)
+PracticePlayer::PracticePlayer(OpenStream openStreamForTesting) : PracticePlayer() {
+  worker->openStream = std::move(openStreamForTesting);
+}
+#endif
 PracticePlayer::~PracticePlayer() { setEnabled(false); }
 
 void PracticePlayer::prepare(double outputRate) {
@@ -402,6 +457,11 @@ void PracticePlayer::mix(juce::AudioBuffer<float>& buffer, bool stereo) noexcept
     const auto& p = w.packets[first];
     if (p.generation == revision) {
       if (w.playing.load() != revision) break;
+      if (w.faded > 0) {
+        // A short underrun can end before the fade reaches silence.
+        w.gain *= 1.0f - float(w.faded) / kPauseFade;
+        w.faded = 0;
+      }
       const int count = std::min(p.frames - w.offset, buffer.getNumSamples() - out);
       for (int i = 0; i < count; ++i) {
         w.gain += 0.01f * (target - w.gain);
@@ -426,11 +486,11 @@ void PracticePlayer::mix(juce::AudioBuffer<float>& buffer, bool stereo) noexcept
     w.playback.finishedRead(1);
   }
   // Fade on pause or underrun. Resume at the next unconsumed source frame.
-  if (out < buffer.getNumSamples() && w.gain != 0) {
-    for (int i = 0; i < 64 && out + i < buffer.getNumSamples(); ++i)
+  if (w.gain != 0) {
+    for (; w.faded < kPauseFade && out < buffer.getNumSamples(); ++w.faded, ++out)
       for (int c = 0; c < std::min(2, buffer.getNumChannels()); ++c)
-        buffer.addSample(c, out + i, w.previous[c] * (1.0f - i / 64.0f));
-    w.gain = 0;
+        buffer.addSample(c, out, w.previous[c] * (1.0f - float(w.faded) / kPauseFade));
+    if (w.faded == kPauseFade) w.gain = 0;
   }
 }
 

@@ -112,9 +112,11 @@ private:
   // Match a sparse set of samples against the preceding tail. A coarse
   // pass limits the work even at 192 kHz, then refine at sample resolution.
   double align(double advance) const {
+    // At playback start, seek or loop restart there is no tail to align.
+    // Offsetting this grain would skip the attack when pitching down.
+    if (!overlap) return cursor;
     const double latest = std::max(start, end - hop * stride);
     const double target = std::clamp(cursor - hop * (stride - advance), start, latest);
-    if (!overlap) return target;
     double best = target, score = -2;
     const int radius = static_cast<int>(0.008 * rate);
     const int coarse = std::max(1, static_cast<int>(rate / 12000));
