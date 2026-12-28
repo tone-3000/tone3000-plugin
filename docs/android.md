@@ -30,15 +30,35 @@ native configure reads it. Then open `android/` in Android Studio, or:
 
 ```sh
 ./script/android-dev.sh build     # debug APK
-./script/android-dev.sh release   # release APK (unsigned)
+./script/android-dev.sh release   # release APK
 ```
 
 The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. A debug
 build compiles the native code as RelWithDebInfo: the DSP has realtime
 deadlines that an unoptimized build misses.
 
+### Release builds
+
+A release build is signed when the environment names the Play upload key,
+and comes out unsigned (not installable) otherwise:
+
+| Variable | Holds |
+|---|---|
+| `ANDROID_UPLOAD_KEYSTORE` | path to the keystore file |
+| `ANDROID_UPLOAD_KEYSTORE_PASSWORD` | the keystore's password |
+| `ANDROID_UPLOAD_KEY_ALIAS` | the key's alias in it |
+| `ANDROID_UPLOAD_KEY_PASSWORD` | the key's password |
+
 The **Build Plugin** workflow (`.github/workflows/build.yml`) has an
-`Android` job that builds the release APK and uploads it unsigned.
+`Android` job that builds two files and uploads them as one artifact: the
+release APK, which installs directly, and the app bundle (`.aab`), which is
+what Play takes. It signs both from four secrets: the three variables above
+that are not a path, and `ANDROID_UPLOAD_KEYSTORE_BASE64`, the keystore file
+base64-encoded. The build number (`versionCode`) is the workflow's run
+number, so every run can be uploaded to Play.
+
+Play re-signs what it distributes with its own app signing key; the upload
+key only proves a bundle came from this project.
 
 ## Install and log
 

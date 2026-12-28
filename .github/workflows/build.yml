@@ -593,16 +593,34 @@ jobs:
             libs/clap-juce-extensions
           key: cpm-deps-android-${{ hashFiles('CMakeLists.txt', 'plugin/CMakeLists.txt') }}
 
-      - name: Build APK
+      # The APK installs directly; the bundle is what Play takes. Both are
+      # signed with the Play upload key when its secrets are configured
+      # (android/app/build.gradle.kts reads it from the environment), and
+      # come out unsigned otherwise.
+      - name: Build APK and bundle
         working-directory: android
-        run: ./gradlew --no-daemon assembleRelease -Pt3kVersionCode=${{ github.run_number }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            export ANDROID_UPLOAD_KEYSTORE="$RUNNER_TEMP/upload.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_UPLOAD_KEYSTORE"
+          else
+            echo "Upload key not configured; artifacts will be unsigned."
+          fi
+          ./gradlew --no-daemon assembleRelease bundleRelease -Pt3kVersionCode=${{ github.run_number }}
 
       - name: Upload artifacts (Android)
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: TONE3000-v${{ env.T3K_VERSION }}-android-unsigned
-          path: android/app/build/outputs/apk/release/*.apk
+          name: TONE3000-v${{ env.T3K_VERSION }}-android
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
 
   ios-simulator:

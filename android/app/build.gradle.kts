@@ -15,6 +15,10 @@ val juceModules = "../../libs/juce/modules"
 val t3kVersionName = rootProject.file("../VERSION").readText().trim().substringBefore('-')
 val t3kVersionCode = (findProperty("t3kVersionCode") as String?)?.toInt() ?: 1
 
+// The Play upload key, when the environment names one (CI does, from its
+// secrets). Without it a release build comes out unsigned.
+val t3kUploadKeystore: String? = System.getenv("ANDROID_UPLOAD_KEYSTORE")?.takeIf { it.isNotEmpty() }
+
 android {
     namespace = t3kApplicationId
     compileSdk = 36
@@ -44,7 +48,26 @@ android {
         }
     }
 
+    signingConfigs {
+        if (t3kUploadKeystore != null) {
+            create("upload") {
+                storeFile = file(t3kUploadKeystore)
+                storePassword = System.getenv("ANDROID_UPLOAD_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_UPLOAD_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_UPLOAD_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        release {
+            signingConfig = signingConfigs.findByName("upload")
+            // Function names for the native code, so Play can read its crash
+            // reports.
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+            }
+        }
         debug {
             // The DSP has realtime deadlines: a debug build optimizes it like
             // a release, and keeps symbols and asserts for the debugger.
