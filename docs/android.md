@@ -55,7 +55,8 @@ release APK, which installs directly, and the app bundle (`.aab`), which is
 what Play takes. It signs both from four secrets: the three variables above
 that are not a path, and `ANDROID_UPLOAD_KEYSTORE_BASE64`, the keystore file
 base64-encoded. The build number (`versionCode`) is the workflow's run
-number, so every run can be uploaded to Play.
+number, so every run can be uploaded to Play. Running the workflow with
+**What to build** set to `android` runs this job alone.
 
 Play re-signs what it distributes with its own app signing key; the upload
 key only proves a bundle came from this project.

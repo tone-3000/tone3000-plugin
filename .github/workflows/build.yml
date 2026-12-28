@@ -12,6 +12,16 @@ name: Build Plugin
 # to required reviewers if you want an admin gate before a runner starts.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: What to build
+        type: choice
+        default: all
+        options:
+          - all
+          # The Android job alone: a Play or tester build without the
+          # signed desktop run.
+          - android
 
 # Least-privilege GITHUB_TOKEN: nothing in this workflow writes back to the
 # repo (artifact upload and the sccache/actions cache use the runtime token,
@@ -25,6 +35,7 @@ env:
 jobs:
   build:
     name: ${{ matrix.name }}
+    if: inputs.target == 'all'
     runs-on: ${{ matrix.runs-on }}
     environment: builds
     env:
@@ -547,13 +558,8 @@ jobs:
           path: build/TONE3000-v*-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
-  # iOS Simulator: configure and build the iPad app (with the AUv3 extension
-  # it embeds) for the Simulator so the iOS target cannot silently rot. No
-  # signing, no installer: the unsigned Simulator .app is uploaded for QA.
-  # Xcode is the
-  # generator here (the iOS presets need it for the app bundle and the
-  # multi-config build), and it does not honour the sccache compiler
-  # launchers, so this job builds cold.
+  # Android: the tablet app's release APK and app bundle (see
+  # docs/android.md). Runs for either target.
   android:
     name: Android
     runs-on: ubuntu-24.04
@@ -576,6 +582,24 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
+      # JUCE builds its helper tool (juceaide) for the build machine, not for
+      # Android, so the runner needs the headers JUCE's GUI modules include
+      # on Linux.
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libfreetype6-dev \
+            libfontconfig1-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev
 
       - name: Install NDK and CMake
         # The versions android/app/build.gradle.kts pins.
@@ -623,8 +647,16 @@ jobs:
             android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
 
+  # iOS Simulator: configure and build the iPad app (with the AUv3 extension
+  # it embeds) for the Simulator so the iOS target cannot silently rot. No
+  # signing, no installer: the unsigned Simulator .app is uploaded for QA.
+  # Xcode is the
+  # generator here (the iOS presets need it for the app bundle and the
+  # multi-config build), and it does not honour the sccache compiler
+  # launchers, so this job builds cold.
   ios-simulator:
     name: iOS Simulator
+    if: inputs.target == 'all'
     runs-on: macos-15
     environment: builds
     env:
