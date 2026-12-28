@@ -80,6 +80,13 @@ restarts).
 - `cmake/patches/juce-android-http.patch` fixes JUCE's Android HTTP backend,
   which sends no POST body (sign-in's token exchange is a POST).
 
+## Saved state
+
+The signal chain on screen is written to the settings file each time the app
+leaves the foreground (`StandaloneStateAutosave`, as on iPad) and read back at
+launch. Android ends an app without telling it, and JUCE's Standalone
+otherwise saves only when a desktop window closes.
+
 ## Audio
 
 Two device types: JUCE's Oboe (AAudio) for everything Android routes, and

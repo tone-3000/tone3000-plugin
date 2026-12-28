@@ -466,14 +466,21 @@ if (NOT HEADLESS)
     endif()
 endif()
 
-# iOS standalone state autosave. Apple-only because it is ObjC++; it compiles
-# to an empty stub on macOS and in headless builds, and Processor.cpp calls it
-# unconditionally, so it sits outside the GUI block above.
+# Standalone state autosave for iOS and Android. The Apple source is ObjC++
+# and compiles to an empty stub on macOS and in headless builds; Windows and
+# Linux get the portable stub. Processor.cpp calls it unconditionally, so it
+# sits outside the GUI block above.
 if (APPLE)
     target_sources(${PROJECT_NAME}
         PRIVATE
             include/StandaloneStateAutosave.h
             src/StandaloneStateAutosave.mm
+    )
+elseif (T3K_ANDROID)
+    target_sources(${PROJECT_NAME}
+        PRIVATE
+            include/StandaloneStateAutosave.h
+            android/StandaloneStateAutosave.cpp
     )
 else()
     target_sources(${PROJECT_NAME}
