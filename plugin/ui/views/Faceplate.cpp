@@ -293,7 +293,7 @@ Faceplate::Faceplate(Services& services)
   output_.setExplicitFocusOrder(3);
 
   if (auto* deck = services_.backend.practiceLoop()) {
-    loop_ = std::make_unique<LoopPanel>(*deck);
+    loop_ = std::make_unique<LoopPanel>(*deck, services_.audioDevice);
     inputSection_.addChildComponent(loop_->input);
     outputSection_.addChildComponent(loop_->output);
     loop_->input.setExplicitFocusOrder(3);

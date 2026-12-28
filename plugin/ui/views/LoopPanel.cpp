@@ -1,8 +1,11 @@
 #include "LoopPanel.h"
 
+#include <algorithm>
+
 #include "core/Fonts.h"
 #include "core/Paint.h"
 #include "core/Theme.h"
+#include "services/AudioDeviceStore.h"
 
 namespace t3k::ui {
 namespace {
@@ -12,9 +15,9 @@ using Mode = InputLoop::Mode;
 bool inProgress(Mode mode) { return mode == Mode::waiting || mode == Mode::printing; }
 }
 
-LoopPanel::LoopPanel(InputLoop& deck)
+LoopPanel::LoopPanel(InputLoop& deck, const AudioDeviceStore& device)
     : input(loopIcon, ChromeIconButton::Tone::armed, help::Key::inputLevel),
-      output(recordIcon, ChromeIconButton::Tone::armed, help::Key::outputLevel), deck_(deck) {
+      output(recordIcon, ChromeIconButton::Tone::armed, help::Key::outputLevel), deck_(deck), device_(device) {
   input.setComponentID("loopInput");
   input.setTitle("Input loop");
   input.setHelpText("Record a dry loop or open a WAV, AIFF or MIDI file. Play it through this rig.");
@@ -83,6 +86,17 @@ void LoopPanel::toggle(bool outputPanel) {
   timerCallback();
 }
 
+juce::String LoopPanel::inputWarning() const {
+  const auto& device = device_.state();
+  if (device && device->micPermission == MicPermission::denied) return "Allow microphone access in system settings.";
+  if (!device || !device->deviceOpen ||
+      std::none_of(device->inputChannels.begin(), device->inputChannels.end(),
+                   [](const AudioInputChannel& channel) { return channel.active; }))
+    return "Select an audio input in System Settings.";
+  if (!device->hearYourself) return "Input muted. Turn down speakers and enable Hear Yourself.";
+  return {};
+}
+
 void LoopPanel::act() {
   confirming_ = false;
   notice_.clear();
@@ -97,7 +111,7 @@ void LoopPanel::act() {
     deck_.stop();
   } else if (s.duration > 0) {
     if (!deck_.play()) notice_ = "Restore the original device sample rate.";
-  } else if (!deck_.record()) {
+  } else if (inputWarning().isEmpty() && !deck_.record()) {
     notice_ = "Check your audio device.";
   }
   timerCallback();
@@ -156,10 +170,14 @@ void LoopPanel::timerCallback() {
   const bool printing = inProgress(s.mode);
   const bool running = s.mode != Mode::stopped;
   const bool source = s.duration > 0;
+  const bool wasRunning = input.isOn();
   input.setOn(running);
   output.setOn(printing || s.hasPrint);
   if (!isOpen()) return;
   const bool available = out_ ? s.hasPrint : source;
+  const bool blocked = deck_.blocked() && (!out_ || !s.hasPrint);
+  const auto warning = !out_ && !running && !source ? inputWarning() : juce::String();
+  const bool ready = !busy_ && !blocked && warning.isEmpty();
   auto label = [](PillButton& button, juce::String caption) {
     if (button.getButtonText() != caption) button.setLabel(caption);
   };
@@ -174,7 +192,7 @@ void LoopPanel::timerCallback() {
               : s.mode == Mode::playing ? "Starts at the next loop boundary."
                                         : "Play a loop at Input first.";
     label(primary_, s.hasPrint ? "Save WAV" : printing ? "Stop" : "Record pass");
-    primary_.setEnabled(!busy_ && (printing || s.hasPrint || s.mode == Mode::playing));
+    primary_.setEnabled(ready && (printing || s.hasPrint || s.mode == Mode::playing));
   } else {
     title_ = recording ? "Recording input" : source ? s.name : "Record or open a loop";
     detail_ = recording ? "Press Loop to play the phrase through the rig."
@@ -184,7 +202,7 @@ void LoopPanel::timerCallback() {
                              : "Restore the original rate or save and reopen the WAV.";
     label(primary_, recording ? "Loop" : running ? "Stop" : source ? "Play" : "Record");
     label(file_, source ? "Save WAV" : "Open file");
-    primary_.setEnabled(!busy_ && (running || (s.rate > 0 && (!source || s.compatible))));
+    primary_.setEnabled(ready && (running || (s.rate > 0 && (!source || s.compatible))));
   }
   file_.setVisible(!out_);
   file_.setEnabled(!busy_ && !recording && (source || s.rate > 0));
@@ -194,15 +212,15 @@ void LoopPanel::timerCallback() {
   primary_.setBounds(18, 132, 112, 34);
   file_.setBounds(138, 132, 110, 34);
   clear_.setBounds(264, 132, 106, 34);
-  if (deck_.blocked() && (!out_ || !s.hasPrint)) {
-    primary_.setEnabled(false);
-    detail_ = "Close the tuner or finish alignment first.";
-  } else if (busy_) detail_ = "Working…";
+  if (blocked) detail_ = "Close the tuner or finish alignment first.";
+  else if (busy_) detail_ = "Working…";
   else if (confirming_) detail_ = "Clear this audio? This cannot be undone.";
   else if (notice_.isNotEmpty()) detail_ = notice_;
+  else if (warning.isNotEmpty()) detail_ = warning;
   const auto description = title_ + ". " + detail_;
-  if (getDescription() != description) setDescription(description);
-  repaint();
+  const bool changed = getDescription() != description;
+  if (changed) setDescription(description);
+  if (changed || running || wasRunning) repaint();
 }
 
 void LoopPanel::paint(juce::Graphics& g) {
