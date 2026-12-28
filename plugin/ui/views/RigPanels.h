@@ -33,6 +33,9 @@ private:
 class CommunityRigsPanel : public Popover {
 public:
   explicit CommunityRigsPanel(Services& services);
+  bool keyPressed(const juce::KeyPress& key) override;
+  bool keyStateChanged(bool down) override;
+  void focusOfChildComponentChanged(FocusChangeType) override;
   void show(juce::Component& anchor);
   void stop();
   void paint(juce::Graphics& g) override;
@@ -45,7 +48,8 @@ private:
   void updatePreview();
   void choose();
   void store();
-  void act();
+  void prepare();
+  void load();
   void status(const juce::String& text);
   const rigs::Recipe* selected() const;
 
@@ -64,7 +68,22 @@ private:
   FormButton close_{"Close", FormButton::outlined()};
   FormButton creator_{"", FormButton::text(13, false, theme::kLinkBlue)};
   FormButton store_{"Keep", FormButton::outlined()};
-  FormButton action_{"Download Models", FormButton::cta()};
+  // Return can repeat while focus moves from Download to Cancel to the panel.
+  bool returnHeld_ = false;
+  struct ActionButton final : FormButton {
+    ActionButton(const juce::String& text, bool& latch) : FormButton(text, FormButton::cta()), held(latch) {}
+    bool keyPressed(const juce::KeyPress& key) override {
+      if (key.isKeyCode(juce::KeyPress::returnKey)) {
+        if (held) return true;
+        held = true;
+      }
+      return FormButton::keyPressed(key);
+    }
+    bool& held;
+  };
+  ActionButton prepare_{"Download Models", returnHeld_};
+  ActionButton cancel_{"Cancel", returnHeld_};
+  ActionButton load_{"Load Rig", returnHeld_};
   juce::Component list_, details_;
   DragScroller listView_{DragScroller::Axis::vertical, DragScroller::Keys::none};
   DragScroller detailView_{DragScroller::Axis::vertical, DragScroller::Keys::none};

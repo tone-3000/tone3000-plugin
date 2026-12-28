@@ -4,6 +4,10 @@
 #include "core/Paint.h"
 #include "core/Theme.h"
 
+#if JUCE_LINUX || JUCE_BSD
+#include <X11/keysym.h>
+#endif
+
 namespace t3k::ui {
 namespace {
 
@@ -198,7 +202,11 @@ CommunityRigsPanel::CommunityRigsPanel(Services& services)
   });
   creator_.setHelpText("Open the supplied profile on TONE3000. Authorship is unverified.");
   button(*this, store_, {302, 366, 143, 40}, [this] { store(); });
-  button(*this, action_, {457, 366, 217, 40}, [this] { act(); });
+  // Preparation can finish between pressing Cancel and releasing it.
+  const juce::Rectangle<int> actionBounds{457, 366, 217, 40};
+  button(*this, prepare_, actionBounds, [this] { prepare(); });
+  button(*this, cancel_, actionBounds, [this] { if (downloading_) select(selection_); });
+  button(*this, load_, actionBounds, [this] { load(); });
   listView_.setViewedComponent(&list_, false);
   listView_.setBounds(18, 112, 256, 294);
   addAndMakeVisible(listView_);
@@ -208,7 +216,27 @@ CommunityRigsPanel::CommunityRigsPanel(Services& services)
   onDismiss = [this] { stop(); };
 }
 
+bool CommunityRigsPanel::keyPressed(const juce::KeyPress& key) {
+  if (returnHeld_ && key.isKeyCode(juce::KeyPress::returnKey)) return true;
+  return Popover::keyPressed(key);
+}
+
+bool CommunityRigsPanel::keyStateChanged(bool down) {
+  if (down || !returnHeld_ || juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::returnKey)) return false;
+#if JUCE_LINUX || JUCE_BSD
+  // JUCE maps both Enter keys to Return for presses, but X11 tracks them separately.
+  if (juce::KeyPress::isKeyCurrentlyDown(XK_KP_Enter)) return false;
+#endif
+  returnHeld_ = false;
+  return false;
+}
+
+void CommunityRigsPanel::focusOfChildComponentChanged(FocusChangeType) {
+  if (!hasKeyboardFocus(true)) returnHeld_ = false;
+}
+
 void CommunityRigsPanel::stop() {
+  returnHeld_ = false;
   resolver_.cancel();
   scope_.reset();
   apply_ = {};
@@ -285,7 +313,15 @@ void CommunityRigsPanel::select(int index) {
 void CommunityRigsPanel::updatePreview() {
   const auto* rig = selected();
   store_.setVisible(rig != nullptr);
-  action_.setVisible(rig != nullptr);
+  // An Enter meant for Cancel must never activate Load when preparation finishes.
+  if (rig && !apply_ && (prepare_.hasKeyboardFocus(false) || cancel_.hasKeyboardFocus(false))) {
+    auto& action = downloading_ ? cancel_ : prepare_;
+    action.setVisible(true);
+    action.grabKeyboardFocus();
+  }
+  prepare_.setVisible(rig && !downloading_ && !apply_);
+  cancel_.setVisible(rig && downloading_);
+  load_.setVisible(rig && apply_);
   creator_.setVisible(rig != nullptr && rig->credits.creator.isNotEmpty());
   detailView_.setVisible(rig != nullptr);
   links_.clear();
@@ -293,7 +329,7 @@ void CommunityRigsPanel::updatePreview() {
   if (!rig) return;
   caption(creator_, "@" + rig->credits.creator + "  (unverified)");
   caption(store_, pendingCopy_ && selection_ == 0 ? "Keep in Library" : confirmingRemove_ ? "Remove Copy" : "Remove");
-  caption(action_, downloading_ ? "Cancel" : apply_ ? "Load Rig" : rig->blocks.empty() ? "Prepare Rig" : "Download Models");
+  caption(prepare_, rig->blocks.empty() ? "Prepare Rig" : "Download Models");
 
   int y = 0;
   for (size_t i = 0; i < rig->blocks.size(); ++i) {
@@ -396,22 +432,22 @@ void CommunityRigsPanel::store() {
   refresh();
 }
 
-void CommunityRigsPanel::act() {
-  if (downloading_) return select(selection_);
-  const auto* rig = selected();
-  if (!rig) return;
-  if (apply_) {
-    auto apply = std::move(apply_);
-    if (!apply()) {
-      select(selection_);
-      return status("Audio settings changed. Prepare the rig again. Your current rig is unchanged.");
-    }
-    stop();
-    if (onLoaded) onLoaded();
-    services_.chain.refresh();
-    services_.toast.show("Rig loaded. Save a preset to play offline.");
-    return;
+void CommunityRigsPanel::load() {
+  if (!apply_) return;
+  auto apply = std::move(apply_);
+  if (!apply()) {
+    select(selection_);
+    return status("Audio settings changed. Prepare the rig again. Your current rig is unchanged.");
   }
+  stop();
+  if (onLoaded) onLoaded();
+  services_.chain.refresh();
+  services_.toast.show("Rig loaded. Save a preset to play offline.");
+}
+
+void CommunityRigsPanel::prepare() {
+  const auto* rig = selected();
+  if (!rig || downloading_ || apply_) return;
   confirmingRemove_ = false;
   downloading_ = true;
   updatePreview();

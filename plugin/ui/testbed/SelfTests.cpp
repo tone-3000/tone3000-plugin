@@ -3460,12 +3460,72 @@ struct CommunityRigsTests : juce::UnitTest {
     expectEquals(backend.sharedRigLoads, 1);
     auto* retry = drive::buttonNamed(root, "Download Models");
     expect(retry != nullptr, "a stale build returns to preview");
+    if (!retry) return;
+
+    beginTest("releasing Cancel after preparation finishes cannot load the rig");
     backend.sharedRigReady = true;
-    if (retry) drive::click(root, *retry);
+    retry->onClick();  // Leave the mock catalog replies queued until Cancel is pressed.
+    auto* cancel = drive::buttonNamed(*retry->getParentComponent(), "Cancel");
+    expect(cancel != nullptr);
+    if (!cancel) return;
+    juce::Component& pressed = *cancel;
+    const auto at = pressed.getLocalBounds().toFloat().getCentre();
+    const auto now = juce::Time::getCurrentTime();
+    const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+    pressed.mouseDown({mouse, at, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0,
+                       &pressed, &pressed, now, at, now, 1, false});
+    expect(cancel->isDown());
     expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Load Rig") != nullptr; }));
-    if (auto* confirm = drive::buttonNamed(root, "Load Rig")) drive::click(root, *confirm);
+    pressed.mouseUp({mouse, at, {}, 0, 0, 0, 0, 0, &pressed, &pressed,
+                     juce::Time::getCurrentTime(), at, now, 1, false});
+    expectEquals(backend.sharedRigLoads, 1);
+    auto* confirm = drive::buttonNamed(root, "Load Rig");
+    expect(confirm != nullptr && confirm != cancel);
+    if (confirm) drive::click(root, *confirm);
     expectEquals(backend.sharedRigLoads, 2);
     expect(drive::buttonNamed(root, "Load Rig") == nullptr);
+
+    beginTest("focus follows Download and Cancel but never moves to Load Rig on completion");
+    LiveScenario live(*this, scenario->id);
+    if (!live.ok) return;
+    live.drive();
+    auto* row = drive::buttonNamed(live.root(), "Midnight Chime");
+    expect(row != nullptr);
+    if (!row) return;
+    row->onClick();  // Return to preview.
+    auto* download = drive::buttonNamed(live.root(), "Download Models");
+    expect(download != nullptr);
+    if (!download) return;
+    LiveScenario::focus(*download);
+    download->onClick();
+    auto* stop = drive::buttonNamed(*download->getParentComponent(), "Cancel");
+    expect(stop != nullptr && stop->hasKeyboardFocus(false));
+    if (!stop) return;
+    stop->onClick();
+    expect(download->hasKeyboardFocus(false));
+    beginTest("holding Enter through the focus change does not cancel the download");
+    // Send the repeat before the queued catalog replies can finish preparation.
+    download->onClick = [this, start = download->onClick, stop, peer = live.peer] {
+      start();
+      expect(stop->hasKeyboardFocus(false));
+      peer->handleKeyUpOrDown(true);
+      expect(FocusPolicyTests::key(*peer, juce::KeyPress::returnKey));
+    };
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return drive::buttonNamed(live.root(), "Load Rig") != nullptr; }));
+    auto* ready = drive::buttonNamed(live.root(), "Load Rig");
+    if (!ready) return;
+    expect(!ready->hasKeyboardFocus(false));
+    live.peer->handleKeyUpOrDown(true);
+    expect(live.key(juce::KeyPress::returnKey), "a repeat must not reach host transport");
+    LiveScenario::focus(*ready);
+    const int loads = live.backend->sharedRigLoads;
+    expect(live.key(juce::KeyPress::returnKey));
+    LiveScenario::pump(50);
+    expectEquals(live.backend->sharedRigLoads, loads);
+    live.peer->handleKeyUpOrDown(false);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return live.backend->sharedRigLoads == loads + 1; }));
   }
 };
 CommunityRigsTests communityRigsTests;
