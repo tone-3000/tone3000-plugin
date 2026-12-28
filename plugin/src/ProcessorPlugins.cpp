@@ -9,7 +9,7 @@ void TONE3000Processor::refreshEffectTailLength() {
 }
 
 bool TONE3000Processor::supportsHostedPlugins() const {
-#if JUCE_PLUGINHOST_VST3
+#if JUCE_PLUGINHOST_VST3 || defined(T3K_TEST_FILES_DIR)
   return wrapperType == wrapperType_Standalone;
 #else
   return false;
@@ -18,13 +18,40 @@ bool TONE3000Processor::supportsHostedPlugins() const {
 
 bool TONE3000Processor::capturePluginStates() {
   if (!supportsHostedPlugins() || !juce::MessageManager::existsAndIsCurrentThread()) return true;
-  // VST3 state calls may enter vendor code or pump messages. Take a strong
-  // reference first and never run them while holding the audio graph lock.
-  const auto plugins = livePlugins;
+  // livePlugins also holds retired effects until their last user lets go.
+  // Take strong references to the current rig, then call vendors unlocked.
+  std::vector<HostedPlugin::Ptr> plugins;
+  plugins.reserve(livePlugins.size());
+  const auto revision = chainRevision.load();
+  {
+    const juce::ScopedLock lock(chainMutex);
+    for (const auto& blocks : lanes)
+      for (const auto& block : blocks)
+        if (block->plugin && block->plugin->ready()) plugins.push_back(block->plugin);
+  }
   bool complete = true;
   for (const auto& plugin : plugins)
     if (!plugin->capture()) complete = false;
+  // A nested message loop may have run cleanup while we held the old rig.
+  if (chainRevision.load() != revision) triggerAsyncUpdate();
   return complete;
+}
+
+bool TONE3000Processor::captureBlockPlugin(const std::string& id, HostedPlugin::Ptr& plugin) {
+  const auto revision = chainRevision.load();
+  {
+    const juce::ScopedLock lock(chainMutex);
+    const auto* source = findBlockById(id);
+    if (!source || source->type == ChainBlockType::INSERT) return false;
+    plugin = source->plugin;
+  }
+  // Only the copied slot needs fresh state. Vendor calls can pump messages,
+  // so the caller rechecks the slot under the lock before serializing it.
+  if (!plugin || !plugin->ready()) return true;
+  if (!juce::MessageManager::existsAndIsCurrentThread()) return false;
+  const bool captured = plugin->capture();
+  if (chainRevision.load() != revision) triggerAsyncUpdate();
+  return captured;
 }
 
 void TONE3000Processor::serviceHostedPlugins() {
@@ -59,6 +86,7 @@ bool TONE3000Processor::attachPlugin(const std::string& id, const HostedPlugin::
   block->loaded = instance != nullptr;
   block->loadFailed = !instance;
   if (instance) {
+    instance->prepareDry(block->irBaseRateIsland.getFactor(), juce::jmax(1, chainBaseBlockSize()));
     if (expected->ready()) triggerAsyncUpdate();  // retire a failed instance after reconnect
     livePlugins.push_back(instance);
     block->plugin = std::move(instance);

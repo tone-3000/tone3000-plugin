@@ -462,14 +462,15 @@ std::string TONE3000Processor::landToneBlock(std::unique_ptr<ChainBlock> block,
 
 std::string TONE3000Processor::duplicateChainBlock(std::string sourceBlockId,
                                                   juce::String side, int index) {
-  if (!capturePluginStates()) return {};
+  HostedPlugin::Ptr plugin;
+  if (!captureBlockPlugin(sourceBlockId, plugin)) return {};
   // Structural like reorder/move (a whole new block splices into the running
   // chain), so mute-splice instead of relying on one block's wet fade.
   ChainEditFade editFade(*this);
   juce::ScopedLock lock(chainMutex);
 
   const ChainBlock* source = findBlockById(sourceBlockId);
-  if (source == nullptr || source->type == ChainBlockType::INSERT) {
+  if (source == nullptr || source->type == ChainBlockType::INSERT || source->plugin != plugin) {
     DBG("duplicateChainBlock: source not a tone block: " << sourceBlockId);
     return "";
   }
@@ -506,11 +507,12 @@ std::string TONE3000Processor::duplicateChainBlock(std::string sourceBlockId,
 }
 
 bool TONE3000Processor::copyChainBlock(std::string blockId) {
-  if (!capturePluginStates()) return false;
+  HostedPlugin::Ptr plugin;
+  if (!captureBlockPlugin(blockId, plugin)) return false;
   juce::ScopedLock lock(chainMutex);
 
   const ChainBlock* source = findBlockById(blockId);
-  if (source == nullptr || source->type == ChainBlockType::INSERT) {
+  if (source == nullptr || source->type == ChainBlockType::INSERT || source->plugin != plugin) {
     DBG("copyChainBlock: source not a tone block: " << blockId);
     return false;
   }

@@ -4955,7 +4955,7 @@ struct IrImageTests : juce::UnitTest {
 
 // A hosted effect's card shows the vendor editor where its artwork was. The
 // header's window button moves the editor out, the card offers it back, and
-// the card grows to the editor's height. The Windows host's native view is
+// the card keeps its height. The Windows host's native view is
 // replaced by a stand-in that reports the same places.
 struct PluginCardTests : juce::UnitTest {
   PluginCardTests() : juce::UnitTest("Plug-in card", "ui") {}

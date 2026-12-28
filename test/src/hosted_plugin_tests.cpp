@@ -4,6 +4,150 @@
 
 namespace {
 
+// Exercise the real slot and chain without scanning or loading a vendor binary.
+struct TestEffect final : juce::AudioProcessorGraph::AudioGraphIOProcessor {
+  explicit TestEffect(int latency = 0) : AudioGraphIOProcessor(audioInputNode) {
+    setPlayConfigDetails(2, 2, kFs, 512);
+    setLatencySamples(latency);
+  }
+
+  using AudioGraphIOProcessor::processBlock;
+  void processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer&) override {
+    frames += audio.getNumSamples();
+    if (getLatencySamples() == 0) return;
+    for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+      for (int i = 0; i < audio.getNumSamples(); ++i)
+        std::swap(previous[ch], audio.getWritePointer(ch)[i]);
+  }
+
+  void getStateInformation(juce::MemoryBlock& bytes) override {
+    ++captures;
+    if (onCapture) onCapture();
+    if (oversized) bytes.setSize(16 * 1024 * 1024 + 1);
+  }
+
+  std::function<void()> onCapture;
+  bool oversized = false;
+  int frames = 0, captures = 0;
+  float previous[2]{};
+};
+
+std::unique_ptr<ChainTestProcessor> standaloneProcessor() {
+  juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Standalone);
+  auto proc = std::make_unique<ChainTestProcessor>();
+  juce::AudioProcessor::setTypeOfNextNewPlugin(juce::AudioProcessor::wrapperType_Undefined);
+  proc->setPlayConfigDetails(2, 2, kFs, 512);
+  proc->parameters.getParameter("gateEnabled")->setValueNotifyingHost(0.0f);
+  return proc;
+}
+
+TEST(HostedPluginTest, UnityMixMatchesWetAcrossTheBandAndBypassReturnsToTheInput) {
+  std::vector<float> sweep(8192);
+  double phase = 0;
+  for (size_t i = 0; i < sweep.size(); ++i) {
+    phase += 2 * kPi * (100.0 + 15000.0 * i / sweep.size()) / kFs;
+    sweep[i] = 0.25f * static_cast<float>(std::sin(phase));
+  }
+  for (const int factor : {1, 2, 4, 8}) {
+    SCOPED_TRACE(factor);
+    for (const int latency : {0, 1}) {
+      SCOPED_TRACE(latency);
+      auto proc = standaloneProcessor();
+      proc->parameters.getParameter("osEnabled")->setValueNotifyingHost(factor > 1 ? 1.0f : 0.0f);
+      proc->parameters.getParameter("osFactor")->setValueNotifyingHost(
+          factor == 8 ? 1.0f : factor == 4 ? 0.5f : 0.0f);
+      proc->prepareToPlay(kFs, 512);
+      const auto input = processStereo(*proc, sweep).first;
+      auto effect = std::make_unique<TestEffect>(latency);
+      auto& fx = *effect;
+      const auto id = proc->addPlugin(HostedPlugin::forTesting(std::move(effect)));
+      ASSERT_FALSE(id.empty());
+      const auto wet = processStereo(*proc, sweep).first;
+      EXPECT_EQ(fx.frames, static_cast<int>(sweep.size()));
+      EXPECT_GT(*std::max_element(wet.begin() + 4096, wet.end()), 0.1f);
+      for (double mix : {0.5, 0.0}) {
+        SCOPED_TRACE(mix);
+        ASSERT_TRUE(proc->setBlockParam(id, "mix", mix));
+        const auto mixed = processStereo(*proc, sweep).first;
+        // Compare identical portions of the sweep after the 50 ms mix ramp.
+        EXPECT_LT(settledMaxChannelDiff(wet, mixed, 4096), 0.0001f);
+      }
+      ASSERT_TRUE(proc->setBlockParam(id, "enabled", 0.0));
+      const auto bypass = processStereo(*proc, sweep).first;
+      EXPECT_LT(settledMaxChannelDiff(input, bypass, 4096), 0.0001f);
+    }
+  }
+}
+
+TEST(HostedPluginTest, IncreasedLatencyUsesTheBaseRateDelayCapacity) {
+  auto effect = std::make_unique<TestEffect>();
+  auto& fx = *effect;
+  auto plugin = HostedPlugin::forTesting(std::move(effect));
+  plugin->prepareDry(8, 8192);
+  fx.setLatencySamples(4608);  // above the old 4096-sample limit at 8x
+  juce::AudioBuffer<float> dry(1, 8192 * 8);
+  juce::FloatVectorOperations::fill(dry.getWritePointer(0), 0.25f, dry.getNumSamples());
+  plugin->alignDry(dry, 1, dry.getNumSamples(), juce::LinearSmoothedValue<float>(1.0f));
+  EXPECT_EQ(dry.getMagnitude(0, 4608 * 8), 0.0f);
+  EXPECT_NEAR(dry.getSample(0, dry.getNumSamples() - 1), 0.25f, 0.0001f);
+}
+
+TEST(HostedPluginTest, OversizedEffectStateDoesNotBlockCopyDuplicateOrPasteOfAnotherBlock) {
+  juce::TemporaryFile presets;
+  auto proc = standaloneProcessor();
+  proc->setPresetStoreForTesting(presets.getFile());
+  proc->prepareToPlay(kFs, 512);
+  auto effect = std::make_unique<TestEffect>();
+  auto& fx = *effect;
+  const auto id = proc->addPlugin(HostedPlugin::forTesting(std::move(effect)));
+  ASSERT_FALSE(id.empty());
+  fx.oversized = true;
+  const auto loaded = proc->loadLocalTonePath(testFile("cab-ir-test.wav"));
+  const auto ir = loaded["blockId"].toString().toStdString();
+  ASSERT_FALSE(ir.empty());
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  ASSERT_TRUE(proc->copyChainBlock(ir));
+  ASSERT_FALSE(proc->duplicateChainBlock(ir, "left", 2).empty());
+  EXPECT_EQ(fx.captures, 0);
+  EXPECT_FALSE(proc->copyChainBlock(id));
+  EXPECT_TRUE(proc->duplicateChainBlock(id, "left", 3).empty());
+  EXPECT_TRUE(proc->savePreset("Oversized").isVoid());
+  EXPECT_EQ(fx.captures, 3);
+  ASSERT_FALSE(proc->pasteChainBlock("left", 3).empty());
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  const auto chain = proc->getChainState(-1)["chain"];
+  for (int i : {1, 2, 3})
+    EXPECT_EQ(chain[i]["tone"]["format"].toString(), "ir");
+}
+
+TEST(HostedPluginTest, CaptureCannotCopyAReplacementWithTheSameId) {
+  juce::TemporaryFile presets;
+  auto proc = standaloneProcessor();
+  proc->setPresetStoreForTesting(presets.getFile());
+  proc->prepareToPlay(kFs, 512);
+  auto effect = std::make_unique<TestEffect>();
+  auto& fx = *effect;
+  const auto id = proc->addPlugin(HostedPlugin::forTesting(std::move(effect)));
+  ASSERT_FALSE(id.empty());
+  const std::weak_ptr<HostedPlugin> retired = proc->hostedPlugin(id);
+  ASSERT_FALSE(retired.expired());
+  fx.onCapture = [&] {
+    if (fx.captures > 1) {
+      fx.oversized = true;
+      return;
+    }
+    const juce::ValueTree lane("ChainBlocks", {}, {makeIrBlockTree(juce::String(id), 1, 101)});
+    proc->restoreFromTree(juce::ValueTree("ChainSnapshot", {}, {lane}));
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(30);
+  };
+  EXPECT_FALSE(proc->copyChainBlock(id));
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  EXPECT_EQ(proc->getChainState(-1)["chain"][0]["tone"]["format"].toString(), "ir");
+  EXPECT_FALSE(proc->savePreset("Replacement").isVoid());
+  juce::MessageManager::getInstance()->runDispatchLoopUntil(30);
+  EXPECT_TRUE(retired.expired());
+}
+
 juce::ValueTree lv2Port(const juce::String& id, const juce::var& value) {
   return juce::ValueTree("Port", {{"id", id}, {"value", value}});
 }

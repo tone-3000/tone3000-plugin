@@ -114,7 +114,11 @@ void ToneTile::open() {
 std::vector<ContextMenu::Item> ToneTile::menuItems() {
   std::vector<ContextMenu::Item> items{
       {"Copy", Icon::Copy, help::Key::copyBlock,
-       [this] { this->services().chain.copyBlock(blockId()); }},
+       [this] {
+         const juce::Component::SafePointer<ToneTile> self(this);
+         if (!services().chain.copyBlock(blockId()) && self)
+           services().toast.show("Could not copy this block. Clipboard unchanged.");
+       }},
   };
   if (block_.isPlugin()) {
     items.push_back({enabled_ ? "Bypass" : "Enable", Icon::Power, help::Key::blockPower,

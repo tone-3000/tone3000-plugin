@@ -1099,6 +1099,7 @@ private:
   bool servicingPlugins = false;
   bool repeatPluginService = false;
   bool capturePluginStates();
+  bool captureBlockPlugin(const std::string& id, HostedPlugin::Ptr& plugin);
   bool attachPlugin(const std::string&, const HostedPlugin::Ptr& expected, HostedPlugin::Ptr instance);
   void serviceHostedPlugins();
   bool rtParkPlugins = false;

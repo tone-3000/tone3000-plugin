@@ -1,9 +1,8 @@
 // The detail takeover (ChainView.tsx's detail branch + ChainBlock.tsx's
 // outer column): ← BLOCK above the bordered card, centred in the chain
-// area under the shared 24px pad. The tone / EQ views sit fixed; the info
-// view and a card grown for a plug-in's editor move the pads into a
-// scrolling column so ← BLOCK and the card can reach the plugin header and
-// faceplate. Follows the block through chain
+// area under the shared 24px pad. Only the info view moves the pads into
+// a scrolling column so ← BLOCK and the card can reach the plugin header
+// and faceplate. Follows the block through chain
 // resyncs and falls back to the gallery when it vanishes (undo, trash).
 #pragma once
 

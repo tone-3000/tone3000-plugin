@@ -12,6 +12,9 @@ public:
 
   static juce::Array<juce::File> installed();
   static Ptr open(const juce::File& file, const HostedPlugin* saved, juce::String& error);
+#ifdef T3K_TEST_FILES_DIR
+  static Ptr forTesting(std::unique_ptr<juce::AudioPluginInstance> instance);
+#endif
   static Ptr read(const juce::ValueTree&);
   Ptr recall() const;
   void write(juce::ValueTree&, bool history = false) const;
@@ -35,11 +38,14 @@ public:
   double tailSeconds() const { return tail; }
   ~HostedPlugin();
 
+  // Prepare alongside the wet island while the chain is stopped or locked.
+  void prepareDry(int factor, int maxBaseFrames);
+
   // Called exclusively by this block's audio lane. Stereo effects receive
   // duplicate input on a single-channel lane, then fold back to mono.
   enum class Result { processed, unavailable, failed };
   Result process(float* const* audio, int channels, int frames) noexcept;
-  void alignDry(juce::AudioBuffer<float>& dry, int channels, int frames, int factor,
+  void alignDry(juce::AudioBuffer<float>& dry, int channels, int frames,
                 juce::LinearSmoothedValue<float> fade) noexcept;
   // Park on the render thread, then flush the vendor's buffers on the
   // message thread. VST3 reset can deactivate and reactivate the component.

@@ -199,8 +199,18 @@ struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorLis
   std::atomic<int> latency{0};
   std::atomic<bool> needsFlush{false};
   bool processed = false;
+  ChainOversampler dryIsland;
   juce::AudioBuffer<float> dryDelay;
-  int cursor = 0, valid = 0, lastChannels = 0, lastFactor = 0;
+  int cursor = 0, valid = 0, lastChannels = 0;
+
+  void prepareBuffers() {
+    midi.ensureSize(4096);
+    instance->addListener(this);
+    latency.store(instance->getLatencySamples());
+    // Keep the existing headroom for changes to the effect's look-ahead.
+    const int capacity = juce::jlimit(4096, 48000, instance->getLatencySamples());
+    dryDelay.setSize(2, capacity * ChainOversampler::kMaxFactor);
+  }
 
   // A patch property may still contain the default until its first update.
   // Never replay an untouched default over the vendor's state.
@@ -240,6 +250,16 @@ struct HostedPlugin::Engine final : juce::AudioPlayHead, juce::AudioProcessorLis
 HostedPlugin::HostedPlugin() = default;
 HostedPlugin::~HostedPlugin() = default;
 bool HostedPlugin::monoOnly() const noexcept { return engine && engine->channels == 1; }
+
+#ifdef T3K_TEST_FILES_DIR
+HostedPlugin::Ptr HostedPlugin::forTesting(std::unique_ptr<juce::AudioPluginInstance> instance) {
+  Ptr plugin(new HostedPlugin());
+  plugin->engine = std::make_unique<Engine>();
+  plugin->engine->instance = std::move(instance);
+  plugin->engine->prepareBuffers();
+  return plugin;
+}
+#endif
 
 juce::Array<juce::File> HostedPlugin::installed() {
   juce::Array<juce::File> files;
@@ -399,12 +419,7 @@ HostedPlugin::Ptr HostedPlugin::create(const juce::File& file, const HostedPlugi
         error = "This plug-in changed its channel layout.";
         continue;
       }
-      engine.midi.ensureSize(4096);
-      fx.addListener(&engine);
-      engine.latency.store(fx.getLatencySamples());
-      // Reserve space for changing look-ahead without allocating during playback.
-      const int capacity = juce::jlimit(4096, 48000, fx.getLatencySamples());
-      engine.dryDelay.setSize(2, capacity * ChainOversampler::kMaxFactor);
+      engine.prepareBuffers();
       plugin->format = kind;
       plugin->name = type->name;
       plugin->key = key;
@@ -643,10 +658,19 @@ void HostedPlugin::closeEditor() {
 #endif
 }
 
+void HostedPlugin::prepareDry(int factor, int maxBaseFrames) {
+  if (!engine) return;
+  engine->dryIsland.prepare(factor, factor > 1 ? maxBaseFrames : 1);
+  // Once the effect returns, its scratch can hold the undelayed input for a bypass fade.
+  engine->scratch.setSize(2, std::max(kChunk, maxBaseFrames * factor), false, false, true);
+  engine->valid = 0;
+}
+
 void HostedPlugin::reset() noexcept {
   if (!engine) return;
   engine->frame = 0;
   engine->cursor = engine->valid = 0;
+  engine->dryIsland.reset();
 }
 
 bool HostedPlugin::park() noexcept {
@@ -664,32 +688,48 @@ void HostedPlugin::flush() {
   fx.reset();
 }
 
-void HostedPlugin::alignDry(juce::AudioBuffer<float>& dry, int channels, int frames, int factor,
+void HostedPlugin::alignDry(juce::AudioBuffer<float>& dry, int channels, int frames,
                             juce::LinearSmoothedValue<float> fade) noexcept {
   auto& e = *engine;
-  const auto capacity = e.dryDelay.getNumSamples();
-  const auto samples = e.latency.load();
-  if (samples <= 0 || samples > capacity / factor) {
+  const int capacity = e.dryDelay.getNumSamples();
+  const int lag = e.latency.load();
+  const bool delayed = lag > 0 && lag <= capacity;
+  if (!delayed || e.lastChannels != channels)
     e.valid = 0;
-    return;
-  }
-  if (e.lastChannels != channels || e.lastFactor != factor) e.valid = 0;
   e.lastChannels = channels;
-  e.lastFactor = factor;
-  const int lag = samples * factor;
-  for (int i = 0; i < frames; ++i) {
-    const int read = e.cursor < lag ? e.cursor + capacity - lag : e.cursor - lag;
-    const float amount = fade.getNextValue();
-    for (int ch = 0; ch < channels; ++ch) {
-      auto* line = e.dryDelay.getWritePointer(ch);
-      const float delayed = e.valid >= lag ? line[read] : 0;
-      auto& sample = dry.getWritePointer(ch)[i];
-      line[e.cursor] = sample;
-      // Crossfade back to the original, zero-latency input on power-off.
-      sample = amount * delayed + (1.0f - amount) * sample;
+  if (!delayed && !e.dryIsland.isActive()) return;
+
+  const bool fading = fade.isSmoothing() || fade.getCurrentValue() < 1.0f;
+  if (fading)
+    for (int ch = 0; ch < channels; ++ch)
+      e.scratch.copyFrom(ch, 0, dry, ch, 0, frames);
+
+  // Match the wet filters' phase even for a zero-latency effect. Delay
+  // between the filters, where one sample is one vendor sample.
+  e.dryIsland.processBaseRateIsland(dry.getArrayOfWritePointers(), channels, frames,
+                                    [&](float* const* audio, int count) {
+    if (!delayed) return;
+    for (int i = 0; i < count; ++i) {
+      const int read = e.cursor < lag ? e.cursor + capacity - lag : e.cursor - lag;
+      for (int ch = 0; ch < channels; ++ch) {
+        auto* line = e.dryDelay.getWritePointer(ch);
+        const float sample = e.valid >= lag ? line[read] : 0;
+        line[e.cursor] = audio[ch][i];
+        audio[ch][i] = sample;
+      }
+      if (++e.cursor == capacity) e.cursor = 0;
+      if (e.valid < capacity) ++e.valid;
     }
-    if (++e.cursor == capacity) e.cursor = 0;
-    if (e.valid < capacity) ++e.valid;
+  });
+
+  if (fading) {
+    for (int i = 0; i < frames; ++i) {
+      const float amount = fade.getNextValue();
+      for (int ch = 0; ch < channels; ++ch) {
+        auto& sample = dry.getWritePointer(ch)[i];
+        sample = amount * sample + (1.0f - amount) * e.scratch.getReadPointer(ch)[i];
+      }
+    }
   }
 }
 

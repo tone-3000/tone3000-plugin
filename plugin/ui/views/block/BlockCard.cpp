@@ -703,8 +703,7 @@ void BlockCard::resized() {
   layoutHeader(inner.removeFromTop(kHeaderHeight));
 
   // The 275px body's last 2px hide under the card's bottom border.
-  // A docked editor can make the card taller than the design body.
-  const auto bodyArea = body() == Body::info ? inner : inner.withHeight(std::max(kBodyHeight, inner.getHeight()));
+  const auto bodyArea = body() == Body::info ? inner : inner.withHeight(kBodyHeight);
   body_.setBounds(bodyArea);
   const auto local = body_.getLocalBounds();
   if (eqEditor_) eqEditor_->setBounds(local);

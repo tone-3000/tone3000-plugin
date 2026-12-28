@@ -688,7 +688,9 @@ void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block, bool prepari
   if (block.type == ChainBlockType::VST3) {
     // A device restart or reactivating a dormant lane must not replay old echoes.
     if (block.plugin && block.plugin->park()) triggerAsyncUpdate();
-    block.irBaseRateIsland.prepare(chainOversampleFactor.load(), juce::jmax(1, chainBaseBlockSize()));
+    const int frames = juce::jmax(1, chainBaseBlockSize());
+    block.irBaseRateIsland.prepare(chainOversampleFactor.load(), frames);
+    if (block.plugin) block.plugin->prepareDry(block.irBaseRateIsland.getFactor(), frames);
   } else if (!preparingLane) {
     // Reused models keep their current gains across undo/preset recalls.
     // Newly loaded models initialise them when the engine is installed.
@@ -1384,8 +1386,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         buffer.applyGain(0, 0, numSamples, 0.5f);
         buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
       }
-      block->plugin->alignDry(dryScratch, numChannels, numSamples,
-                              block->irBaseRateIsland.getFactor(), block->wetFadeGain);
+      block->plugin->alignDry(dryScratch, numChannels, numSamples, block->wetFadeGain);
     } else if (block->type == ChainBlockType::NAM) {
       // NAM Processing (the engine runs at the chain rate, no per-block resampling)
       try {

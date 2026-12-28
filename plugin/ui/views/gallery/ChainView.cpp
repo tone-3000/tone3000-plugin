@@ -549,7 +549,9 @@ void ChainView::commitSort() {
   if (finalIndex >= static_cast<int>(items.size())) return;
 
   if (duplicating && !items[static_cast<size_t>(finalIndex)].isInsert) {
-    services_.chain.duplicateBlock(id, *side, finalIndex);
+    const juce::Component::SafePointer<ChainView> self(this);
+    if (services_.chain.duplicateBlock(id, *side, finalIndex).empty() && self)
+      services_.toast.show("Could not duplicate this block.");
     return;
   }
   if (origin != *side) {
