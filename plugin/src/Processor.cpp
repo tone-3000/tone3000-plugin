@@ -98,6 +98,9 @@ TONE3000Processor::TONE3000Processor()
   // so their changes must reach pollers (see parameterChanged).
   for (const auto& paramId : presetParameterIds())
     parameters.addParameterListener(paramId, this);
+  // Solo is monitoring state, outside presets, but feeds the merged tail.
+  parameters.addParameterListener("chainSoloLeft", this);
+  parameters.addParameterListener("chainSoloRight", this);
 
   // MIDI performance events (delivered on the message thread, see
   // MidiMapper): program changes and prev/next steps walk the preset list,
@@ -396,6 +399,11 @@ int TONE3000Processor::resolvedOversampleFactor() const {
 
 void TONE3000Processor::parameterChanged(const juce::String& parameterID, float newValue) {
   juce::ignoreUnused(newValue);
+  if (parameterID == "chainSoloLeft" || parameterID == "chainSoloRight") {
+    if (soloAffectsMatch.load())
+      eqMatchRevision.fetch_add(1);
+    return;
+  }
   if (parameterID == "osEnabled" || parameterID == "osFactor") {
     // Defer to the message thread: this can fire from the UI relays or host
     // restore, and the apply is heavy.
@@ -557,6 +565,8 @@ int TONE3000Processor::namEngineVoiceCount(const std::string& blockId) const {
 TONE3000Processor::~TONE3000Processor() {
   parameters.removeParameterListener("osEnabled", this);
   parameters.removeParameterListener("osFactor", this);
+  parameters.removeParameterListener("chainSoloLeft", this);
+  parameters.removeParameterListener("chainSoloRight", this);
   for (const auto& paramId : presetParameterIds())
     parameters.removeParameterListener(paramId, this);
   // Stage jobs read the processor and re-arm the async update cancelled

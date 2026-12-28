@@ -210,14 +210,15 @@ void EqMatchView::load(const juce::URL& file) {
 void EqMatchView::listen() {
   if (!reference_) return;
   discard();
-  const auto& chain = services_.chain.state();
+  // The editor can still be waiting for an EQ drag to settle. Read the
+  // actual bands once on Listen and let beginEqMatch reject a later edit.
+  const auto matchRevision = services_.backend.eqMatchRevision();
+  const auto chain = ChainState::parse(services_.backend.getChainState(-1));
   const auto* item = chain.findBlock(blockId_);
   if (!item || !item->loaded || !item->params.enabled || !item->params.eq.enabled || item->params.mix <= 0)
     return status("Enable the block and EQ, then raise Mix above zero.");
   bands_ = item->params.eq.bands;
-  // The bands above come from the state on screen, so it has to be current.
-  const auto matchRevision = services_.backend.eqMatchRevision();
-  const bool current = static_cast<int>(services_.backend.chainRevision()) == chain.revision;
+  const bool current = services_.chain.state().revision == chain.revision;
   take_ = std::make_shared<EqMatchCapture>(chain.sampleRate, matchRevision);
   if (!current || !services_.backend.beginEqMatch(blockId_, take_)) {
     discard();

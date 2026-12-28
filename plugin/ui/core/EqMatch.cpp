@@ -9,6 +9,7 @@ namespace t3k::ui::match {
 
 namespace {
 constexpr size_t kBins = std::tuple_size_v<Spectrum>;
+constexpr double kBassLimitHz = 120;
 double frequency(size_t bin) { return eq::normToFreq((static_cast<double>(bin) + 0.5) / kBins); }
 }  // namespace
 
@@ -120,7 +121,7 @@ Result<EqMatchCapture::Changes> fit(const Spectrum& target, const Spectrum& sour
     residual[i] = numerator / std::max(denominator, 0.001);
   }
   for (size_t i = 0; i < kBins; ++i) {
-    if (options.protectBass && hz[i] <= 120) {
+    if (options.protectBass && hz[i] <= kBassLimitHz) {
       residual[i] = 0;
       weight[i] = 8;
     }
@@ -158,6 +159,7 @@ Result<EqMatchCapture::Changes> fit(const Spectrum& target, const Spectrum& sour
   // the measured change across the full graph, including each band centre.
   hz.clear();
   for (int i = 0; i <= 256; ++i) hz.push_back(eq::normToFreq(i / 256.0));
+  if (options.protectBass) hz.push_back(kBassLimitHz);
   for (const auto& band : bands) hz.push_back(band.freqHz);
   const auto original = eq::responseDb(bands, rate, hz);
   double scale = juce::jlimit(0.0, 1.0, options.amount);
@@ -167,7 +169,7 @@ Result<EqMatchCapture::Changes> fit(const Spectrum& target, const Spectrum& sour
     const auto response = eq::responseDb(candidate, rate, hz);
     double ratio = 1;
     for (size_t j = 0; j < hz.size(); ++j) {
-      const auto allowance = options.protectBass && hz[j] <= 120 ? std::min(limit, 0.5) : limit;
+      const auto allowance = options.protectBass && hz[j] <= kBassLimitHz ? std::min(limit, 0.5) : limit;
       const auto difference = std::abs(response[j] - original[j]);
       if (difference > allowance) ratio = std::min(ratio, allowance / difference);
     }

@@ -710,7 +710,7 @@ bool TONE3000Processor::refreshToneMetadata(const juce::String& toneJsonString) 
 
   if (changed) {
     DBG("Refreshed metadata for tone " << toneId);
-    bumpChainRevision();
+    chainRevision.fetch_add(1);
   }
   return changed;
 }
@@ -1146,27 +1146,21 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
   }
 }
 
-// Promote a settled continuous gesture (knob/EQ drag) into a real revision
-// bump. Mid-gesture edits only record a timestamp (deferredRevisionBump);
-// once the gesture has been quiet for kGestureSettleMs the next revision
-// check converges everyone on the final values with a single full resync.
+// Refresh the editor once a continuous gesture has been quiet for
+// kGestureSettleMs. It already invalidated any affected EQ take.
 // Called by the editor's push timer and by getChainState.
 juce::uint32 TONE3000Processor::getCurrentChainRevision() const {
-  if (const auto pendingAt = pendingParamBumpAt.load(); pendingAt != 0 &&
-      juce::Time::currentTimeMillis() - pendingAt >= kGestureSettleMs) {
-    pendingParamBumpAt.store(0);
-    bumpChainRevision();
-  }
-  if (const auto pendingAt = pendingOutputBumpAt.load(); pendingAt != 0 &&
-      juce::Time::currentTimeMillis() - pendingAt >= kGestureSettleMs) {
-    pendingOutputBumpAt.store(0);
-    chainRevision.fetch_add(1);
-  }
+  const auto promote = [this](std::atomic<juce::int64>& pending) {
+    if (auto at = pending.load(); at != 0 && juce::Time::currentTimeMillis() - at >= kGestureSettleMs &&
+        pending.compare_exchange_strong(at, 0))
+      chainRevision.fetch_add(1);
+  };
+  promote(pendingParamBumpAt);
+  promote(pendingOutputBumpAt);
   return chainRevision.load();
 }
 
 juce::uint32 TONE3000Processor::getEqMatchRevision() const {
-  getCurrentChainRevision();  // promote a settled gesture first
   return eqMatchRevision.load();
 }
 
@@ -1960,6 +1954,8 @@ bool TONE3000Processor::beginEqMatch(const std::string& blockId, const EqMatchCa
       !block->eq.isEnabled() || block->mixNormalized <= 0 || !take || take->frames == 0 ||
       take->size() != 0 || take->revision != getEqMatchRevision() ||
       !juce::exactlyEqual(take->sampleRate, chainSampleRate())) return false;
+  // Solo acts at the merge, after both chains and before the shared tail.
+  soloAffectsMatch.store(mergeMixing() && slotIndexIn(lane(ChainSide::Tail), blockId) >= 0);
   block->eqMatch.begin(take);
   return true;
 }
@@ -1981,6 +1977,7 @@ bool TONE3000Processor::finishEqMatch(const std::string& blockId, const EqMatchC
     pushChainHistory();
   }
   block->eqMatch.finish(block->eq, apply);
+  soloAffectsMatch.store(false);
   if (apply) bumpChainRevision();
   return true;
 }

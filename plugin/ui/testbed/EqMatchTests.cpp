@@ -7,6 +7,7 @@
 #include "services/AudioClip.h"
 #include "views/block/EqMatchView.h"
 
+#include <algorithm>
 #include <limits>
 
 namespace t3k::ui::testbed {
@@ -63,11 +64,31 @@ struct EqMatchTests : juce::UnitTest {
         changed[i].gainDb += (*result)[i];
       }
       std::vector<double> hz;
-      for (int i = 0; i <= 256; ++i) hz.push_back(eq::normToFreq(i / 256.0));
+      for (int i = 20; i <= 20000; i += 5) hz.push_back(i);
       const auto before = eq::responseDb(bands, 48000, hz);
       const auto after = eq::responseDb(changed, 48000, hz);
       for (size_t i = 0; i < hz.size(); ++i)
         expect(std::abs(before[i] - after[i]) <= (hz[i] <= 120 ? 0.501 : 3.001));
+    }
+
+    beginTest("a bell just above the protected range stays within 0.5 dB through 120 Hz");
+    match::Spectrum flat{}, bassBoost{};
+    bassBoost.fill(-24);
+    std::fill_n(bassBoost.begin(), 24, 0.0);
+    auto edge = bands;
+    edge[1] = {EqBandType::bell, 151, 0, 2};
+    for (size_t i = 2; i <= 4; ++i) edge[i].freqHz = 120;  // leave just the 151 Hz bell editable
+    const auto protectedFit = match::fit(bassBoost, flat, edge, 48000, options);
+    expect(protectedFit && (*protectedFit)[1] > 0.5);
+    if (protectedFit) {
+      std::vector<double> hz;
+      for (int i = 200; i <= 1200; ++i) hz.push_back(i / 10.0);
+      const auto before = eq::responseDb(edge, 48000, hz);
+      for (size_t i = 0; i < edge.size(); ++i) edge[i].gainDb += (*protectedFit)[i];
+      const auto after = eq::responseDb(edge, 48000, hz);
+      double peak = 0;
+      for (size_t i = 0; i < hz.size(); ++i) peak = std::max(peak, std::abs(after[i] - before[i]));
+      expect(peak <= 0.501);
     }
 
     beginTest("zero amount is neutral and unsupported frequencies do not create boosts");
@@ -117,7 +138,7 @@ struct EqMatchTests : juce::UnitTest {
 
     beginTest("Turning the output down keeps the comparison open");
     if (const auto* ready = fixtures.find("main-detail-eq-match-ready"); ready && driveFor(ready->id)) {
-      MockBackend backend(ready->data);
+      MockBackend backend(ready->data.clone());
       ScaledHost host(backend, *ready, fixtures.root);
       drive::wait(400);
       (*driveFor(ready->id))(host.pluginRoot(), backend);
@@ -129,6 +150,14 @@ struct EqMatchTests : juce::UnitTest {
       expect(backend.hasMatch() && !backend.comparingMatch());
       drive::clickByHelp(host.pluginRoot(), "B Matched:");
       expect(backend.hasMatch() && backend.comparingMatch());
+
+      beginTest("Listen checks the current block while the editor is waiting for a drag to settle");
+      const auto pending = backend.getChainState(-1);
+      if (const auto* lane = pending["chain"].getArray())
+        for (const auto& item : *lane)
+          if (auto* params = item["params"].getDynamicObject()) params->setProperty("mix", 0.0);
+      drive::clickByHelp(host.pluginRoot(), "Listen:");
+      expect(!backend.hasMatch(), "A dry block cannot start another take.");
     } else {
       expect(false, "Missing scenario");
     }

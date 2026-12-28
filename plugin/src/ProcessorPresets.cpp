@@ -64,7 +64,7 @@ void TONE3000Processor::setActivePreset(const juce::String& id, const juce::Stri
   juce::ScopedLock lock(chainMutex);
   activePresetId = id;
   activePresetName = name;
-  bumpChainRevision();
+  chainRevision.fetch_add(1);
 }
 
 juce::var TONE3000Processor::getPresetList() const {
@@ -394,7 +394,7 @@ bool TONE3000Processor::renamePreset(const juce::String& presetId, const juce::S
     juce::ScopedLock lock(chainMutex);
     if (activePresetId == presetId) {
       activePresetName = newName.trim();
-      bumpChainRevision();
+      chainRevision.fetch_add(1);
     }
   }
   // A rename can reorder the list (name order within a section), moving the
@@ -412,7 +412,7 @@ bool TONE3000Processor::deletePreset(const juce::String& presetId) {
     if (activePresetId == presetId) {
       activePresetId.clear();
       activePresetName.clear();
-      bumpChainRevision();
+      chainRevision.fetch_add(1);
     }
   }
   // Every preset after the deleted one shifted down a program slot (and the

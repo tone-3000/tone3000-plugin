@@ -1284,10 +1284,11 @@ private:
   // so the UI can cheaply skip resyncs when nothing changed. Mutable + const:
   // getChainState() promotes settled gesture edits into a bump (see below).
   mutable std::atomic<juce::uint32> chainRevision{1};
-  // The same count without the edits that no block can hear (a control after
-  // the chain). A match take is tied to this one: turning the output down
-  // while comparing changes neither the block nor what it was fed.
+  // Invalidate a take as soon as the signal path changes. Preset labels
+  // and controls after the chain only need to refresh the editor.
   mutable std::atomic<juce::uint32> eqMatchRevision{1};
+  // Parameter listeners can run on the audio thread without chainMutex.
+  std::atomic<bool> soloAffectsMatch{false};
   void bumpChainRevision() const {
     // Listen samples these in reverse order. A new match revision must
     // never validate bands displayed for the previous chain.
@@ -1303,8 +1304,12 @@ private:
   // optimistic value, so nothing is stale meanwhile.
   static constexpr juce::int64 kGestureSettleMs = 400;
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
-  void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
-  mutable std::atomic<juce::int64> pendingOutputBumpAt{0};  // the same for controls after the chain
+  void deferredRevisionBump() {
+    eqMatchRevision.fetch_add(1);
+    pendingParamBumpAt.store(juce::Time::currentTimeMillis());
+  }
+  // Continuous output automation must not defer an unrelated block edit.
+  mutable std::atomic<juce::int64> pendingOutputBumpAt{0};
 
   // Queue a background download+prepare of a tone's model for `blockId`.
   // Shared by loadTone (new block) and swapTone (existing block).

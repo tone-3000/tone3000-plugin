@@ -117,7 +117,14 @@ TEST(EqMatchTest, CancelRejectsOldOwnersAndInvalidGainsWithoutAnEdit) {
 }
 
 TEST(EqMatchTest, OnlyControlsAfterTheChainLeaveAComparisonOpen) {
+  struct TempPresets {
+    juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                         .getChildFile("t3k-match-" + juce::Uuid().toString());
+    ~TempPresets() { dir.deleteRecursively(); }
+  } temp;
+  ASSERT_TRUE(temp.dir.createDirectory().wasOk());
   ChainTestProcessor processor;
+  processor.setPresetStoreForTesting(temp.dir);
   processor.setPlayConfigDetails(2, 2, kFs, kBlock);
   processor.prepareToPlay(kFs, kBlock);
   seedStereoChains(processor, {kId}, {});
@@ -137,13 +144,75 @@ TEST(EqMatchTest, OnlyControlsAfterTheChainLeaveAComparisonOpen) {
 
   settle("outputLevel", 0.3f);
   settle("toneBass", 0.7f);
+  processor.parameters.getParameter("chainSoloLeft")->setValueNotifyingHost(1);  // no merge
+  EXPECT_EQ(processor.getEqMatchRevision(), take->revision);
+
+  const auto beforeSave = processor.getCurrentChainRevision();
+  const auto preset = processor.savePreset("Comparison");
+  ASSERT_TRUE(preset.isObject());
+  EXPECT_GT(processor.getCurrentChainRevision(), beforeSave);
+  EXPECT_EQ(processor.getEqMatchRevision(), take->revision);
+  EXPECT_TRUE(processor.previewEqMatch(kId, take, changes, true));
+  ASSERT_TRUE(processor.renamePreset(preset["id"].toString(), "Renamed"));
+  ASSERT_TRUE(processor.deletePreset(preset["id"].toString()));
+  const auto beforeRefresh = processor.getCurrentChainRevision();
+  ASSERT_TRUE(processor.refreshToneMetadata(R"({"id":1,"title":"Updated","format":"ir"})"));
+  EXPECT_GT(processor.getCurrentChainRevision(), beforeRefresh);
   EXPECT_EQ(processor.getEqMatchRevision(), take->revision);
   EXPECT_TRUE(processor.previewEqMatch(kId, take, changes, true));
 
-  // The input level changes what the block was fed, so that take is over.
-  settle("inputLevel", 0.3f);
-  EXPECT_NE(processor.getEqMatchRevision(), take->revision);
-  EXPECT_FALSE(processor.previewEqMatch(kId, take, changes, true));
+  // Automation must close Apply immediately, even while the UI defers its resync.
+  const auto before = processor.getCurrentChainRevision();
+  const auto original = eqState(processor);
+  for (const float level : {0.3f, 0.4f, 0.5f}) {
+    const auto revision = processor.getEqMatchRevision();
+    processor.parameters.getParameter("inputLevel")->setValueNotifyingHost(level);
+    EXPECT_NE(processor.getEqMatchRevision(), revision);
+    EXPECT_EQ(processor.getCurrentChainRevision(), before);
+    EXPECT_FALSE(processor.finishEqMatch(kId, take, true));
+    EXPECT_FALSE(processor.previewEqMatch(kId, take, changes, true));
+  }
+  EXPECT_EQ(eqState(processor), original);
+
+  // A new take started after the last edit survives the editor's later refresh.
+  const auto fresh = newTake(processor);
+  ASSERT_TRUE(processor.beginEqMatch(kId, fresh));
+  juce::Thread::sleep(450);
+  EXPECT_GT(processor.getCurrentChainRevision(), before);
+  EXPECT_EQ(processor.getEqMatchRevision(), fresh->revision);
+  ASSERT_TRUE(processor.setBlockParam(kId, "inputGain", 0.4));
+  EXPECT_NE(processor.getEqMatchRevision(), fresh->revision);
+}
+
+TEST(EqMatchTest, SoloChangesInvalidateOnlyTheMergedTail) {
+  ChainTestProcessor processor;
+  processor.setPlayConfigDetails(2, 2, kFs, kBlock);
+  processor.prepareToPlay(kFs, kBlock);
+  seedStereoChains(processor, {"left", kId}, {"right"});
+  ASSERT_TRUE(waitForChainLoaded(processor));
+  ASSERT_TRUE(processor.setChainMerge("left", "left"));
+  const EqMatchCapture::Changes changes{0, 0, 0, -6, 0, 0};
+  for (const auto* id : {"chainSoloLeft", "chainSoloRight"}) {
+    SCOPED_TRACE(id);
+    auto* solo = processor.parameters.getParameter(id);
+    const auto upstream = newTake(processor);
+    ASSERT_TRUE(processor.beginEqMatch("left", upstream));
+    processStereo(processor, makeSine(300 * kBlock, 1600, 0.10f));
+    ASSERT_TRUE(processor.previewEqMatch("left", upstream, changes, true));
+    solo->setValueNotifyingHost(1);
+    EXPECT_EQ(processor.getEqMatchRevision(), upstream->revision);
+    EXPECT_TRUE(processor.previewEqMatch("left", upstream, changes, true));
+    ASSERT_TRUE(processor.finishEqMatch("left", upstream, false));
+
+    const auto take = newTake(processor);
+    ASSERT_TRUE(processor.beginEqMatch(kId, take));
+    processStereo(processor, makeSine(300 * kBlock, 1600, 0.10f));
+    ASSERT_TRUE(processor.previewEqMatch(kId, take, changes, true));
+    solo->setValueNotifyingHost(0);
+    EXPECT_NE(processor.getEqMatchRevision(), take->revision);
+    EXPECT_FALSE(processor.finishEqMatch(kId, take, true));
+    EXPECT_TRUE(processor.finishEqMatch(kId, take, false));
+  }
 }
 
 TEST(EqMatchTest, ARestartedEngineEndsTheTakeOpenly) {
