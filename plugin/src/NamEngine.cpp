@@ -78,8 +78,7 @@ bool NamEngine::canRest(const juce::AudioBuffer<float>& buffer,
                         int activeVoices,
                         int outputVoices) noexcept {
   const int numSamples = buffer.getNumSamples();
-  // A model that doesn't say how long it remembers never rests.
-  bool settled = numSamples > 0 && memoryFrames > 0 && flatOutputVoices == outputVoices;
+  bool settled = numSamples > 0 && flatOutputVoices == outputVoices;
   for (int v = 0; v < kMaxVoices; ++v) {
     auto& held = heldInput[static_cast<size_t>(v)];
     if (v >= activeVoices) {  // its history goes stale: count from nothing when it is back
@@ -174,7 +173,7 @@ void NamEngine::process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool, Vo
   const int outputVoices = twoVoices ? 2 : 1;
   const int jobCount = activeVoices * phases;
 
-  resting = canRest(buffer, activeVoices, outputVoices);
+  resting = memoryFrames > 0 && canRest(buffer, activeVoices, outputVoices);
   if (resting) {
     for (int ch = 0; ch < numChannels; ++ch)
       juce::FloatVectorOperations::fill(buffer.getWritePointer(ch),
@@ -291,8 +290,13 @@ void NamEngine::process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool, Vo
     buffer.copyFrom(ch, 0, buffer, 0, 0, numSamples);
   }
 
-  bool flat = numSamples > 0;
+  // Only measure an output that could be repeated on the next callback.
+  bool flat = memoryFrames > 0 && numSamples > 0;
   for (int v = 0; flat && v < outputVoices; ++v) {
+    if (heldInput[static_cast<size_t>(v)].frames < memoryFrames) {
+      flat = false;
+      break;
+    }
     const float* output = buffer.getReadPointer(v);
     flat = juce::FloatVectorOperations::findMinAndMax(output, numSamples).getLength() <= kFlatOutput;
     lastOutput[static_cast<size_t>(v)] = output[numSamples - 1];

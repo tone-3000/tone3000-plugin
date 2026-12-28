@@ -499,6 +499,32 @@ TEST_P(NamEngineTest, RestsOnSilenceAndWakesAsIfItHadRun) {
   }
 }
 
+TEST_P(NamEngineTest, MeasuresTheLastFrameOfWarmupBeforeResting) {
+  auto engine = makeNamEngine(testFile(GetParam().file), 1, 1);
+  engine->prepare(64);
+  const int memory = engine->getWarmupFrames();
+  ASSERT_GT(memory, 1);
+  juce::AudioBuffer<float> prefix(1, memory - 1);
+  prefix.clear();
+  engine->process(prefix);
+  ASSERT_FALSE(engine->isResting());
+
+  // A one-frame callback is flat. The exact memory boundary must qualify
+  // its output for the next callback, never for the current one.
+  juce::AudioBuffer<float> frame(1, 1);
+  frame.clear();
+  engine->process(frame);
+  ASSERT_FALSE(engine->isResting());
+  const float settled = frame.getSample(0, 0);
+  frame.clear();
+  engine->process(frame);
+  EXPECT_TRUE(engine->isResting());
+  EXPECT_EQ(frame.getSample(0, 0), settled);
+  frame.setSample(0, 0, 0.01f);
+  engine->process(frame);
+  EXPECT_FALSE(engine->isResting());
+}
+
 // A second voice that joins during a rest must be warmed up by running, not by
 // resting along, and both must wake to their own channel. Then a new tier:
 // the engine runs it before it rests on it.
