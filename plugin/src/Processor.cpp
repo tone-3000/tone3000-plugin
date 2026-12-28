@@ -1011,6 +1011,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   preVoiceCountdown = 0;
   stereoOffset.prepare(sampleRate, samplesPerBlock);
   autoOffset.prepare(sampleRate);
+  splitProbePending.store(false);
   inputGate.prepare(sampleRate);
 
   // Chain-edit fade: host-rate. Primed audible normally, but a device can
@@ -1045,9 +1046,10 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
       merged = chainsMixed();
     }
     const bool stereoRig = stereoOutputDetected.load();
-    const auto g = imageStageGains(resolveBusImage(stereoEnabled.load(), merged, dualMonoEngaged(),
-                                                   cacheSpreadEnabled && stereoRig),
-                                   stereoRig);
+    const auto image = resolveBusImage(stereoEnabled.load(), merged, dualMonoEngaged(),
+                                       cacheSpreadEnabled && stereoRig);
+    imageWasMerged = image == BusImage::Merged;
+    const auto g = imageStageGains(image, stereoRig);
     for (auto* smoother : {&imageGainLtoL, &imageGainLtoR, &imageGainRtoL, &imageGainRtoR})
       smoother->reset(sampleRate, 0.02);
     imageGainLtoL.setCurrentAndTargetValue(g.lToL);
@@ -1640,7 +1642,7 @@ void TONE3000Processor::prepareChainDomainBuffers() {
   mergeMixerSnapPending = true;
   splitCrossover.prepare(chainSampleRate());
   splitSnapPending = true;
-  mergeProbeTailScratch.setSize(2, frames, false, false, true);
+  mergeProbeScratch.setSize(2, frames, false, false, true);
 }
 
 // Fork/join for the two chains (see RtWorkerPool.h). The job contexts live
@@ -1712,6 +1714,13 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
   juce::AudioBuffer<float> leftBuf(leftPtr, 1, numFrames);
   juce::AudioBuffer<float> rightBuf(rightPtr, 1, numFrames);
 
+  const auto ringOut = [&](ChainSide side, int channels) {
+    jassert(numFrames <= mergeProbeScratch.getNumSamples());
+    mergeProbeScratch.clear(0, numFrames);
+    juce::AudioBuffer<float> silent(mergeProbeScratch.getArrayOfWritePointers(), channels, numFrames);
+    processLane(side, silent);
+  };
+
   // Head: the shared blocks run once, on one channel, and their output
   // feeds both chains: whole, or (a crossover split) as two bands, the lows
   // to the Left chain and the highs to the Right. A branched stereo rig has
@@ -1719,7 +1728,10 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
   // and channel 0 is it.
   const bool bands = branchSplitsBands();
   if (chainBranch.active) {
-    processLane(ChainSide::Head, leftBuf);
+    if (bands && rtMergeProbeBypass)
+      ringOut(ChainSide::Head, 1);
+    else
+      processLane(ChainSide::Head, leftBuf);
     if (bands)
       processSplit(outputs[0], outputs[1], numFrames);
     else
@@ -1746,12 +1758,7 @@ void TONE3000Processor::processChainStage(float** inputs, float** outputs, int n
     // Auto-align probe in flight (output muted): the two chain signals stay
     // on the output channels for the capture tap, and the tail runs on
     // silence so it rings out instead of ingesting the sweep.
-    jassert(numFrames <= mergeProbeTailScratch.getNumSamples());
-    mergeProbeTailScratch.clear(0, numFrames);
-    float* silent[2] = {mergeProbeTailScratch.getWritePointer(0),
-                        mergeProbeTailScratch.getWritePointer(1)};
-    juce::AudioBuffer<float> tailBuf(silent, rtChainChannels, numFrames);
-    processLane(ChainSide::Tail, tailBuf);
+    ringOut(ChainSide::Tail, rtChainChannels);
     mergeMixerSnapPending = true;
     return;
   }
@@ -1943,12 +1950,23 @@ void TONE3000Processor::processImageStage(float* chL, float* chR, int numFrames,
   // chain mode, not the rig: two chains are worth auditioning and
   // re-polarizing inside the sum too. All four gains are smoothed so knob
   // moves AND the solo/invert/fold gating glide instead of stepping (pop).
+  // A routing splice hands solo, pan and polarity between this matrix
+  // and the merge mixer under mute. Track that handoff even on a mono
+  // output, where a merged signal skips the matrix entirely.
+  const bool snap = merged != imageWasMerged;
+  imageWasMerged = merged;
   if (stereoRig || monoFold) {
     const auto g = imageStageGains(busImage, stereoRig);
-    imageGainLtoL.setTargetValue(g.lToL);
-    imageGainLtoR.setTargetValue(g.lToR);
-    imageGainRtoL.setTargetValue(g.rToL);
-    imageGainRtoR.setTargetValue(g.rToR);
+    const auto setGain = [snap](auto& gain, float value) {
+      if (snap)
+        gain.setCurrentAndTargetValue(value);
+      else
+        gain.setTargetValue(value);
+    };
+    setGain(imageGainLtoL, g.lToL);
+    setGain(imageGainLtoR, g.lToR);
+    setGain(imageGainRtoL, g.rToL);
+    setGain(imageGainRtoR, g.rToR);
 
     const bool smoothing = imageGainLtoL.isSmoothing() || imageGainLtoR.isSmoothing() ||
                            imageGainRtoL.isSmoothing() || imageGainRtoR.isSmoothing();
@@ -2122,11 +2140,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // mirror in the chain-stage loop feeds the probe to the Right lane);
   // losing the mode mid-run cancels (the atomic flip is audio-thread safe).
   // #########################
-  if (autoOffset.state() != AutoOffset::State::Idle && !stereoEnabled.load())
-    autoOffset.cancel();
-  rtMergeProbeBypass = autoOffset.renderProbeInput(buffer.getWritePointer(0), numSamples);
-  if (rtMergeProbeBypass && numChannels > 1)
-    buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
+  rtMergeProbeBypass = false;
 
   // ####################
   // MODULAR CHAIN PROCESSING (chain domain: 48 kHz × OS factor, see ChainDomain.h)
@@ -2160,6 +2174,21 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     // run (the Right lane on the scratch channel) and the image stage sums
     // them, so a two-chain rig is heard in full instead of half.
     rtStereoChains = stereoEnabled.load();
+    // Serialize injection with cancellation so the thread clearing the
+    // histories cannot be followed by one last block of sweep.
+    if (autoOffset.state() != AutoOffset::State::Idle && !rtStereoChains)
+      autoOffset.cancel();
+    rtMergeProbeBypass = autoOffset.renderProbeInput(buffer.getWritePointer(0), numSamples);
+    if (rtMergeProbeBypass) {
+      if (numChannels > 1)
+        buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
+      if (branchSplitsBands())
+        splitProbePending.store(true, std::memory_order_relaxed);
+    } else if (splitProbePending.load(std::memory_order_relaxed)) {
+      // Captured but not yet polled. Keep running the shared tail on
+      // silence so a delayed sweep cannot enter it through the band sum.
+      rtMergeProbeBypass = true;
+    }
     rtChainChannels = juce::jmin(numChannels, 2);
     rtStereoRig = stereoRig;
     // rtDualMono was resolved up front, with the input fold.
@@ -2229,10 +2258,9 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     juce::ScopedTryLock tryLock(chainMutex);
     if (tryLock.isLocked()) {
       runChainStage();
-    } else if (chainEditFadePending.load() && chainEditFadeDone.load()) {
-      // A splice owns the lock and the output is held at silence: hand the
-      // downstream stages a cleared buffer instead of raw input (the tap
-      // would zero it anyway, but the DC blocker sits before the tap).
+    } else if ((chainEditFadePending.load() && chainEditFadeDone.load()) || splitProbePending.load()) {
+      // The edit or probe holds the output at silence. Do not wait on a
+      // splice or IR reset, or pass raw input to the DC blocker.
       buffer.clear();
     } else {
       juce::ScopedLock lock(chainMutex);
@@ -2310,7 +2338,12 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // applied (see AutoOffset.h). Sits before the output stage so the meters
   // show the mute honestly. Idle cost: one atomic load.
   // ##########
-  autoOffset.applyOutputGain(buffer);
+  // A concurrent Cancel or completed analysis may already have requested
+  // the ramp back. Never let it start on a buffer containing the probe.
+  if (rtMergeProbeBypass)
+    buffer.clear();
+  else
+    autoOffset.applyOutputGain(buffer);
 
   // ###########
   // Output gain (level ±24 dB, same on both channels; the balance trim
@@ -2524,7 +2557,22 @@ void TONE3000Processor::startAutoOffset() {
   autoOffset.arm();
 }
 
-void TONE3000Processor::cancelAutoOffset() { autoOffset.cancel(); }
+void TONE3000Processor::discardSplitProbe() {
+  if (splitProbePending.load()) {
+    // A cancelled sweep can still be in the filters before the shared head.
+    chainOversampler.reset();
+    if (chainBoundary)
+      chainBoundary->Reset(hostSampleRate, juce::jmax(1, maxBlockSize));
+    resetBandInputs();
+    splitProbePending.store(false);
+  }
+}
+
+void TONE3000Processor::cancelAutoOffset() {
+  juce::ScopedLock lock(chainMutex);
+  discardSplitProbe();
+  autoOffset.cancel();
+}
 
 // Message thread (UI poll). The analysis (a one-shot FFT over the capture)
 // also runs here, never on the audio thread; the output stays muted until
@@ -2541,6 +2589,10 @@ juce::var TONE3000Processor::pollAutoOffset() {
       obj->setProperty("progress", static_cast<double>(autoOffset.progress()));
       break;
     case AutoOffset::State::Captured: {
+      {
+        juce::ScopedLock lock(chainMutex);
+        discardSplitProbe();
+      }
       const auto result = autoOffset.analyze();
       if (result.peakSharpness < kAutoOffsetMinSharpness) {
         autoOffset.resume();

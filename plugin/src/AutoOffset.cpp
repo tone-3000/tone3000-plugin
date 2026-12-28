@@ -128,8 +128,11 @@ void AutoOffset::applyOutputGain(juce::AudioBuffer<float>& output) {
       for (int c = 0; c < channels; ++c)
         output.getWritePointer(c)[i] *= outputGain;
     }
-    if (outputGain <= 0.0f)
-      setState(State::Probing);
+    if (outputGain <= 0.0f) {
+      // Cancel can request RampBack while this block is fading out.
+      int expected = static_cast<int>(State::FadeOut);
+      stateFlag.compare_exchange_strong(expected, static_cast<int>(State::Probing));
+    }
     return;
   }
 

@@ -32,6 +32,7 @@
 #include "model/Tone.h"
 #include "model/ToneQuery.h"
 #include "services/AudioClip.h"
+#include "services/AutoMeasure.h"
 #include "services/BrowserState.h"
 #include "services/ChainStore.h"
 #include "services/ConnectionGate.h"
@@ -3233,6 +3234,28 @@ struct SplitTests : juce::UnitTest {
       expect(LiveScenario::until([&] { return !live.root().services().chain.state().branch.has_value(); }));
       expect(RoutingTests::menuRows(live.root()).isEmpty());
       expect(shownWithHint(live.root(), "Branch Tools:") == nullptr);
+    }
+
+    beginTest("destroying the editor's alignment service cancels an active probe exactly once");
+    {
+      struct AlignBackend : MockBackend {
+        AlignBackend() : MockBackend(juce::var{}) {}
+        int cancels = 0;
+        void cancelAutoOffset() override { ++cancels; }
+      } backend;
+      Toast toast;
+      {
+        AutoMeasure align(backend, toast, AutoMeasure::Kind::align);
+        align.toggle();
+        expectEquals(backend.cancels, 0);
+      }
+      expectEquals(backend.cancels, 1);
+      {
+        AutoMeasure align(backend, toast, AutoMeasure::Kind::align);
+        align.toggle();
+        align.toggle();
+      }
+      expectEquals(backend.cancels, 2);
     }
 
     beginTest("the mock backend refuses a split native refuses");

@@ -791,6 +791,12 @@ private:
       p.chainEditFadeSeconds.store(static_cast<float>(rampSeconds));
       p.chainEditFadeStartMs.store(juce::Time::getMillisecondCounter());
       p.requestChainEditFadeAndWait();
+      // Discard the probe before a splice can move its IRs to other lanes.
+      if (p.autoOffset.state() != AutoOffset::State::Idle) {
+        juce::ScopedLock lock(p.chainMutex);
+        if (p.branchSplitsBands())
+          p.cancelAutoOffset();
+      }
     }
     ~ChainEditFade() {
       if (!deferred)
@@ -1223,11 +1229,14 @@ private:
   // signals on the output channels unsummed, where the image stage's
   // capture tap reads them exactly as it reads two unmerged chains: same
   // rate, same boundary path, no second code path in AutoOffset. The tail
-  // meanwhile runs on silence in `mergeProbeTailScratch` (chain domain,
-  // output discarded), so a reverb in it rings out under the mute instead
-  // of swallowing the sweep and playing it back after the unmute.
+  // and a split's shared head run on silence in `mergeProbeScratch` so
+  // their reverbs ring out without storing the sweep.
   bool rtMergeProbeBypass = false;
-  juce::AudioBuffer<float> mergeProbeTailScratch;
+  // The split fed a full-range sweep into both lanes. Keep their output
+  // out of the tail until the message thread clears those histories.
+  std::atomic<bool> splitProbePending{false};
+  void discardSplitProbe();  // chainMutex held, off the audio thread
+  juce::AudioBuffer<float> mergeProbeScratch;
 
   // Global chain-edit fade (see ChainEditFade / requestChainEditFadeAndWait).
   // The gain rides the host-rate buffer right after the chain stage; the
@@ -1780,6 +1789,7 @@ private:
   // matrix is the identity and the image stage skips the mix loop entirely;
   // the fold configuration is never the identity, so it always runs.
   juce::SmoothedValue<float> imageGainLtoL, imageGainLtoR, imageGainRtoL, imageGainRtoR;
+  bool imageWasMerged = false;
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TONE3000Processor)
 };

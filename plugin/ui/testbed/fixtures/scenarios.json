@@ -6306,7 +6306,7 @@
    "id": "main-stereo-branch-tools",
    "section": "main",
    "title": "Signal chain - branch tools",
-   "description": "Advanced Routing enabled. The plus at the fork opens the menu without changing either signal.",
+   "description": "Advanced Routing enabled. The white dot at the fork opens the menu without changing either signal.",
    "chain": {
     "revision": 1,
     "stereoEnabled": true,

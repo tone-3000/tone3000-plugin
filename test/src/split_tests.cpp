@@ -483,6 +483,27 @@ TEST(ChainSplitTest, SoloBalanceAndPolarityActPerBand) {
   EXPECT_NEAR(toneDb(flipped, 8000.0), highIn, 0.1);
 }
 
+TEST(ChainSplitTest, UnmergedSplitHandsSoloToTheImageMatrixBeforeUnmuting) {
+  ChainTestProcessor proc;
+  prepare(proc);
+  load(proc, branchedRig({}, {}, "crossover", false));
+  setParam(proc, "chainSoloLeft", 1.0f);
+  setParam(proc, "gateEnabled", 0.0f);
+  processStereo(proc, std::vector<float>(12 * kBlock));
+  letAudioGoIdle();
+  ASSERT_TRUE(proc.setChainSplit("full"));
+  const auto signal = makeSine(4 * kBlock, 3000.0, 0.4f);
+  const auto after = processStereo(proc, signal, 64);
+  EXPECT_GT(settledPeak(after.first, kBlock), 0.2f);
+  EXPECT_LT(settledPeak(after.second, 0), 1.0e-5f);
+
+  // An ordinary solo toggle still glides on the live bus.
+  setParam(proc, "chainSoloLeft", 0.0f);
+  const auto released = processStereo(proc, signal, 64).second;
+  EXPECT_LT(settledPeak({released.begin(), released.begin() + 64}, 0), 0.04f);
+  EXPECT_GT(settledPeak(released, 2 * kBlock), 0.3f);
+}
+
 TEST(ChainSplitTest, SwitchingToBandSumLetsBothFullRangeCabResponsesDecay) {
   // At 250 Hz each 512-frame buffer advances the sine by 2/3 of a
   // cycle. Exercise all three phases without relying on pump timing.
@@ -506,27 +527,29 @@ TEST(ChainSplitTest, SwitchingToBandSumLetsBothFullRangeCabResponsesDecay) {
   }
 }
 
+namespace {
+
+// An early tap keeps the loader from trimming the delay.
+void writeReflection(juce::MemoryBlock& wav, int delay) {
+  wav.reset();
+  juce::AudioBuffer<float> ir(1, delay + 1);
+  ir.clear();
+  ir.setSample(0, 0, 0.1f);
+  ir.setSample(0, delay, 0.8f);
+  juce::WavAudioFormat format;
+  std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream>(wav, false);
+  auto writer = format.createWriterFor(
+      out, juce::AudioFormatWriterOptions().withSampleRate(kFs).withNumChannels(1).withBitsPerSample(32));
+  ASSERT_NE(writer, nullptr);
+  ASSERT_TRUE(writer->writeFromAudioSampleBuffer(ir, 0, ir.getNumSamples()));
+}
+
+}  // namespace
+
 TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
-  // An early tap keeps the loader from trimming the delay. The main
-  // reflection lands after both the preset and the split-button ramps.
   int delay = 8 * kBlock;
   juce::MemoryBlock wav;
-  const auto makeReflection = [&] {
-    wav.reset();
-    juce::AudioBuffer<float> ir(1, delay + 1);
-    ir.clear();
-    ir.setSample(0, 0, 0.1f);
-    ir.setSample(0, delay, 0.8f);
-    juce::WavAudioFormat format;
-    std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream>(wav, false);
-    auto writer = format.createWriterFor(out, juce::AudioFormatWriterOptions()
-                                                  .withSampleRate(kFs)
-                                                  .withNumChannels(1)
-                                                  .withBitsPerSample(32));
-    ASSERT_NE(writer, nullptr);
-    ASSERT_TRUE(writer->writeFromAudioSampleBuffer(ir, 0, ir.getNumSamples()));
-  };
-  makeReflection();
+  writeReflection(wav, delay);
   const auto reflection = [&](const char* id, int toneId, const char* gear) {
     auto block = makeIrBlockTree(id, toneId, 100 + toneId, "cab-ir-test.wav", gear);
     block.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(wav), nullptr);
@@ -607,7 +630,7 @@ TEST(ChainSplitTest, BandSumNeverDoublesAFullRangeReflection) {
 
   // Cross the one-second threshold so the late tap goes through IrTail.
   delay = 100 * kBlock;
-  makeReflection();
+  writeReflection(wav, delay);
   check(Change::Button, branchedRig({reflection("left", 1, "space")}, {reflection("right", 2, "space")},
                                     "crossover", true), Echo::Cleared);
 
@@ -669,18 +692,7 @@ TEST(ChainSplitTest, AHeldMuteFeedsTheTailTheSameBands) {
   // reflection plays it back.
   constexpr int hop = 64, delay = 40 * kBlock, held = 8 * kBlock;
   juce::MemoryBlock wav;
-  {
-    juce::AudioBuffer<float> ir(1, delay + 1);
-    ir.clear();
-    ir.setSample(0, 0, 0.1f);
-    ir.setSample(0, delay, 0.8f);
-    juce::WavAudioFormat format;
-    std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream>(wav, false);
-    auto writer = format.createWriterFor(
-        out, juce::AudioFormatWriterOptions().withSampleRate(kFs).withNumChannels(1).withBitsPerSample(32));
-    ASSERT_NE(writer, nullptr);
-    ASSERT_TRUE(writer->writeFromAudioSampleBuffer(ir, 0, ir.getNumSamples()));
-  }
+  writeReflection(wav, delay);
   const auto rig = [&](const Blocks& left) {
     auto tail = makeIrBlockTree("tail", 3, 103, "cab-ir-test.wav", "space");
     tail.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(wav), nullptr);
@@ -851,6 +863,66 @@ TEST(ChainSplitTest, AutoAlignMeasuresTheChainsNotTheBands) {
               static_cast<double>(expected["matchedMs"]), 0.1 * 1000.0 / kFs);
   EXPECT_EQ(static_cast<bool>(measured["polarityFlipped"]),
             static_cast<bool>(expected["polarityFlipped"]));
+}
+
+TEST(ChainSplitTest, AutoAlignLeavesNoFullRangeReflectionAfterCompletionOrCancel) {
+  juce::MemoryBlock wav;
+  writeReflection(wav, 28800);  // 600 ms, later than the probe capture
+  const auto echo = [&](const char* id, int toneId) {
+    auto block = makeIrBlockTree(id, toneId, 100 + toneId, "cab-ir-test.wav", "space");
+    block.getChildWithName("ModelCache").getChild(0).setProperty("data", juce::var(wav), nullptr);
+    return block;
+  };
+  std::vector<float> impulse(kBlock);
+  impulse[0] = 0.5f;
+  const std::vector<float> silence(96 * kBlock);
+  const auto check = [&](const juce::ValueTree& rig, int cancelAfterBlocks, RateConfig cfg = {}) {
+    SCOPED_TRACE(cancelAfterBlocks);
+    SCOPED_TRACE(rig.getChildWithName("HeadChainBlocks").getNumChildren());
+    ChainTestProcessor proc;
+    prepare(proc, cfg);
+    load(proc, rig);
+    setParam(proc, "gateEnabled", 0.0f);
+    processStereo(proc, std::vector<float>(12 * kBlock));
+    if (cancelAfterBlocks > 0) {
+      proc.startAutoOffset();
+      processStereo(proc, std::vector<float>(12 * kBlock));
+      ASSERT_GT(static_cast<double>(proc.pollAutoOffset()["progress"]), 0.0);
+      if (cancelAfterBlocks > 12)
+        processStereo(proc, std::vector<float>((cancelAfterBlocks - 12) * kBlock));
+      proc.cancelAutoOffset();
+    } else {
+      ASSERT_EQ(runProbe(proc)["state"].toString(), "done");
+    }
+
+    const auto after = processStereo(proc, silence);
+    for (const auto* channel : {&after.first, &after.second})
+      EXPECT_LT(settledPeak(*channel, 8 * kBlock), 0.001f);
+    // The IR still runs and the output has actually unmuted.
+    processStereo(proc, impulse);
+    EXPECT_GT(settledPeak(processStereo(proc, silence).first, 48 * kBlock), 0.05f);
+  };
+  const auto parallel = branchedRig({echo("l", 1)}, {echo("r", 2)}, "crossover", true);
+  auto head = branchedRig({}, {}, "crossover", true);
+  head.getChildWithName("HeadChainBlocks").appendChild(echo("head", 3), nullptr);
+  // Complete normally, cancel mid-sweep, or close after capture before polling.
+  for (const int cancelAfterBlocks : {0, 12, 40}) {
+    check(parallel, cancelAfterBlocks);
+    check(head, cancelAfterBlocks);
+  }
+  check(head, 12, {48000.0, true});
+  check(head, 12, {44100.0, false});
+
+  // A reflection already in the shared tail was never exposed to the
+  // sweep. It must keep ringing after the probe.
+  ChainTestProcessor shared;
+  prepare(shared);
+  load(shared, branchedRig({}, {}, "crossover", true, {echo("tail", 3)}));
+  setParam(shared, "gateEnabled", 0.0f);
+  processStereo(shared, std::vector<float>(12 * kBlock));
+  processStereo(shared, impulse);
+  ASSERT_EQ(runProbe(shared)["state"].toString(), "done");
+  EXPECT_GT(settledPeak(processStereo(shared, silence).first, 8 * kBlock), 0.05f);
 }
 
 TEST(ChainSplitTest, MultiCoreSchedulingIsBitExact) {
