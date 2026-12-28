@@ -5268,30 +5268,34 @@ struct ModelMidiStepTests : juce::UnitTest {
 
     beginTest("a step waiting for sign-in is dropped when another rig takes over");
     {
-      // Each rig holds the same block, tone and model as the one before.
-      const auto dropped = [&](const juce::String& what, const std::function<void()>& replace) {
-        const auto before = rig.backend->modelSwitches().size();
-        rig.backend->fireModelStep(-1);
-        replace();
-        pump(100);
-        expectEquals(static_cast<int>(rig.backend->modelSwitches().size() - before), 0, what);
-        expectEquals(rig.active(), 1104, what);
-      };
-      dropped("a preset asked for while it waits", [&] { rig.backend->loadPreset({}); });
-      dropped("a preset asked for before it, landing while it waits", [&] {
-        auto chain = rig.backend->getChainState(-1).clone();
-        chain.getDynamicObject()->setProperty("preset", juce::JSON::parse(R"({"id": "b", "name": "B"})"));
-        rig.backend->setChain(chain);
-      });
+      // Reload the same preset: even the preset id is identical.
+      const auto preset = rig.backend->savePreset("Same rig")["id"].toString();
+      pump(100);
+      const auto before = rig.backend->modelSwitches().size();
+      rig.backend->fireModelStep(-1);
+      expect(rig.backend->loadPreset(preset));
+      pump(100);
+      expectEquals(static_cast<int>(rig.backend->modelSwitches().size() - before), 0);
+      expectEquals(rig.active(), 1104);
 
       // An edit moves the chain revision as well, and is no reason to drop it.
-      const auto before = rig.backend->modelSwitches().size();
       rig.backend->fireModelStep(-1);
       rig.edit([](juce::DynamicObject& block) {
         block.getProperty("params").getDynamicObject()->setProperty("mix", 0.3);
       });
       pump(100);
       expectEquals(static_cast<int>(rig.backend->modelSwitches().size() - before), 1, "a knob moved");
+      expectEquals(rig.active(), 1103);
+      expectEquals(rig.step(+1), 1);
+    }
+
+    beginTest("saving under another name keeps the step waiting for sign-in");
+    {
+      const auto before = rig.backend->modelSwitches().size();
+      rig.backend->fireModelStep(-1);
+      rig.backend->savePreset("Save As");
+      pump(100);
+      expectEquals(static_cast<int>(rig.backend->modelSwitches().size() - before), 1);
       expectEquals(rig.active(), 1103);
       expectEquals(rig.step(+1), 1);
     }

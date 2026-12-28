@@ -241,10 +241,16 @@ TEST(GaplessPresetTest, LookAlikeRigsAreToldApart) {
     EXPECT_EQ(activePresetId(proc), a) << "B is still building";
     ASSERT_TRUE(pumpUntilActive(proc, b));
     EXPECT_EQ(amp(), ampInA) << "the block alone does not show the change";
-    EXPECT_EQ(proc.getRigGeneration(), asked) << "only the preset id marks the landing";
+    EXPECT_NE(proc.getRigGeneration(), asked) << "the staged switch landed";
+    EXPECT_NE(proc.getRigGeneration(), playing);
   }
 
   int last = proc.getRigGeneration();
+  const auto copy = proc.savePreset("Save As")["id"].toString();
+  ASSERT_TRUE(copy.isNotEmpty());
+  ASSERT_NE(copy, b);
+  EXPECT_EQ(activePresetId(proc), copy);
+  EXPECT_EQ(proc.getRigGeneration(), last) << "saving keeps the playing rig";
   const auto revision = proc.getCurrentChainRevision();
   ASSERT_TRUE(proc.setBlockParam("amp", "enabled", 0.0));
   EXPECT_NE(proc.getCurrentChainRevision(), revision);

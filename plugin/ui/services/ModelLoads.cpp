@@ -24,12 +24,10 @@ void ModelLoads::switchModel(const std::string& blockId, const Model& model, std
     go();
     return;
   }
-  // What the switch was made on. Two presets can hold the same block, tone and
-  // model, so the rig counts too: its generation moves when a preset is asked
-  // for, its preset id when one that was still building lands.
+  // Two presets can hold the same block, tone and model. The rig generation
+  // changes both when a switch is requested and when a staged switch lands.
   struct Target {
     int generation;
-    juce::String preset;
     int toneId, modelId;
     bool operator==(const Target&) const = default;
   };
@@ -37,8 +35,7 @@ void ModelLoads::switchModel(const std::string& blockId, const Model& model, std
     const auto& state = chain_.state();
     const auto* block = state.findBlock(blockId);
     if (block == nullptr) return std::nullopt;
-    return Target{chain_.rigGeneration(), state.preset ? state.preset->id : juce::String(), block->tone.id,
-                  block->activeModelId};
+    return Target{chain_.rigGeneration(), block->tone.id, block->activeModelId};
   };
   session_.ensureNativeAuth([this, go, done, held, before = held()](const juce::String& error) {
     if (error.isNotEmpty()) {
