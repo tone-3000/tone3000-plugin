@@ -671,12 +671,33 @@ TEST(SupersededLoadTest, UndoKeepsTheDownloadAlreadyRunning) {
 }
 
 TEST(SupersededLoadTest, UndoToAnotherUrlForTheSameModelLoadsThatUrl) {
+  for (const bool keepPlaying : {false, true}) {
+    SCOPED_TRACE(keepPlaying);
+    Rig rig;
+    if (keepPlaying)
+      rig.download(101, "a1");
+    else
+      rig.retryAfterFailure(101, "a1");
+    rig.download(101, "a2");
+    ASSERT_EQ(rig.loaded(), keepPlaying);
+    ASSERT_TRUE(rig.proc.undoChain());  // back to a1: same id, another source
+    rig.server.respond("a2", 200, bytesOf(kAmpC));
+    rig.server.respond("a1", 200, bytesOf(kAmpB));
+    ASSERT_TRUE(rig.waitUntilPlaying(101));
+    EXPECT_EQ(rig.savedBytes(101), bytesOf(kAmpB));
+  }
+}
+
+TEST(SupersededLoadTest, UndoPrefersItsRunningUrlOverALateCacheEntry) {
   Rig rig;
-  rig.retryAfterFailure(101, "a1");
+  rig.download(101, "a1");
   rig.download(101, "a2");
-  ASSERT_TRUE(rig.proc.undoChain());  // back to a1: same id, another source
-  rig.server.respond("a2", 200, bytesOf(kAmpC));
-  rig.server.respond("a1", 200, bytesOf(kAmpB));
+  rig.download(102, "b");
+  rig.server.respond("a1", 200, bytesOf(kAmpC));
+  rig.waitForIdleWorkers(1);  // a1 has had a chance to cache its bytes
+  ASSERT_TRUE(rig.proc.undoChain());  // back to a2
+  rig.server.respond("b", 500);
+  rig.server.respond("a2", 200, bytesOf(kAmpB));
   ASSERT_TRUE(rig.waitUntilPlaying(101));
   EXPECT_EQ(rig.savedBytes(101), bytesOf(kAmpB));
 }
@@ -758,6 +779,19 @@ TEST(SupersededLoadTest, FailedSharedDownloadStillGivesTheNewPickItsOwn) {
     rig.server.respond("a", 200, bytesOf(kAmpC));
     EXPECT_TRUE(rig.waitUntilPlaying(101));
   }
+}
+
+TEST(SupersededLoadTest, LaterPickJoinsTheReplacementAfterASharedFailure) {
+  Rig rig;
+  rig.download(101, "a");
+  rig.pick(101, "a");
+  rig.server.respond("a", 500);
+  ASSERT_TRUE(rig.server.waiting("a"));
+  rig.pick(101, "a");
+  rig.server.respond("a", 200, bytesOf(kAmpC));
+  ASSERT_FALSE(rig.server.waiting("a", 500)) << "the replacement was downloaded twice";
+  ASSERT_TRUE(rig.waitUntilPlaying(101));
+  EXPECT_EQ(rig.savedBytes(101), bytesOf(kAmpC));
 }
 
 TEST(SupersededLoadTest, CutOffDownloadIsNotHandedToANewPick) {
@@ -894,16 +928,27 @@ TEST(SupersededLoadTest, UndoneDownloadCannotTakeDownTheRestoredModel) {
 TEST(SupersededLoadTest, PresetSwitchOutdatesADownloadInFlight) {
   const juce::File presets = juce::File::getSpecialLocation(juce::File::tempDirectory)
                                  .getChildFile("t3k-superseded-" + juce::Uuid().toString());
-  {
+  const juce::ScopeGuard cleanup{[&] { presets.deleteRecursively(); }};
+  for (const bool sameId : {false, true}) {
+    SCOPED_TRACE(sameId);
     Rig rig;
     rig.proc.setPresetStoreForTesting(presets);
-    const juce::String preset = rig.proc.savePreset("start")["id"].toString();
+    const auto original = rig.savedBytes(100);
+    ASSERT_GT(original.getSize(), 0u);
+    const juce::String preset = rig.proc.savePreset(sameId ? "same" : "start")["id"].toString();
     ASSERT_TRUE(preset.isNotEmpty());
 
-    rig.download(101, "a");
+    if (sameId)
+      rig.swapTone(1, 100, "a");  // the target id matches, the running load must still lose
+    else
+      rig.download(101, "a");
+    ASSERT_TRUE(rig.loaded() && rig.loading());
+    ASSERT_TRUE(rig.waitFor([&] { return rig.audio->position() > 0; }));
     // Staged: the preset's engine is built aside and installed directly.
     ASSERT_TRUE(rig.proc.loadPreset(preset));
+    EXPECT_TRUE(rig.loaded() && rig.loading()) << "the switch spliced before staging";
     ASSERT_TRUE(rig.waitUntilPlaying(100));
+    EXPECT_EQ(rig.savedBytes(100), original);
     const auto restored = rig.audio->settledLoop();
 
     const size_t mark = rig.audio->position();
@@ -913,7 +958,6 @@ TEST(SupersededLoadTest, PresetSwitchOutdatesADownloadInFlight) {
     EXPECT_LT(rig.audio->difference(mark, restored), kSame);
     EXPECT_TRUE(rig.playingNow(100));
   }
-  presets.deleteRecursively();
 }
 
 TEST(SupersededLoadTest, LateSuccessCannotCancelTheNewerFade) {

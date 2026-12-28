@@ -914,31 +914,34 @@ void TONE3000Processor::endFetch(ModelFetch& fetch, std::vector<uint8_t>&& bytes
 
 std::vector<uint8_t> TONE3000Processor::fetchShared(const juce::String& url,
                                                     const std::string& blockId,
-                                                    const BlockLoad& load, bool& downloading,
+                                                    BlockLoad& load, bool& downloading,
                                                     std::optional<bool>& knownWhole) {
-  ModelFetch* const fetch = load.fetch.get();
-  if (fetch == nullptr)
+  if (load.fetch == nullptr)
     return fetchModelFromUrl(url, knownWhole);
-  downloading = !fetch->claimed.exchange(true);
+  downloading = !load.fetch->claimed.exchange(true);
   if (downloading)
     return fetchModelFromUrl(url, knownWhole);
 
-  const auto superseded = [&] {
+  for (;;) {
+    const bool done = load.fetch->done.wait(20);
     juce::ScopedLock lock(chainMutex);
     const ChainBlock* block = findBlockById(blockId);
-    return block == nullptr || block->loadRequest != load.request;
-  };
-  bool done = false;
-  do {
-    done = fetch->done.wait(20);
-    if (superseded())
+    if (block == nullptr || block->loadRequest != load.request)
       return {};  // a replaced load gives its worker back
-  } while (!done);
-  // Nothing handed over (failed, or not provably whole): download it here.
-  if (fetch->bytes.empty())
+    if (!done) continue;
+    if (load.fetch->bytes.empty()) {
+      // The first transfer closed without a usable model. Register its
+      // replacement before a later pick can start another download.
+      load.fetch = joinFetch(blockId, url);
+      load.fetch->claimed.store(true);
+      downloading = true;
+    }
+    break;
+  }
+  if (downloading)
     return fetchModelFromUrl(url, knownWhole);
   knownWhole = true;  // only whole bodies are handed over
-  return fetch->bytes;
+  return load.fetch->bytes;
 }
 
 std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl,

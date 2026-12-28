@@ -1093,6 +1093,11 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
       return;
     }
 
+    // Close admission and update the cache under the same lock. Otherwise
+    // undo can mistake a completed transfer for one still in progress.
+    if (downloading)
+      load.fetch->closed = true;
+
     // Superseded while this one loaded: the newer load owns the block's
     // loading state and fade.
     if (block->loadRequest != load.request) {
@@ -1205,6 +1210,9 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
       DBG("[Background] Block was removed during fetch/install");
       return;
     }
+
+    if (downloading)
+      load.fetch->closed = true;  // same cache boundary as loadToneInBackground
 
     // Superseded while this one downloaded: the newer load owns the block's
     // loading state and fade.

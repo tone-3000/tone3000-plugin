@@ -246,7 +246,8 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
-      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
+      if (kept != nullptr && kept->loaded && !kept->modelLoading &&
+          kept->activeModelId == engine.modelId)
         continue;
 
       // Bytes in hand: embedded in the preset, else cached on the kept block.

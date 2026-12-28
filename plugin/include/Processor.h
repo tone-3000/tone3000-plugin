@@ -657,7 +657,7 @@ private:
   // is already downloading them. Empty as soon as `load` is replaced while it
   // waits. `downloading` tells the caller to call endFetch.
   std::vector<uint8_t> fetchShared(const juce::String& url, const std::string& blockId,
-                                   const BlockLoad& load, bool& downloading,
+                                   BlockLoad& load, bool& downloading,
                                    std::optional<bool>& knownWhole);
   // Ends joining and hands `bytes` to the loads that joined.
   void endFetch(ModelFetch& fetch, std::vector<uint8_t>&& bytes);
@@ -1022,7 +1022,7 @@ private:
   // resolved from the stored tone JSON (corrupt/legacy state), the block is
   // flagged loadFailed so the UI shows the retry affordance instead of an
   // eternal loader.
-  void queueActiveModelLoad(ChainBlock& block);
+  void queueActiveModelLoad(ChainBlock& block, bool preferRunningDownload = false);
 
   ChainHistory chainHistory;
 

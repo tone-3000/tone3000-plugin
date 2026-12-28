@@ -52,7 +52,7 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
   chainHistory.push(captureChainSnapshot(), coalesceKey);
 }
 
-void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
+void TONE3000Processor::queueActiveModelLoad(ChainBlock& block, bool preferRunningDownload) {
   // Every bail below leaves the block unloadable, so flag it so the UI shows
   // the retry affordance instead of a loader that can never resolve, and log
   // at release level (these paths are the needle for "stuck loading after
@@ -85,9 +85,11 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
       const juce::String modelUrl = modelObj->getProperty("model_url").toString();
       const juce::String modelName = modelObj->getProperty("name").toString();
 
-      // switchModelInBackground prefers the block's in-memory model cache and
-      // only hits the network when the bytes are gone: ideal for undo/redo.
       load.fetch = joinFetch(block.id, modelUrl);
+      // A late download from another URL can fill the id-only cache while
+      // this URL is still in flight. Undo must join its own transfer.
+      if (preferRunningDownload && load.fetch->claimed.load())
+        block.modelCache.erase(block.activeModelId);
       loadingThreadPool.addJob(std::function<void()>(
           [this, blockId = block.id, modelId = block.activeModelId, modelUrl, modelName,
            load]() {
@@ -174,10 +176,16 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       stashLocalArtwork({bytes, bytes + jpeg->getSize()});
     }
 
-    // Engines survive only when the loaded model is still the right one.
-    // Everything else (fresh block, model switch, load still in flight)
-    // goes through the background loader: cache-first, network fallback.
-    if (modelChanged || !block->loaded) {
+    // During a switch, loaded describes the outgoing engine. Keep a matching
+    // download for a settings-only undo, but prefer the restore's own bytes,
+    // even if the download finished while the preset was being staged.
+    const juce::ValueTree cacheState = blockState.getChildWithName("ModelCache");
+    const bool stagedHere = stagedEngines != nullptr && stagedEngines->count(blockId) != 0;
+    const bool replacePending =
+        block->modelLoading &&
+        (!sameLoadRunning ||
+         cacheState.getChildWithProperty("modelId", activeModelId)["data"].isBinaryData());
+    if (modelChanged || !block->loaded || replacePending || stagedHere) {
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
       block->modelLoading = true;
@@ -192,13 +200,13 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       // are settings-only (no ModelCache child), so this is a no-op there.
       // (toneJson/activeModelId were applied above, so referencesModel
       // judges against exactly what this restore is installing.)
-      const juce::ValueTree cacheState = blockState.getChildWithName("ModelCache");
       for (int j = 0; j < cacheState.getNumChildren(); ++j) {
         const juce::ValueTree cachedModel = cacheState.getChild(j);
         const int modelId = cachedModel.getProperty("modelId");
         if (!block->referencesModel(modelId))
           continue;
-        if (block->modelCache.find(modelId) != block->modelCache.end())
+        if (block->modelCache.count(modelId) != 0 &&
+            !(modelId == activeModelId && (replacePending || stagedHere)))
           continue;
         const juce::var dataVar = cachedModel.getProperty("data");
         if (const auto* raw = dataVar.getBinaryData()) {
@@ -229,7 +237,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
                                                                                  : " (needs fetch)") +
                             " queued for load"));
       if (!staged && !keepLoad)
-        queueActiveModelLoad(*block);
+        queueActiveModelLoad(*block, !cacheState.isValid());
     }
 
     target.push_back(std::move(block));
