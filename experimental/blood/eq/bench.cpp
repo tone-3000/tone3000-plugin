@@ -50,9 +50,25 @@ void verifyInvalidParameters() {
 }
 
 void verifyRejectedEdit() {
-  BloodEq eq;
+  BloodEq eq, control;
   eq.prepare(48000);
+  control.prepare(48000);
   configure(eq, 1);
+  configure(control, 1);
+  const auto compare = [&] {
+    // The next block starts with the tail of these impulses. A rejection
+    // must preserve both channels' history as well as the coefficients.
+    Audio a(2, 128);
+    a.clear();
+    a.setSample(0, 127, 1.0f);
+    a.setSample(1, 126, -0.5f);
+    Audio b(a);
+    require(eq.isActive() && eq.process(a) && control.process(b), "Processing failed after a rejected edit");
+    for (int c = 0; c < 2; ++c)
+      for (int i = 0; i < a.getNumSamples(); ++i)
+        require(a.getSample(c, i) == b.getSample(c, i), "Rejected edit changed the last valid EQ state");
+  };
+  compare();
   bool rejected = false;
   try {
     eq.setBand(3, {Type::Bell, 1650, std::numeric_limits<float>::quiet_NaN(), 1.3f});
@@ -60,7 +76,10 @@ void verifyRejectedEdit() {
     rejected = true;
   }
   require(rejected, "Non-finite gain was accepted");
+  compare();
   eq.prepare(96000);
+  control.prepare(96000);
+  compare();
   rejected = false;
   try {
     eq.prepare(std::numeric_limits<double>::infinity());
@@ -68,17 +87,10 @@ void verifyRejectedEdit() {
     rejected = true;
   }
   require(rejected, "Infinite sample rate was accepted");
+  compare();
   configure(eq, 1);
-  BloodEq control;
-  control.prepare(96000);
   configure(control, 1);
-  Audio a(2, 128), b(2, 128);
-  a.clear();
-  a.setSample(0, 0, 1.0f);
-  b.makeCopyOf(a);
-  require(eq.process(a) && control.process(b), "Processing failed after a rejected edit");
-  for (int i = 0; i < a.getNumSamples(); ++i)
-    require(a.getSample(0, i) == b.getSample(0, i), "Rejected edit changed the last valid band");
+  compare();
 }
 
 void verify(double rate) {
