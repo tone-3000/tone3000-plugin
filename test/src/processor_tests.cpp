@@ -58,6 +58,25 @@ TEST(StandaloneOutputTest, CompletesOnlyTheSingleAvailableStereoPair) {
   EXPECT_FALSE(t3k::completeStereoOutputPair(setup, 2));
 }
 
+TEST(StandaloneOutputTest, PaddedReadbackKeepsTheMonoInputForRepairAndRollback) {
+  juce::AudioDeviceManager::AudioDeviceSetup readback;
+  readback.outputDeviceName = "Interface";
+  readback.inputChannels.setRange(0, 2, true);
+  readback.outputChannels.setRange(0, 2, true);
+  for (int output : {1, 2}) {
+    auto previous = readback;
+    t3k::applyChannelRequests(previous, juce::BigInteger(2), juce::BigInteger(output));
+    auto repaired = previous;
+    ASSERT_TRUE(t3k::completeStereoOutputPair(repaired, 2));
+    EXPECT_EQ(repaired.outputChannels.toInteger(), 3);
+    EXPECT_EQ(repaired.inputChannels.toInteger(), 2);
+    EXPECT_EQ(previous.outputChannels.toInteger(), output);
+    EXPECT_EQ(previous.inputChannels.toInteger(), 2);
+    EXPECT_FALSE(previous.useDefaultInputChannels);
+    EXPECT_FALSE(previous.useDefaultOutputChannels);
+  }
+}
+
 // Drives the processor like a host: identical audio into both channels in
 // fixed-size blocks (in.size() must be a multiple of blockSize). Returns
 // channel 0 of the output.

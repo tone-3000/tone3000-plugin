@@ -749,16 +749,14 @@ bool StandaloneAudioSettings::repairStereoOutputPair() {
   if (device == nullptr || !device->isOpen())
     return false;
 
-  // Work from the opened device, after trimming stale saved masks. Keep
-  // the input request even when its driver pads a mono input to stereo.
-  auto setup = dm->getAudioDeviceSetup();
-  auto previous = setup;
+  // A stereo readback may hide a mono request. Keep a genuinely missing
+  // or disabled output as reported, and pin the input for rollback too.
+  auto previous = dm->getAudioDeviceSetup();
+  t3k::applyChannelRequests(previous, explicitInputChannels,
+                           previous.outputChannels == 3 ? explicitOutputChannels : juce::BigInteger{});
+  auto setup = previous;
   if (!t3k::completeStereoOutputPair(setup, device->getOutputChannelNames().size()))
     return false;
-  if (!explicitInputChannels.isZero()) {
-    setup.inputChannels = explicitInputChannels;
-    setup.useDefaultInputChannels = false;
-  }
   auto error = dm->setAudioDeviceSetup(setup, true);
   device = dm->getCurrentAudioDevice();
   if (error.isNotEmpty() || device == nullptr || !device->isOpen()) {
@@ -845,16 +843,11 @@ bool StandaloneAudioSettings::applyRememberedSetup(const juce::var& saved) {
   const auto outMask =
       parseMask(saved.getProperty("out", "0"), device->getOutputChannelNames().size());
 
-  if (!inMask.isZero()) {
-    setup.useDefaultInputChannels = false;
-    setup.inputChannels = inMask;
+  t3k::applyChannelRequests(setup, inMask, outMask);
+  if (!inMask.isZero())
     explicitInputChannels = inMask;
-  }
-  if (!outMask.isZero()) {
-    setup.useDefaultOutputChannels = false;
-    setup.outputChannels = outMask;
+  if (!outMask.isZero())
     explicitOutputChannels = outMask;
-  }
 
 #if JUCE_IOS
   const auto error = dm->setAudioDeviceSetup(setup, true);
