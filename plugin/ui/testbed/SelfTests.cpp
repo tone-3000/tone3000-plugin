@@ -210,9 +210,9 @@ struct UpdateCheckTests : juce::UnitTest {
     expect(UpdateCheck::compareVersions("0.0.12", "0.0.14-beta") < 0);
 
     beginTest("parsePayload rejects bad shapes and non-http urls");
-    auto make = [](const char* url) {
+    auto make = [](const char* url, const char* version = "2.0.0") {
       auto* o = new juce::DynamicObject();
-      o->setProperty("version", "2.0.0");
+      o->setProperty("version", version);
       o->setProperty("message_html", "<p>hi</p>");
       o->setProperty("url", url);
       return juce::var(o);
@@ -220,6 +220,14 @@ struct UpdateCheckTests : juce::UnitTest {
     expect(UpdateCheck::parsePayload(make("https://www.tone3000.com/plugin")).has_value());
     expect(!UpdateCheck::parsePayload(make("javascript:alert(1)")).has_value());
     expect(!UpdateCheck::parsePayload(juce::var("nope")).has_value());
+
+    beginTest("version replies require complete numbers and pre-release identifiers");
+    const auto* url = "https://www.tone3000.com/plugin";
+    for (const auto* valid : {"v1.5", "V1.5.0-beta.2", "1.5.0-rc-1", "2"})
+      expect(UpdateCheck::parsePayload(make(url, valid)).has_value(), valid);
+    for (const auto* invalid : {"0.x.14", "1.2foo", "vv1.2", "1..2", "1.", "1.2-", "1-beta..2",
+                                "1-beta/2", "2147483648.1", "1-9223372036854775808"})
+      expect(!UpdateCheck::parsePayload(make(url, invalid)).has_value(), invalid);
   }
 };
 
@@ -2503,6 +2511,9 @@ struct UpdateWorkflowTests : juce::UnitTest {
       session.offer("1.0.0");
       expectEquals(session.calls, 1);
       expect(checks.status().contains("up to date"));
+      checks.checkNow();
+      session.offer("1.x.0");
+      expect(!checks.update() && checks.status().contains("Could not check"));
     }
     beginTest("manual download needs a separate Install press and a failed launch keeps the app open");
     {

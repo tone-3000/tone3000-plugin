@@ -1,6 +1,7 @@
 #include "UpdateCheck.h"
 
 #include <juce_events/juce_events.h>
+#include <charconv>
 
 namespace t3k::ui {
 
@@ -39,7 +40,7 @@ int UpdateCheck::compareVersions(const juce::String& a, const juce::String& b) {
     Parsed out;
     juce::StringArray segments;
     segments.addTokens(text.upToFirstOccurrenceOf("-", false, false), ".", {});
-    for (const auto& s : segments) out.numbers.add(s.getIntValue());  // "x" → 0
+    for (const auto& s : segments) out.numbers.add(s.getIntValue());
     if (text.containsChar('-')) out.stage.addTokens(text.fromFirstOccurrenceOf("-", false, false), ".", {});
     return out;
   };
@@ -72,9 +73,28 @@ int UpdateCheck::compareVersions(const juce::String& a, const juce::String& b) {
 std::optional<UpdateInfo> UpdateCheck::parsePayload(const juce::var& body) {
   if (!body.isObject()) return std::nullopt;
   const auto version = body["version"], message = body["message_html"], url = body["url"];
-  if (!version.isString() || !message.isString() || !url.isString() ||
-      version.toString().trim().trimCharactersAtStart("vV").initialSectionContainingOnly("0123456789").isEmpty())
-    return std::nullopt;
+  if (!version.isString() || !message.isString() || !url.isString()) return std::nullopt;
+  // Check each number against the type used by compareVersions. A malformed
+  // reply must not turn into a successful "up to date" result.
+  const auto fits = [](const juce::String& part, auto number) {
+    const auto* start = part.toRawUTF8();
+    const auto* end = start + part.getNumBytesAsUTF8();
+    const auto parsed = std::from_chars(start, end, number);
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+  };
+  auto text = version.toString().trim();
+  if (text.startsWithIgnoreCase("v")) text = text.substring(1);
+  const auto numbers = text.upToFirstOccurrenceOf("-", false, false);
+  if (numbers.isEmpty()) return std::nullopt;
+  for (const auto& part : juce::StringArray::fromTokens(numbers, ".", {}))
+    if (!fits(part, int{})) return std::nullopt;
+  if (text.containsChar('-')) {
+    const auto stage = text.fromFirstOccurrenceOf("-", false, false);
+    if (stage.isEmpty()) return std::nullopt;
+    for (const auto& part : juce::StringArray::fromTokens(stage, ".", {}))
+      if (part.isEmpty() || !part.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") ||
+          (part.containsOnly("0123456789") && !fits(part, juce::int64{}))) return std::nullopt;
+  }
   const auto link = url.toString();
   if (!link.startsWithIgnoreCase("http://") && !link.startsWithIgnoreCase("https://")) return std::nullopt;
   return UpdateInfo{version.toString(), message.toString(), link};
