@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -105,7 +106,14 @@ bool check(int rate) {
     Stereo a, b, middleA, middleB;
     auto compare = [&](Stereo& signal, bool inPlace) {
         const int n = static_cast<int>(signal[0].size());
-        a = b = signal;
+        if (inPlace) {
+            a = b = signal;
+        } else {
+            // A missing destination write must fail even on the 48 kHz bypass.
+            for (auto& channel : a)
+                channel.assign(n, std::numeric_limits<float>::quiet_NaN());
+            b = a;
+        }
         std::vector<int> countsA, countsB;
         auto render = [&](auto& boundary, Stereo& data, Stereo& middle, std::vector<int>& counts) {
             for (auto& channel : middle)
@@ -166,7 +174,7 @@ bool check(int rate) {
     reference.Reset(rate, maxBlock);
     candidate.Reset(rate, maxBlock);
     Stereo silence{std::vector<float>(256), std::vector<float>(256)};
-    if (!compare(silence, false) || b != silence || !compare(block, true))
+    if (!compare(silence, false) || b != silence || !compare(block, true) || !compare(block, false))
         return false;
 
     std::printf("CHECK,%sresampling/stereo,%d,frames=%d,prefill=%d,peak=%d,mid_abs=%.8g,max_abs=%.8g\n",
