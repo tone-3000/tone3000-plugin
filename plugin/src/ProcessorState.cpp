@@ -391,7 +391,15 @@ bool TONE3000Processor::trySetStateInformation(const void* data, size_t sizeInBy
   // Legacy .t3kpreset files also start with T3KB. Validate the session
   // envelope before changing parameters, MIDI mappings, history or routing.
   const juce::ValueTree snapshot = state.getChildWithName("ChainSnapshot");
-  if (!state.hasType("TONE3000State") || !snapshot.isValid()) {
+  // Empty lanes are valid. Only require lanes the stored routing uses.
+  // Legacy branchAfterBlockId snapshots build their head during migration.
+  const auto missingLane = [&](ChainSide side) {
+    return !snapshot.getChildWithName(chainSideTreeName(side)).isValid();
+  };
+  if (!state.hasType("TONE3000State") || missingLane(ChainSide::Left) ||
+      (static_cast<bool>(snapshot["stereoEnabled"]) && missingLane(ChainSide::Right)) ||
+      (static_cast<bool>(snapshot["branched"]) && missingLane(ChainSide::Head)) ||
+      (static_cast<bool>(snapshot["merged"]) && missingLane(ChainSide::Tail))) {
     juce::Logger::writeToLog("[Restore] Failed to parse plugin state (" +
                              juce::String(sizeInBytes) + " bytes)");
     return false;

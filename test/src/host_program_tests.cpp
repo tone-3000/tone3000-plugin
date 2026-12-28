@@ -331,6 +331,22 @@ TEST(HostProgramTest, RejectedStatePreservesTheCurrentRigAndUndoHistory) {
   juce::ValueTree preset("T3KPreset");
   preset.appendChild(snapshot.createCopy(), nullptr);
   reject("legacy preset, same magic", frameSession(preset));
+  auto routed = tree.createCopy();
+  auto lanes = routed.getChildWithName("ChainSnapshot");
+  lanes.setProperty("stereoEnabled", true, nullptr);
+  lanes.setProperty("branched", true, nullptr);
+  lanes.setProperty("branchSide", "left", nullptr);
+  lanes.setProperty("merged", true, nullptr);
+  lanes.setProperty("mergeSide", "left", nullptr);
+  lanes.appendChild(juce::ValueTree("HeadChainBlocks"), nullptr);
+  lanes.appendChild(juce::ValueTree("TailChainBlocks"), nullptr);
+  for (const char* name : {"ChainBlocks", "RightChainBlocks", "HeadChainBlocks", "TailChainBlocks"}) {
+    const auto lane = lanes.getChildWithName(name);
+    ASSERT_TRUE(lane.isValid());
+    lanes.removeChild(lane, nullptr);
+    reject(name, frameSession(routed));
+    lanes.appendChild(lane, nullptr);
+  }
   // A writer may choose an older compatible schema for a simple rig.
   // ProcessorTest separately checks the first unsupported version.
   tree.setProperty("schemaVersion", std::numeric_limits<int>::max(), nullptr);
@@ -342,6 +358,11 @@ TEST(HostProgramTest, RejectedStatePreservesTheCurrentRigAndUndoHistory) {
   reject("missing snapshot", frameSession(tree));
   EXPECT_TRUE(proc.undoChain());
   EXPECT_FALSE(proc.isStereoMode());
+
+  // The same routing with all its containers present can have empty lanes.
+  const auto complete = frameSession(routed);
+  EXPECT_TRUE(proc.trySetStateInformation(complete.getData(), complete.getSize()));
+  EXPECT_TRUE(proc.isStereoMode());
 }
 
 TEST(HostProgramTest, OnlyAnAcceptedSessionClearsOlderProgramSelections) {
@@ -393,6 +414,9 @@ TEST(HostProgramTest, CheckedRestoreAcceptsCurrentAndLegacySessions) {
                                              saved.getSize() - 4);
   tree.removeProperty("schemaVersion", nullptr);
   tree.removeChild(tree.getChildWithName("MidiMappings"), nullptr);
+  auto mono = tree.getChildWithName("ChainSnapshot");
+  mono.removeChild(mono.getChildWithName("RightChainBlocks"), nullptr);
+  mono.getChildWithName("ChainBlocks").removeAllChildren(nullptr);
   auto legacy = frameSession(tree);
   legacy.append("\0\0", 2);  // A host can pad its state chunk.
   setToneBass(proc, 4.0f);
