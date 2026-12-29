@@ -92,7 +92,10 @@ juce::ValueTree read(const juce::File& file) {
   juce::FileInputStream in(file);
   if (!in.openedOk())
     return {};
+  return read(in);
+}
 
+juce::ValueTree read(juce::InputStream& in) {
   switch (readMagic(in)) {
     case Framing::v2: {
       const int headerBytes = in.readInt();

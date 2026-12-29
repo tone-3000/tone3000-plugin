@@ -106,6 +106,27 @@ TEST(PresetBackupTest, InvalidLaterPresetDoesNotImportEarlierOne) {
   EXPECT_EQ(order.loadFileAsString(), before);
 }
 
+TEST(PresetBackupTest, RejectsIncorrectDeclaredPresetSize) {
+  TempDir tmp;
+  const auto file = tmp.dir.getChildFile("a.t3kpreset");
+  ASSERT_TRUE(t3k::presetfile::write(file, preset(1)));
+  const auto archive = tmp.dir.getChildFile("size.zip");
+  writeZip(archive, R"({"format":"TONE3000 user preset backup","version":1,"presets":["a.t3kpreset"]})",
+           {{file.getFileName(), file}});
+  PresetManager dest(tmp.dir.getChildFile("dest"));
+  // JUCE writes the preset last, with no extra fields or ZIP comment.
+  const auto header = archive.getSize() - 22 - 46 - file.getFileName().length();
+  for (int delta : {-1, 1}) {
+    {
+      juce::FileOutputStream out(archive);
+      ASSERT_TRUE(out.setPosition(header + 24)); // Uncompressed size in the central directory.
+      ASSERT_TRUE(out.writeInt(static_cast<int>(file.getSize()) + delta));
+    }
+    EXPECT_TRUE(dest.importPresets(archive).getErrorMessage().contains("truncated or corrupt"));
+    EXPECT_TRUE(dest.list().empty());
+  }
+}
+
 TEST(PresetBackupTest, RejectsTraversalDuplicateEntriesAndUnsupportedVersion) {
   TempDir tmp;
   const auto file = tmp.dir.getChildFile("valid.t3kpreset");

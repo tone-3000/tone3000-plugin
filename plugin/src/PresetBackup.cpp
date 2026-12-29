@@ -9,6 +9,7 @@
 namespace {
 constexpr int kMaxPresets = 4096;
 constexpr int kMaxIndexBytes = 1024 * 1024;
+constexpr juce::int64 kMaxInMemoryPresetBytes = 1024 * 1024;
 // Leave room for deflate overhead and two headers per entry near the
 // physical ZIP limit. The limit on the actual archive still applies.
 constexpr juce::int64 kIndexHeadroom = 16LL * 1024 * 1024;
@@ -367,19 +368,34 @@ juce::Result PresetManager::importPresets(const juce::Array<juce::File>& files, 
       const int entry = zip.getIndexOfFileName(filename);
       std::unique_ptr<juce::InputStream> input(zip.createStreamForEntry(entry));
       if (!input) return fail("Could not read a preset from the ZIP.");
-      const auto source = scratch.dir.getChildFile("source.tmp");
-      {
-        juce::FileOutputStream stream(source);
-        const auto size = zip.getEntry(entry)->uncompressedSize;
-        if (!stream.openedOk() || stream.writeFromInputStream(*input, size + 1) != size)
+      const auto size = zip.getEntry(entry)->uncompressedSize;
+      const auto expected = index.hashes.isEmpty() ? juce::String() : index.hashes[ids.size()];
+      juce::ValueTree tree;
+      if (size <= kMaxInMemoryPresetBytes) {
+        const auto length = static_cast<size_t>(size);
+        juce::MemoryBlock bytes(length + 1);
+        juce::MemoryOutputStream stream(bytes.getData(), bytes.getSize());
+        // MemoryOutputStream caps the copy at the reported length, hiding the extra byte.
+        if (stream.OutputStream::writeFromInputStream(*input, size + 1) != size)
           return fail("A preset in the backup is truncated or corrupt.");
-        stream.flush();
-        if (stream.getStatus().failed()) return fail("Could not unpack the backup.");
+        if (expected.isNotEmpty() && juce::SHA256(bytes.getData(), length).toHexString() != expected)
+          return fail("A preset failed its checksum. Try another backup.");
+        juce::MemoryInputStream source(bytes.getData(), length, false);
+        tree = t3k::presetfile::read(source);
+      } else {
+        const auto source = scratch.dir.getChildFile("source.tmp");
+        {
+          juce::FileOutputStream stream(source);
+          if (!stream.openedOk() || stream.writeFromInputStream(*input, size + 1) != size)
+            return fail("A preset in the backup is truncated or corrupt.");
+          stream.flush();
+          if (stream.getStatus().failed()) return fail("Could not unpack the backup.");
+        }
+        if (expected.isNotEmpty() && juce::SHA256(source).toHexString() != expected)
+          return fail("A preset failed its checksum. Try another backup.");
+        tree = t3k::presetfile::read(source);
+        source.deleteFile();
       }
-      if (!index.hashes.isEmpty() && juce::SHA256(source).toHexString() != index.hashes[ids.size()])
-        return fail("A preset failed its checksum. Try another backup.");
-      const auto tree = t3k::presetfile::read(source);
-      source.deleteFile();
       if (!validPreset(tree)) return fail("The backup contains an invalid preset.");
       if (!stage(tree)) return fail("Could not stage the imported presets.");
       ids.add(order[order.size() - 1]);

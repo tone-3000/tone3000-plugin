@@ -39,6 +39,7 @@ Header readHeader(const juce::File& file);
 
 /** The full preset tree, or an invalid tree when missing/corrupt. */
 juce::ValueTree read(const juce::File& file);
+juce::ValueTree read(juce::InputStream& in);
 
 /** Write `preset` in the v2 framing (header from its "id" / "name"
     properties), write-then-rename so a failure never clobbers the target. */
