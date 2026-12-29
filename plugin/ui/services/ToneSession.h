@@ -165,13 +165,19 @@ public:
   // reply.
   virtual void resolveTone(int toneId, Reply<Tone> reply) = 0;
   // A tone picked in the browser: resolved, then onToneSelected. `done`
-  // reports failure (the card shows a pick error).
+  // reports failure (the card shows a pick error). Neither fires for a pick
+  // abandoned meanwhile.
   void selectTone(int toneId, Done done) {
-    resolveTone(toneId, [this, done = std::move(done)](Result<Tone> tone) {
+    resolveTone(toneId, [this, pick = abandonedPicks_, done = std::move(done)](Result<Tone> tone) {
+      if (pick != abandonedPicks_) return;
       if (tone && onToneSelected) onToneSelected(*tone);
       if (done) done(tone ? juce::String() : tone.error);
     });
   }
+  // The browser was left while a pick was still resolving: drop its reply,
+  // which would otherwise load the tone anyway, into whatever slot is
+  // pending by then.
+  void abandonPick() { ++abandonedPicks_; }
 
   // Native downloads
   // Native fetches model files itself with a Bearer header. Guarantee it
@@ -228,6 +234,7 @@ protected:
 
 private:
   juce::ListenerList<Listener> listeners_;
+  int abandonedPicks_ = 0;  // a pick holds the count it started at
 };
 
 // No TONE3000 backing at all: signed out, every catalog call fails, so the

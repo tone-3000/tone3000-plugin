@@ -42,7 +42,8 @@ public:
   // fallback for when the slot id goes stale mid-flow.
   void select(ChainSide side, const std::string& targetId);
   // Abandon the pending target (browser closed without picking, logout,
-  // preset load), and with it whatever was auditioning there.
+  // preset load), and with it a pick still resolving and whatever was
+  // auditioning there.
   void clearPendingTargets();
 
   // A card's play button: hear `tone` at the pending target, or stop it if

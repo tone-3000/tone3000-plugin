@@ -100,6 +100,7 @@ void ToneLoadFlow::toneSelected(const Tone& tone) {
 }
 
 void ToneLoadFlow::clearPendingTargets() {
+  session_.abandonPick();
   audition_.stop();
   pendingSwapId_.clear();
   pendingInsertId_.clear();
