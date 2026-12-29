@@ -5,10 +5,10 @@
 #include "NAM/standard/a2/model.h"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #if !JUCE_WINDOWS
 #include <sys/stat.h>
 #endif
@@ -1019,9 +1019,9 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
                                  ? stream->getTotalLength()
                                  : -1;
 
-  juce::MemoryBlock memoryBlock;
-  const size_t blockSize = 8192;
-  char buffer[blockSize];
+  std::vector<uint8_t> result;
+  constexpr int blockSize = 8192;
+  uint8_t buffer[blockSize];
 
   // The connection timeout above only covers the connect; a stalled response
   // body would otherwise pin a loader thread forever (an eternal "loading"
@@ -1033,36 +1033,39 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
       juce::Logger::writeToLog("[ModelLoader] Model download timed out: " + modelUrl);
       return {};
     }
-    int bytesRead = stream->read(buffer, blockSize);
-    if (bytesRead > 0) {
-      memoryBlock.append(buffer, bytesRead);
-    } else {
+    const int bytesRead = stream->read(buffer, blockSize);
+    if (bytesRead <= 0)
       break;
-    }
+
+    // Reserve once for small models. Larger or unknown lengths grow with the data.
+    constexpr juce::int64 kMaxInitialReserve = 1024 * 1024;
+    if (result.empty() && length > bytesRead && length <= kMaxInitialReserve)
+      result.reserve(static_cast<size_t>(length));
+    result.insert(result.end(), buffer, buffer + bytesRead);
   }
 
-  if (memoryBlock.getSize() == 0) {
+  if (result.empty()) {
     juce::Logger::writeToLog("[ModelLoader] Downloaded 0 bytes from model URL: " + modelUrl);
     return {};
   }
 
   // A dropped connection ends the stream like a finished one, and a cab cut in
   // half still prepares. Refuse it here, before anything can use or cache it.
-  if (static_cast<juce::int64>(memoryBlock.getSize()) < length) {
+  const auto downloaded = static_cast<juce::int64>(result.size());
+  if (downloaded < length) {
     juce::Logger::writeToLog("[ModelLoader] Model download cut short at " +
-                             juce::String(static_cast<juce::int64>(memoryBlock.getSize())) +
-                             " of " + juce::String(length) + " bytes: " + modelUrl);
+                             juce::String(downloaded) + " of " + juce::String(length) +
+                             " bytes: " + modelUrl);
     return {};
   }
 
-  DBG("Successfully downloaded " << memoryBlock.getSize() << " bytes");
-
-  std::vector<uint8_t> result(memoryBlock.getSize());
-  std::memcpy(result.data(), memoryBlock.getData(), memoryBlock.getSize());
+  DBG("Successfully downloaded " << downloaded << " bytes");
 
   if (length >= 0)
-    knownWhole = static_cast<juce::int64>(result.size()) == length;
+    knownWhole = downloaded == length;
 
+  // Trim spare capacity before callers move this vector into the long-lived model cache.
+  result.shrink_to_fit();
   return result;
 }
 
