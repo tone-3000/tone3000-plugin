@@ -161,7 +161,8 @@ bool namConfigIsA2(const nlohmann::json& modelJson) {
 // the stash path as its model_url, so a cache-lost reload (undo after
 // remove, undo across a tone swap) re-reads this copy even after the user's
 // original file moved. Content-addressed names dedupe re-drops of the same
-// file; stale entries age out (see cleanLocalModelStash). Same app-data
+// file; the oldest go once it outgrows its budget (see
+// sweepLocalModelStash). Same app-data
 // root as PresetManager (AppData.h). Persisted URLs are resolved back to
 // this folder by resolveLocalModelFile, which is what survives the iOS
 // container rotating (and the move into the App Group container).
@@ -192,6 +193,10 @@ juce::File stashFile(juce::uint64 hash, size_t size, const juce::String& extensi
 // pickers, plugin/ui/services/LocalFiles).
 constexpr juce::int64 kMaxLocalFileBytes = 50 * 1024 * 1024;
 constexpr int kMaxFolderModels = 300;
+
+// How much of the stash the GC always keeps (see sweepLocalModelStash): about
+// 3,500 A2 captures.
+constexpr juce::int64 kStashKeepBytes = 1024 * 1024 * 1024;
 
 // Best-effort catalog gear id ("amp", "amp-cab", "cab", "pedal", "outboard")
 // for a local NAM file, from the trainer-written `metadata.gear_type`. The
@@ -695,22 +700,44 @@ juce::var TONE3000Processor::finishLocalToneLoad(const juce::String& title,
 }
 
 void TONE3000Processor::cleanLocalModelStash() {
-  // The stash only has to outlive whatever references it *by path*: running
-  // sessions' undo histories and not-yet-reloaded chains. Presets and DAW
-  // state embed the bytes and re-heal the stash on load (see
-  // refreshLocalStashCopy), and every use re-stamps the file's mtime, so a
-  // week of no use means nothing alive points at it. Runs once per process,
-  // off the constructor's thread (it does directory IO).
+  // Runs once per process, off the constructor's thread (it does directory
+  // IO).
   static std::once_flag once;
   std::call_once(once, [] {
-    juce::Thread::launch([] {
-      const juce::Time cutoff = juce::Time::getCurrentTime() - juce::RelativeTime::days(7);
-      for (const auto& file : localModelsDir().findChildFiles(juce::File::findFiles, false)) {
-        if (file.getLastModificationTime() < cutoff && file.deleteFile())
-          juce::Logger::writeToLog("[LocalLoad] Stash GC removed " + file.getFileName());
-      }
-    });
+    juce::Thread::launch([] { sweepLocalModelStash(localModelsDir(), kStashKeepBytes); });
   });
+}
+
+int TONE3000Processor::sweepLocalModelStash(const juce::File& dir, juce::int64 keepBytes) {
+  // Presets and DAW projects name every file of a local folder but embed only
+  // the models that were loaded, so an old stash file can be the only copy a
+  // saved rig has left (issue #490). Nothing here can tell which ones are, so
+  // age alone never deletes: the most recently used `keepBytes` always stay.
+  struct Entry {
+    juce::File file;
+    juce::Time used;
+    juce::int64 size;
+  };
+  std::vector<Entry> entries;
+  for (const auto& file : dir.findChildFiles(juce::File::findFiles, false))
+    entries.push_back({file, file.getLastModificationTime(), file.getSize()});
+  std::sort(entries.begin(), entries.end(),
+            [](const Entry& a, const Entry& b) { return a.used > b.used; });
+
+  // A week of grace past the budget, for undo histories in running sessions.
+  const juce::Time cutoff = juce::Time::getCurrentTime() - juce::RelativeTime::days(7);
+  juce::int64 total = 0;
+  int removed = 0;
+  for (const auto& entry : entries) {
+    total += entry.size;
+    // Read the stamp again: a rig may have reopened since the listing.
+    if (total > keepBytes && entry.file.getLastModificationTime() < cutoff &&
+        entry.file.deleteFile()) {
+      juce::Logger::writeToLog("[LocalLoad] Stash GC removed " + entry.file.getFileName());
+      ++removed;
+    }
+  }
+  return removed;
 }
 
 void TONE3000Processor::cleanLeakedIrTempFiles() {
@@ -852,6 +879,24 @@ void TONE3000Processor::refreshLocalStashCopy(const juce::String& modelUrl,
     juce::Logger::writeToLog("[LocalLoad] Restored stash copy " + stash.getFileName());
   else
     juce::Logger::writeToLog("[LocalLoad] Couldn't restore stash copy " + stash.getFileName());
+}
+
+void TONE3000Processor::touchLocalStash(const juce::var& tone) {
+  if (!static_cast<bool>(tone["local"]))
+    return;
+  juce::StringArray urls{tone["local_image"].toString()};
+  if (const auto* models = tone["models"].getArray())
+    for (const auto& model : *models)
+      urls.add(model["model_url"].toString());
+
+  // Not loadingThreadPool: the job that ends the restore's mute waits there.
+  presetStagePool.addJob(std::function<void()>([urls] {
+    for (const auto& url : urls) {
+      const juce::File stash = resolveLocalModelFile(localModelsDir(), url);
+      if (stash.isAChildOf(localModelsDir()) && stash.existsAsFile())
+        stash.setLastModificationTime(juce::Time::getCurrentTime());
+    }
+  }));
 }
 
 bool TONE3000Processor::isLocalArtwork(const void* data, size_t size) {

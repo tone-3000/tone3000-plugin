@@ -160,10 +160,15 @@ Its lifecycle is self-maintaining:
 
 - **Liveness is mtime.** Every use re-stamps the file: stash writes, reads
   in `fetchModelFromUrl`, and cache-hit loads via `refreshLocalStashCopy`.
-- **GC.** `cleanLocalModelStash` (once per process, off-thread) deletes
-  stash files unused for a week. Clearing on startup would be wrong:
-  instances in other processes may still hold undo history that references
-  the files by path.
+  Restoring a preset or project re-stamps every file its local tones name,
+  not only the active model's (`touchLocalStash`).
+- **GC.** `cleanLocalModelStash` (once per process, off-thread) keeps the most
+  recently used 1 GB and deletes what is older, never a file used within the
+  last week. Age alone must not delete: a saved preset or project can be the
+  only thing naming a file, and the GC cannot see DAW projects
+  ([issue #490](https://github.com/tone-3000/tone3000-plugin/issues/490)).
+  Clearing on startup would be wrong too: instances in other processes may
+  still hold undo history that references the files by path.
 - **The name is the address.** A block's `model_url` persists the stash
   path absolutely, in presets, DAW/app state and undo snapshots. Reads go
   back through `resolveLocalModelFile`, which falls back to the same file
@@ -173,8 +178,9 @@ Its lifecycle is self-maintaining:
   another machine, which re-stashes locally from the embedded bytes
   instead of reading the embedded cache alone. It is what keeps iOS working:
   the app data container's UUID rotates on every reinstall or app update.
-- **Self-healing.** Presets and DAW state embed the model bytes
-  (`ModelCache`), so they reopen without the stash, on any machine. When
+- **Self-healing.** Presets and DAW state embed the bytes of the models that
+  were loaded (`ModelCache`), so those reopen without the stash, on any
+  machine. A folder's other models are only in the stash. When
   such a load hits the embedded cache and the stash copy is missing (GC'd,
   or a different machine), `refreshLocalStashCopy` writes it back, so undo
   and retry keep working there too.

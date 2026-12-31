@@ -174,6 +174,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
       block->modelLoading = true;
+      touchLocalStash(block->toneVar);
       // Project files and presets embed model bytes; seed the in-memory
       // cache with the ones the block's tone still references (the active
       // model, plus a local tone's full stored list) so those load and

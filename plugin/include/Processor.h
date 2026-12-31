@@ -122,9 +122,13 @@ public:
       only the iOS editor calls it. */
   juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,
                               const std::string& targetInsertId = {});
-  // Age out local-model stash files unused for a week (runs once per
-  // process, off-thread). Called from the constructor.
+  // Trim the local-model stash (runs once per process, off-thread). Called
+  // from the constructor.
   static void cleanLocalModelStash();
+  // The trim itself: keeps the most recently used `keepBytes` of `dir` and
+  // deletes what is older, except files used within the last week. Returns
+  // how many files it deleted.
+  static int sweepLocalModelStash(const juce::File& dir, juce::int64 keepBytes);
   // Sweep "*_ir.wav" files leaked into the OS temp dir by older builds (one
   // per IR engine build, never deleted). Runs once per process, off-thread.
   // Called from the constructor.
@@ -634,6 +638,9 @@ private:
   // honest for local models: recreates a missing stash copy from the cached
   // bytes and re-stamps an existing one's mtime (the GC's liveness signal).
   void refreshLocalStashCopy(const juce::String& modelUrl, const std::vector<uint8_t>& bytes);
+  // Marks every stash file a local tone names as just used, off-thread: a
+  // restore loads only the active model, but the others share its fate.
+  void touchLocalStash(const juce::var& tone);
   // Keeps `jpeg` in the stash under its content hash and returns that
   // copy's URL; "" when the bytes are not artwork (isLocalArtwork) or the
   // stash can't be written.
@@ -1421,7 +1428,8 @@ private:
   
   // Thread pool for background model loading
   juce::ThreadPool loadingThreadPool;
-  // Staged preset builds (see "Gapless preset switching" above).
+  // Staged preset builds (see "Gapless preset switching" above) and
+  // touchLocalStash.
   juce::ThreadPool presetStagePool;
 
   int maxBlockSize = 0;
