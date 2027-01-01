@@ -1,0 +1,140 @@
+Experimental Blood sample-rate conversion
+
+This is a modified implementation of the stereo Lanczos boundary in
+AudioDSPTools. It replaces the original ring buffers and per-sample table
+interpolation with a short history, precomputed rational phases and SIMD
+convolution. The benchmark includes the original C++ headers from the
+AudioDSPTools submodule, including WDL, without modification.
+
+MIT License
+
+Copyright (c) 2023 Steven Atkinson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+// File: LanczosResampler.h
+// Created Date: Saturday December 16th 2023
+// Author: Steven Atkinson (steven@atkinson.mn)
+
+
+// This file originally came from the iPlug2 library and has been subsequently modified;
+// the following license is copied as required from
+// https://github.com/iPlug2/iPlug2/blob/40ebb560eba68f096221e99ef0ae826611fc2bda/LICENSE.txt
+// -------------------------------------------------------------------------------------
+
+/*
+iPlug 2 C++ Plug-in Framework.
+
+Copyright (C) the iPlug 2 Developers. Portions copyright other contributors, see each source file for more information.
+
+Based on WDL-OL/iPlug by Oli Larkin (2011-2018), and the original iPlug v1 (2008) by John Schwartz / Cockos
+
+LICENSE:
+
+This software is provided 'as-is', without any express or implied warranty.  In no event will the authors be held liable
+for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial applications, and to alter it
+and redistribute it freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If
+you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not
+required.
+1. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original
+software.
+1. This notice may not be removed or altered from any source distribution.
+
+iPlug 2 includes the following 3rd party libraries (see each license info):
+
+* Cockos WDL https://www.cockos.com/wdl
+* NanoVG https://github.com/memononen/nanovg
+* NanoSVG https://github.com/memononen/nanosvg
+* MetalNanoVG https://github.com/ollix/MetalNanoVG
+* RTAudio https://www.music.mcgill.ca/~gary/rtaudio
+* RTMidi https://www.music.mcgill.ca/~gary/rtmidi
+*/
+// -------------------------------------------------------------------------------------
+
+/*
+ This code is derived from
+ https://github.com/surge-synthesizer/sst-basic-blocks/blob/main/include/sst/basic-blocks/dsp/LanczosResampler.h
+
+ The following license info is copied from the above file:
+
+ * sst-basic-blocks - an open source library of core audio utilities
+ * built by Surge Synth Team.
+ *
+ * Provides a collection of tools useful on the audio thread for blocks,
+ * modulation, etc... or useful for adapting code to multiple environments.
+ *
+ * Copyright 2023, various authors, as described in the GitHub
+ * transaction log. Parts of this code are derived from similar
+ * functions original in Surge or ShortCircuit.
+ *
+ * sst-basic-blocks is released under the GNU General Public Licence v3
+ * or later (GPL-3.0-or-later). The license is found in the "LICENSE"
+ * file in the root of this repository, or at
+ * https://www.gnu.org/licenses/gpl-3.0.en.html
+ *
+ * All source in sst-basic-blocks available at
+ * https://github.com/surge-synthesizer/sst-basic-blocks
+
+ * A special note on licensing: This file (and only this file)
+ * has Paul Walker (baconpaul) as the sole author to date.
+ *
+ * In order to make this handy small function based on public
+ * information available to a set of open source projects
+ * adapting hardware to software, but which are licensed under
+ * MIT or BSD or similar licenses, this file and only this file
+ * can be used in an MIT/BSD context as well as a GPL3 context, by
+ * copying it and modifying it as you see fit.
+ *
+ * If you do that, you will need to replace the `sum_ps_to_float`
+ * call below with either an hadd if you are SSE3 or higher or
+ * an appropriate reduction operator from your toolkit.
+ *
+ * But basically: Need to resample 48k to variable rate with
+ * a small window and want to use this? Go for it!
+ *
+ * For avoidance of doubt, this license exception only
+ * applies to this file.
+ */
+
+
+/*
+    WDL - ptrlist.h
+    Copyright (C) 2005 and later, Cockos Incorporated
+
+    This software is provided 'as-is', without any express or implied
+    warranty.  In no event will the authors be held liable for any damages
+    arising from the use of this software.
+
+    Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it
+    freely, subject to the following restrictions:
+
+    1. The origin of this software must not be misrepresented; you must not
+       claim that you wrote the original software. If you use this software
+       in a product, an acknowledgment in the product documentation would be
+       appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not be
+       misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source distribution.
+
+*/

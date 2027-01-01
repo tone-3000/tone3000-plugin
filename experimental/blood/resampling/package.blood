@@ -1,0 +1,7 @@
+Package {
+    name: "resampling"
+    toolchain: "0.0.23"
+    caps: []
+    ffi: Ffi { symbols: ["t3k_resample_plan", "t3k_resample"] }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

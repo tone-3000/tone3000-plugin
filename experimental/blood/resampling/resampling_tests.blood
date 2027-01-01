@@ -1,0 +1,100 @@
+namespace resampling
+
+// Input and output lags share a fixed total after the silent prefill.
+// Store the input lag only. A violation is a distinct, absorbing state.
+@derive(Copy)
+priv struct ClockModel {
+    host: u64
+    chain: u64
+}
+
+priv fn total(m: ClockModel) -> u64 {
+    let middle = 14 + m.chain / m.host
+    (14 + middle * m.host / m.chain) * m.chain
+}
+
+impl verify.Model<u64, u64> for ClockModel {
+    fn init(m: Self, mut out: Vec<u64>) {
+        out.push(total(m) - (14 + m.chain / m.host) * m.host)
+    }
+
+    fn actions(_m: Self, _s: u64, mut out: Vec<u64>) {
+        for n in [1u64, 2, 31, 64, 127, 128, 257, 512, 8191, 8192] { out.push(n) }
+    }
+
+    fn step(m: Self, lag: u64, n: u64) -> Option<u64> {
+        if lag > total(m) { return .Some(std.u64.MAX) }
+        let limit = (n.to_f64() / (m.host.to_f64() / m.chain.to_f64())).ceil().to_u64()
+        let input = advance(lag, n, m.host, m.chain, limit + 2, limit) catch {
+            ScheduleError.Capacity => return .Some(std.u64.MAX),
+        }
+        let output = advance(total(m) - lag, input.count, m.chain, m.host, n, 0) catch {
+            ScheduleError.Capacity => return .Some(std.u64.MAX),
+        }
+        if input.count > 8928 || output.count != n || input.lag + output.lag != total(m) {
+            return .Some(std.u64.MAX)
+        }
+        .Some(input.lag)
+    }
+
+    fn check(m: Self, lag: u64, mut broken: Vec<verify.FailureId>) {
+        if lag > 20 * m.chain || lag > total(m) || total(m) - lag > 20 * m.host {
+            broken.push(verify.FailureId.invariant("round trip", .Custom("callback or history bound")))
+        }
+    }
+}
+
+priv fn check_rate(host: u64, chain: u64) needs { std.test.Asserts } {
+    let clock = ClockModel { host, chain }
+    let model = verify.spec<ClockModel, u64, u64>(clock)
+    let report = model.try_explore(.{ name: "stereo callback sizes" })
+    report.verdict.assert_proved()
+    let states = report.space.states_len()
+    assert states > 0
+    // Close the finite graph under every supported block size without
+    // retaining millions of edges. Only an already proved state may follow.
+    let known: [bool; 3201] = [false; 3201]
+    for i in 0..states {
+        let .Some(s) = report.space.get_cloned(i) else { assert false; return }
+        known[s] = true
+    }
+    for i in 0..states {
+        let .Some(s) = report.space.get_cloned(i) else { assert false; return }
+        for n in 1u64..=8192 {
+            let .Some(next) = verify.Model.step(clock, s, n) else { assert false; return }
+            assert next < known.len() && known[next]
+        }
+    }
+}
+
+test "every block size preserves the frame count from each reachable phase" {
+    check_rate(147, 160)
+    check_rate(147, 80)
+    check_rate(2, 1)
+    check_rate(147, 40)
+    check_rate(4, 1)
+}
+
+test "invalid plans do not touch the destination" {
+    let taps: [f32; 24] = [-1.0; 24]
+    assert plan(mut taps, 0) == 0
+    assert plan(mut taps, 2) == 0
+    for i in 0u64..24 { assert taps[i] == -1.0 }
+    assert plan(mut taps, 1) == 1
+    assert taps[11] == 1.0
+}
+
+test "a rejected short output does not consume any input" {
+    let taps: [f32; 24] = [0.0; 24]
+    assert plan(mut taps, 1) == 1
+    let s = ResampleState { lag: 14, left: [0.0; 8960], right: [0.0; 8960] }
+    let left: [f32; 16] = [0.25; 16]
+    let right: [f32; 16] = [-0.5; 16]
+    let a: [f32; 16] = [1.0; 16]
+    let b: [f32; 16] = [1.0; 16]
+    assert convert(mut s, taps, 1, 1, left, right, mut a[0..15], mut b[0..15], 16) == 0
+    assert s.lag == 14 && s.left[32] == 0.0 && s.right[32] == 0.0
+    assert a[0] == 1.0 && b[0] == 1.0
+    assert convert(mut s, taps, 1, 1, left, right, mut a, mut b, 16) == 17
+    assert s.lag == 14 && a[15] == 0.25 && b[15] == -0.5
+}

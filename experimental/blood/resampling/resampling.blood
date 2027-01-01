@@ -1,0 +1,134 @@
+namespace resampling
+
+// Alternative implementation of the AudioDSPTools stereo Lanczos boundary.
+// See NOTICE for the iPlug2 and sst-basic-blocks notices.
+
+// The maximum lookback is 13 + 192000/48000 samples plus 12 taps.
+// 8960 holds this history, ceil(8192 * 48000/44100) frames and two spare.
+@repr(C)
+pub struct ResampleState {
+    pub lag: u64
+    pub left: [f32; 8960]
+    pub right: [f32; 8960]
+}
+
+priv fn lanczos(x: f64) -> f32 {
+    if x.abs() < 0.0000001 { return 1.0 }
+    let a = std.f64.PI * x
+    (12.0 * a.sin() * (a / 12.0).sin() / (a * a)).to_f32()
+}
+
+// Cache only phases the rational converter can visit. Preserve the reference
+// 8192-step linear interpolation with single-precision table entries.
+@budget(max_heap_allocs: 0)
+@export("t3k_resample_plan")
+pub fn plan(mut taps: [f32], denominator: u64) -> i32 {
+    if denominator == 0 || denominator > 1024 || taps.len() != 24 * denominator {
+        return 0
+    }
+    for phase in 0..denominator {
+        let row = 8192.0 * (1.0 - phase.to_f64() / denominator.to_f64())
+        let blend = row - row.floor()
+        for i in 0u64..24 {
+            let x = row.floor() / 8192.0 + i.to_f64() - 12.0
+            let a = lanczos(x)
+            let b = lanczos(x + 1.0 / 8192.0)
+            taps[phase * 24 + i] = (a.to_f64() + (b - a).to_f64() * blend).to_f32()
+        }
+    }
+    1
+}
+
+@inline(always)
+priv fn filter(samples: [f32], at: u64, a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> f32 {
+    let x = std.simd.f32x8.load_slice(samples, at) * a
+    let y = std.simd.f32x8.load_slice(samples, at + 8) * b
+    let z = std.simd.f32x8.load_slice(samples, at + 16) * c
+    (x + y + z).reduce_add()
+}
+
+@derive(Copy)
+priv enum ScheduleError { Capacity }
+
+@derive(Copy)
+priv struct Batch {
+    count: u64
+    lag: u64
+}
+
+// Shape and rate bounds are checked by convert. Compute the schedule
+// before touching samples so a short destination cannot partially advance it.
+@budget(max_heap_allocs: 0)
+priv fn advance(initial: u64, frames: u64, step: u64, den: u64, capacity: u64, chunk: u64)
+        -> Batch fails { ScheduleError } {
+    let lag = initial + frames * den
+    let count = 0u64
+    if chunk > 0 {
+        while lag > 13 * den + step {
+            let n = std.num.min(chunk, (lag - 13 * den + step - 1) / step)
+            count += n
+            lag -= n * step
+        }
+    } else {
+        count = capacity
+        if count > 8192 || lag + step <= 13 * den + count * step { fail .Capacity }
+        lag -= count * step
+    }
+    if count > capacity || lag > 20 * den { fail .Capacity }
+    Batch { count, lag }
+}
+
+// The incoming converter starts a chunk only if it can pop MORE than one
+// sample. The outgoing converter always owes the caller a full block.
+// Return one plus the produced count. Zero indicates an error or ABI trap.
+@budget(max_heap_allocs: 0)
+@export("t3k_resample")
+pub fn convert(mut state: ResampleState, taps: [f32], step: u64, den: u64,
+               left: [f32], right: [f32], mut out_l: [f32], mut out_r: [f32],
+               chunk: u64) -> u64 {
+    let frames = left.len()
+    if frames > 8928 || frames != right.len() || out_l.len() != out_r.len()
+        || den == 0 || den > 1024 || step == 0 || step > 4 * den
+        || taps.len() != 24 * den || state.lag > 20 * den {
+        return 0
+    }
+
+    let batch = advance(state.lag, frames, step, den, out_l.len(), chunk) catch {
+        ScheduleError.Capacity => return 0,
+    }
+    let count = batch.count
+    let lag = batch.lag
+
+    for i in 0..frames {
+        state.left[32 + i] = left[i]
+        state.right[32 + i] = right[i]
+    }
+
+    // Fixed-point source offset, including the 12 taps before the center.
+    let start = 20 * den - state.lag
+    let pos = start / den
+    let phase = start % den
+    let stride = step / den
+    let increment = step % den
+    for i in 0..count {
+        let at = 24 * phase
+        let a = std.simd.f32x8.load_slice(taps, at)
+        let b = std.simd.f32x8.load_slice(taps, at + 8)
+        let c = std.simd.f32x8.load_slice(taps, at + 16)
+        out_l[i] = filter(state.left, pos, a, b, c)
+        out_r[i] = filter(state.right, pos, a, b, c)
+        pos += stride
+        phase += increment
+        if phase >= den {
+            pos += 1
+            phase -= den
+        }
+    }
+
+    for i in 0u64..32 {
+        state.left[i] = state.left[frames + i]
+        state.right[i] = state.right[frames + i]
+    }
+    state.lag = lag
+    count + 1
+}
