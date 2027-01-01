@@ -47,6 +47,7 @@ juce::var ProcessorBackend::getChainState(int knownRevision) {
   return processor_.getChainState(knownRevision);
 }
 juce::uint32 ProcessorBackend::chainRevision() { return processor_.getCurrentChainRevision(); }
+juce::uint32 ProcessorBackend::eqMatchRevision() { return processor_.getEqMatchRevision(); }
 bool ProcessorBackend::undoChain() { return processor_.undoChain(); }
 bool ProcessorBackend::redoChain() { return processor_.redoChain(); }
 bool ProcessorBackend::resetToDefault() { return processor_.resetToDefault(); }
@@ -149,6 +150,16 @@ bool ProcessorBackend::setBlockEqPre(const std::string& blockId, bool pre) {
 }
 bool ProcessorBackend::resetBlockEq(const std::string& blockId) {
   return processor_.resetBlockEq(blockId);
+}
+bool ProcessorBackend::beginEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take) {
+  return processor_.beginEqMatch(blockId, take);
+}
+bool ProcessorBackend::previewEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take,
+                                    const EqMatchCapture::Changes& db, bool listen) {
+  return processor_.previewEqMatch(blockId, take, db, listen);
+}
+bool ProcessorBackend::finishEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take, bool apply) {
+  return processor_.finishEqMatch(blockId, take, apply);
 }
 bool ProcessorBackend::setBlockSpectrumEnabled(const std::string& blockId, bool enabled) {
   return processor_.setBlockSpectrumEnabled(blockId, enabled);

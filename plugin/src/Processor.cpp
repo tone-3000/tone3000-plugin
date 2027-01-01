@@ -98,6 +98,9 @@ TONE3000Processor::TONE3000Processor()
   // so their changes must reach pollers (see parameterChanged).
   for (const auto& paramId : presetParameterIds())
     parameters.addParameterListener(paramId, this);
+  // Solo is monitoring state, outside presets, but feeds the merged tail.
+  parameters.addParameterListener("chainSoloLeft", this);
+  parameters.addParameterListener("chainSoloRight", this);
 
   // MIDI performance events (delivered on the message thread, see
   // MidiMapper): program changes and prev/next steps walk the preset list,
@@ -396,6 +399,11 @@ int TONE3000Processor::resolvedOversampleFactor() const {
 
 void TONE3000Processor::parameterChanged(const juce::String& parameterID, float newValue) {
   juce::ignoreUnused(newValue);
+  if (parameterID == "chainSoloLeft" || parameterID == "chainSoloRight") {
+    if (soloAffectsMatch.load())
+      eqMatchRevision.fetch_add(1);
+    return;
+  }
   if (parameterID == "osEnabled" || parameterID == "osFactor") {
     // Defer to the message thread: this can fire from the UI relays or host
     // restore, and the apply is heavy.
@@ -412,7 +420,11 @@ void TONE3000Processor::parameterChanged(const juce::String& parameterID, float 
   // A preset-managed faceplate param moved, so getChainState's atDefault may
   // have flipped. Deferred like block-param drags: a real bump per change
   // would re-ship the whole chain state at knob-drag/automation rates.
-  deferredRevisionBump();
+  if (parameterID == "outputLevel" || parameterID == "toneEqEnabled" || parameterID == "toneBass" ||
+      parameterID == "toneMid" || parameterID == "toneTreble")
+    pendingOutputBumpAt.store(juce::Time::currentTimeMillis());
+  else
+    deferredRevisionBump();
 }
 
 void TONE3000Processor::handleAsyncUpdate() {
@@ -553,6 +565,8 @@ int TONE3000Processor::namEngineVoiceCount(const std::string& blockId) const {
 TONE3000Processor::~TONE3000Processor() {
   parameters.removeParameterListener("osEnabled", this);
   parameters.removeParameterListener("osFactor", this);
+  parameters.removeParameterListener("chainSoloLeft", this);
+  parameters.removeParameterListener("chainSoloRight", this);
   for (const auto& paramId : presetParameterIds())
     parameters.removeParameterListener(paramId, this);
   // Stage jobs read the processor and re-arm the async update cancelled
@@ -687,6 +701,11 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
 void TONE3000Processor::prepareBlockForChainRate(ChainBlock& block) {
   const double chainRate = chainSampleRate();
   block.eq.prepare(chainRate);
+  // The engine restarts, so a take or a comparison in progress ends here.
+  // The bump tells the open panel.
+  if (block.eqMatch.busy())
+    bumpChainRevision();
+  block.eqMatch.reset();
   block.spectrum.prepare(chainRate);
 }
 
@@ -1306,8 +1325,11 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       // EQ in the PRE position: between the block's input gain and its model,
       // shaping what drives the amp/IR. Skipped entirely when flat/bypassed
       // (or in the default post position; see the POST stage below).
-      if (block->eq.isPre() && block->eq.isActive()) {
-        block->eq.process(buffer);
+      if (block->eq.isPre() && (block->eq.isActive() || block->eqMatch.busy())) {
+        if (block->eqMatch.busy())
+          block->eqMatch.process(block->eq, buffer, eqMatchRevision.load());
+        else
+          block->eq.process(buffer);
         // Re-measure so the input meter still reads what the model receives.
         blockInputPeak = bufferPeak(buffer, numChannels, numSamples);
       }
@@ -1477,8 +1499,11 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     // model, before the dry/wet mix, so the dry share of Mix passes
     // untouched. Skipped entirely when flat/bypassed (the PRE position ran
     // before the model).
-    if (!block->eq.isPre() && block->eq.isActive()) {
-      block->eq.process(buffer);
+    if (!block->eq.isPre()) {
+      if (block->eqMatch.busy())
+        block->eqMatch.process(block->eq, buffer, eqMatchRevision.load());
+      else if (block->eq.isActive())
+        block->eq.process(buffer);
     }
 
     // Per-block output stage: blend the wet signal with dry, then apply Out

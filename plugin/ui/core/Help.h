@@ -49,6 +49,7 @@ enum class Key {
   modelSelectSignedOut, backToChain,
   // EQ editor
   eqFader, eqFaderPass, eqDot, eqFreqChip, eqGainChip, eqQChip,
+  eqMatch, eqReference, eqListen, eqAmount, eqOriginal, eqMatched, eqProtect, eqApply, eqCancel,
   // Meters
   clipDot,
   // The hint bar itself

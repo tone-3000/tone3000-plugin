@@ -378,6 +378,14 @@ public:
   bool setBlockEqPre(const std::string& blockId, bool pre);
   bool resetBlockEq(const std::string& blockId);
 
+  // Match EQ is transient until Apply. The take identifies its owner even
+  // if another editor or a restore has since reused this block id.
+  juce::uint32 getEqMatchRevision() const;
+  bool beginEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take);
+  bool previewEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take,
+                      const EqMatchCapture::Changes& db, bool listen);
+  bool finishEqMatch(const std::string& blockId, const EqMatchCapture::Ptr& take, bool apply);
+
   // Per-block spectrum for the EQ editor backdrop. The UI enables a block's
   // analyzer while its EQ view is open and polls getBlockSpectrum (~30 Hz);
   // when disabled the audio thread does no analyzer work for that block.
@@ -1276,7 +1284,17 @@ private:
   // so the UI can cheaply skip resyncs when nothing changed. Mutable + const:
   // getChainState() promotes settled gesture edits into a bump (see below).
   mutable std::atomic<juce::uint32> chainRevision{1};
-  void bumpChainRevision() const { chainRevision.fetch_add(1); }
+  // Invalidate a take as soon as the signal path changes. Preset labels
+  // and controls after the chain only need to refresh the editor.
+  mutable std::atomic<juce::uint32> eqMatchRevision{1};
+  // Parameter listeners can run on the audio thread without chainMutex.
+  std::atomic<bool> soloAffectsMatch{false};
+  void bumpChainRevision() const {
+    // Listen samples these in reverse order. A new match revision must
+    // never validate bands displayed for the previous chain.
+    chainRevision.fetch_add(1);
+    eqMatchRevision.fetch_add(1);
+  }
 
   // Deferred revision bump for continuous gestures (knob/EQ drags). Bumping
   // per drag tick would make every 500 ms poll re-serialize and re-ship the
@@ -1286,7 +1304,12 @@ private:
   // optimistic value, so nothing is stale meanwhile.
   static constexpr juce::int64 kGestureSettleMs = 400;
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
-  void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
+  void deferredRevisionBump() {
+    eqMatchRevision.fetch_add(1);
+    pendingParamBumpAt.store(juce::Time::currentTimeMillis());
+  }
+  // Continuous output automation must not defer an unrelated block edit.
+  mutable std::atomic<juce::int64> pendingOutputBumpAt{0};
 
   // Queue a background download+prepare of a tone's model for `blockId`.
   // Shared by loadTone (new block) and swapTone (existing block).
