@@ -581,7 +581,7 @@ juce::var TONE3000Processor::loadLocalToneUrls(const juce::Array<juce::URL>& sou
   // enumerated through juce::URL (there is no listing API behind the
   // bookmark), so "Load Folder" asks for the files themselves instead. See
   // LocalFiles::pick. Not gated on JUCE_IOS so the DSP suite can run it;
-  // the editor only reaches it on iOS.
+  // the editor only reaches it on iOS and Android.
   if (sources.isEmpty())
     return localToneError("Load Files", "Nothing to load");
 
@@ -961,7 +961,10 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(
   }
 
   juce::MemoryBlock memoryBlock;
-  const size_t blockSize = 8192;
+  // An int count picks the single-read overload. The size_t one keeps reading
+  // to fill the block and, on a stream that ends with -1 (Android's), returns
+  // -1 and drops the bytes it already read.
+  constexpr int blockSize = 8192;
   char buffer[blockSize];
 
   // The connection timeout above only covers the connect; a stalled response
@@ -979,7 +982,7 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(
     if (bytesRead > 0) {
       if (byteLimit != 0 && memoryBlock.getSize() + static_cast<size_t>(bytesRead) > byteLimit)
         return {};
-      memoryBlock.append(buffer, bytesRead);
+      memoryBlock.append(buffer, static_cast<size_t>(bytesRead));
     } else {
       break;
     }
