@@ -30,6 +30,7 @@
 // NativeEditor. Tab enters the screen in front; from there a control keeps
 // focus until Escape or a press elsewhere, and a screen, menu or dialog
 // opened from a focused control takes focus and hands it back on close.
+// In the standalone app the metronome takes Space instead of the host.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -43,6 +44,7 @@
 #include "PluginHeader.h"
 #include "SignInScreen.h"
 #include "ToastView.h"
+#include "MetronomeView.h"
 #include "TunerView.h"
 #include "browser/ToneBrowser.h"
 #include "core/DelayedCall.h"
@@ -90,6 +92,9 @@ public:
   // detector runs only while it is up.
   void setTunerShown(bool shown);
   bool tunerShown() const { return tuner_ != nullptr; }
+  // The metronome takeover takes the same band; the tuner and it exclude each other.
+  void setMetronomeShown(bool shown);
+  bool metronomeShown() const { return metronome_ != nullptr; }
   // The tone browser takeover covers everything under the header (meters,
   // chain and faceplate); mounted only while open. A tuner opened over it
   // hides it until the tuner closes.
@@ -152,14 +157,15 @@ private:
   void bannerShow();
   void handleBannerAction(BannerAction action);
   // Top-bar actions whose effect lands on the main screen leave the tuner
-  // first so the result is visible.
-  void closeTunerThen(const std::function<void()>& fn);
+  // and metronome first so the result is visible.
+  void closeBandViewsThen(const std::function<void()>& fn);
   // Loading a preset / resetting replaces the chain: leave any takeover.
   void showChainThen(const std::function<void()>& fn);
   void logout();
   // Which of main screen, faceplate, browser and sign-in screen show under
   // the takeovers.
   void syncTakeovers();
+  void blurMetronome();  // no metronome focus under Settings or a modal
   // The Settings page when it is open and nothing modal sits over it: the
   // Tab cycle to enter with nothing focused.
   SettingsScreen* settingsInFront() const;
@@ -196,6 +202,7 @@ private:
   std::unique_ptr<ToneBrowser> browser_;
   std::unique_ptr<SignInScreen> signIn_;
   std::unique_ptr<TunerView> tuner_;
+  std::unique_ptr<MetronomeView> metronome_;
   std::unique_ptr<SettingsScreen> settings_;
   Faceplate faceplate_;
   AppBanner banner_;
