@@ -303,7 +303,9 @@ TEST(DualMonoTest, AutoBalanceMeasuresTheTakes) {
     s *= 0.5f;
 
   // An empty chain: the measurement is then exactly the source mismatch.
-  auto proc = makeRig(juce::ValueTree("ChainSnapshot"), InputMode::DualMono);
+  juce::ValueTree empty("ChainSnapshot");
+  empty.appendChild(juce::ValueTree("ChainBlocks"), nullptr);
+  auto proc = makeRig(empty, InputMode::DualMono);
   ASSERT_TRUE(proc->dualMonoEngaged());
   proc->startAutoBalance();
   processStereoLR(*proc, takeL(), quietR);  // 2.56 s of audio > the 2 s measurement

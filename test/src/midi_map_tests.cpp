@@ -164,6 +164,63 @@ TEST(MidiMapperTest, CcOnContinuousParameterIsAbsolute) {
               proc.parameters.getParameter("inputLevel")->convertFrom0to1(0.0f), 1e-4f);
 }
 
+TEST(MidiMapperTest, AcceptedSessionCancelsAnArmedOrUndeliveredLearn) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  ASSERT_TRUE(mapper.setCcMapping("gateEnabled", 46));
+  juce::MemoryBlock saved;
+  proc.getStateInformation(saved);
+
+  for (bool captured : {false, true}) {
+    SCOPED_TRACE(captured ? "waiting for delivery" : "waiting for CC");
+    mapper.startLearn("gateEnabled");
+    if (captured)
+      mapper.processMidi(ccEvent(24, 127));
+    ASSERT_TRUE(proc.trySetStateInformation(saved.getData(), saved.getSize()));
+    mapper.processMidi(ccEvent(25, 127));
+    pumpMessages();
+    const auto state = mapper.getState();
+    EXPECT_TRUE(state["learnTargetId"].toString().isEmpty());
+    ASSERT_EQ(state["mappings"].size(), 1);
+    EXPECT_EQ(static_cast<int>(state["mappings"][0]["number"]), 46);
+  }
+
+  mapper.startLearn("gateEnabled");
+  mapper.processMidi(ccEvent(24, 127));
+  EXPECT_FALSE(proc.trySetStateInformation(saved.getData(), saved.getSize() - 1));
+  pumpMessages();
+  const auto after = mapper.getState();
+  ASSERT_EQ(after["mappings"].size(), 1);
+  EXPECT_EQ(static_cast<int>(after["mappings"][0]["number"]), 24);
+}
+
+TEST(MidiMapperTest, SessionRestoreDropsCommandsForThePreviousRig) {
+  TONE3000Processor proc;
+  auto& mapper = proc.midiMapper;
+  learn(proc, "block1Power", ccEvent(30, 127));
+  learn(proc, "rightBlock2Power", ccEvent(31, 127));
+  learn(proc, "stereoEnabled", ccEvent(32, 127));
+  learn(proc, "presetNext", ccEvent(33, 127));
+  const auto saved = mapper.toValueTree();
+
+  int commands = 0;
+  mapper.onBlockPowerToggle = [&](int, bool) { ++commands; };
+  mapper.onStereoToggle = [&] { ++commands; };
+  mapper.onPresetStep = [&](int) { ++commands; };
+  const auto press = [&] {
+    for (int cc = 30; cc <= 33; ++cc)
+      mapper.processMidi(ccEvent(cc, 127));
+  };
+
+  press();
+  mapper.restoreFromValueTree(saved);
+  pumpMessages();
+  EXPECT_EQ(commands, 0);
+  press();
+  pumpMessages();
+  EXPECT_EQ(commands, 4);
+}
+
 TEST(MidiMapperTest, BlockPowerTargetsRouteToTheirLane) {
   // "blockNPower" is the Left lane, "rightBlockNPower" the Right lane;
   // deliveries must carry both the position and the lane.

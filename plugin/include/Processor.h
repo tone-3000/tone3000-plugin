@@ -70,6 +70,9 @@ public:
 
   void getStateInformation(juce::MemoryBlock& destData) override;
   void setStateInformation(const void* data, int sizeInBytes) override;
+  // JUCE's setter has no result. CLAP needs to tell the host whether the
+  // state was accepted, without decoding the embedded models a second time.
+  bool trySetStateInformation(const void* data, size_t sizeInBytes);
 
   juce::AudioProcessorValueTreeState parameters;
 
