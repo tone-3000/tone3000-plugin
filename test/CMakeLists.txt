@@ -58,6 +58,7 @@ target_sources(DspTests PRIVATE
     src/spread_pre_tests.cpp
     src/spread_tests.cpp
     src/state_cache_tests.cpp
+    src/superseded_load_tests.cpp
     src/swap_fade_tests.cpp
     src/tone_refresh_tests.cpp
     src/tuner_mute_tests.cpp

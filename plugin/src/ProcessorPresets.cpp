@@ -246,7 +246,8 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
-      if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
+      if (kept != nullptr && kept->loaded && !kept->modelLoading &&
+          kept->activeModelId == engine.modelId)
         continue;
 
       // Bytes in hand: embedded in the preset, else cached on the kept block.
@@ -300,6 +301,8 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
   if (!engine.prepared.success || !block.holdsTone(engine.type, engine.toneId) ||
       block.activeModelId != engine.modelId)
     return false;
+
+  beginBlockLoad(block);  // a download still in flight is outdated too
 
   // The block's outgoing engines land in `engine.prepared`, and die with the
   // staged preset once chainMutex is released. An engine the restore has

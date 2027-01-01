@@ -52,7 +52,7 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
   chainHistory.push(captureChainSnapshot(), coalesceKey);
 }
 
-void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
+void TONE3000Processor::queueActiveModelLoad(ChainBlock& block, bool preferRunningDownload) {
   // Every bail below leaves the block unloadable, so flag it so the UI shows
   // the retry affordance instead of a loader that can never resolve, and log
   // at release level (these paths are the needle for "stuck loading after
@@ -64,6 +64,9 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
     block.loadFailed = true;
     block.modelLoading = false;
   };
+
+  // Outdates earlier loads even when one of the bails below queues nothing.
+  BlockLoad load = beginBlockLoad(block);
 
   juce::DynamicObject* toneObj = block.toneVar.getDynamicObject();
   if (toneObj == nullptr) {
@@ -82,11 +85,15 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
       const juce::String modelUrl = modelObj->getProperty("model_url").toString();
       const juce::String modelName = modelObj->getProperty("name").toString();
 
-      // switchModelInBackground prefers the block's in-memory model cache and
-      // only hits the network when the bytes are gone: ideal for undo/redo.
+      load.fetch = joinFetch(block.id, modelUrl);
+      // A late download from another URL can fill the id-only cache while
+      // this URL is still in flight. Undo must join its own transfer.
+      if (preferRunningDownload && load.fetch->claimed.load())
+        block.modelCache.erase(block.activeModelId);
       loadingThreadPool.addJob(std::function<void()>(
-          [this, blockId = block.id, modelId = block.activeModelId, modelUrl, modelName]() {
-            switchModelInBackground(blockId, modelId, modelUrl, modelName);
+          [this, blockId = block.id, modelId = block.activeModelId, modelUrl, modelName,
+           load]() {
+            switchModelInBackground(blockId, modelId, modelUrl, modelName, load);
           }));
       return;
     }
@@ -104,9 +111,9 @@ void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
                              " missing from stored tone JSON; loading from cached bytes (block " +
                              juce::String(block.id) + ")");
     loadingThreadPool.addJob(std::function<void()>(
-        [this, blockId = block.id, modelId = block.activeModelId]() {
+        [this, blockId = block.id, modelId = block.activeModelId, load]() {
           switchModelInBackground(blockId, modelId, juce::String(),
-                                  "model " + juce::String(modelId));
+                                  "model " + juce::String(modelId), load);
         }));
     return;
   }
@@ -152,6 +159,8 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
     const int activeModelId = blockState.getProperty("activeModelId", 0);
     const bool modelChanged = block->activeModelId != activeModelId;
     const juce::String toneJson = blockState.getProperty("toneJson").toString();
+    // A load already running for this very tone and model. Read before both change.
+    const bool sameLoadRunning = !modelChanged && block->modelLoading && block->toneJson == toneJson;
     // Re-parse the cached tone var/summary only when the tone actually
     // changed (reused blocks keep theirs; fresh blocks always parse).
     if (!block->toneVar.isObject() || block->toneJson != toneJson)
@@ -167,10 +176,16 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       stashLocalArtwork({bytes, bytes + jpeg->getSize()});
     }
 
-    // Engines survive only when the loaded model is still the right one.
-    // Everything else (fresh block, model switch, load still in flight)
-    // goes through the background loader: cache-first, network fallback.
-    if (modelChanged || !block->loaded) {
+    // During a switch, loaded describes the outgoing engine. Keep a matching
+    // download for a settings-only undo, but prefer the restore's own bytes,
+    // even if the download finished while the preset was being staged.
+    const juce::ValueTree cacheState = blockState.getChildWithName("ModelCache");
+    const bool stagedHere = stagedEngines != nullptr && stagedEngines->count(blockId) != 0;
+    const bool replacePending =
+        block->modelLoading &&
+        (!sameLoadRunning ||
+         cacheState.getChildWithProperty("modelId", activeModelId)["data"].isBinaryData());
+    if (modelChanged || !block->loaded || replacePending || stagedHere) {
       block->loaded = false;
       block->loadFailed = false;  // fresh load queued below, back to loading UI
       block->modelLoading = true;
@@ -185,13 +200,13 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       // are settings-only (no ModelCache child), so this is a no-op there.
       // (toneJson/activeModelId were applied above, so referencesModel
       // judges against exactly what this restore is installing.)
-      const juce::ValueTree cacheState = blockState.getChildWithName("ModelCache");
       for (int j = 0; j < cacheState.getNumChildren(); ++j) {
         const juce::ValueTree cachedModel = cacheState.getChild(j);
         const int modelId = cachedModel.getProperty("modelId");
         if (!block->referencesModel(modelId))
           continue;
-        if (block->modelCache.find(modelId) != block->modelCache.end())
+        if (block->modelCache.count(modelId) != 0 &&
+            !(modelId == activeModelId && (replacePending || stagedHere)))
           continue;
         const juce::var dataVar = cachedModel.getProperty("data");
         if (const auto* raw = dataVar.getBinaryData()) {
@@ -207,17 +222,22 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       // it goes in right here; everything else loads in the background,
       // and the restore's fade waits for it.
       const bool staged = installStagedEngine(*block);
+      // Queueing the running load again would only start its download over.
+      // Bytes that came with this restore still load at once.
+      const bool keepLoad =
+          !staged && sameLoadRunning && block->modelCache.count(activeModelId) == 0;
       // One release-level line per reloading block: enough to diagnose
       // "stuck loading after relaunch" reports from a user's log file.
       juce::Logger::writeToLog(
           "[Restore] Block " + juce::String(block->id) + " tone " + juce::String(toneId) +
           " model " + juce::String(activeModelId) +
-          (staged ? " installed from staged build"
-                  : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
-                                                                             : " (needs fetch)") +
-                        " queued for load"));
-      if (!staged)
-        queueActiveModelLoad(*block);
+          (staged     ? " installed from staged build"
+           : keepLoad ? " already loading"
+                      : juce::String(block->modelCache.count(activeModelId) != 0 ? " (cached)"
+                                                                                 : " (needs fetch)") +
+                            " queued for load"));
+      if (!staged && !keepLoad)
+        queueActiveModelLoad(*block, !cacheState.isValid());
     }
 
     target.push_back(std::move(block));

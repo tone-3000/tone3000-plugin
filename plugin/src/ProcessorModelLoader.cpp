@@ -6,10 +6,10 @@
 #include "NAM/standard/a2/model.h"
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #if !JUCE_WINDOWS
 #include <sys/stat.h>
 #endif
@@ -909,7 +909,62 @@ juce::String TONE3000Processor::authorizationHeaderFor(const juce::String& model
   return onOrigin ? "Authorization: Bearer " + token : juce::String();
 }
 
-std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl) {
+std::shared_ptr<TONE3000Processor::ModelFetch> TONE3000Processor::joinFetch(
+    const std::string& blockId, const juce::String& url) {
+  std::erase_if(fetches, [](const auto& entry) { return entry.second.expired(); });
+  auto& slot = fetches[{blockId, url}];
+  auto fetch = slot.lock();
+  if (fetch != nullptr && !fetch->closed)
+    ++fetch->followers;
+  else
+    slot = fetch = std::make_shared<ModelFetch>();
+  return fetch;
+}
+
+void TONE3000Processor::endFetch(ModelFetch& fetch, std::vector<uint8_t>&& bytes) {
+  {
+    juce::ScopedLock lock(chainMutex);
+    fetch.closed = true;
+    if (fetch.followers > 0)
+      fetch.bytes = std::move(bytes);
+  }
+  fetch.done.signal();
+}
+
+std::vector<uint8_t> TONE3000Processor::fetchShared(const juce::String& url,
+                                                    const std::string& blockId,
+                                                    BlockLoad& load, bool& downloading,
+                                                    std::optional<bool>& knownWhole) {
+  if (load.fetch == nullptr)
+    return fetchModelFromUrl(url, knownWhole);
+  downloading = !load.fetch->claimed.exchange(true);
+  if (downloading)
+    return fetchModelFromUrl(url, knownWhole);
+
+  for (;;) {
+    const bool done = load.fetch->done.wait(20);
+    juce::ScopedLock lock(chainMutex);
+    const ChainBlock* block = findBlockById(blockId);
+    if (block == nullptr || block->loadRequest != load.request)
+      return {};  // a replaced load gives its worker back
+    if (!done) continue;
+    if (load.fetch->bytes.empty()) {
+      // The first transfer closed without a usable model. Register its
+      // replacement before a later pick can start another download.
+      load.fetch = joinFetch(blockId, url);
+      load.fetch->claimed.store(true);
+      downloading = true;
+    }
+    break;
+  }
+  if (downloading)
+    return fetchModelFromUrl(url, knownWhole);
+  knownWhole = true;  // only whole bodies are handed over
+  return load.fetch->bytes;
+}
+
+std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& modelUrl,
+                                                          std::optional<bool>& knownWhole) {
   juce::URL url(modelUrl);
 
   // Local-file models (drag-and-drop loads) resolve to their stash copy:
@@ -927,6 +982,7 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     // In use, so keep the GC away (mtime is its liveness signal, see
     // cleanLocalModelStash).
     stash.setLastModificationTime(juce::Time::getCurrentTime());
+    knownWhole = true;  // a copy on disk, not a transfer
     const auto* bytes = static_cast<const uint8_t*>(data.getData());
     return std::vector<uint8_t>(bytes, bytes + data.getSize());
   }
@@ -952,11 +1008,13 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
   }
 
   int statusCode = 0;
+  juce::StringPairArray responseHeaders;
   auto options =
       juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
           .withConnectionTimeoutMs(30000)
           .withExtraHeaders(extraHeaders)
-          .withStatusCode(&statusCode);
+          .withStatusCode(&statusCode)
+          .withResponseHeaders(&responseHeaders);
 
   std::unique_ptr<juce::InputStream> stream(url.createInputStream(options));
 
@@ -973,12 +1031,19 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
     return {};
   }
 
-  juce::MemoryBlock memoryBlock;
+  // The length can prove a body whole only if the platform does not decompress
+  // it. -1: the content has to tell instead (see isWholeModel).
+  const auto encoding = responseHeaders["Content-Encoding"];
+  const juce::int64 length = encoding.isEmpty() || encoding.equalsIgnoreCase("identity")
+                                 ? stream->getTotalLength()
+                                 : -1;
+
+  std::vector<uint8_t> result;
   // An int count picks the single-read overload. The size_t one keeps reading
   // to fill the block and, on a stream that ends with -1 (Android's), returns
   // -1 and drops the bytes it already read.
   constexpr int blockSize = 8192;
-  char buffer[blockSize];
+  uint8_t buffer[blockSize];
 
   // The connection timeout above only covers the connect; a stalled response
   // body would otherwise pin a loader thread forever (an eternal "loading"
@@ -990,24 +1055,39 @@ std::vector<uint8_t> TONE3000Processor::fetchModelFromUrl(const juce::String& mo
       juce::Logger::writeToLog("[ModelLoader] Model download timed out: " + modelUrl);
       return {};
     }
-    int bytesRead = stream->read(buffer, blockSize);
-    if (bytesRead > 0) {
-      memoryBlock.append(buffer, static_cast<size_t>(bytesRead));
-    } else {
+    const int bytesRead = stream->read(buffer, blockSize);
+    if (bytesRead <= 0)
       break;
-    }
+
+    // Reserve once for small models. Larger or unknown lengths grow with the data.
+    constexpr juce::int64 kMaxInitialReserve = 1024 * 1024;
+    if (result.empty() && length > bytesRead && length <= kMaxInitialReserve)
+      result.reserve(static_cast<size_t>(length));
+    result.insert(result.end(), buffer, buffer + bytesRead);
   }
 
-  if (memoryBlock.getSize() == 0) {
+  if (result.empty()) {
     juce::Logger::writeToLog("[ModelLoader] Downloaded 0 bytes from model URL: " + modelUrl);
     return {};
   }
 
-  DBG("Successfully downloaded " << memoryBlock.getSize() << " bytes");
+  // A dropped connection ends the stream like a finished one, and a cab cut in
+  // half still prepares. Refuse it here, before anything can use or cache it.
+  const auto downloaded = static_cast<juce::int64>(result.size());
+  if (downloaded < length) {
+    juce::Logger::writeToLog("[ModelLoader] Model download cut short at " +
+                             juce::String(downloaded) + " of " + juce::String(length) +
+                             " bytes: " + modelUrl);
+    return {};
+  }
 
-  std::vector<uint8_t> result(memoryBlock.getSize());
-  std::memcpy(result.data(), memoryBlock.getData(), memoryBlock.getSize());
+  DBG("Successfully downloaded " << downloaded << " bytes");
 
+  if (length >= 0)
+    knownWhole = downloaded == length;
+
+  // Trim spare capacity before callers move this vector into the long-lived model cache.
+  result.shrink_to_fit();
   return result;
 }
 
@@ -1291,17 +1371,22 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
+void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly,
+                                               uint64_t loadRequest) {
   // No callbacks running → nothing audible; the change can apply directly
   // (and a click gesture on the message thread shouldn't stall on the
   // timeout below).
   if (!isAudioActive())
     return;
 
+  const auto superseded = [loadRequest](const ChainBlock& block) {
+    return loadRequest != 0 && block.loadRequest != loadRequest;
+  };
+
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr)
+    if (block == nullptr || superseded(*block))
       return;
     // Nothing audible to fade: fresh block, failed/unloaded block, powered
     // off, or no engine yet. The change can splice in directly.
@@ -1323,7 +1408,7 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
     juce::Thread::sleep(2);
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
-    if (block == nullptr || block->swapFadeDone.load())
+    if (block == nullptr || block->swapFadeDone.load() || superseded(*block))
       return;
   }
 }

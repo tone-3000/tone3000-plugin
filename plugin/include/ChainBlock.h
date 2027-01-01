@@ -203,6 +203,12 @@ struct ChainBlock {
   // Runtime-only, never persisted.
   bool modelLoading{false};
 
+  // The load that may still change this block (see beginBlockLoad). Unique
+  // per request, so a late load can't pass for a newer pick of the same
+  // model, or match a rebuilt block with the same id. Guarded by chainMutex.
+  // Runtime-only, never persisted.
+  uint64_t loadRequest{0};
+
   // One-shot: armed by loadTone (Select-flow) so the block's first
   // successful load sets the default mix from the actual model (long IR =
   // half wet, only known once the file arrives). Cleared on first apply;
