@@ -737,9 +737,17 @@ void StandaloneAudioSettings::ensureInitialPolicies() {
   // sentinel before doing anything that might itself fault.
   markAudioInitClean();
 
-#if !JUCE_ANDROID
-  // On Android the standalone holder already asked before opening the device.
-  // A denial still reads as unknown, so asking here would immediately repeat it.
+#if JUCE_ANDROID
+  // The holder already asked. After a denial JUCE opens output only. Applying
+  // the mono default now would save an empty input name as an explicit choice
+  // and keep the mic off even after the user grants access on the next launch.
+  if (dm->getCurrentAudioDeviceType() != kUsbDirect &&
+      AudioPermissions::getMicStatus() != AudioPermissions::MicStatus::granted) {
+    initialPoliciesDone = true;
+    applyMonitoringPolicy();
+    return;
+  }
+#else
   ensureMicPermissionRequested();
 #endif
 

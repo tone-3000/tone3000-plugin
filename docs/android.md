@@ -84,6 +84,14 @@ restarts).
 ./script/android-dev.sh connect <ip>:<port>
 ```
 
+### Microphone permission
+
+On a fresh install with no USB interface, deny microphone access. The editor
+should open without a second prompt and report no input. Exit with Back,
+reopen the app and grant access. Check that the default input opens without
+selecting a device in Settings. Change the buffer size and verify that it
+survives another launch.
+
 ## How the build fits together
 
 - `android/` is a Gradle project whose `externalNativeBuild` runs the repo's
