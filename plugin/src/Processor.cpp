@@ -24,7 +24,9 @@
 // ##############
 // MAIN PROCESSOR
 // ##############
-TONE3000Processor::TONE3000Processor()
+TONE3000Processor::TONE3000Processor() : TONE3000Processor(StartupMaintenance::Run) {}
+
+TONE3000Processor::TONE3000Processor(StartupMaintenance maintenance)
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
@@ -86,8 +88,10 @@ TONE3000Processor::TONE3000Processor()
 
   // Age out unused drop-loaded model stash files and sweep IR temp files
   // leaked by older builds (both no-ops after the process's first instance).
-  cleanLocalModelStash();
-  cleanLeakedIrTempFiles();
+  if (maintenance == StartupMaintenance::Run) {
+    cleanLocalModelStash();
+    cleanLeakedIrTempFiles();
+  }
 
   // Oversampling settings apply through a message-thread bounce (see
   // applyOversamplingSettings); the relays can fire from any thread.
