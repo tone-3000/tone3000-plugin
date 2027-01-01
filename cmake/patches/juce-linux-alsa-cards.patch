@@ -1,0 +1,56 @@
+--- a/modules/juce_audio_devices/native/juce_ALSA_linux.cpp
++++ b/modules/juce_audio_devices/native/juce_ALSA_linux.cpp
+@@ -545,4 +545,29 @@ public:
+         bufferSize = newBufferSize;
+ 
++        // A hw: device that was busy when it was probed has no channels. Without
++        // this, that either fails as "no channels", or, if only one side is busy,
++        // opens the other side alone without any error.
++        for (const auto forInput : { true, false })
++        {
++            const auto& id = forInput ? inputId : outputId;
++
++            if (! id.startsWith ("hw:") || (forInput ? maxChansIn : maxChansOut) > 0)
++                continue;
++
++            snd_pcm_t* handle = nullptr;
++            const auto result = snd_pcm_open (&handle, id.toRawUTF8(),
++                                              forInput ? SND_PCM_STREAM_CAPTURE : SND_PCM_STREAM_PLAYBACK,
++                                              SND_PCM_NONBLOCK);
++
++            if (result >= 0)
++                snd_pcm_close (handle);
++
++            if (result == -EBUSY)
++            {
++                error = "\"" + id + "\" is in use by another app or by the sound server (PipeWire or PulseAudio).";
++                return;
++            }
++        }
++
+         if (sampleRates.isEmpty() && maxChansIn > 0 && maxChansOut > 0)
+         {
+@@ -1083,9 +1108,11 @@ public:
+         JUCE_ALSA_LOG ("scanForDevices()");
+ 
+-        if (listOnlySoundcards)
+-            enumerateAlsaSoundcards();
+-        else
++        if (! listOnlySoundcards)
+             enumerateAlsaPCMDevices();
+ 
++        // The name hints leave out any card alsa-lib has no config for, so the
++        // cards themselves always come from here.
++        enumerateAlsaSoundcards();
++
+         inputNames.appendNumbersToDuplicates (false, true);
+         outputNames.appendNumbersToDuplicates (false, true);
+@@ -1295,4 +1322,8 @@ private:
+                               .upToFirstOccurrenceOf (",", false, false);
+ 
++                // Another name for a card that enumerateAlsaSoundcards() lists.
++                if (id.contains ("CARD="))
++                    continue;
++
+                 if (id.isEmpty()
+                      || id.startsWith ("default:") || id.startsWith ("sysdefault:")
