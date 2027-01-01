@@ -88,7 +88,7 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
     : AudioProcessorEditor(&owner),
       trace_(owner),
       processor_(owner),
-      kiosk_(design::kIos && owner.wrapperType == Wrapper::wrapperType_Standalone),
+      kiosk_((design::kIos || design::kAndroid) && owner.wrapperType == Wrapper::wrapperType_Standalone),
       backend_(owner, *this),
       prefs_(&prefsFile_->file, &prefsFile_->lock),
       session_(backend_, prefs_, http_, sessionConfig(owner.wrapperType)),
@@ -110,12 +110,14 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
   // its constructor (see setExtraContentHeight).
 
   if (kiosk_) {
-    // The iPad app gets one fixed, full-screen window: no corner drags, no
+    // The tablet app gets one fixed, full-screen window: no corner drags, no
     // host resize request, no persisted size. The kiosk window hands us its
     // bounds and the root fits into them (see fitRoot): the 4:3 screen
     // stretches the column by what it has over the design box.
     setSize(design::kWidth, minDesignHeight());
     setResizable(false, false);
+    // An instrument on a stand: the screen stays lit while the app is open.
+    juce::Desktop::setScreenSaverEnabled(false);
   } else {
     setResizable(true, true);
     // Read the persisted shape before installing the constrainer: it snaps
@@ -137,6 +139,7 @@ NativeEditor::~NativeEditor() {
   prefs_.onWriteFailed = nullptr;
   processor_.onPresetLibraryChanged = nullptr;
   stopTimer();
+  if (kiosk_) juce::Desktop::setScreenSaverEnabled(true);
 }
 
 design::Fit NativeEditor::startFit() const {
@@ -274,6 +277,15 @@ void NativeEditor::visibilityChanged() { services_.clock.wake(); }
 void NativeEditor::parentHierarchyChanged() {
   services_.clock.wake();
   logPeerAttached();
+#if JUCE_ANDROID
+  // Unlike UIKit, Android's peer keeps whatever size we ask for, so the
+  // constructor's design-size guess would stick. The displays aren't known
+  // at construction time but are once we're parented; the window's own
+  // bounds aren't reliable yet (they can still be a placeholder).
+  if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+    setSize(juce::roundToInt(display->userBounds.getWidth()),
+            juce::roundToInt(display->userBounds.getHeight()));
+#endif
   if (kiosk_) return;  // the kiosk window has no title bar to flip
   if (auto* window = dynamic_cast<juce::DocumentWindow*>(getTopLevelComponent())) {
     // Flipping the native title bar on relayouts the window's content split
