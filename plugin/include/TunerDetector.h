@@ -65,7 +65,7 @@ private:
 
   // Message-thread scratch + cached result
   std::vector<float> rawWindow;
-  std::vector<float> window;
+  std::vector<double> window;  // Widen each decimated sample once for all lags.
   std::vector<float> yin;
   double lastFrequency = 0.0;
   double lastConfidence = 0.0;

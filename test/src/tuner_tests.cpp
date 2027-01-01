@@ -102,6 +102,28 @@ TEST(TunerDetectorTest, DetectsBassLowEAtHighSampleRates) {
   EXPECT_GT(static_cast<double>(reading.getProperty("confidence", 0.0)), 0.5);
 }
 
+TEST(TunerDetectorTest, InterpolatesAcrossLagGroups) {
+  TunerDetector tuner;
+  tuner.prepare(kFs);
+  // Place the dip on either side of lag 32. The right neighbor can be in the next group.
+  for (double period : {32.35, 31.65, 33.25, 32.35}) {
+    const double hz = 12000.0 / period;
+    const auto reading = readingFor(tuner, sine(hz, 0.25, 0.25f, kFs));
+    EXPECT_NEAR(static_cast<double>(reading.getProperty("frequency", 0.0)), hz, 0.3);
+    EXPECT_GT(static_cast<double>(reading.getProperty("confidence", 0.0)), 0.99);
+  }
+}
+
+TEST(TunerDetectorTest, DetectsBothEndsOfTheLagRange) {
+  TunerDetector tuner;
+  tuner.prepare(kFs);
+  for (double hz : {1500.0, 28.0}) {
+    const auto reading = readingFor(tuner, sine(hz, 0.25, 0.25f, kFs));
+    EXPECT_NEAR(static_cast<double>(reading.getProperty("frequency", 0.0)), hz, 0.05);
+    EXPECT_GT(static_cast<double>(reading.getProperty("confidence", 0.0)), 0.99);
+  }
+}
+
 TEST(TunerDetectorTest, SilenceAndNoiseReportNoPitch) {
   TunerDetector tuner;
   tuner.prepare(kFs);
