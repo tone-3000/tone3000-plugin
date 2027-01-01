@@ -629,6 +629,13 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
   const double chainRate = chainSampleRate();
 
   for (auto& block : blocks) {
+    // Restore loads A and B independently. B can already be installed
+    // while A is still preparing, including during a host block-size change.
+    if (block->cabMixer) {
+      block->cabMixer->second.prepare({kChainBaseSampleRate,
+                                       static_cast<juce::uint32>(irConvolverBlockSize()), 2});
+      block->cabMixer->prepare(chainBaseBlockSize());
+    }
     if (block->type == ChainBlockType::NAM) {
       if (block->namEngine != nullptr) {
         block->namEngine->prepare(domainBlockSize);
@@ -646,7 +653,7 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
       block->convolverMono->prepare(spec);
       if (block->convolverStereo != nullptr)
         block->convolverStereo->prepare(spec);
-      block->resetIr();
+      block->resetPrimaryIr();
 
       // Reset normalization smoother to current gain to prevent jumps on re-prepare
       if (block->loaded) {
@@ -697,8 +704,16 @@ void TONE3000Processor::refreshIrTailLength() {
   int maxSamples = 0;
   for (const auto& l : lanes)
     for (const auto& b : l)
-      if (b->type == ChainBlockType::IR && b->convolverMono != nullptr)
-        maxSamples = std::max(maxSamples, b->irLengthBaseSamples);
+      if (b->type == ChainBlockType::IR && b->convolverMono != nullptr) {
+        if (const auto& mixer = b->cabMixer) {
+          const auto& strips = b->cabSettings.strips;
+          maxSamples = std::max({maxSamples,
+                                 b->irLengthBaseSamples + t3k::CabMixer::addedTail(strips[0]),
+                                 mixer->second.irLengthBaseSamples + t3k::CabMixer::addedTail(strips[1])});
+        } else {
+          maxSamples = std::max(maxSamples, b->irLengthBaseSamples);
+        }
+      }
   irTailBaseSamples.store(maxSamples);
 }
 
@@ -1254,7 +1269,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     const bool muteSwap = swapPending && block->swapMuteWet.load();
     const bool wantsWet = block->enabled && !(swapPending && !muteSwap);
     block->wetFadeGain.setTargetValue(block->loaded && wantsWet ? 1.0f : 0.0f);
-    block->swapWetMuteGain.setTargetValue(muteSwap ? 0.0f : 1.0f);
+    block->swapWetMuteGain.setTargetValue((muteSwap || block->cabMuteWet()) ? 0.0f : 1.0f);
     const bool wetSilent =
         !block->wetFadeGain.isSmoothing() && block->wetFadeGain.getCurrentValue() <= 0.001f;
     if (wetSilent)
@@ -1433,9 +1448,8 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         // lane (the definition of dual mono) a stereo IR convolves its left channel too.
         // getChainState reports the same rule per block (irImage).
         const bool noNamAfter = (idx > lastNamIndex);
-        const bool useStereoIr = block->irNumChannels > 1 && numChannels > 1 && noNamAfter &&
-                                 !rtDualMono && block->irStereoEnabled &&
-                                 block->convolverStereo != nullptr;
+        const bool stereo = numChannels > 1 && noNamAfter && !rtDualMono && block->irStereoEnabled;
+        const bool useStereoIr = stereo && block->convolverStereo != nullptr;
         auto& convolver = useStereoIr ? *block->convolverStereo : *block->convolverMono;
         IrTail* const tail = (useStereoIr ? block->irTailStereo : block->irTailMono).get();
         const bool offline = isNonRealtime();
@@ -1448,11 +1462,28 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         // sound bit-identical to the non-oversampled chain.
         block->irBaseRateIsland.processBaseRateIsland(
             buffer.getArrayOfWritePointers(), numChannels, numSamples,
-            [&convolver, tail, offline, numChannels](float* const* baseChannels, int baseFrames) {
+            [&](float* const* baseChannels, int baseFrames) {
               T3K_PROFILE_STAGE("IrConvolve");
               juce::dsp::AudioBlock<float> irBlock(baseChannels, static_cast<size_t>(numChannels),
                                                    static_cast<size_t>(baseFrames));
-              processConvolverInChunks(convolver, irBlock, tail, offline);
+              if (!block->cabMixer) {
+                processConvolverInChunks(convolver, irBlock, tail, offline);
+                return;
+              }
+              // A mono device and post-chain Spread both consume only
+              // channel zero. Hard right must never silence a cab there.
+              const bool postSpread = resolveBusImage(rtStereoChains, chainMerge.active, rtTwoVoices,
+                  cacheSpreadEnabled && rtStereoRig && !rtSpreadPre) == BusImage::Spread;
+              const bool pan = stereo && rtStereoRig && !postSpread;
+              block->cabMixer->process(
+                  irBlock, block->cabSettings, pan, block->irNormalizationGainLinear,
+                  block->irIsLong, [&](auto& a, auto& b, t3k::IrKernel& second) {
+                    const bool stereoB = stereo && second.convolverStereo != nullptr;
+                    auto& convB = stereoB ? second.convolverStereo : second.convolverMono;
+                    auto& tailB = stereoB ? second.irTailStereo : second.irTailMono;
+                    processConvolverInChunks(convolver, a, tail, offline);
+                    processConvolverInChunks(*convB, b, tailB.get(), offline);
+                  });
             });
 
         // Unit-energy normalization, always on: an IR file's absolute level
@@ -1460,12 +1491,14 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
         // real information, hence NAM's normalize toggle). Attenuation-only;
         // smoother is prepared in prepareChain / model apply, only the
         // target moves on the RT path.
-        block->irNormalizationSmoother.setTargetValue(
-            juce::jlimit(0.0f, 1.0f, block->irNormalizationGainLinear));
-        for (int i = 0; i < numSamples; ++i) {
-          const float g = block->irNormalizationSmoother.getNextValue();
-          for (int ch = 0; ch < numChannels; ++ch) {
-            buffer.getWritePointer(ch)[i] *= g;
+        // Dual cabs already normalized each branch before summing.
+        if (!block->cabMixer) {
+          block->irNormalizationSmoother.setTargetValue(
+              juce::jlimit(0.0f, 1.0f, block->irNormalizationGainLinear));
+          for (int i = 0; i < numSamples; ++i) {
+            const float g = block->irNormalizationSmoother.getNextValue();
+            for (int ch = 0; ch < numChannels; ++ch)
+              buffer.getWritePointer(ch)[i] *= g;
           }
         }
       } catch (const std::exception& e) {
@@ -1496,7 +1529,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
     // staging (see gainDb in ui/core/KnobScale.h). Classified at load, so pad
     // steps land while the engine-swap fade holds the wet term silent.
     const float irOffsetDb =
-        (block->type == ChainBlockType::IR && !block->irIsLong) ? -18.0f : 0.0f;
+        (block->type == ChainBlockType::IR && !block->cabMixer && !block->irIsLong) ? -18.0f : 0.0f;
     const float cabPadGain = juce::Decibels::decibelsToGain(irOffsetDb);
     const float gainDb = (block->outputGainNormalized - 0.5f) * 48.0f;
     block->outputGainSmoother.setTargetValue(juce::Decibels::decibelsToGain(gainDb));

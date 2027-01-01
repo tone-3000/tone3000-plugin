@@ -309,6 +309,10 @@ public:
   // Per-block stereo/mono choice for a stereo IR (ChainBlock::irStereoEnabled).
   // Chain state, undoable. Rides the chain-edit fade like setBlockSlimSize.
   bool setBlockIrStereo(const std::string& blockId, bool stereo);
+  // A local WAV or a snapshot of the current A (empty URL). The previous
+  // pair keeps playing until the replacement has been fully prepared.
+  bool loadCabB(const LocalToneTarget& target, const juce::URL& file);
+  bool clearCabB(const std::string& blockId);
 
   // Default NAM A2 size for newly added blocks (machine-wide user setting,
   // like multi-core), in the same slimmable-size domain. Existing blocks
@@ -629,6 +633,9 @@ public:
   static juce::PropertiesFile::Options uiPreferencesOptions();
 
 private:
+#if defined(T3K_TEST_FILES_DIR)
+  friend struct CabMixerTestAccess;  // deterministic loader interleavings
+#endif
   // One lane of blocks. `lanes` (declared below) holds one per ChainSide.
   using Lane = std::vector<std::unique_ptr<ChainBlock>>;
 
@@ -682,7 +689,7 @@ private:
     return kChainBaseSampleRate * chainOversampleFactor.load(std::memory_order_relaxed);
   }
 
-  struct PreparedBlockModel {
+  struct PreparedBlockModel : t3k::IrKernel {
     bool success = false;
 
     // The chain-domain block size the engines were prepared for. Prepares can
@@ -702,16 +709,9 @@ private:
 
     std::unique_ptr<NamEngine> namEngine;
 
-    std::unique_ptr<juce::dsp::Convolution> convolverMono;
-    std::unique_ptr<juce::dsp::Convolution> convolverStereo;
-    std::unique_ptr<IrTail> irTailMono, irTailStereo;
-    int irNumChannels = 1;
-    int irLengthBaseSamples = 0;  // base-rate kernel length (tail reporting)
-    // Kernel length vs the short/long cutoff. The block's classification
-    // (ChainBlock::irIsLong) is settled at apply time, where the tone's gear
-    // can override this; see irIsLongFor in ProcessorModelLoader.cpp.
-    bool irIsLongByLength = false;
-    float irNormalizationGainLinear = 1.0f;
+    // On an IR -> NAM swap the outgoing parallel engine travels with A
+    // and is destroyed after the caller releases chainMutex.
+    std::unique_ptr<t3k::CabMixer> retiredMixer;
   };
 
   /** CPU/file heavy; call without holding `chainMutex`. NAM engines come out
@@ -927,7 +927,7 @@ private:
   // serializeBlockSettings/applyBlockSettings cover everything user-editable
   // on a block (identity, tone refs, gains, mix, EQ): the single source of
   // truth shared by plugin state persistence and undo/redo snapshots. Model
-  // bytes are only included when `includeModelData` is set (project files).
+  // bytes are only included for full saves (see captureChainSnapshot).
   static juce::ValueTree serializeBlockSettings(const ChainBlock& block);
   void applyBlockSettings(ChainBlock& block, const juce::ValueTree& blockState);
   // Set a block's tone identity in one place: raw JSON, parsed var, and the
@@ -940,7 +940,7 @@ private:
   // waste.
   static juce::var makeToneSummary(const juce::var& toneVar);
   void serializeChainToTree(const std::vector<std::unique_ptr<ChainBlock>>& blocks,
-                            juce::ValueTree& chainState, bool includeModelData) const;
+                            juce::ValueTree& chainState, std::vector<juce::ValueTree>* pendingCabs) const;
 
   // The audition in progress, if any (see beginAudition). `committed` is
   // what the chain holds at the auditioning block's position as far as
@@ -974,10 +974,11 @@ private:
                              std::unique_ptr<ChainBlock>* displaced = nullptr);
 
   // Undo/redo internals (ProcessorHistory.cpp).
-  // Snapshot every lane, the routing and the stereo mode as a ValueTree. History snapshots stay
-  // settings-only; presets embed the model bytes so they load offline.
-  // Caller must hold chainMutex.
-  juce::ValueTree captureChainSnapshot(bool includeModelData = false) const;
+  // History snapshots store settings only. Full saves pass pendingCabs to
+  // embed model bytes and collect blocks whose B is still unverified.
+  // Capture under chainMutex, then recover those WAVs after releasing it.
+  juce::ValueTree captureChainSnapshot(std::vector<juce::ValueTree>* pendingCabs = nullptr) const;
+  static void recoverCabWavs(const std::vector<juce::ValueTree>& pendingCabs);
   // Record the pre-mutation state before a chain edit. `coalesceKey` groups a
   // continuous gesture (knob/EQ drags) into a single undo step; pass an empty
   // string for discrete edits. Caller must hold chainMutex.
@@ -1000,6 +1001,11 @@ private:
   // flagged loadFailed so the UI shows the retry affordance instead of an
   // eternal loader.
   void queueActiveModelLoad(ChainBlock& block);
+  void restoreCabB(ChainBlock& block);
+  void queueCabB(ChainBlock& block, bool restoring, const juce::URL& file);
+  std::unique_ptr<t3k::CabMixer> prepareCabB(const t3k::CabSource& source,
+                                             const std::vector<uint8_t>& bytes);
+  void installCabB(ChainBlock& block, std::unique_ptr<t3k::CabMixer>& mixer);
 
   ChainHistory chainHistory;
 
@@ -1216,6 +1222,9 @@ private:
     double slimSize = 0.0;
     std::vector<uint8_t> bytes;
     PreparedBlockModel prepared;
+    t3k::CabSource cabSource;
+    std::vector<uint8_t> cabBytes;
+    std::unique_ptr<t3k::CabMixer> cabMixer;
   };
   struct StagedPreset {
     int generation = 0;

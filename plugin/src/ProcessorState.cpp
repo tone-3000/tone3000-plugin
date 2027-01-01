@@ -187,7 +187,8 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   juce::ValueTree blockState("ChainBlock");
 
   blockState.setProperty("id", juce::String(block.id), nullptr);
-  blockState.setProperty("type", chainBlockTypeToString(block.type), nullptr);
+  const auto type = block.toneEngineType();
+  blockState.setProperty("type", chainBlockTypeToString(type), nullptr);
   blockState.setProperty("enabled", block.enabled, nullptr);
   blockState.setProperty("normalize", block.normalizeEnabled, nullptr);
   blockState.setProperty("slimSize", block.namSlimSize, nullptr);
@@ -195,6 +196,16 @@ juce::ValueTree TONE3000Processor::serializeBlockSettings(const ChainBlock& bloc
   blockState.setProperty("inputGain", block.inputGainNormalized, nullptr);
   blockState.setProperty("outputGain", block.outputGainNormalized, nullptr);
   blockState.setProperty("mix", block.mixNormalized, nullptr);
+
+  if (type == ChainBlockType::IR && block.cabSource.present()) {
+    juce::ValueTree mixer("CabMixer");
+    mixer.setProperty("name", block.cabSource.name, nullptr);
+    mixer.setProperty("url", block.cabSource.url, nullptr);
+    mixer.setProperty("gear", block.cabSource.gear, nullptr);
+    auto settings = block.cabSettings;
+    settings.visit([&](const char* key, float value) { mixer.setProperty(key, value, nullptr); });
+    blockState.appendChild(mixer, nullptr);
+  }
 
   if (block.type != ChainBlockType::INSERT) {
     blockState.setProperty("toneId", block.toneId, nullptr);
@@ -210,6 +221,12 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
   block.enabled = static_cast<bool>(blockState.getProperty("enabled", true));
   block.normalizeEnabled = static_cast<bool>(blockState.getProperty("normalize", true));
   block.irStereoEnabled = static_cast<bool>(blockState.getProperty("irStereo", true));
+  if (block.type == ChainBlockType::IR) {
+    block.cabSource = t3k::CabSource::read(blockState);
+    block.cabSettings = t3k::CabSettings::read(blockState.getChildWithName("CabMixer"));
+    block.cabLoad.reset();
+    block.cabLoadFailed = false;
+  }
   block.inputGainNormalized = static_cast<float>(blockState.getProperty("inputGain", 0.5f));
   block.outputGainNormalized = static_cast<float>(blockState.getProperty("outputGain", 0.5f));
   block.mixNormalized = static_cast<float>(blockState.getProperty("mix", 1.0f));
@@ -235,7 +252,7 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
 
 void TONE3000Processor::serializeChainToTree(
     const std::vector<std::unique_ptr<ChainBlock>>& blocks, juce::ValueTree& chainState,
-    bool includeModelData) const {
+    std::vector<juce::ValueTree>* pendingCabs) const {
   for (const auto& live : blocks) {
     // An auditioned tone is not part of the chain: its position stores what
     // it stands in for.
@@ -244,7 +261,7 @@ void TONE3000Processor::serializeChainToTree(
       continue;
     juce::ValueTree blockState = serializeBlockSettings(*block);
 
-    if (includeModelData && block->type != ChainBlockType::INSERT) {
+    if (pendingCabs != nullptr && block->type != ChainBlockType::INSERT) {
       juce::ValueTree cacheState("ModelCache");
       for (const auto& [modelId, modelData] : block->modelCache) {
         // Only models the block's tone still references are persisted: the
@@ -270,6 +287,11 @@ void TONE3000Processor::serializeChainToTree(
         cacheState.appendChild(cachedModel, nullptr);
       }
       blockState.appendChild(cacheState, nullptr);
+      if (block->cabSource.present()) {
+        const auto b = block->modelCache.find(t3k::CabSource::cacheId);
+        if (!block->cabMixer || b == block->modelCache.end() || b->second.empty())
+          pendingCabs->push_back(blockState);
+      }
 
       // A local folder's artwork rides along the same way. Reading it is a
       // use, so the stash GC's liveness stamp is refreshed too.
@@ -303,6 +325,7 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   state.setProperty("editorExtraHeight", editorExtraHeight.load(), nullptr);
   state.appendChild(midiMapper.toValueTree(), nullptr);
 
+  std::vector<juce::ValueTree> pendingCabs;
   {
     juce::ScopedLock lock(chainMutex);
     state.setProperty("activePresetId", activePresetId, nullptr);
@@ -310,8 +333,9 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
     // The same ChainSnapshot tree that undo and presets use, with the
     // referenced models' bytes embedded so the project reopens offline
     // (see serializeChainToTree for what qualifies).
-    state.appendChild(captureChainSnapshot(true), nullptr);
+    state.appendChild(captureChainSnapshot(&pendingCabs), nullptr);
   }
+  recoverCabWavs(pendingCabs);
 
   // Magic-prefixed binary ValueTree stream. Binary rather than XML so the
   // embedded model bytes go out verbatim; Base64 in XML costs 100+ ms per

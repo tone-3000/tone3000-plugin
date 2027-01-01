@@ -3,6 +3,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include "../../include/CabSettings.h"
 
 #include <iterator>
 #include <optional>
@@ -147,6 +148,9 @@ struct ChainItem {
   bool modelLoading = false;
   bool irLong = false;
   IrImage irImage = IrImage::none;
+  CabSettings cabSettings;
+  juce::String cabName;
+  bool cabActive = false, cabLoading = false, cabFailed = false, cabPanEnabled = true;
   std::optional<double> inputLevelDbu;
   std::optional<double> outputLevelDbu;
   BlockParams params;
