@@ -22,6 +22,7 @@
 // a host would (the live-toggle path is an AsyncUpdater that needs a running
 // message pump; prepareToPlay resolves the same parameters synchronously).
 #include "Processor.h"
+#include "StandaloneOutput.h"
 #include "test_helpers.h"
 #include "chain_test_helpers.h"
 
@@ -31,6 +32,50 @@
 #include <vector>
 
 namespace {
+
+TEST(StandaloneOutputTest, CompletesOnlyTheSingleAvailableStereoPair) {
+  juce::AudioDeviceManager::AudioDeviceSetup setup;
+  setup.outputDeviceName = "Interface";
+  setup.inputChannels.setBit(1);
+  setup.useDefaultInputChannels = false;
+  for (int channel : {0, 1}) {
+    setup.outputChannels.clear();
+    setup.outputChannels.setBit(channel);
+    setup.useDefaultOutputChannels = channel == 0;  // device switch or saved mask
+    EXPECT_FALSE(t3k::completeStereoOutputPair(setup, 1));
+    EXPECT_FALSE(t3k::completeStereoOutputPair(setup, 4));
+    EXPECT_TRUE(t3k::completeStereoOutputPair(setup, 2));
+    EXPECT_EQ(setup.outputChannels.toString(16), "3");
+    EXPECT_FALSE(setup.useDefaultOutputChannels);
+    EXPECT_EQ(setup.inputChannels.toString(16), "2");
+    EXPECT_FALSE(setup.useDefaultInputChannels);
+    EXPECT_FALSE(t3k::completeStereoOutputPair(setup, 2));
+  }
+  setup.outputChannels.clear();
+  EXPECT_FALSE(t3k::completeStereoOutputPair(setup, 2));
+  setup.outputChannels.setBit(0);
+  setup.outputDeviceName.clear();
+  EXPECT_FALSE(t3k::completeStereoOutputPair(setup, 2));
+}
+
+TEST(StandaloneOutputTest, PaddedReadbackKeepsTheMonoInputForRepairAndRollback) {
+  juce::AudioDeviceManager::AudioDeviceSetup readback;
+  readback.outputDeviceName = "Interface";
+  readback.inputChannels.setRange(0, 2, true);
+  readback.outputChannels.setRange(0, 2, true);
+  for (int output : {1, 2}) {
+    auto previous = readback;
+    t3k::applyChannelRequests(previous, juce::BigInteger(2), juce::BigInteger(output));
+    auto repaired = previous;
+    ASSERT_TRUE(t3k::completeStereoOutputPair(repaired, 2));
+    EXPECT_EQ(repaired.outputChannels.toInteger(), 3);
+    EXPECT_EQ(repaired.inputChannels.toInteger(), 2);
+    EXPECT_EQ(previous.outputChannels.toInteger(), output);
+    EXPECT_EQ(previous.inputChannels.toInteger(), 2);
+    EXPECT_FALSE(previous.useDefaultInputChannels);
+    EXPECT_FALSE(previous.useDefaultOutputChannels);
+  }
+}
 
 // Drives the processor like a host: identical audio into both channels in
 // fixed-size blocks (in.size() must be a multiple of blockSize). Returns
