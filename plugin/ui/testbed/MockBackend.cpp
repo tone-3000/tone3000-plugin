@@ -182,8 +182,8 @@ juce::var MockBackend::loadLocalTonePath(const juce::File&, const std::string&) 
   return obj({{"blockId", "blk-local"}});
 }
 
-juce::var MockBackend::loadLocalToneUrls(const juce::Array<juce::URL>&, const std::string&) {
-  return obj({{"blockId", "blk-local"}});
+Backend::LocalToneLoader MockBackend::localToneLoader(const std::string&) {
+  return [](const juce::Array<juce::URL>&, LocalToneDone done) { done(obj({{"blockId", "blk-local"}})); };
 }
 
 void MockBackend::setSpreadPre(bool pre) {
