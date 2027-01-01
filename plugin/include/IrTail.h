@@ -9,6 +9,9 @@
 #else
 #include <semaphore>
 #endif
+#if JUCE_ANDROID
+#include "android/AudioThread.h"
+#endif
 
 // A long IR's tail, convolved on its own thread and mixed back kIrTailSplit samples late.
 // The audio thread finishes whatever the thread has not, so the output never depends on timing.
@@ -39,8 +42,16 @@ public:
   explicit IrTail(std::unique_ptr<juce::dsp::Convolution> tailConvolver)
       : juce::Thread("TONE3000 IR Tail"), convolver(std::move(tailConvolver)) {
     output.clear();
+#if JUCE_ANDROID
+    // A realtime thread on Android is borrowed from an AAudio stream at the
+    // same priority as the audio thread, where a long FFT would hold the
+    // audio thread up. The tail is background work the audio thread can
+    // finish itself, so it runs just below it (run(), promoteCurrentThread).
+    startThread(Priority::highest);
+#else
     if (!startRealtimeThread(RealtimeOptions{}.withPriority(5).withMaximumProcessingTimeMs(10.0)))
       startThread(Priority::high);
+#endif
   }
 
   ~IrTail() override {
@@ -97,6 +108,9 @@ public:
 
 private:
   void run() override {
+#if JUCE_ANDROID
+    t3k::android::promoteCurrentThread("t3k-ir-tail");
+#endif
     juce::ScopedNoDenormals noDenormals;
     while (!threadShouldExit()) {
       const juce::int64 seen = written.load();
