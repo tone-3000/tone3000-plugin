@@ -58,6 +58,7 @@ private:
   ToggleRow infoBar_;
   // View-only toggles for the faceplate's gate / pitch groups; the
   // Faceplate shows a powered effect regardless.
+  ToggleRow showLoop_;
   ToggleRow showGate_, showPitch_;
   FieldRow namSize_;
   RadioOption lite_, full_;

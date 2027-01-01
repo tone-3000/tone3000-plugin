@@ -416,6 +416,7 @@ target_sources(${PROJECT_NAME}
         include/TunerDetector.h
         src/TunerDetector.cpp
         include/PitchShift.h
+        src/InputLoop.cpp
         src/PitchShift.cpp
 )
 

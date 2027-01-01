@@ -447,6 +447,7 @@ void TONE3000Processor::updateLatency() {
         PitchShift::windowFromIndex(static_cast<int>(std::lround(paramRefs.pitchWindow->load())));
     latency += PitchShift::latencySamples(window, hostSampleRate);
   }
+  inputLoop.setLatency(latency);
   setLatencySamples(latency);  // no-op (no host notification) when unchanged
 }
 
@@ -885,6 +886,7 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   hostSampleRate = sampleRate;
+  inputLoop.prepare(sampleRate);
   maxBlockSize = samplesPerBlock;
 
   tuner.prepare(sampleRate);
@@ -1063,6 +1065,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // RELEASE RESOURCES
 // #################
 void TONE3000Processor::releaseResources() {
+  inputLoop.prepare(0);
   juce::Logger::writeToLog("[Processor] releaseResources() called");
 
   // The worker pool only lives while the host is running audio callbacks
@@ -1940,14 +1943,14 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // stage below always agree on it (a mode change landing between the two
   // reads could otherwise fold the input and then run two voices on it).
   rtDualMono = numChannels > 1 && dualMonoEngaged();
+  const bool monoDevice = standaloneMonoInput.load();
+  const auto mode = getInputMode();
+  const bool sumToMono = !stereoEnabled.load() &&
+      (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtDualMono));
   if (numChannels > 1) {
-    if (standaloneMonoInput.load()) {
+    if (monoDevice) {
       buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
     } else {
-      const auto mode = static_cast<InputMode>(inputMode.load());
-      const bool sumToMono =
-          !stereoEnabled.load() &&
-          (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtDualMono));
       switch (mode) {
         case InputMode::Left: buffer.copyFrom(1, 0, buffer, 0, 0, numSamples); break;
         case InputMode::Right: buffer.copyFrom(0, 0, buffer, 1, 0, numSamples); break;
@@ -1962,6 +1965,16 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
       }
     }
   }
+
+  // Loop the selected DI before the controls being auditioned. The output
+  // pass starts on the same callback and sample as the next loop boundary.
+  using Route = InputLoop::Route;
+  // A mono device hides the Left/Right selector. Never let a stale
+  // selection silence one side of an imported stereo file.
+  const auto route = monoDevice || numChannels < 2 ? Route::sum
+                   : mode == InputMode::Left ? Route::left : mode == InputMode::Right ? Route::right
+                   : sumToMono ? Route::sum : Route::stereo;
+  const int printOffset = inputLoop.input(buffer, route);
 
   // #########################
   // Input gain + noise gate
@@ -2255,6 +2268,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     outputMeterLevelL.store(peakToDb(peakL));
     outputMeterLevelR.store(peakToDb(peakR));
   }
+  if (printOffset >= 0) inputLoop.output(buffer, printOffset);
 }
 
 // ##################
@@ -2437,6 +2451,7 @@ void TONE3000Processor::startAutoOffset() {
   // and the measurement needs two live chains.
   if (isNonRealtime() || !stereoEnabled.load())
     return;
+  inputLoop.stop();
   autoOffset.arm();
 }
 

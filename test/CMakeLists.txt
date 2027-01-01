@@ -89,6 +89,8 @@ target_sources(DspTests PRIVATE
     # iOS and Android standalone apps and this suite never runs there (the
     # stub is also what the plugin itself compiles to on desktop).
     ../plugin/src/StandaloneStateAutosave.cpp
+    ../plugin/src/InputLoop.cpp
+    src/input_loop_tests.cpp
     ../plugin/src/PitchShift.cpp
     ../plugin/src/StereoOffset.cpp
     ../plugin/src/TunerDetector.cpp
