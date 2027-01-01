@@ -4,7 +4,7 @@
 // banners and modals. Laid out in design space
 // (1024 x 578 + chrome strips); the shell scales the whole thing.
 //
-// The 578 is the core's minimum. A window taller than its width calls for
+// The core's minimum is 488 on Android phones and 578 elsewhere. A window taller than its width calls for
 // hands the surplus to the root as a stretch (setStretch, from the shell's
 // WindowFit): the content column between header and faceplate grows by it,
 // and the screens in the column keep their titles under the header and
@@ -79,6 +79,8 @@ public:
   // Design px the content column grows by beyond the core height (see the
   // header). The shell sets it from the window it has; 0 is the design.
   void setStretch(int px);
+  // Fixed screen, in editor coordinates excluding the cutout and visible system bars.
+  void fitAndroid(juce::Rectangle<int> area);
   int stretch() const { return stretch_; }
 
   Services& services() { return services_; }

@@ -5532,6 +5532,86 @@ struct WindowFitTests : juce::UnitTest {
     }
     constexpr int kStretch = 160;
 
+    beginTest("the compact layout is for Android phones in either orientation");
+    expect(design::androidLayout(780, 360) == design::Layout::phone);
+    expect(design::androidLayout(360, 780) == design::Layout::phone);
+    expect(design::androidLayout(960, 600) == design::Layout::regular);
+    expect(design::androidLayout(1280, 800) == design::Layout::regular);
+    expect(design::androidLayout(0, 0) == design::Layout::regular);
+    {
+      const auto* stereo = fixtures.find("main-stereo");
+      expect(stereo != nullptr);
+      if (stereo == nullptr) return;
+      MockBackend backend(stereo->data);
+      ScaledHost host(backend, *stereo, fixtures.root, design::Layout::phone);
+      auto& root = host.pluginRoot();
+      expect(!root.services().hints.enabled());
+      auto* rail = findView<StereoPanRail>(root);
+      auto* chain = findView<ChainView>(root);
+      auto* bar = findView<PresetBar>(root);
+      expect(rail != nullptr && chain != nullptr && bar != nullptr);
+      if (!rail || !chain || !bar) return;
+      expectEquals(rail->getHeight(), gallery::stereoTileSize(true) * 2 + gallery::kLaneGap);
+      expect(rail->getY() >= 0 && rail->getBottom() <= chain->getHeight());
+      expectEquals(bar->getHeight(), design::kPhoneButton);
+      host.setSize(780, 360);
+      expectWithinAbsoluteError(root.services().zoom.factor(), 360.0 / design::kPhoneHeight, 1e-6);
+      root.services().hints.setEnabled(true);
+      expect(root.services().hints.enabled());
+      expectEquals(host.getHeight(), 360);
+      expect(host.getLocalBounds().contains(root.getBoundsInParent()));
+      root.services().hints.setEnabled(false);
+      for (int left : {32, 0}) {
+        const juce::Rectangle<int> safe(left, 0, 748, 360);
+        root.fitAndroid(safe);
+        expectEquals(root.getBoundsInParent().getX(), left);
+        expect(safe.contains(root.getBoundsInParent()));
+      }
+      root.fitAndroid({0, 24, 780, 336});
+      expectEquals(root.getBoundsInParent().getY(), 24);
+    }
+
+    beginTest("a tablet keeps its regular layout between the system bars after a permission dialog");
+    {
+      MockBackend backend(mono->data);
+      ScaledHost host(backend, *mono, fixtures.root);
+      auto& root = host.pluginRoot();
+      const juce::Rectangle<int> safe(0, 24, 1280, 728);
+      root.fitAndroid(safe);
+      expect(safe.contains(root.getBoundsInParent()));
+      expectEquals(root.getBoundsInParent().getY(), 24);
+      root.fitAndroid({0, 0, 1280, 800});
+      expectEquals(root.getBoundsInParent().getY(), 0);
+      expectEquals(root.getBoundsInParent().getHeight(), 800);
+    }
+
+    beginTest("on a phone the bottom of the block card is reachable by scrolling");
+    {
+      MockBackend backend(detail->data);
+      ScaledHost host(backend, *detail, fixtures.root, design::Layout::phone);
+      pump(400);
+      auto& root = host.pluginRoot();
+      auto* view = findView<BlockDetail>(root);
+      auto* card = findView<BlockCard>(root);
+      expect(view != nullptr && card != nullptr);
+      if (!view || !card) return;
+      view->scroller().setViewPosition(0, card->getBottom());
+      expect(view->scroller().getViewPositionY() > 0);
+      expect(view->getLocalArea(card, card->getLocalBounds()).getBottom() <= view->getHeight());
+
+      beginTest("switching from scrolled Info to EQ brings the back link into view");
+      auto* info = drive::byHelpPrefix(*card, "Info:");
+      auto* eq = drive::byHelpPrefix(*card, "EQ:");
+      expect(info != nullptr && eq != nullptr);
+      if (!info || !eq) return;
+      drive::click(root, *info);
+      view->scroller().setViewPosition(0, 50);
+      expect(view->scroller().getViewPositionY() > 0);
+      drive::click(root, *eq);
+      expect(findView<BlockEqView>(*card) != nullptr);
+      expectEquals(view->scroller().getViewPositionY(), 0);
+    }
+
     beginTest("the root takes the stretch into its column; header, faceplate and hint bar hold");
     {
       MockBackend backend(mono->data);

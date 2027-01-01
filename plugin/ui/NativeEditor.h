@@ -12,7 +12,7 @@
 //
 // Two window regimes. A hosted editor (every desktop format, the iOS AUv3)
 // is resizable within the design's range and asks the host for its size;
-// the tablet app's window (iPad, Android) is the screen (kiosk_): one fixed
+// the standalone app's window (iPad, Android) is the screen (kiosk_): one fixed
 // box, no corner drags, no host to ask and no persisted size, the root
 // fitted into it.
 #pragma once
@@ -32,7 +32,7 @@
 
 namespace t3k::ui {
 
-class NativeEditor : public juce::AudioProcessorEditor, public Shell, private juce::Timer {
+class NativeEditor : public juce::AudioProcessorEditor, public Shell, private juce::Timer, private UiClock::Listener {
 public:
   explicit NativeEditor(TONE3000Processor& owner);
   ~NativeEditor() override;
@@ -62,11 +62,13 @@ private:
   static constexpr int kShrinkGraceMs = 450;
 
   // The design box at the current chrome: the least the window shows whole.
-  int minDesignHeight() const { return design::kHeight + extraContentHeight_; }
+  int minDesignHeight() const { return services_.coreHeight() + extraContentHeight_; }
   double currentScale() const { return getWidth() / static_cast<double>(design::kWidth); }
   design::Fit startFit() const;
   void applyScaledSize(double scale, int stretch);
   void fitRoot();
+  void tick() override;
+  juce::BorderSize<int> androidInsets_;
   void timerCallback() override { fitRoot(); }
 
   // The per-machine preferences file. Every plugin instance in the process

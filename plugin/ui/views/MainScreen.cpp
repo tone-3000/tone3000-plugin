@@ -1,12 +1,19 @@
 #include "MainScreen.h"
+#include "gallery/ChainView.h"
 
 namespace t3k::ui {
+
+namespace {
+int meterHeight(const Services& services) {
+  return services.phone ? design::kPhoneColumnHeight - 2 * ChainView::kPadY : MainScreen::kMeterHeight;
+}
+}  // namespace
 
 MainScreen::MainScreen(Services& services)
     : services_(services),
       spreadEnabled_(services.backend, "spreadEnabled"),
-      inputMeter_(services.meters, /*input=*/true, kMeterHeight, DbMeter::Labels::left),
-      outputMeter_(services.meters, /*input=*/false, kMeterHeight, DbMeter::Labels::right),
+      inputMeter_(services.meters, /*input=*/true, meterHeight(services), DbMeter::Labels::left),
+      outputMeter_(services.meters, /*input=*/false, meterHeight(services), DbMeter::Labels::right),
       chain_(services) {
   a11y::makeGroup(*this, "Signal chain");
   // The meters sit above the chain (its gutter fades), so stereo columns

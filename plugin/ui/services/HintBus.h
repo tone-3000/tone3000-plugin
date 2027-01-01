@@ -18,7 +18,7 @@ public:
     virtual void hintChanged() = 0;
   };
 
-  explicit HintBus(UiPrefs& prefs);
+  explicit HintBus(UiPrefs& prefs, bool defaultEnabled = true);
 
   // Current help line ("" = nothing hovered).
   juce::String current() const { return pinned_.isNotEmpty() ? pinned_ : hover_; }
@@ -27,8 +27,8 @@ public:
   void pin(const juce::String& text);
   void unpin(const juce::String& text);
 
-  // Whether the hint bar shows at all (per-machine preference, on by default).
-  bool enabled() const { return prefs_.getBool(UiPrefs::kShowHints, true); }
+  // Whether the hint bar shows at all (per-machine preference).
+  bool enabled() const { return prefs_.getBool(UiPrefs::kShowHints, defaultEnabled_); }
   void setEnabled(bool enabled);
 
   void addListener(Listener* l) { listeners.add(l); }
@@ -36,6 +36,7 @@ public:
 
 private:
   UiPrefs& prefs_;
+  const bool defaultEnabled_;
   juce::String hover_, pinned_;
   juce::ListenerList<Listener> listeners;
 };

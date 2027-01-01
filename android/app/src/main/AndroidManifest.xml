@@ -16,8 +16,7 @@
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <!-- Tablets and phones. A phone shows the whole faceplate scaled down to
-         its height (ui::design::fit), so small screens stay out. -->
+    <!-- Normal-size phones use the compact landscape layout. -->
     <supports-screens
         android:smallScreens="false"
         android:normalScreens="true"

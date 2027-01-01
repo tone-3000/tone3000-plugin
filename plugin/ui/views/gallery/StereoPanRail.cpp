@@ -11,7 +11,6 @@
 namespace t3k::ui {
 
 namespace {
-constexpr int kHeight = gallery::kStereoTileSize * 2 + gallery::kLaneGap;
 // Web knob control height (36 knob + 8 gap + 17 label); Knob::heightFor adds
 // the 2px editor overflow below, which isn't layout.
 constexpr int kKnobVisualHeight = theme::kKnobSizeSecondary + theme::kKnobLabelGap + Knob::kLabelSlot;
@@ -101,7 +100,7 @@ StereoPanRail::StereoPanRail(Services& services)
   swap_.onClick = [this] { services_.chain.swapChains(); };
 
   syncChips();
-  setSize(kWidth, kHeight);
+  setSize(kWidth, gallery::stereoTileSize(services.phone) * 2 + gallery::kLaneGap);
 }
 
 StereoPanRail::~StereoPanRail() = default;

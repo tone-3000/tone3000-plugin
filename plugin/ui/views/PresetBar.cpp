@@ -608,7 +608,8 @@ void PresetBar::BrowsePanel::rebuild() {
   for (auto& item : items_) content_.addAndMakeVisible(*item);
   layoutRows();
 
-  const int listHeight = std::min(kListMaxHeight, content_.getHeight());
+  const int maxHeight = owner_.services_.phone ? design::kPhoneColumnHeight : kListMaxHeight;
+  const int listHeight = std::min(maxHeight, content_.getHeight());
   setSize(kWidth, kBorder * 2 + kPad + kSearchHeight + listHeight);
   resized();
   reposition();
@@ -826,7 +827,10 @@ PresetBar::PresetBar(Services& services)
   services_.presets.addListener(this);
   services_.chain.addListener(this);
   services_.prefs.addListener(this);
-  setSize(kWidth, kHeight);
+  if (services.phone)
+    setSize(kPillWidth + 2 * (8 + design::kPhoneButton), design::kPhoneButton);
+  else
+    setSize(kWidth, kHeight);
   refreshChrome();
 }
 
@@ -920,16 +924,18 @@ void PresetBar::closePanels() {
 
 void PresetBar::paint(juce::Graphics& g) {
   // The ‹ name › pill: SEGMENTED_TRACK fill, radius 8.
-  paint::fill(g, juce::Rectangle<float>(0, 0, kPillWidth, kHeight), 8.0f, theme::kSegmentedTrack);
+  paint::fill(g, juce::Rectangle<float>(0, 0, kPillWidth, static_cast<float>(getHeight())), 8.0f, theme::kSegmentedTrack);
 }
 
 void PresetBar::resized() {
   auto pill = getLocalBounds().removeFromLeft(kPillWidth).reduced(4, 0);
-  prev_->setBounds(pill.removeFromLeft(22));
-  next_->setBounds(pill.removeFromRight(22));
+  const int arrow = services_.phone ? design::kPhoneButton : 22;
+  prev_->setBounds(pill.removeFromLeft(arrow));
+  next_->setBounds(pill.removeFromRight(arrow));
   name_->setBounds(pill);
-  save_.setBounds(kPillWidth + 8, (kHeight - 28) / 2, 28, 28);
-  newButton_.setBounds(kPillWidth + 8 + 28 + 8, (kHeight - 28) / 2, 28, 28);
+  const int size = services_.phone ? design::kPhoneButton : 28;
+  save_.setBounds(kPillWidth + 8, (getHeight() - size) / 2, size, size);
+  newButton_.setBounds(save_.getRight() + 8, save_.getY(), size, size);
 }
 
 }  // namespace t3k::ui

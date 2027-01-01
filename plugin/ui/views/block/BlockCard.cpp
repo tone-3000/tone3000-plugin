@@ -529,6 +529,7 @@ juce::String BlockCard::tonePageUrl() const {
 
 // Views
 void BlockCard::setShowEq(bool show) {
+  const bool leavingInfo = show && showInfo_;
   showEq_ = show;
   if (show) showInfo_ = false;
   if (show && !eqEditor_) {
@@ -540,6 +541,7 @@ void BlockCard::setShowEq(bool show) {
     body_.addAndMakeVisible(*eqEditor_);
   }
   setBodyView();
+  if (leavingInfo && onInfoVisible) onInfoVisible(false);
   if (showEq_ && eq_.hasKeyboardFocus(false)) {
     if (a11y::focusFirst(*eqEditor_) == nullptr) eqPower_.grabKeyboardFocus();
   }

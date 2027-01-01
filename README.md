@@ -28,7 +28,7 @@ install, load tones, and use it.
   up or copied between machines.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the
   Standalone app, with the AUv3 plugin inside it for hosts; see
-  [`docs/ios.md`](docs/ios.md)), and the Standalone app on Android tablets
+  [`docs/ios.md`](docs/ios.md)), and the Standalone app on Android tablets and phones
   (see [`docs/android.md`](docs/android.md)). The UI is JUCE/C++
   (`plugin/ui/`), drawn natively on every platform: no browser engine, no web
   runtime, nothing to install beside the plugin (see [`plugin/ui/README.md`](plugin/ui/README.md)

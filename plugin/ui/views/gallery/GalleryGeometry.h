@@ -5,6 +5,8 @@
 
 #include <juce_graphics/juce_graphics.h>
 
+#include "core/Design.h"
+
 namespace t3k::ui::gallery {
 
 inline constexpr int kTileSize = 224;
@@ -31,7 +33,11 @@ inline constexpr int kDragDistance = 6;
 // Opacity of the tile while it travels with the pointer.
 inline constexpr float kDragGhostOpacity = 0.75f;
 
-inline int tileSize(bool stereo) { return stereo ? kStereoTileSize : kTileSize; }
+inline constexpr int kPadY = 24;
+inline constexpr int stereoTileSize(bool phone) {
+  return phone ? (design::kPhoneColumnHeight - 2 * kPadY - kLaneGap) / 2 : kStereoTileSize;
+}
+inline int tileSize(bool stereo, bool phone = false) { return stereo ? stereoTileSize(phone) : kTileSize; }
 
 // Plus glyph: 48 on mono tiles (224), 40 on stereo (160). Half of that is
 // the radius the routing lines run edge-to-circle against.

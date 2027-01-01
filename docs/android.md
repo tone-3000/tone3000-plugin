@@ -8,9 +8,11 @@ Android, see `docs/ios.md` § Touch adaptation), and the editor takes the
 iPad's fixed full-screen path (`NativeEditor`'s kiosk mode).
 
 - Android 9 (API 28) and later, arm64-v8a.
-- Tablets and phones (`supports-screens` excludes small screens). The layout is
-  the tablet's: a phone is too short for it, so the faceplate scales down to
-  the screen height with black at the sides.
+- Tablets and phones (`supports-screens` excludes small screens). On displays
+  with a short edge below 600 dp, the chain is shorter, the preset controls
+  are larger and block details scroll. Hints start off on phones. You can
+  turn them on in Settings. The editor picks its layout when it opens. On a
+  foldable, reopen the app to switch layouts after folding or unfolding.
 - Landscape, either way up (`sensorLandscape`). The app targets API 36 and
   sets `PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY`, without which large
   screens ignore the orientation lock.

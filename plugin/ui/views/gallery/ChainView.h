@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "GalleryGeometry.h"
 #include "GalleryLane.h"
 #include "GalleryTile.h"
 #include "StereoPanRail.h"
@@ -33,7 +34,7 @@ class ChainView : public juce::Component, public TileDragHost, private ChainStor
 public:
   std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override { return a11y::ignoredHandler(*this); }
   // Shared 24px under the header and above the faceplate (Plugin.tsx).
-  static constexpr int kPadY = 24;
+  static constexpr int kPadY = gallery::kPadY;
   static constexpr int kPadX = 24;
 
   explicit ChainView(Services& services);
