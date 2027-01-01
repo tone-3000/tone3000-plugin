@@ -38,6 +38,14 @@ inline constexpr const char* kEqSliders =
 inline constexpr const char* kEqCurve =
     R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"><path d="M1 13.5C5 13.5 5.5 2.5 8 2.5C10.5 2.5 11 13.5 15 13.5"/></svg>)svg";
 
+// The tuner's accidentals, in Lucide's 24x24 stroke style. Drawn here and
+// not as text: the UI face has no ♭, so a fallback font would supply it
+// (a hairline beside the bold note letter, and a different one per OS).
+inline constexpr const char* kSharp =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5v16"/><path d="M14.5 3v16"/><path d="M6.5 10.5l11.5-3"/><path d="M6.5 16.5l11.5-3"/></svg>)svg";
+inline constexpr const char* kFlat =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v17"/><path d="M8 13.5c1.5-1.5 7-2.5 7 1 0 2.5-4 4.5-7 5.5"/></svg>)svg";
+
 // Hardcase / interface glyph for the AUDIO INTERFACE settings group
 // (SystemSettings.tsx AudioInterfaceIcon): 20-unit box, stroke 1.667.
 inline constexpr const char* kAudioInterface =

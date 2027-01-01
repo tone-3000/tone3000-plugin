@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 
+#include "core/CustomIcons.h"
 #include "services/Services.h"
 #include "services/TunerFeed.h"
 #include "widgets/IconButton.h"
@@ -27,7 +28,8 @@ public:
   static constexpr int kTriangleW = 61, kTriangleH = 53;
   static constexpr float kNotePx = 110;
   static constexpr int kCloseTop = 16, kCloseRight = 20, kCloseBox = 28, kCloseGlyph = 20;
-  // Mute toggle sits just left of the ✕, same box.
+  // Mute toggle sits just left of the ✕, same box; the sharps / flats
+  // toggle left of that.
   static constexpr int kMuteGap = 8;
 
   explicit TunerView(Services& services);
@@ -49,6 +51,9 @@ private:
 
   void feedChanged();
   void setMuted(bool muted);
+  void setFlats(bool flats);
+  // The note as spelled on screen: sharps, or their flat equivalents.
+  juce::String shownNote() const;
   juce::Rectangle<int> readoutArea() const;
   void paintBars(juce::Graphics& g, Side side, juce::Rectangle<int> row, int litCount) const;
   void paintReadout(juce::Graphics& g, juce::Rectangle<int> box) const;
@@ -61,6 +66,9 @@ private:
   // mute when the tuner closes; the choice is saved and applied on each open.
   IconButton mute_{Icon::Volume2, kCloseBox, kCloseGlyph};
   bool muted_ = false;
+  // Spells accidentals as flats (D♭) and not sharps (C♯); saved like the mute.
+  IconButton accidental_{custom_icons::kSharp, kCloseBox, kCloseGlyph};
+  bool flats_ = false;
   std::unique_ptr<Triangle> up_, down_;
   juce::Rectangle<int> leftRow_, rightRow_, noteBox_;
   // What is on screen, so a feed change dirties only what it moved.
