@@ -41,6 +41,7 @@ private:
   ChainStore& chain_;
   std::vector<PresetInfo> presets_;
   juce::ListenerList<Listener> listeners;
+  JUCE_DECLARE_WEAK_REFERENCEABLE(PresetStore)
 };
 
 }  // namespace t3k::ui

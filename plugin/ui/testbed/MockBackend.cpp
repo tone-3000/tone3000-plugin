@@ -374,6 +374,7 @@ juce::var MockBackend::getBlockSpectrum(const std::string& blockId) {
 juce::var MockBackend::getPresetList() { return obj({{"presets", presets_}}); }
 
 juce::var MockBackend::savePreset(const juce::String& name) {
+  if (rejectPresetSave) return {};
   const juce::String id = "user-" + juce::String(juce::Time::currentTimeMillis());
   auto preset = obj({{"id", id}, {"name", name}, {"factory", false}});
   presets_.append(preset);

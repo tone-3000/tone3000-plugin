@@ -190,12 +190,23 @@ private:
 
   void save() {
     const auto name = name_.text().trim();
-    if (name.isEmpty()) return;
-    close();
+    if (saving_ || name.isEmpty()) return;
+    saving_ = true;
+    const juce::Component::SafePointer<SavePanel> panel(this);
     if (owner_.beforeSave) owner_.beforeSave();
-    if (owner_.services_.presets.save(name)) owner_.services_.toast.show("Preset Saved");
+    if (panel == nullptr) return;
+    const auto saved = owner_.services_.presets.save(name);
+    if (panel == nullptr) return;
+    saving_ = false;
+    if (!saved) {
+      owner_.services_.toast.show("Could not save. Check the effect state and preset folder.");
+      return;
+    }
+    owner_.services_.toast.show("Preset Saved");
+    if (panel != nullptr) close();
   }
 
+  bool saving_ = false;
   PresetBar& owner_;
   TextField name_;
   Hit saveButton_;

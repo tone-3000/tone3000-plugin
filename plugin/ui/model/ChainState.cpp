@@ -159,9 +159,20 @@ ToneSummary parseTone(const juce::var& v) {
 ChainItem parseItem(const juce::var& v) {
   ChainItem item;
   item.blockId = str(v, "blockId").toStdString();
-  item.isInsert = str(v, "kind", "insert") != "tone";
-  if (item.isInsert)
+  const auto kind = str(v, "kind", "insert");
+  item.plugin = kind == "vst3";
+  item.isInsert = kind != "tone" && !item.plugin;
+  if (item.isInsert) return item;
+  item.params = parseParams(v["params"]);
+  if (item.plugin) {
+    item.tone.title = str(v, "pluginName", "VST3");
+    item.tone.format = str(v, "pluginFormat", "VST3").toLowerCase();
+    item.tone.local = true;
+    item.loaded = boolean(v, "loaded", false);
+    item.modelLoading = boolean(v, "modelLoading", false);
+    item.loadFailed = !item.loaded && !item.modelLoading;
     return item;
+  }
   item.tone = parseTone(v["tone"]);
   item.activeModelId = integer(v, "activeModelId");
   item.loaded = boolean(v, "loaded", false);
@@ -171,7 +182,6 @@ ChainItem parseItem(const juce::var& v) {
   item.irImage = irImageFromString(str(v, "irImage"));
   item.inputLevelDbu = optNum(v, "inputLevelDbu");
   item.outputLevelDbu = optNum(v, "outputLevelDbu");
-  item.params = parseParams(v["params"]);
   return item;
 }
 

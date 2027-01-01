@@ -257,10 +257,14 @@ void ChainView::describeTiles() {
       juce::String text = lane(side).getTitle() + ", position " + juce::String(static_cast<int>(i) + 1) + " of " +
                           juce::String(static_cast<int>(items.size()));
       if (item.isTone()) {
-        text << (item.params.enabled ? ", enabled" : ", bypassed")
-             << (item.loadFailed ? ", load failed" : item.modelLoading || !item.loaded ? ", loading" : ", loaded");
+        text << (item.params.enabled ? ", enabled" : ", bypassed");
+        if (item.isPlugin())
+          text << ", plug-in, "
+               << ToneImage::pluginStatus(item);
+        else
+          text << (item.loadFailed ? ", load failed" : item.modelLoading || !item.loaded ? ", loading" : ", loaded");
       } else {
-        text << ", add tone slot";
+        text << ", insert slot";
       }
       tile->setDescription(text + ". Enter opens, Space moves, Shift+F10 for more.");
     }
@@ -545,7 +549,9 @@ void ChainView::commitSort() {
   if (finalIndex >= static_cast<int>(items.size())) return;
 
   if (duplicating && !items[static_cast<size_t>(finalIndex)].isInsert) {
-    services_.chain.duplicateBlock(id, *side, finalIndex);
+    const juce::Component::SafePointer<ChainView> self(this);
+    if (services_.chain.duplicateBlock(id, *side, finalIndex).empty() && self)
+      services_.toast.show("Could not duplicate this block.");
     return;
   }
   if (origin != *side) {

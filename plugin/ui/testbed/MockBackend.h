@@ -39,6 +39,11 @@ public:
   bool resetToDefault() override { return true; }
 
   std::string loadTone(const juce::String&, const std::string&) override { return {}; }
+  // Self-tests stand in for the Windows standalone's inline plug-in editor.
+  std::function<std::unique_ptr<PluginView>(const std::string&)> pluginViews;
+  std::unique_ptr<PluginView> createPluginView(const std::string& id) override {
+    return pluginViews ? pluginViews(id) : nullptr;
+  }
   juce::var loadLocalTonePath(const juce::File&, const std::string&) override;
   LocalToneLoader localToneLoader(const std::string&) override;
   bool swapTone(const std::string&, const juce::String&) override { return true; }
@@ -91,6 +96,7 @@ public:
 
   juce::var getPresetList() override;
   juce::var savePreset(const juce::String& name) override;
+  bool rejectPresetSave = false;
   bool loadPreset(const juce::String& presetId) override;
   bool renamePreset(const juce::String&, const juce::String&) override { return true; }
   bool deletePreset(const juce::String&) override { return true; }

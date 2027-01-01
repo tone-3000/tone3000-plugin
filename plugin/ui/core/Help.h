@@ -46,7 +46,7 @@ enum class Key {
   irMonoSpread,
   blockSizeChip, blockCalibrated, blockUncalibrated, eqToggle, toneInfo, toneInfoLogin, viewOnT3k,
   favoriteTone, unfavoriteTone, eqSlidersView, eqCurveView, eqReset, eqPre, eqPower, shareTone,
-  modelSelectSignedOut, backToChain,
+  modelSelectSignedOut, backToChain, pluginPopOut, pluginDockInline,
   // EQ editor
   eqFader, eqFaderPass, eqDot, eqFreqChip, eqGainChip, eqQChip,
   // Meters

@@ -263,6 +263,8 @@ std::map<Key, String> buildTable() {
   t[Key::shareTone] = U("Share: copy TONE3000 link.");
   t[Key::modelSelectSignedOut] = U("Models: sign in to TONE3000 to switch models.");
   t[Key::backToChain] = U("Back: chain overview.");
+  t[Key::pluginPopOut] = U("Window: open the plug-in's editor in its own window.");
+  t[Key::pluginDockInline] = U("Back to card: close the plug-in's window and show its editor here.");
 
   // EQ editor
   t[Key::eqFader] = kTouch ? U("Band Fader: gain, ±15 dB. drag: adjust · double tap: reset.")

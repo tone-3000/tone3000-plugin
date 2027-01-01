@@ -32,6 +32,8 @@ public:
   bool back();
   // Preset load / reset: close the detail view and rewind the gallery.
   void returnToGallery();
+  // Open a block's card, as a click on its tile does.
+  void openDetail(const std::string& blockId);
 
   ChainView& gallery() { return gallery_; }
   // The scroller in front: the detail's column while one is open, else
@@ -41,7 +43,6 @@ public:
   void resized() override;
 
 private:
-  void openDetail(const std::string& blockId);
   void closeDetail();
 
   Services& services_;

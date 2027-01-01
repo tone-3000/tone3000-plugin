@@ -42,6 +42,7 @@
 #include "services/Tone3000Session.h"
 #include "services/Toast.h"
 #include "services/ToneAudition.h"
+#include "services/PresetStore.h"
 #include "services/ToneLoadFlow.h"
 #include "services/UiClock.h"
 #include "services/UiPrefs.h"
@@ -3118,6 +3119,28 @@ struct SwapBrowserViewTests : juce::UnitTest {
     Toast toast;
     ToneAudition audition(chain, session, toast);
     BrowserState browser;
+
+    beginTest("closing the editor while opening an effect cancels the browser callback");
+    {
+      struct ClosingBackend : MockBackend {
+        using MockBackend::MockBackend;
+        std::unique_ptr<ToneLoadFlow> flow;
+        std::string addPlugin(const juce::File&, const std::string&, juce::String&) override {
+          flow.reset();
+          return "added";
+        }
+      };
+      ClosingBackend closing(scenario->data);
+      ChainStore otherChain(closing, clock);
+      ToneAudition otherAudition(otherChain, session, toast);
+      closing.flow = std::make_unique<ToneLoadFlow>(otherChain, connection, session, otherAudition, browser);
+      closing.flow->select(ChainSide::head, "ins-1", true);
+      expect(closing.flow->hasInsertTarget());
+      juce::String error;
+      expect(closing.flow->pickPlugin(juce::File{}, error).empty());
+      expect(closing.flow == nullptr);
+    }
+
     ToneLoadFlow flow(chain, connection, session, audition, browser);
 
     beginTest("an audition pins the Auditioning toast until it stops");
@@ -3177,7 +3200,8 @@ struct SwapBrowserViewTests : juce::UnitTest {
     muffs.page = 2;
     browser.show(muffs);
     bool landed = false;
-    session.selectTone(104, [&](const juce::String&) { landed = true; });
+    AsyncScope pickScope;
+    session.selectTone(104, pickScope, [&](const juce::String&) { landed = true; });
     for (int waited = 0; !landed && waited < 3000; waited += 10) pump(10);
     expect(landed);
     const auto* origin = browser.originOf("blk-1", 104);
@@ -3366,6 +3390,61 @@ BrowseInfoTests browseInfoTests;
 struct PresetAccessibilityTests : juce::UnitTest {
   PresetAccessibilityTests() : juce::UnitTest("Preset accessibility", "ui") {}
   void runTest() override {
+    beginTest("closing the editor during undo skips the chain refresh");
+    {
+      struct ClosingBackend : MockBackend {
+        using MockBackend::MockBackend;
+        std::unique_ptr<ChainStore> store;
+        bool undoChain() override {
+          store.reset();
+          return true;
+        }
+      };
+      UiClock clock;
+      ClosingBackend backend(juce::var{});
+      backend.store = std::make_unique<ChainStore>(backend, clock);
+      expect(backend.store->undo());
+      expect(backend.store == nullptr);
+    }
+
+    beginTest("closing the editor while saving skips the preset list refresh");
+    {
+      struct ClosingBackend : MockBackend {
+        using MockBackend::MockBackend;
+        std::unique_ptr<PresetStore> store;
+        juce::var savePreset(const juce::String&) override {
+          store.reset();
+          return {};
+        }
+      };
+      UiClock clock;
+      ClosingBackend backend(juce::var{});
+      ChainStore chain(backend, clock);
+      backend.store = std::make_unique<PresetStore>(backend, chain);
+      expect(!backend.store->save("Stadium Lead").has_value());
+      expect(backend.store == nullptr);
+    }
+
+    beginTest("a failed preset save keeps the name available for a retry");
+    {
+      LiveScenario save(*this, "chrome-preset-save");
+      if (save.host != nullptr) {
+        save.drive();
+        auto& root = save.root();
+        save.backend->rejectPresetSave = true;
+        if (auto* button = drive::buttonNamed(root, "Save")) drive::click(root, *button);
+        save.pump(100);
+        const auto* name = drive::inputWithPlaceholder(root, "Name");
+        expect(name != nullptr && name->getText() == "Stadium Lead");
+        expect(root.services().toast.message().startsWith("Could not save"));
+        save.backend->rejectPresetSave = false;
+        if (auto* button = drive::buttonNamed(root, "Save")) drive::click(root, *button);
+        save.pump(300);
+        expect(drive::inputWithPlaceholder(root, "Name") == nullptr);
+        expectEquals(root.services().toast.message(), juce::String("Preset Saved"));
+      }
+    }
+
     LiveScenario live(*this, "chrome-preset-browse");
     if (!live.ok) return;
     auto& root = live.root();
@@ -4874,6 +4953,136 @@ struct IrImageTests : juce::UnitTest {
   }
 };
 
+// A hosted effect's card shows the vendor editor where its artwork was. The
+// header's window button moves the editor out, the card offers it back, and
+// the card keeps its height. The Windows host's native view is
+// replaced by a stand-in that reports the same places.
+struct PluginCardTests : juce::UnitTest {
+  PluginCardTests() : juce::UnitTest("Plug-in card", "ui") {}
+
+  static void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
+
+  struct FakeView final : PluginView {
+    Place where = Place::inside;
+    int popped = 0, returned = 0;
+    Place place() const override { return where; }
+    void popOut() override {
+      ++popped;
+      where = Place::window;
+    }
+    void bringBack() override {
+      ++returned;
+      where = Place::inside;
+    }
+    // As the host reports a window closed or an effect going offline.
+    void moveTo(Place place) {
+      where = place;
+      if (onChanged) onChanged();
+    }
+  };
+
+  static juce::Component* byHelp(juce::Component& root, help::Key key) {
+    return drive::find(root, [&](juce::Component& c) {
+      return c.isShowing() && c.getHelpText() == help::text(key) && c.findParentComponentOfClass<BlockCard>() != nullptr;
+    });
+  }
+
+  static juce::Component* editorButton(juce::Component& root) {
+    return drive::find(root, [](juce::Component& c) { return c.isShowing() && c.getComponentID() == "openPluginEditor"; });
+  }
+
+  // main-detail with its open block (blk-2) turned into a loaded VST3 effect.
+  static Scenario withPlugin(const Scenario& base) {
+    Scenario copy{base.id, base.data.clone(), base.hasDrive};
+    for (auto& block : *copy.data["chain"]["chain"].getArray()) {
+      if (block["blockId"].toString() != "blk-2") continue;
+      block.getDynamicObject()->setProperty("kind", "vst3");
+      block.getDynamicObject()->setProperty("pluginName", "Test Echo");
+    }
+    return copy;
+  }
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* detail = fixtures.find("main-detail");
+    if (detail == nullptr) {
+      expect(false, "main-detail scenario missing");
+      return;
+    }
+    const auto scenario = withPlugin(*detail);
+    MockBackend backend(scenario.data);
+    FakeView* view = nullptr;
+    backend.pluginViews = [&view](const std::string& id) {
+      auto fake = std::make_unique<FakeView>();
+      if (id == "blk-2") view = fake.get();
+      return std::unique_ptr<PluginView>(std::move(fake));
+    };
+    juce::DocumentWindow window("plug-in card", juce::Colours::black, 0);
+    ScaledHost host(backend, scenario, fixtures.root);
+    window.setContentNonOwned(&host, true);
+    window.setVisible(true);
+    pump(400);
+    auto& root = host.pluginRoot();
+    auto* card = dynamic_cast<BlockCard*>(
+        drive::find(root, [](juce::Component& c) { return dynamic_cast<BlockCard*>(&c) != nullptr; }));
+
+    beginTest("the editor fits between the knobs without moving the card");
+    expect(card != nullptr && view != nullptr);
+    if (card == nullptr || view == nullptr) return;
+    expect(view->isShowing());
+    expectEquals(view->getHeight(), BlockCard::kBodyHeight - 2 * BlockCard::kBodyPadding);
+    expect(card->getLocalBounds().contains(card->getLocalArea(view, view->getLocalBounds())));
+    expectEquals(card->getHeight(), BlockCard::kHeight);
+    expect(byHelp(root, help::Key::pluginPopOut) != nullptr);
+    expect(editorButton(root) == nullptr);
+
+    beginTest("the window button moves the editor out and the card offers it back");
+    if (auto* popOut = byHelp(root, help::Key::pluginPopOut)) drive::click(root, *popOut);
+    pump(30);
+    expectEquals(view->popped, 1);
+    expect(!view->isShowing());
+    expectEquals(card->getHeight(), BlockCard::kHeight);
+    auto* back = editorButton(root);
+    expect(back != nullptr);
+    if (back == nullptr) return;
+    expectEquals(back->getHelpText(), help::text(help::Key::pluginDockInline));
+    drive::click(root, *back);
+    pump(30);
+    expectEquals(view->returned, 1);
+    expect(view->isShowing());
+    expect(editorButton(root) == nullptr);
+
+    beginTest("a window closed elsewhere brings the editor back");
+    view->moveTo(PluginView::Place::window);
+    pump(30);
+    expect(!view->isShowing());
+    expect(editorButton(root) != nullptr);
+    view->moveTo(PluginView::Place::inside);
+    pump(30);
+    expect(view->isShowing());
+
+    beginTest("the EQ view hides the editor and the tone view brings it back");
+    auto* eq = byHelp(root, help::Key::eqToggle);
+    expect(eq != nullptr);
+    if (eq == nullptr) return;
+    drive::click(root, *eq);
+    pump(30);
+    expect(!view->isShowing());
+    expectEquals(card->getHeight(), BlockCard::kHeight);
+    drive::click(root, *eq);
+    pump(30);
+    expect(view->isShowing());
+
+    beginTest("without a live instance the card shows its artwork and no window button");
+    view->moveTo(PluginView::Place::none);
+    pump(30);
+    expect(!view->isShowing());
+    expect(byHelp(root, help::Key::pluginPopOut) == nullptr);
+    expect(editorButton(root) != nullptr);
+    window.setVisible(false);
+  }
+};
+
 // Committing a typed CC number swaps the listening row for a mapping row of
 // the same height. The form host only re-flows on a height change, so the
 // card has to place its new rows itself or they sit at 0×0 and the card
@@ -5709,6 +5918,7 @@ ChainCrossLaneDragTests chainCrossLaneDragTests;
 BlockSizeToggleTests blockSizeToggleTests;
 BlockNormalizeControlTests blockNormalizeControlTests;
 IrImageTests irImageTests;
+PluginCardTests pluginCardTests;
 MidiMapCommitTests midiMapCommitTests;
 TunerMuteTests tunerMuteTests;
 TunerMidiToggleTests tunerMidiToggleTests;

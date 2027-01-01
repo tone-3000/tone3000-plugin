@@ -35,12 +35,16 @@ public:
 
   // Open (true) or close (false) the in-plugin tone browser.
   std::function<void(bool show)> onShowBrowser;
+  // A picked plug-in landed: open its card, where its editor shows.
+  std::function<void(const std::string& blockId)> onPluginAdded;
 
   // The gallery's + / swap and the detail card's ⇄: `targetId` is an insert
-  // slot (add there) or a tone block (replace it); both pass the connection
-  // gate first. In stereo the active side follows the tapped lane, the
-  // fallback for when the slot id goes stale mid-flow.
-  void select(ChainSide side, const std::string& targetId);
+  // slot (add there) or a tone block (replace it). An insert with local
+  // plug-ins available can open offline. Swaps still need the catalog.
+  void select(ChainSide side, const std::string& targetId, bool offerPlugins = false);
+  bool hasInsertTarget() const { return !pendingInsertId_.empty(); }
+  // A local effect lands directly in the slot. Success closes the browser.
+  std::string pickPlugin(const juce::File&, juce::String& error);
   // Abandon the pending target (browser closed without picking, logout,
   // preset load), and with it whatever was auditioning there.
   void clearPendingTargets();
@@ -54,7 +58,7 @@ public:
   bool pickAuditioned(const Tone& tone);
 
 private:
-  void addModel(ChainSide side, const std::string& insertBlockId);
+  void addModel(ChainSide side, const std::string& insertBlockId, bool offerPlugins);
   void swapBlock(const std::string& blockId);
   // A resolved tone landed (a browser pick).
   void toneSelected(const Tone& tone);
@@ -66,6 +70,7 @@ private:
   BrowserState& browser_;
   std::string pendingSwapId_;
   std::string pendingInsertId_;
+  JUCE_DECLARE_WEAK_REFERENCEABLE(ToneLoadFlow)
 };
 
 }  // namespace t3k::ui

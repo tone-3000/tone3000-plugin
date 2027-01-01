@@ -53,6 +53,9 @@ void TONE3000Processor::pushChainHistory(const juce::String& coalesceKey) {
 }
 
 void TONE3000Processor::queueActiveModelLoad(ChainBlock& block) {
+  if (!isModel(block.type))
+    return;
+
   // Every bail below leaves the block unloadable, so flag it so the UI shows
   // the retry affordance instead of a loader that can never resolve, and log
   // at release level (these paths are the needle for "stuck loading after
@@ -127,8 +130,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
       continue;
 
     const std::string blockId = blockState.getProperty("id").toString().toStdString();
-    const ChainBlockType type =
-        chainBlockTypeFromString(blockState.getProperty("type").toString());
+    const ChainBlockType type = chainBlockTypeFromString(chain_snapshot::blockType(blockState));
     const int toneId = blockState.getProperty("toneId", 0);
 
     // Reusable when identity matches: same block, same type, same tone. A
@@ -144,7 +146,7 @@ void TONE3000Processor::reconcileChainFromTree(const juce::ValueTree& chainState
 
     applyBlockSettings(*block, blockState);
 
-    if (type == ChainBlockType::INSERT) {
+    if (!isModel(type)) {
       target.push_back(std::move(block));
       continue;
     }
@@ -292,10 +294,12 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   refreshIrTailLength();
 
   bumpChainRevision();
+  if (supportsHostedPlugins()) triggerAsyncUpdate();
   return retired;
 }
 
 bool TONE3000Processor::undoChain() {
+  capturePluginStates();
   // No-op undos (hotkey spam at the stack end) must not dip the audio, so
   // check the stack before arming the fade.
   {
@@ -329,6 +333,7 @@ bool TONE3000Processor::undoChain() {
 }
 
 bool TONE3000Processor::redoChain() {
+  capturePluginStates();
   {
     juce::ScopedLock lock(chainMutex);
     if (!chainHistory.canRedo())

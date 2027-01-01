@@ -13,9 +13,11 @@ void PresetStore::refresh() {
 
 template <typename Fn>
 auto PresetStore::run(Fn&& fn) -> decltype(fn()) {
+  // An effect can run a nested message loop while providing its state.
+  const juce::WeakReference<PresetStore> alive(this);
   auto result = fn();
-  refresh();
-  chain_.refresh();
+  if (alive != nullptr) refresh();
+  if (alive != nullptr) chain_.refresh();
   return result;
 }
 

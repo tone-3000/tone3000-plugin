@@ -11,16 +11,22 @@
 #include "BlockEq.h"
 #include "BlockSpectrum.h"
 #include "ChainOversampler.h"
+#include "HostedPlugin.h"
 #include "IrTail.h"
 #include "NamEngine.h"
 
 // Chain block types
-enum class ChainBlockType { NAM, IR, INSERT };
+enum class ChainBlockType { NAM, IR, INSERT, VST3 };
+
+inline bool isModel(ChainBlockType type) {
+  return type == ChainBlockType::NAM || type == ChainBlockType::IR;
+}
 
 inline juce::String chainBlockTypeToString(ChainBlockType type) {
   switch (type) {
     case ChainBlockType::NAM: return "nam";
     case ChainBlockType::INSERT: return "insert";
+    case ChainBlockType::VST3: return "vst3";
     case ChainBlockType::IR: break;
   }
   return "ir";
@@ -28,6 +34,7 @@ inline juce::String chainBlockTypeToString(ChainBlockType type) {
 
 inline ChainBlockType chainBlockTypeFromString(const juce::String& s) {
   if (s == "nam") return ChainBlockType::NAM;
+  if (s == "vst3") return ChainBlockType::VST3;
   if (s == "insert") return ChainBlockType::INSERT;
   return ChainBlockType::IR;
 }
@@ -143,6 +150,7 @@ inline void processConvolverInChunks(juce::dsp::Convolution& convolver,
 struct ChainBlock {
   std::string id;  // Chain block UUID
   ChainBlockType type;
+  HostedPlugin::Ptr plugin;
 
   // Tone metadata (full tone JSON stored for complete state persistence)
   int toneId;
@@ -164,7 +172,7 @@ struct ChainBlock {
   // everything loaded on it) for a snapshot entry with the same id when this
   // holds; insert slots carry no tone.
   bool holdsTone(ChainBlockType otherType, int otherToneId) const {
-    return type == otherType && (type == ChainBlockType::INSERT || toneId == otherToneId);
+    return type == otherType && (!isModel(type) || toneId == otherToneId);
   }
 
   // True when the block's stored tone can still name this model: it is the

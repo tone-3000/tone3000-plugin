@@ -3,6 +3,7 @@
 #include "T3kConfig.h"
 #include "PickerDocument.h"
 
+#include "HostedPluginView.h"
 #include "WindowKeyEvents.h"
 
 namespace t3k::ui {
@@ -28,6 +29,7 @@ ProcessorBackend::ProcessorBackend(TONE3000Processor& processor, juce::Component
 
 ProcessorBackend::~ProcessorBackend() {
   masterReference.clear();
+  processor_.closeHostedEditors();
   // The mapper outlives the editor (it's the processor's): detach our hooks.
   processor_.midiMapper.onChanged = nullptr;
   processor_.midiMapper.onTunerToggle = nullptr;
@@ -57,6 +59,31 @@ std::string ProcessorBackend::loadTone(const juce::String& toneJson,
                                        const std::string& targetInsertId) {
   return processor_.loadTone(toneJson, targetInsertId);
 }
+bool ProcessorBackend::supportsHostedPlugins() const { return processor_.supportsHostedPlugins(); }
+
+juce::Array<juce::File> ProcessorBackend::installedPlugins() const {
+  return supportsHostedPlugins() ? HostedPlugin::installed() : juce::Array<juce::File>{};
+}
+
+std::string ProcessorBackend::addPlugin(const juce::File& file, const std::string& slot, juce::String& error) {
+  if (!supportsHostedPlugins()) return {};
+  // Vendor code can pump messages and close this editor during load.
+  const juce::WeakReference<ProcessorBackend> alive(this);
+  auto plugin = HostedPlugin::open(file, nullptr, error);
+  if (!plugin || alive == nullptr) return {};
+  return processor_.addPlugin(std::move(plugin), slot);
+}
+
+bool ProcessorBackend::reconnectPlugin(const std::string& id, const juce::File& file, juce::String& error) {
+  return processor_.reconnectPlugin(id, file, error);
+}
+
+bool ProcessorBackend::showPlugin(const std::string& id) { return processor_.showHostedEditor(id); }
+
+std::unique_ptr<PluginView> ProcessorBackend::createPluginView(const std::string& id) {
+  return supportsHostedPlugins() ? makeHostedPluginView(processor_, id) : nullptr;
+}
+
 juce::var ProcessorBackend::loadLocalTonePath(const juce::File& source,
                                               const std::string& targetInsertId) {
   return processor_.loadLocalTonePath(source, targetInsertId);

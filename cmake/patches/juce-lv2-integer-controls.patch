@@ -1,0 +1,29 @@
+--- a/modules/juce_audio_processors_headless/format_types/juce_LV2PluginFormatImpl.h
++++ b/modules/juce_audio_processors_headless/format_types/juce_LV2PluginFormatImpl.h
+@@ -2424,5 +2424,5 @@
+     void setValue (float f) override
+     {
+-        cache.set ((size_t) getParameterIndex(), range.convertFrom0to1 (f), Update::yes);
++        cache.set ((size_t) getParameterIndex(), fromNormalised (f), Update::yes);
+     }
+
+@@ -2485,5 +2485,5 @@
+     String getText (float normalisedValue, int) const override
+     {
+-        const auto denormalised = range.convertFrom0to1 (normalisedValue);
++        const auto denormalised = fromNormalised (normalisedValue);
+
+         if (info.isEnum && ! info.scalePoints.empty())
+@@ -2518,4 +2518,12 @@
+
+ private:
++    float fromNormalised (float value) const
++    {
++        // A step such as 13/22 can come back as 12.999999. The LV2
++        // integer writer truncates, so snap before caching or displaying it.
++        const auto raw = range.convertFrom0to1 (value);
++        return info.isInteger ? std::round (raw) : raw;
++    }
++
+     String getFallbackParameterString (float denormalised) const
+     {

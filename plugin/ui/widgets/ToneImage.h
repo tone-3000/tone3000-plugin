@@ -16,6 +16,8 @@
 
 namespace t3k::ui {
 
+struct ChainItem;
+
 class ToneImage : public juce::Component {
 public:
   explicit ToneImage(ImageLoader& loader);
@@ -24,6 +26,9 @@ public:
   // gallery tiles pin it to 64.
   void setTone(const juce::String& imageUrl, const juce::String& gear, bool local,
                int glyphSize = 0);
+  // Plug-ins share the tile's rounded artwork, glow and bypass fade.
+  void setPlugin(const ChainItem& block);
+  static juce::String pluginStatus(const ChainItem& block);
   // Clip to rounded corners (the tile's overflow: hidden face).
   void setCornerRadius(float radius);
   // Inset energy glow composited over the art (screen blend).
@@ -40,6 +45,8 @@ private:
   ImageLoader& loader_;
   ImageLoader::Request request_;
   juce::String url_, gear_;
+  const char* effectPath_ = nullptr;
+  juce::String effectName_, effectValue_;
   bool local_ = false;
   int glyphSize_ = 0;
   float corner_ = 0.0f;
