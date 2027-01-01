@@ -1,0 +1,7 @@
+Package {
+    name: "eq"
+    toolchain: "0.0.23"
+    caps: []
+    ffi: Ffi { symbols: ["t3k_eq_design", "t3k_eq_process", "t3k_eq_process_fused"] }
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

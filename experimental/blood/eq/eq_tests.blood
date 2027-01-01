@@ -1,0 +1,56 @@
+namespace eq
+
+priv fn check_identity(coeff: [f32]) needs { std.test.Asserts } {
+    assert coeff[0] == 1.0
+    assert coeff[1] == coeff[3]
+    assert coeff[2] == coeff[4]
+}
+
+test "inactive bell and shelves have a unity transfer function" {
+    let c: [f32; 5] = [0.0; 5]
+    for kind in 1i32..4 {
+        assert design(mut c, kind, 1200.0, 0.0, 0.7, 48000.0) == 1
+        check_identity(c)
+    }
+    assert design(mut c, 5, 1200.0, 0.0, 0.7, 48000.0) == 0
+    assert design(mut c, 2, 1200.0, 0.0, 0.7, 0.0) == 0
+}
+
+test "invalid layouts and band lists leave samples and history unchanged" {
+    let left: [f32; 7] = [0.25; 7]
+    let right: [f32; 7] = [-0.5; 7]
+    let coeff: [f32; 30] = [0.0; 30]
+    let state: [f32; 24] = [0.5; 24]
+    let outside: [u8; 2] = [0, 6]
+    let duplicate: [u8; 2] = [1, 1]
+    let active: [u8; 3] = [0, 2, 5]
+    let short_right: [f32; 6] = [-0.5; 6]
+    let short_coeff: [f32; 29] = [0.0; 29]
+    let short_state: [f32; 23] = [0.5; 23]
+    assert process(mut left, mut short_right, coeff, mut state, active) == 0
+    assert process(mut left, mut right, short_coeff, mut state, active) == 0
+    assert process(mut left, mut right, coeff, mut short_state, active) == 0
+    for i in 0u64..6 { assert short_right[i] == -0.5 }
+    for i in 0u64..23 { assert short_state[i] == 0.5 }
+    assert process(mut left, mut right, coeff, mut state, outside) == 0
+    assert process(mut left, mut right, coeff, mut state, duplicate) == 0
+    assert process_fused(mut left, mut right, coeff, mut state, duplicate) == 0
+    for i in 0u64..7 { assert left[i] == 0.25 && right[i] == -0.5 }
+    for i in 0u64..24 { assert state[i] == 0.5 }
+    assert process(mut left, mut right, coeff, mut state, active) == 1
+    assert left[0] == 0.5 && right[0] == 0.5
+}
+
+test "generated biquads satisfy the second-order stability inequalities at 48 kHz" {
+    verify.property(seed: 230, trials: 512) { mut t =>
+        let kind = t.pick(5).to_i32()
+        let hz = (50 + t.pick(19000)).to_f32()
+        let db = t.pick(301).to_f32() * 0.1 - 15.0
+        let q = (1 + t.pick(100)).to_f32() * 0.1
+        let c: [f32; 5] = [0.0; 5]
+        let code = coefficients(mut c, kind, hz, db, q, 48000.0) ?? 0
+        let a = c[3].to_f64()
+        let b = c[4].to_f64()
+        code != 0 && b.abs() < 1.0 && 1.0 + a + b > 0.0 && 1.0 - a + b > 0.0
+    }
+}

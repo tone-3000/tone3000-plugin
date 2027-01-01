@@ -1,0 +1,182 @@
+namespace eq
+
+@derive(Copy)
+priv enum EqError { Layout, Band, Rate, Parameter }
+
+// RBJ coefficient calculation from BlockEq::updateBand. Called only when
+// parameters change. Kind is the role already selected by coerceTypeForBand.
+@budget(max_heap_allocs: 0)
+@export("t3k_eq_design")
+pub fn design(mut coeff: [f32], kind: i32, hz: f32, db: f32, q: f32, rate: f64) -> i32 {
+    coefficients(mut coeff, kind, hz, db, q, rate) ?? 0
+}
+
+priv fn coefficients(mut coeff: [f32], kind: i32, hz: f32, db: f32, q: f32, rate: f64)
+        -> i32 fails { EqError } {
+    if coeff.len() != 5 { fail .Layout }
+    if !rate.is_finite() || rate < 41.0 { fail .Rate }
+    if !hz.is_finite() || !db.is_finite() || !q.is_finite() { fail .Parameter }
+    let freq = hz.to_f64().clamp(20.0, std.f64.min(20000.0, rate * 0.49))
+    let gain = db.clamp(-15.0, 15.0)
+    let omega = 2.0 * 3.141592653589793 * freq / rate
+    let a = std.f64.pow(10.0, gain.to_f64() / 40.0)
+    let cs = std.f64.cos(omega)
+    let alpha = std.f64.sin(omega) / (2.0 * q.clamp(0.1, 10.0).to_f64())
+    let b0: f64 = 0.0
+    let b1: f64 = 0.0
+    let b2: f64 = 0.0
+    let a0: f64 = 0.0
+    let a1: f64 = 0.0
+    let a2: f64 = 0.0
+    match kind {
+        0 | 4 => {
+            // Low cut (high pass) or high cut (low pass).
+            let sign: f64 = if kind == 0 { 1.0 } else { -1.0 }
+            b0 = (1.0 + sign * cs) * 0.5
+            b1 = -sign * 2.0 * b0
+            b2 = b0
+            a0 = 1.0 + alpha
+            a1 = -2.0 * cs
+            a2 = 1.0 - alpha
+        },
+        2 => {
+            b0 = 1.0 + alpha * a
+            b1 = -2.0 * cs
+            b2 = 1.0 - alpha * a
+            a0 = 1.0 + alpha / a
+            a1 = -2.0 * cs
+            a2 = 1.0 - alpha / a
+        },
+        1 | 3 => {
+            // Opposite signs select low and high shelves.
+            let sign: f64 = if kind == 1 { 1.0 } else { -1.0 }
+            let width = 2.0 * std.f64.sqrt(a) * alpha
+            let plus = a + 1.0
+            let minus = a - 1.0
+            b0 = a * (plus - sign * minus * cs + width)
+            b1 = sign * 2.0 * a * (minus - sign * plus * cs)
+            b2 = a * (plus - sign * minus * cs - width)
+            a0 = plus + sign * minus * cs + width
+            a1 = -sign * 2.0 * (minus + sign * plus * cs)
+            a2 = plus + sign * minus * cs - width
+        },
+        _ => fail .Band
+    }
+    let norm = 1.0 / a0
+    coeff[0] = (b0 * norm).to_f32()
+    coeff[1] = (b1 * norm).to_f32()
+    coeff[2] = (b2 * norm).to_f32()
+    coeff[3] = (a1 * norm).to_f32()
+    coeff[4] = (a2 * norm).to_f32()
+    if kind == 0 || kind == 4 || gain.abs() >= 0.05 { 2 } else { 1 }
+}
+
+@derive(Copy)
+priv struct Biquad {
+    b0: simd<f32, 2>
+    b1: simd<f32, 2>
+    b2: simd<f32, 2>
+    a1: simd<f32, 2>
+    a2: simd<f32, 2>
+    z1: simd<f32, 2>
+    z2: simd<f32, 2>
+    offset: u64
+}
+
+@inline(always)
+priv fn Biquad.load(coeff: [f32], state: [f32], band: u8) -> Biquad {
+    let i = band.to_u64() * 5
+    let offset = band.to_u64() * 4
+    Biquad {
+        b0: std.simd.f32x2.splat(coeff[i]),
+        b1: std.simd.f32x2.splat(coeff[i + 1]),
+        b2: std.simd.f32x2.splat(coeff[i + 2]),
+        a1: std.simd.f32x2.splat(coeff[i + 3]),
+        a2: std.simd.f32x2.splat(coeff[i + 4]),
+        z1: std.simd.f32x2.load_slice(state, offset),
+        z2: std.simd.f32x2.load_slice(state, offset + 2),
+        offset
+    }
+}
+
+@inline(always)
+priv fn Biquad.store(b: Biquad, mut state: [f32], stereo: bool) {
+    if stereo {
+        std.simd.f32x2.store_slice(b.z1, mut state, b.offset)
+        std.simd.f32x2.store_slice(b.z2, mut state, b.offset + 2)
+    } else {
+        state[b.offset] = b.z1.lane(0)
+        state[b.offset + 2] = b.z2.lane(0)
+    }
+}
+
+@inline(always)
+priv fn Biquad.tick(mut b: Biquad, x: simd<f32, 2>, fused: bool) -> simd<f32, 2> {
+    if fused {
+        let y = std.simd.f32x2.fma(b.b0, x, b.z1)
+        b.z1 = std.simd.f32x2.fma(b.b1, x, -(b.a1 * y)) + b.z2
+        b.z2 = std.simd.f32x2.fma(b.b2, x, -(b.a2 * y))
+        return y
+    }
+    let y = b.b0 * x + b.z1
+    b.z1 = b.b1 * x - b.a1 * y + b.z2
+    b.z2 = b.b2 * x - b.a2 * y
+    y
+}
+
+// The sorted list skips flat bands. Grouping three stages reduces buffer
+// traffic and lets independent updates to the delay registers overlap.
+@budget(max_heap_allocs: 0)
+@export("t3k_eq_process")
+pub fn process(mut left: [f32], mut right: [f32], coeff: [f32],
+               mut state: [f32], active: [u8]) -> i32 {
+    cascade(mut left, mut right, coeff, mut state, active, false) ?? 0
+}
+
+// Clang contracts the first product of each difference on FMA targets.
+@budget(max_heap_allocs: 0)
+@export("t3k_eq_process_fused")
+pub fn process_fused(mut left: [f32], mut right: [f32], coeff: [f32],
+                     mut state: [f32], active: [u8]) -> i32 {
+    cascade(mut left, mut right, coeff, mut state, active, true) ?? 0
+}
+
+@inline(always)
+priv fn cascade(mut left: [f32], mut right: [f32], coeff: [f32],
+                mut state: [f32], active: [u8], fused: bool) -> i32 fails { EqError } {
+    let stereo = right.len() != 0
+    if (stereo && left.len() != right.len()) || coeff.len() != 30 || state.len() != 24
+        || active.len() > 6 { fail .Layout }
+    for i in 0..active.len() {
+        if active[i] >= 6 || (i > 0 && active[i] <= active[i - 1]) { fail .Band }
+    }
+    let next: u64 = 0
+    while next + 3 <= active.len() {
+        let a = Biquad.load(coeff, state, active[next])
+        let b = Biquad.load(coeff, state, active[next + 1])
+        let c = Biquad.load(coeff, state, active[next + 2])
+        for i in 0..left.len() {
+            let r = if stereo { right[i] } else { 0.0 }
+            let x = std.simd.f32x2.from_array([left[i], r])
+            let y = c.tick(b.tick(a.tick(x, fused), fused), fused)
+            left[i] = y.lane(0)
+            if stereo { right[i] = y.lane(1) }
+        }
+        a.store(mut state, stereo)
+        b.store(mut state, stereo)
+        c.store(mut state, stereo)
+        next += 3
+    }
+    for j in next..active.len() {
+        let b = Biquad.load(coeff, state, active[j])
+        for i in 0..left.len() {
+            let r = if stereo { right[i] } else { 0.0 }
+            let x = std.simd.f32x2.from_array([left[i], r])
+            let y = b.tick(x, fused)
+            left[i] = y.lane(0)
+            if stereo { right[i] = y.lane(1) }
+        }
+        b.store(mut state, stereo)
+    }
+    1
+}
