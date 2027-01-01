@@ -36,6 +36,9 @@ PluginHeader::PluginHeader(Services& services)
       logo_(std::make_unique<LogoLink>()),
       presetBar_(services),
       tuner_(custom_icons::kTuningFork, 28, 18) {
+  if (services.phone)
+    for (auto* button : {&tuner_, &undo_, &redo_})
+      button->setSize(design::kPhoneButton, design::kPhoneButton);
   addAndMakeVisible(*logo_);
   addAndMakeVisible(presetBar_);
 
@@ -141,12 +144,13 @@ void PluginHeader::resized() {
   tools_.setBounds(getLocalBounds());  // placed in header coordinates, then fitted
 
   // Right group, laid out from the right edge: account · undo/redo · tuner ·
-  // stereo · presets, 40px apart (16px inside the undo/redo pair).
-  int x = place(account_, area.getRight()) - kGroupGap;
+  // stereo · presets. Keep the undo/redo pair together.
+  const int gap = services_.phone ? 24 : kGroupGap;
+  int x = place(account_, area.getRight()) - gap;
   x = place(redo_, x) - kPairGap;
-  x = place(undo_, x) - kGroupGap;
-  x = place(tuner_, x) - kGroupGap;
-  x = place(stereo_, x) - kGroupGap;
+  x = place(undo_, x) - gap;
+  x = place(tuner_, x) - gap;
+  x = place(stereo_, x) - gap;
   tools_.fitToChildren();
   place(presetBar_, x);
 }

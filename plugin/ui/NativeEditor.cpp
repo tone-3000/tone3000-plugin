@@ -2,6 +2,10 @@
 
 #include <cmath>
 
+#if JUCE_ANDROID
+#include <android/api-level.h>
+#endif
+
 #include "core/Fonts.h"
 
 namespace t3k::ui {
@@ -24,6 +28,16 @@ juce::String rendererName(const juce::ComponentPeer& peer) {
 }
 
 using Wrapper = juce::AudioProcessor::WrapperType;
+
+design::Layout screenLayout() {
+#if JUCE_ANDROID
+  if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()) {
+    const auto bounds = display->logicalBounds.toNearestInt();
+    return design::androidLayout(bounds.getWidth(), bounds.getHeight());
+  }
+#endif
+  return design::Layout::regular;
+}
 
 // The build's TONE3000 configuration, plus what this process can do about
 // signing in: the iOS AUv3 has no browser (nor a sheet to present), so it
@@ -92,7 +106,7 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
       backend_(owner, *this),
       prefs_(&prefsFile_->file, &prefsFile_->lock),
       session_(backend_, prefs_, http_, sessionConfig(owner.wrapperType)),
-      services_(backend_, session_, *this, prefs_),
+      services_(backend_, session_, *this, prefs_, config::kUpdateNoticeEnabled, screenLayout()),
       root_(services_) {
   // Dark-theme every JUCE-drawn surface outside the root (standalone audio
   // settings dialog etc.). SharedResourcePointer keeps one instance across
@@ -112,6 +126,10 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
     // host resize request, no persisted size. The kiosk window hands us its
     // bounds and the root fits into them (see fitRoot): the 4:3 screen
     // stretches the column by what it has over the design box.
+    if (design::kAndroid) {
+      services_.clock.addListener(this);
+      tick();
+    }
     setSize(design::kWidth, minDesignHeight());
     setResizable(false, false);
     // An instrument on a stand: the screen stays lit while the app is open.
@@ -134,6 +152,7 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
 }
 
 NativeEditor::~NativeEditor() {
+  if (design::kAndroid && kiosk_) services_.clock.removeListener(this);
   stopTimer();
   if (kiosk_) juce::Desktop::setScreenSaverEnabled(true);
 }
@@ -200,7 +219,48 @@ void NativeEditor::setExtraContentHeight(int total, int persistent) {
   fitRoot();
 }
 
+// A half turn can move the camera cutout without resizing the editor.
+// Reuse the visible UI clock and only refit when Android changes the insets.
+void NativeEditor::tick() {
+  const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+  if (display == nullptr) return;
+  const auto insets = display->safeAreaInsets;
+#if JUCE_ANDROID
+  // Keep the editor still when the keyboard brings back the navigation bar.
+  if (display->keyboardInsets.getBottom() > 0) return;
+  if (lastReportedInsets_ == insets) return;
+  // On Android 9 and 10 JUCE includes the keyboard in the bottom inset.
+  // The stable system bar excludes it, even while focus is changing.
+  static const bool legacyInsets = android_get_device_api_level() < 30;
+  bool keyboardVisible = false;
+  if (legacyInsets && insets.getBottom() > 0) {
+    auto* peer = getPeer();
+    if (peer == nullptr || peer->getNativeHandle() == nullptr) return;
+    auto* env = juce::getEnv();
+    auto view = static_cast<jobject>(peer->getNativeHandle());
+    const juce::LocalRef window{env->CallObjectMethod(view, juce::AndroidView.getRootWindowInsets)};
+    if (juce::jniCheckHasExceptionOccurredAndClear() || window == nullptr) return;
+    const juce::LocalRef type{env->GetObjectClass(window)};
+    if (juce::jniCheckHasExceptionOccurredAndClear() || type == nullptr) return;
+    const auto stableBottom = env->GetMethodID(type, "getStableInsetBottom", "()I");
+    if (juce::jniCheckHasExceptionOccurredAndClear() || stableBottom == nullptr) return;
+    const int pixels = env->CallIntMethod(window, stableBottom);
+    if (juce::jniCheckHasExceptionOccurredAndClear()) return;
+    keyboardVisible = insets.getBottom() > juce::roundToInt(pixels / display->scale);
+  }
+  lastReportedInsets_ = insets;
+  if (keyboardVisible) return;
+#endif
+  if (androidInsets_ == insets) return;
+  androidInsets_ = insets;
+  if (getWidth() > 0) fitRoot();
+}
+
 void NativeEditor::fitRoot() {
+  if (design::kAndroid && kiosk_) {
+    root_.fitAndroid(androidInsets_.subtractedFrom(getLocalBounds()));
+    return;
+  }
   auto fit = design::fit(getWidth(), getHeight(), minDesignHeight());
   if (fit.scale < currentScale() - 1e-6) {
     // The box is taller than the window allows. Hold the width-driven scale

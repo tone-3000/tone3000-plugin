@@ -77,6 +77,7 @@ void BlockDetail::sync() {
     card_->onInfoVisible = [this](bool open) {
       infoOpen_ = open;
       layout();
+      if (services_.phone) scroller_->setViewPosition(0, 0);
     };
     card_->addComponentListener(this);
     column_.addAndMakeVisible(*card_);
@@ -94,15 +95,14 @@ void BlockDetail::layout() {
   const int x = (getWidth() - BlockCard::kWidth) / 2;
   // The back link keeps its place under the header; the card fills the
   // design column exactly, so a stretched column (PluginRoot::setStretch)
-  // centres it in the room below the link. Info view: the pads live in the
-  // scroll content; otherwise the column is pinned under the shared pad and
-  // never scrolls.
+  // centres it below the link. On a phone the card itself may need to scroll.
   back_->setTopLeftPosition(x, kPadY);
   const int cardTop = back_->getBottom() + kBackGap;
   const int room = getHeight() - cardTop - kPadY - card_->getHeight();
   card_->setTopLeftPosition(x, cardTop + std::max(0, room) / 2);
-  column_.setSize(getWidth(), infoOpen_ ? std::max(card_->getBottom() + kPadY, getHeight()) : getHeight());
-  if (!infoOpen_) scroller_->setViewPosition(0, 0);
+  const bool scroll = infoOpen_ || (services_.phone && room < 0);
+  column_.setSize(getWidth(), scroll ? std::max(card_->getBottom() + kPadY, getHeight()) : getHeight());
+  if (!scroll) scroller_->setViewPosition(0, 0);
 }
 
 }  // namespace t3k::ui

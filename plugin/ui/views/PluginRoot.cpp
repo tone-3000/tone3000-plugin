@@ -4,6 +4,7 @@
 #include "core/Help.h"
 #include "core/NoDefaultFocus.h"
 #include "core/Theme.h"
+#include "core/WindowFit.h"
 #include "widgets/Accessible.h"
 #include "widgets/AccessibleGroup.h"
 
@@ -324,6 +325,17 @@ void PluginRoot::updateChromeHeight() {
   services_.shell.setExtraContentHeight(bannerExtra + hintExtra, hintExtra);
 }
 
+void PluginRoot::fitAndroid(juce::Rectangle<int> area) {
+  if (area.isEmpty()) return;
+  const auto fit = design::fit(area.getWidth(), area.getHeight(), designHeight() - stretch_);
+  setStretch(fit.stretch);
+  // JUCE scales the component position too. Apply the inset after scaling.
+  const float scale = static_cast<float>(fit.scale);
+  const float x = area.getX() + (area.getWidth() - design::kWidth * scale) * 0.5f;
+  setTransform(juce::AffineTransform::scale(scale).translated(x, static_cast<float>(area.getY())));
+  services_.zoom.set(fit.scale);
+}
+
 void PluginRoot::setStretch(int px) {
   px = juce::jlimit(0, design::kMaxStretch, px);
   if (px == stretch_) return;
@@ -334,7 +346,7 @@ void PluginRoot::setStretch(int px) {
 void PluginRoot::applyDesignSize() {
   const int hintExtra = hintsVisible_ ? design::kHintHeight : 0;
   const int bannerExtra = bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0;
-  setSize(design::kWidth, design::kHeight + stretch_ + bannerExtra + hintExtra);
+  setSize(design::kWidth, services_.coreHeight() + stretch_ + bannerExtra + hintExtra);
 }
 
 // Banner choreography
@@ -733,7 +745,7 @@ void PluginRoot::resized() {
   const int slotH = bannerPhase_ == BannerPhase::shown ? AppBanner::kHeight : 0;
   banner_.setBounds(0, 0, design::kWidth, AppBanner::kHeight);
   const int hintH = hintsVisible_ ? design::kHintHeight : 0;
-  const int coreH = design::kHeight + stretch_;
+  const int coreH = services_.coreHeight() + stretch_;
   auto column = juce::Rectangle<int>(0, slotH, design::kWidth, coreH + hintH);
   if (hintsVisible_) hintBar_.setBounds(column.removeFromBottom(hintH));
   header_.setBounds(column.removeFromTop(PluginHeader::kHeight));

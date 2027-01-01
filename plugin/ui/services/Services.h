@@ -29,6 +29,7 @@
 #include "UpdateCheck.h"
 #include "Zoom.h"
 #include "backend/Backend.h"
+#include "core/Design.h"
 
 namespace t3k::ui {
 
@@ -47,12 +48,14 @@ public:
   // `prefs` outlives the services (the session persists its tokens there,
   // so the editor owns it first). `updateNotice` is the build's
   // T3K_UPDATE_NOTICE unless a shell (the testbed) decides otherwise.
-  Services(Backend& b, ToneSession& t, Shell& s, UiPrefs& p, bool updateNotice = config::kUpdateNoticeEnabled)
+  Services(Backend& b, ToneSession& t, Shell& s, UiPrefs& p, bool updateNotice = config::kUpdateNoticeEnabled,
+           design::Layout layout = design::Layout::regular)
       : backend(b),
         session(t),
         shell(s),
         prefs(p),
-        hints(prefs),
+        phone(layout == design::Layout::phone),
+        hints(prefs, !phone),
         chain(b, clock),
         meters(b, clock),
         presets(b, chain),
@@ -73,6 +76,8 @@ public:
   ToneSession& session;
   Shell& shell;
   UiPrefs& prefs;
+  const bool phone;
+  int coreHeight() const { return phone ? design::kPhoneHeight : design::kHeight; }
   UiClock clock;  // before the stores and feeds that subscribe to it
   HintBus hints;
   ChainStore chain;

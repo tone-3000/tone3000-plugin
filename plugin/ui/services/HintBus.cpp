@@ -2,7 +2,7 @@
 
 namespace t3k::ui {
 
-HintBus::HintBus(UiPrefs& prefs) : prefs_(prefs) {}
+HintBus::HintBus(UiPrefs& prefs, bool defaultEnabled) : prefs_(prefs), defaultEnabled_(defaultEnabled) {}
 
 void HintBus::setHover(const juce::String& text) {
   if (hover_ == text) return;

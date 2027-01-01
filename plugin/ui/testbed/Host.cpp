@@ -60,11 +60,11 @@ juce::Image placeholderImage(const juce::String& key) {
 
 juce::File fixturesDir() { return juce::File(T3K_TESTBED_FIXTURES); }
 
-ScaledHost::ScaledHost(Backend& backend, const Scenario& scenario, const juce::var& fixtures)
+ScaledHost::ScaledHost(Backend& backend, const Scenario& scenario, const juce::var& fixtures, design::Layout layout)
     : zoom_(scenario.zoom()),
       stretch_(scenario.stretch()),
       session(scenario.data, fixtures),
-      services(backend, session, *this, prefs, /*updateNotice=*/true) {
+      services(backend, session, *this, prefs, /*updateNotice=*/true, layout) {
   seedPrefs(prefs, scenario, fixtures);
   // Artwork comes from fixtures/img (real gear photos) instead of the
   // network, and every fetch fails under `imagesOffline`.
@@ -84,11 +84,15 @@ ScaledHost::ScaledHost(Backend& backend, const Scenario& scenario, const juce::v
   resized();  // the root's chrome report already sized us; fit it now that it exists
 }
 
-int ScaledHost::minDesignHeight() const { return design::kHeight + chrome_; }
+int ScaledHost::minDesignHeight() const { return services.coreHeight() + chrome_; }
 
 void ScaledHost::setExtraContentHeight(int total, int) {
   chrome_ = total;
   bounds_.setMinDesignHeight(minDesignHeight());
+  if (services.phone) {
+    resized();
+    return;
+  }
   // Grow by the strip, keeping scale and stretch (NativeEditor's desktop
   // path). Before the root exists its constructor is reporting; the
   // constructor sizes us after.
@@ -105,6 +109,10 @@ void ScaledHost::setExtraContentHeight(int total, int) {
 
 void ScaledHost::resized() {
   if (root == nullptr) return;
+  if (services.phone) {
+    root->fitAndroid(getLocalBounds());
+    return;
+  }
   const auto fit = design::fit(getWidth(), getHeight(), minDesignHeight());
   root->setStretch(fit.stretch);
   root->setTransform(juce::AffineTransform::scale(static_cast<float>(fit.scale)));

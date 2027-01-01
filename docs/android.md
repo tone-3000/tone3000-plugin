@@ -1,15 +1,18 @@
-# Android (tablet) build
+# Android build
 
-The Standalone app on Android tablets: the same C++, the same JUCE UI and the
-same DSP as every other platform, with the iPad app as the reference for how
-it behaves. Android code is gated `#if JUCE_ANDROID`; the UI's touch
-ergonomics come from `design::kCoarsePointer` (on for iOS and Android, see
-`docs/ios.md` § Touch adaptation), and the editor takes the iPad's fixed
-full-screen path (`NativeEditor`'s kiosk mode).
+The Standalone app on Android tablets and phones: the same C++, the same JUCE
+UI and the same DSP as every other platform, with the iPad app as the
+reference for how it behaves. Android code is gated `#if JUCE_ANDROID`; the
+UI's touch ergonomics come from `design::kCoarsePointer` (on for iOS and
+Android, see `docs/ios.md` § Touch adaptation), and the editor takes the
+iPad's fixed full-screen path (`NativeEditor`'s kiosk mode).
 
-- Android 10 (API 29) and later, arm64-v8a.
-- Tablets only (`supports-screens` excludes small and normal screens), as the
-  iPad app is iPad only.
+- Android 9 (API 28) and later, arm64-v8a.
+- Tablets and phones (`supports-screens` excludes small screens). On displays
+  with a short edge below 600 dp, the chain is shorter, the preset controls
+  are larger and block details scroll. Hints start off on phones. You can
+  turn them on in Settings. The editor picks its layout when it opens. On a
+  foldable, reopen the app to switch layouts after folding or unfolding.
 - Landscape, either way up (`sensorLandscape`). The app targets API 36 and
   sets `PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY`, without which large
   screens ignore the orientation lock.
@@ -80,6 +83,19 @@ restarts).
 ./script/android-dev.sh pair <ip>:<pairing port> <code>
 ./script/android-dev.sh connect <ip>:<port>
 ```
+
+### Microphone permission
+
+On a fresh install with no USB interface, deny microphone access. The editor
+should open without a second prompt and report no input. Exit with Back,
+reopen the app and grant access. Check that the default input opens without
+selecting a device in Settings. Change the buffer size and verify that it
+survives another launch.
+
+Repeat with a new test profile, this time changing the buffer size while
+access is denied. Grant access on the next launch. Both the input and the
+selected buffer should be active. Select **No input device** and relaunch.
+The app should keep that choice.
 
 ## How the build fits together
 

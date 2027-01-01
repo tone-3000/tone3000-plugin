@@ -23,6 +23,15 @@ inline constexpr int kWidth = 1024;
 // header and the content below them centres in the room.
 inline constexpr int kHeight = 578;
 
+// Keep the full-width header and faceplate. A phone has less vertical
+// room for the chain, even in landscape.
+enum class Layout { regular, phone };
+inline constexpr int kPhoneHeight = 488;
+inline constexpr int kPhoneButton = 52;
+inline constexpr Layout androidLayout(int width, int height) {
+  return width > 0 && height > 0 && (width < 600 || height < 600) ? Layout::phone : Layout::regular;
+}
+
 // Chrome strips that grow the window instead of squishing the core.
 inline constexpr int kBannerHeight = 44;   // AppBanner.tsx
 inline constexpr int kHintHeight = 36;     // HintBar.tsx
@@ -31,6 +40,7 @@ inline constexpr int kPlateHeight = 108;   // Faceplate.tsx
 // The main screen's column between header and faceplate at kHeight (the
 // chain gallery's and block detail's room before any stretch).
 inline constexpr int kColumnHeight = kHeight - kHeaderHeight - kPlateHeight;
+inline constexpr int kPhoneColumnHeight = kPhoneHeight - kHeaderHeight - kPlateHeight;
 
 // Editor window scale range: the width picks the scale, 1x to 2x.
 inline constexpr double kMaxScale = 2.0;

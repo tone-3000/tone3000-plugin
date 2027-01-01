@@ -23,7 +23,8 @@ juce::File fixturesDir();
 
 class ScaledHost : public juce::Component, public Shell {
 public:
-  ScaledHost(Backend& backend, const Scenario& scenario, const juce::var& fixtures);
+  ScaledHost(Backend& backend, const Scenario& scenario, const juce::var& fixtures,
+             design::Layout layout = design::Layout::regular);
 
   PluginRoot& pluginRoot() { return *root; }
   // The resize policy for a window around us (TestbedWindow), tracking the

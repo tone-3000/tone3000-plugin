@@ -16,11 +16,10 @@
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <!-- Tablets only, as the iPad app is iPad only: the faceplate is not
-         sized for a phone. -->
+    <!-- Normal-size phones use the compact landscape layout. -->
     <supports-screens
         android:smallScreens="false"
-        android:normalScreens="false"
+        android:normalScreens="true"
         android:largeScreens="true"
         android:xlargeScreens="true" />
 

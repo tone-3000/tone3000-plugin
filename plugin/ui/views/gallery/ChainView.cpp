@@ -136,7 +136,7 @@ ChainView::ChainView(Services& services)
 
 ChainView::~ChainView() { services_.chain.removeListener(this); }
 
-int ChainView::tileSize() const { return gallery::tileSize(stereo()); }
+int ChainView::tileSize() const { return gallery::tileSize(stereo(), services_.phone); }
 
 // State
 void ChainView::chainChanged(const ChainState&) { syncFromNative(); }
