@@ -975,6 +975,25 @@ bool TONE3000Processor::retryModelLoad(const std::string& blockId) {
   return true;
 }
 
+// The choice may have changed during a download or build. Retier the private
+// engine off the lock, before muting the old one. Apply still checks for a
+// change during the fade.
+void TONE3000Processor::updatePreparedTier(const std::string& blockId, int modelId,
+                                           PreparedBlockModel& prepared) {
+  if (!prepared.namEngine)
+    return;
+  double size;
+  {
+    juce::ScopedLock lock(chainMutex);
+    const auto* block = findBlockById(blockId);
+    if (!block || block->activeModelId != modelId)
+      return;
+    size = block->namSlimSize;
+  }
+  if (prepared.namEngine->needsTierSwitch(size))
+    prepared.success = prepared.namEngine->setSlimmableSize(size);
+}
+
 void TONE3000Processor::loadToneInBackground(const std::string& blockId, int firstModelId,
                                              const juce::String& modelUrl,
                                              const juce::String& modelName, ChainBlockType type) {
@@ -1005,6 +1024,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
   }
 
   PreparedBlockModel prepared = prepareBlockModelOffThread(type, modelData, filename, namSlimSize);
+  updatePreparedTier(blockId, firstModelId, prepared);
   const bool applied = prepared.success;
 
   // A swapped tone's previous engine may still be audibly processing; let
@@ -1023,7 +1043,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
       return;
     }
 
-    if (!applied)
+    if (!applied && !prepared.namEngine)
       block->modelCache.erase(firstModelId);
 
     if (block->activeModelId != firstModelId) {
@@ -1104,6 +1124,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
 
   PreparedBlockModel prepared =
       prepareBlockModelOffThread(blockTypeForPrepare, modelData, filename, namSlimSize);
+  updatePreparedTier(blockId, modelId, prepared);
   const bool applied = prepared.success;
 
   // The outgoing model keeps processing until this moment; fade it out on
@@ -1124,7 +1145,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     }
 
     // States saved before the HTTP status check carry cached error bodies.
-    if (!applied)
+    if (!applied && !prepared.namEngine)
       block->modelCache.erase(modelId);
     else if (needsFetch)
       block->modelCache[modelId] = modelData;
@@ -1778,8 +1799,7 @@ bool TONE3000Processor::setBlockParam(const std::string& blockId, const juce::St
 bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slimSize) {
   slimSize = juce::jlimit(0.0, 1.0, slimSize);
 
-  // Cheap early-out first: no fade (and no history entry) when nothing
-  // changes.
+  NamEngine::TierChange tier;
   {
     juce::ScopedLock lock(chainMutex);
     const ChainBlock* block = findBlockById(blockId);
@@ -1789,13 +1809,14 @@ bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slim
     }
     if (block->namSlimSize == slimSize)
       return true;
+    if (block->namEngine)
+      tier = block->namEngine->planTier(slimSize);
   }
 
-  // Retiering swaps the running engine's weights discontinuously and can
-  // prewarm the new submodel while holding chainMutex, so mute-splice like
-  // a structural edit; the fade keeps the audio thread off the lock (see
-  // processBlock's try-lock) while the swap runs.
-  ChainEditFade editFade(*this);
+  // Build before requesting the fade. The old bank dies after lock release.
+  if (!tier.prepare())
+    return false;
+  ChainEditFade editFade(*this, kSwitchFadeSeconds);
   juce::ScopedLock lock(chainMutex);
 
   ChainBlock* block = findBlockById(blockId);
@@ -1804,13 +1825,13 @@ bool TONE3000Processor::setBlockSlimSize(const std::string& blockId, double slim
   if (block->namSlimSize == slimSize)
     return true;
 
+  // Change the whole bank before committing the size. History serializes
+  // the block's old size, not the live DSP. A pending load checks it again.
+  if (block->namEngine && !block->namEngine->setSlimmableSize(slimSize, &tier) &&
+      !block->namEngine->setSlimmableSize(slimSize))
+    return false;
   pushChainHistory();
   block->namSlimSize = slimSize;
-  // A still-loading block only records the size here: the in-flight prepare
-  // read the old value, and applyPreparedModelToChainBlock re-asserts the
-  // block's size when that engine lands.
-  if (block->namEngine != nullptr)
-    block->namEngine->setSlimmableSize(slimSize);
 
   bumpChainRevision();
   return true;

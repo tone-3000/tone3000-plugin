@@ -220,8 +220,20 @@ void TONE3000Processor::applyBlockSettings(ChainBlock& block, const juce::ValueT
   // under the chain-edit fade, so a real retier splices in silently.
   block.namSlimSize =
       juce::jlimit(0.0, 1.0, static_cast<double>(blockState.getProperty("slimSize", 0.0)));
-  if (block.namEngine != nullptr)
-    block.namEngine->setSlimmableSize(block.namSlimSize);
+  NamEngine::TierChange* tier = nullptr;
+  if (stagedEngines) {
+    auto it = stagedEngines->find(block.id);
+    if (it != stagedEngines->end())
+      tier = &it->second.tier;  // already checked under this lock by applyPreset
+  }
+  // A swap keeps the outgoing engine live until its replacement arrives.
+  // Only a retained engine may override the incoming model's requested size.
+  if (block.loaded && !block.modelLoading && block.namEngine &&
+      block.activeModelId == static_cast<int>(blockState.getProperty("activeModelId", 0)) &&
+      !block.namEngine->setSlimmableSize(block.namSlimSize, tier)) {
+    block.namSlimSize = block.namEngine->getSlimmableSize();
+    juce::Logger::writeToLog("[Restore] Could not apply the new A2 size. Kept the previous size.");
+  }
 
   if (block.type != ChainBlockType::INSERT) {
     // A missing Eq child restores as flat. The restored bands are then

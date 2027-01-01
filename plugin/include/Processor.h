@@ -267,6 +267,11 @@ public:
                             ChainBlockType type);
   void switchModelInBackground(const std::string& blockId, int modelId, 
                                const juce::String& modelUrl, const juce::String& modelName);
+#ifdef T3K_TEST_FILES_DIR
+  std::function<void()> onNamPreparedForTesting;
+  std::function<void()> onPresetFadeForTesting;
+  std::atomic<int> wetSwapFadesForTesting{0};
+#endif
 
   // Chain state for the UI. `knownRevision` is the last revision the caller
   // saw (-1 for "give me everything"); when the chain hasn't changed since,
@@ -709,6 +714,7 @@ private:
       lock). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
                                                 const juce::String& filename, double namSlimSize);
+  void updatePreparedTier(const std::string& blockId, int modelId, PreparedBlockModel& prepared);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The
@@ -1199,6 +1205,7 @@ private:
   // the identity it was built against, the bytes to build from, and the
   // result once built.
   struct StagedEngine {
+    NamEngine::TierChange tier;
     ChainBlockType type = ChainBlockType::NAM;
     int toneId = 0;
     int modelId = 0;
@@ -1219,16 +1226,18 @@ private:
       bytes in hand (embedded in the preset, or cached on the live block),
       following reconcileChainFromTree's reuse rule. Blocks whose bytes need
       a network fetch are left to the restore, which loads them under the
-      mute. Call with chainMutex held. */
-  std::map<std::string, StagedEngine> planStagedEngines(const juce::ValueTree& snapshot) const;
+      mute. When checking a staged preset, return only missing or stale
+      plans for retained A2 engines. Call with chainMutex held. */
+  std::map<std::string, StagedEngine> planStagedEngines(
+      const juce::ValueTree& snapshot, const StagedPreset* staged = nullptr) const;
   /** Stage job: build every planned engine, then hand the preset to the
       message thread (handleAsyncUpdate) for the splice. */
   void buildStagedPreset(const std::shared_ptr<StagedPreset>& staged);
   /** The splice: mute over the switch ramp, restore the chain (installing
       `staged`'s engines where it has them), set the faceplate parameters,
       release. Message thread. */
-  void applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
-                   StagedPreset* staged = nullptr);
+  bool applyPreset(const juce::String& presetId, const juce::ValueTree& preset,
+                   StagedPreset* staged);
   /** Restore hook (reconcileChainFromTree): install the engine staged for
       `block`. False when none fits, and the block loads in the background. */
   bool installStagedEngine(ChainBlock& block);

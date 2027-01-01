@@ -388,9 +388,8 @@ void BlockCard::syncHeader() {
           std::vector<SegmentedText::Cell>{{"LITE", help::Key::blockSize}, {"FULL", help::Key::blockSize}},
           SegmentedText::selection());
       size_->onCellClick = [this](int index) {
-        slimFull_ = index == 1;
-        services_.chain.setBlockSlimSize(block_.blockId, slimFull_ ? kSlimSizeFull : kSlimSizeLite);
-        syncHeader();
+        // The store refresh selects the new size only if the bank was built.
+        services_.chain.setBlockSlimSize(block_.blockId, index == 1 ? kSlimSizeFull : kSlimSizeLite);
       };
     } else if (wantCells == 1) {
       // Styled like the toggle's unselected side, locked; its hint points at
