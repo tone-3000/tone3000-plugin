@@ -6,6 +6,7 @@
 #include "Processor.h"
 #include <algorithm>
 #include <limits>
+#include <unordered_map>
 
 namespace presetfile = t3k::presetfile;
 
@@ -304,9 +305,14 @@ std::vector<PresetManager::Entry> PresetManager::entries() const {
   // missing/empty order file leaves the name ordering untouched.
   const juce::StringArray order = readOrder();
   if (!order.isEmpty()) {
-    auto rank = [&order](const Entry& entry) {
-      const int index = order.indexOf(entry.info.id);
-      return index < 0 ? std::numeric_limits<int>::max() : index;
+    std::unordered_map<juce::String, int> ranks;
+    ranks.reserve(static_cast<size_t>(order.size()));
+    for (int i = 0; i < order.size(); ++i)
+      ranks.try_emplace(order[i], i);  // The first occurrence of an id wins.
+
+    auto rank = [&ranks](const Entry& entry) {
+      const auto it = ranks.find(entry.info.id);
+      return it == ranks.end() ? std::numeric_limits<int>::max() : it->second;
     };
     std::stable_sort(presets.begin(), presets.end(), [&](const Entry& a, const Entry& b) {
       if (a.info.factory != b.info.factory)

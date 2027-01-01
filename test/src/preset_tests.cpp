@@ -227,6 +227,31 @@ TEST(PresetManagerTest, MovePersistsOrderWithinTheUserSection) {
   EXPECT_FALSE(fresh.move(a.id, -1));
 }
 
+TEST(PresetManagerTest, CustomOrderUsesFirstExactMatchWithinEachSection) {
+  TempPresetDir tmp;
+  const auto factory = tmp.dir.getChildFile("Factory");
+  writeRawPreset(tmp.dir.getChildFile(withExt("lead")), "Lead");
+  writeRawPreset(tmp.dir.getChildFile(withExt("clean")), "Clean");
+  writeRawPreset(tmp.dir.getChildFile(withExt("new")), "Alpha");
+  writeRawPreset(tmp.dir.getChildFile(withExt("extra")), "Beta");
+  writeRawPreset(factory.getChildFile(withExt("extra")), "Extra");
+  writeRawPreset(factory.getChildFile(withExt("clean")), "Clean");
+
+  // The repeated lead must stay ahead of clean. Neither the stale nor the
+  // wrong-case id should disturb the unlisted presets' display-name order.
+  ASSERT_TRUE(tmp.dir.getChildFile("order.json").replaceWithText(
+      R"(["factory:extra","user:EXTRA","user:lead","user:gone","user:clean","user:lead"])"));
+
+  const auto presets = PresetManager(tmp.dir).list();
+  ASSERT_EQ(presets.size(), 6u);
+  EXPECT_EQ(presets[0].id, juce::String("user:lead"));
+  EXPECT_EQ(presets[1].id, juce::String("user:clean"));
+  EXPECT_EQ(presets[2].id, juce::String("user:new"));
+  EXPECT_EQ(presets[3].id, juce::String("user:extra"));
+  EXPECT_EQ(presets[4].id, juce::String("factory:extra"));
+  EXPECT_EQ(presets[5].id, juce::String("factory:clean"));
+}
+
 TEST(PresetManagerTest, MoveShiftsByDeltaWithinTheSection) {
   TempPresetDir tmp;
   PresetManager mgr(tmp.dir);
