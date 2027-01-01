@@ -1734,6 +1734,15 @@
    "hasDrive": true
   },
   {
+   "id": "main-gain-link",
+   "base": "main-detail",
+   "section": "main",
+   "title": "Gain Link on the block detail card",
+   "description": "Enable Gain Link and type 6 dB for In. Out moves to -6 dB.",
+   "hasDrive": true,
+   "settle": 150
+  },
+  {
    "id": "main-detail-local",
    "section": "main",
    "title": "Block detail card, local file",

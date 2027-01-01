@@ -126,6 +126,10 @@ juce::Rectangle<int> Knob::labelBounds() const {
 
 void Knob::setValue(float normalised) {
   if (dragging_ || wheelActive_) return;  // the pointer owns the value mid-gesture
+  setLinkedValue(normalised);
+}
+
+void Knob::setLinkedValue(float normalised) {
   const float v = juce::jlimit(options_.min, options_.max, normalised);
   live_ = emitted_ = v;
   if (juce::exactlyEqual(v, value_)) return;
@@ -395,10 +399,10 @@ bool Knob::keyPressed(const juce::KeyPress& key) {
   const float step = options_.steps ? (options_.max - options_.min) / static_cast<float>(*options_.steps - 1)
                      : key.getModifiers().isShiftDown() ? kKeyStep / kFineFactor
                                                         : kKeyStep;
-  if (key.isKeyCode(KP::upKey) || key.isKeyCode(KP::rightKey)) {
-    nudgeTo(live_ + step);
-  } else if (key.isKeyCode(KP::downKey) || key.isKeyCode(KP::leftKey)) {
-    nudgeTo(live_ - step);
+  const bool increase = key.isKeyCode(KP::upKey) || key.isKeyCode(KP::rightKey);
+  if (increase || key.isKeyCode(KP::downKey) || key.isKeyCode(KP::leftKey)) {
+    const juce::ScopedValueSetter<bool> nudge(arrowNudge_, true);
+    nudgeTo(live_ + (increase ? step : -step));
   } else if (key.isKeyCode(KP::homeKey)) {
     nudgeTo(options_.min);
   } else if (key.isKeyCode(KP::endKey)) {
@@ -469,6 +473,12 @@ std::unique_ptr<juce::AccessibilityHandler> Knob::createAccessibilityHandler() {
 }
 
 // Readout / editor
+void Knob::showValueBriefly() {
+  if (dragging_ || wheelActive_) return;
+  setReadoutVisible(true);
+  readoutTimer_.start(kKeyReadoutMs, [this] { setReadoutVisible(false); });
+}
+
 void Knob::setReadoutVisible(bool show) {
   if (readoutVisible_ == show) return;
   readoutVisible_ = show;

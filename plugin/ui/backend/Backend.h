@@ -85,7 +85,8 @@ public:
   virtual void persistParamAsMachineDefault(const juce::String& id) = 0;
 
   // Per-block params / EQ / spectrum
-  virtual bool setBlockParam(const std::string& blockId, const juce::String& param, double value) = 0;
+  virtual bool setBlockParam(const std::string& blockId, const juce::String& param, double value,
+                             const juce::String& gestureId) = 0;
   virtual bool setBlockSlimSize(const std::string& blockId, double slimSize) = 0;
   virtual bool setBlockIrStereo(const std::string& blockId, bool stereo) = 0;
   virtual bool setBlockEqBand(const std::string& blockId, int bandIndex, const juce::var& band) = 0;

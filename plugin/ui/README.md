@@ -91,6 +91,21 @@ capture table flags ids whose drive is missing. The fixtures are the
 testbed's own and are edited in place (`fixtures/img` holds the artwork the
 mock image host serves).
 
+### Block gain link
+
+The chain icon beside **In** links the two gain controls for that block.
+It starts off. Turning it on keeps both settings where they are. Raising
+**In** by 6 dB then lowers **Out** by 6 dB. Both controls stop at ±24 dB.
+You can still adjust **Out** independently. The next input change starts
+from that trim. This compensates for the gain change, though a nonlinear
+model or a dry/wet blend can still change the perceived loudness.
+
+Click the icon or focus it with Tab and press Enter. Drag, scroll, type a
+value, use the arrow keys or reset **In** to move both controls. Undo
+restores both values together. The link setting travels with the preset.
+Compare `main-detail` and `main-gain-link` in the testbed to see the same
+block before and after the edit.
+
 ### Visual regression
 
 Captures are compared against captures, before a change and after it:

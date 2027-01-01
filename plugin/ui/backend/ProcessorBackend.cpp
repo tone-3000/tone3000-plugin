@@ -128,8 +128,8 @@ void ProcessorBackend::persistParamAsMachineDefault(const juce::String& id) {
 
 // Per-block params / EQ / spectrum
 bool ProcessorBackend::setBlockParam(const std::string& blockId, const juce::String& param,
-                                     double value) {
-  return processor_.setBlockParam(blockId, param, value);
+                                     double value, const juce::String& gestureId) {
+  return processor_.setBlockParam(blockId, param, value, gestureId);
 }
 bool ProcessorBackend::setBlockSlimSize(const std::string& blockId, double slimSize) {
   return processor_.setBlockSlimSize(blockId, slimSize);

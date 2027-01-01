@@ -30,14 +30,18 @@ public:
   bool canUndo() const noexcept { return !undoStack.empty(); }
   bool canRedo() const noexcept { return !redoStack.empty(); }
 
+  bool isCurrentGesture(const juce::String& key) const {
+    return key.isNotEmpty() && !undoStack.empty() && redoStack.empty() && undoStack.back().key == key;
+  }
+
   /** True when this mutation continues the gesture already captured on top of
       the undo stack; the caller should skip snapshotting entirely. */
   bool shouldCoalesce(const juce::String& key) {
-    if (key.isEmpty() || undoStack.empty() || !redoStack.empty())
+    if (!isCurrentGesture(key))
       return false;
     Entry& top = undoStack.back();
     const juce::int64 now = juce::Time::currentTimeMillis();
-    if (top.key != key || now - top.lastTouchMs > kCoalesceWindowMs)
+    if (now - top.lastTouchMs > kCoalesceWindowMs)
       return false;
     top.lastTouchMs = now;  // sliding window: the gesture is still going
     return true;

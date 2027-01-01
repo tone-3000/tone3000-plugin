@@ -89,8 +89,14 @@ public:
   juce::Rectangle<int> faceBounds() const;
 
   float value() const { return value_; }
+  // True during the gesture and value callbacks for an arrow-key step.
+  bool isArrowNudge() const { return arrowNudge_; }
   // External update (parameter echo); ignored mid-drag.
   void setValue(float normalised);
+  // A local linked edit also moves the starting point of an active drag or wheel burst.
+  void setLinkedValue(float normalised);
+  // Show the readout for a linked edit, without emitting a gesture.
+  void showValueBriefly();
   // Detents on or off at runtime (the pitch deck's STEP toggle). Applies to the
   // next emitted value; the owner snaps the current one if it wants to.
   void setSteps(std::optional<int> steps) { options_.steps = steps; }
@@ -153,6 +159,7 @@ private:
   float live_ = 0.0f;     // un-snapped drag accumulator
   float emitted_ = 0.0f;  // last value emitted (detent-snapped)
   bool dragging_ = false;
+  bool arrowNudge_ = false;
   // A wheel burst is a gesture too: echoes are ignored until it ends, and the
   // owner brackets one host gesture around the whole run of events.
   bool wheelActive_ = false;

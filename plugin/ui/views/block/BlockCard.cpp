@@ -227,8 +227,43 @@ void BlockCard::buildBody() {
   body_.addAndMakeVisible(outMeter_);
   body_.addChildComponent(outMeterR_);
 
-  in_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "inputGain", static_cast<double>(v)); };
-  out_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "outputGain", static_cast<double>(v)); };
+  gainLink_.onClick = [this] {
+    gainGesture_.reset();
+    block_.params.gainLinked = !gainLink_.isOn();
+    gainLink_.setOn(block_.params.gainLinked);
+    services_.chain.setBlockParam(block_.blockId, "gainLinked", block_.params.gainLinked);
+  };
+  body_.addAndMakeVisible(gainLink_);
+
+  // Drags and wheel bursts share an ID until release. Typed values and
+  // pointer resets arrive without a grab, so each gets its own undo step.
+  auto bindGain = [this](Knob& knob, juce::String& gesture, bool input) {
+    knob.onDragStateChange = [this, &knob, &gesture](bool down) {
+      if (knob.isArrowNudge()) return;
+      gesture = down && gainLink_.isOn() ? juce::Uuid().toString() : juce::String();
+    };
+    knob.onChange = [this, &knob, &gesture, input](float v) {
+      auto& params = block_.params;
+      // Repeated arrows use the processor's sliding undo window, even during a wheel burst.
+      juce::String id;
+      if (params.gainLinked && !knob.isArrowNudge())
+        id = gesture.isEmpty() ? juce::Uuid().toString() : gesture;
+      if (input && params.gainLinked) {
+        // The processor makes one atomic edit. Mirror it here while the
+        // deferred chain refresh waits for the gesture to settle.
+        params.outputGain = gainGesture_.outputFor(params.inputGain, params.outputGain, v, id);
+        out_.setLinkedValue(static_cast<float>(params.outputGain));
+        in_.showValueBriefly();
+        out_.showValueBriefly();
+      } else {
+        gainGesture_.reset();
+      }
+      (input ? params.inputGain : params.outputGain) = v;
+      services_.chain.setBlockParam(block_.blockId, input ? "inputGain" : "outputGain", static_cast<double>(v), id);
+    };
+  };
+  bindGain(in_, inputGesture_, true);
+  bindGain(out_, outputGesture_, false);
   mix_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "mix", static_cast<double>(v)); };
   for (auto* knob : {&in_, &out_, &mix_}) body_.addAndMakeVisible(*knob);
 
@@ -279,6 +314,10 @@ void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
   // A local file wears the TONE3000 tone it matches, so finding that tone
   // (or losing it at sign-out) is a tone change like any swap.
   const ChainItem block = services_.identity.shown(raw);
+  if (!juce::exactlyEqual(block.params.inputGain, block_.params.inputGain) ||
+      !juce::exactlyEqual(block.params.outputGain, block_.params.outputGain) ||
+      block.params.gainLinked != block_.params.gainLinked)
+    gainGesture_.reset();
   const bool toneChanged = block.tone.id != block_.tone.id || block.tone.local != block_.tone.local;
   block_ = block;
   namDownstream_ = namDownstream;
@@ -318,6 +357,7 @@ void BlockCard::syncFromBlock() {
   body_.setOff(!enabled_);
 
   in_.setValue(static_cast<float>(block_.params.inputGain));
+  gainLink_.setOn(block_.params.gainLinked);
   out_.setValue(static_cast<float>(block_.params.outputGain));
   mix_.setValue(static_cast<float>(block_.params.mix));
   out_.setHelpText(help::text(isNam() || block_.irLong ? help::Key::blockOut : help::Key::blockOutIr));
@@ -562,7 +602,8 @@ void BlockCard::setShowInfo(bool show) {
 void BlockCard::setBodyView() {
   const auto view = body();
   if (eqEditor_) eqEditor_->setVisible(view == Body::eq);
-  for (auto* c : std::initializer_list<juce::Component*>{&inMeter_, &outMeter_, &in_, &out_, &mix_, &selectWrap_})
+  for (auto* c : std::initializer_list<juce::Component*>{&inMeter_, &outMeter_, &in_, &gainLink_, &out_,
+                                                        &mix_, &selectWrap_})
     c->setVisible(view == Body::tone);
   normalizeWrap_.setVisible(showsNormalize());
   irImage_->setVisible(showsIrImage());
@@ -668,6 +709,7 @@ void BlockCard::layoutToneBody(juce::Rectangle<int> body) {
   outMeterR_.setCentrePosition(meterSlot.getCentre().translated(half, 0));
   // Bottom-aligned with the knob, nudged up to centre on the knob face.
   const int buttonY = bottom - theme::kIconBoxSize - (knobW - theme::kIconBoxSize) / 2;
+  gainLink_.setTopLeftPosition(x + knobW + kNormalizeGap, buttonY);
   if (normalize) {
     normalizeWrap_.setTopLeftPosition(outX, buttonY);
     normalize_.setTopLeftPosition(0, 0);
@@ -681,7 +723,8 @@ void BlockCard::layoutToneBody(juce::Rectangle<int> body) {
   // Centre column: artwork + meta on top, the picker spanning the bottom.
   const int centreX = x + knobW + kBodyGap;
   const int centreW = mixX - kBodyGap - centreX;
-  selectWrap_.setBounds(centreX, bottom - kSelectHeight, centreW, kSelectHeight);
+  const int selectX = gainLink_.getRight() + kNormalizeGap;
+  selectWrap_.setBounds(selectX, bottom - kSelectHeight, centreX + centreW - selectX, kSelectHeight);
   select_.setBounds(selectWrap_.getLocalBounds());
 
   const int metaX = centreX + kImageSize + kBodyGap;

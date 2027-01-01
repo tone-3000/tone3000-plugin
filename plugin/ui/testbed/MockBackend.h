@@ -4,10 +4,12 @@
 // screens the plugin shows, with no audio engine behind them.
 #pragma once
 
+#include <map>
 #include <memory>
 #include <vector>
 
 #include "MockSignal.h"
+#include "GainLink.h"
 #include "backend/Backend.h"
 
 namespace t3k::ui::testbed {
@@ -79,7 +81,8 @@ public:
   void persistParamAsMachineDefault(const juce::String& id) override { machineDefaults_.push_back(id); }
   const std::vector<juce::String>& machineDefaults() const { return machineDefaults_; }
 
-  bool setBlockParam(const std::string&, const juce::String&, double) override { return true; }
+  bool setBlockParam(const std::string& blockId, const juce::String& param, double value,
+                     const juce::String& gestureId) override;
   bool setBlockSlimSize(const std::string& blockId, double slimSize) override;
   bool setBlockIrStereo(const std::string& blockId, bool stereo) override;
   bool setBlockEqBand(const std::string&, int, const juce::var&) override { return true; }
@@ -167,6 +170,7 @@ private:
   std::unique_ptr<Params> params_;
 
   juce::var chain_;
+  std::map<std::string, LinkedGainGesture> gainGestures_;
   juce::var device_;
   juce::var midiMap_;
   juce::var presets_;

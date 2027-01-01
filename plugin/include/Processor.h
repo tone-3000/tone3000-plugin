@@ -278,11 +278,13 @@ public:
   // and refetches getChainState only when it moved.
   juce::uint32 getCurrentChainRevision() const;
   // Single entry point for all per-block user params. Supported params:
-  // "enabled" (0/1), "normalize" (0/1), "inputGain", "outputGain", "mix"
+  // "enabled" (0/1), "normalize" (0/1), "gainLinked" (0/1), "inputGain", "outputGain", "mix"
   // (normalized 0..1). Returns false for unknown blocks/params. Continuous
   // params defer their revision bump to the end of the gesture (see
   // deferredRevisionBump) so drag-rate calls never force full chain resyncs.
-  bool setBlockParam(const std::string& blockId, const juce::String& param, double value);
+  // A nonempty gestureId groups exactly one gesture, even across a pause.
+  bool setBlockParam(const std::string& blockId, const juce::String& param, double value,
+                     const juce::String& gestureId = {});
 
   // Per-block NAM A2 size, in NAM's slimmable-size domain (0..1, clamped;
   // 0.0 = lite, 1.0 = full; see ChainBlock::namSlimSize). Chain state like
