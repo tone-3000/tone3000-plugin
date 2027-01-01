@@ -30,6 +30,7 @@ target_sources(DspTests PRIVATE
     src/dsp_tests.cpp
     src/dual_mono_tests.cpp
     src/duplicate_tests.cpp
+    src/block_eq_tests.cpp
     src/eq_chain_rate_tests.cpp
     src/eq_post_routing_tests.cpp
     src/factory_preset_tests.cpp
