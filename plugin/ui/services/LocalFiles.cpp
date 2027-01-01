@@ -18,9 +18,18 @@ void LocalFiles::drop(const std::string& targetBlockId, const juce::StringArray&
 
 void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Component& from) {
   if (chooser_ != nullptr) return;
+  if (reading_) {
+    toast_.show("Still reading files...");
+    return;
+  }
   const bool folder = kind == Kind::folder;
 
 #if JUCE_IOS || JUCE_ANDROID
+  auto target = chain_.localToneLoader(targetBlockId);
+  if (!target) {
+    report("Wait for the rig to load and try again.");
+    return;
+  }
   // iOS and Android have no usable folder route: the document picker's
   // folder URLs (security scoped on iOS, SAF tree URIs on Android) can't be
   // enumerated, so "Load Folder" asks for the
@@ -31,13 +40,20 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
   // nothing shown, without one). The app presents it parentless and full
   // screen.
   juce::Component* parent = juce::SystemStats::isRunningInAppExtensionSandbox() ? from.getTopLevelComponent() : nullptr;
+  // Android maps the pair to WAV only. Let the loader validate both formats.
+#if JUCE_ANDROID
+  constexpr auto filter = "*";
+#else
+  constexpr auto filter = "*.nam;*.wav";
+#endif
   chooser_ = std::make_unique<juce::FileChooser>(folder ? "Load Files" : "Load File", juce::File{},
-                                                 juce::String("*.nam;*.wav"), true, false, parent);
+                                                 filter, true, false, parent);
   const int flags = juce::FileBrowserComponent::openMode |
                     juce::FileBrowserComponent::canSelectFiles |
                     (folder ? juce::FileBrowserComponent::canSelectMultipleItems : 0);
 #else
   juce::ignoreUnused(from);
+  const auto& target = targetBlockId;
   chooser_ = std::make_unique<juce::FileChooser>(folder ? "Load Folder" : "Load File", juce::File{},
                                                  folder ? juce::String("*") : juce::String("*.nam;*.wav"));
   const int flags = juce::FileBrowserComponent::openMode |
@@ -47,7 +63,7 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
 
   juce::WeakReference<LocalFiles> self(this);
   juce::Component::SafePointer<juce::Component> returnFocus(juce::Component::getCurrentlyFocusedComponent());
-  chooser_->launchAsync(flags, [self, returnFocus, target = targetBlockId](const juce::FileChooser& chooser) {
+  chooser_->launchAsync(flags, [self, returnFocus, target](const juce::FileChooser& chooser) {
     if (self == nullptr) return;
     // Release the chooser once its callback unwinds (it is the caller).
     juce::MessageManager::callAsync([self, returnFocus] {
@@ -62,7 +78,16 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
     // the content:// URI the picker granted (Android).
     const auto results = chooser.getURLResults();
     if (results.isEmpty()) return;
-    self->report(self->chain_.loadLocalToneUrls(results, target));
+    self->reading_ = true;
+#if JUCE_ANDROID
+    self->toast_.show("Reading files...");
+#endif
+    target(results, [self](const juce::var& result) {
+      if (self == nullptr) return;
+      self->reading_ = false;
+      self->chain_.refresh();
+      if (self != nullptr) self->report(ChainStore::localLoadResult(result));
+    });
 #else
     const auto results = chooser.getResults();
     if (results.isEmpty()) return;

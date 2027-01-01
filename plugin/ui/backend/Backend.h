@@ -4,8 +4,8 @@
 // implementations: ProcessorBackend (the plugin) and the testbed's
 // MockBackend (fixture driven), so every view can render without audio.
 //
-// Every method is called on the message thread and completes inline. Async
-// work (file choosers, HTTP) lives in services/.
+// Called on the message thread. Document and preset transfers may complete
+// asynchronously and deliver their result back to that thread.
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -47,8 +47,9 @@ public:
   virtual std::string loadTone(const juce::String& toneJson, const std::string& targetInsertId) = 0;
   // { blockId } or a user-facing { error }.
   virtual juce::var loadLocalTonePath(const juce::File& source, const std::string& targetInsertId) = 0;
-  virtual juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,
-                                      const std::string& targetInsertId) = 0;
+  using LocalToneDone = std::function<void(const juce::var&)>;
+  using LocalToneLoader = std::function<void(const juce::Array<juce::URL>&, LocalToneDone)>;
+  virtual LocalToneLoader localToneLoader(const std::string& targetInsertId) = 0;
   virtual bool swapTone(const std::string& blockId, const juce::String& toneJson) = 0;
   // Audition (see ToneAudition): play a tone at `targetId` (an insert slot
   // or a tone block) without making it part of the chain, then keep it or
