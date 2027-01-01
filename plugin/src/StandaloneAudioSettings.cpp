@@ -72,22 +72,26 @@ void saveNow(juce::PropertySet* properties) {
 // Changing the buffer or opening a MIDI port while permission is pending can
 // save output-only XML. Add just the missing input, keeping the user's output,
 // sample rate and buffer. If the device can't open, put playback back.
-void openFirstInput(juce::AudioDeviceManager& dm, juce::BigInteger& requestedInputs) {
+bool openFirstInput(juce::AudioDeviceManager& dm, juce::BigInteger& requestedInputs) {
   const auto previous = dm.getAudioDeviceSetup();
+  if (previous.inputDeviceName.isNotEmpty())
+    return true;
   auto* type = dm.getCurrentDeviceTypeObject();
-  if (type == nullptr || previous.inputDeviceName.isNotEmpty())
-    return;
+  if (type == nullptr)
+    return false;
   auto setup = previous;
   setup.inputDeviceName = type->getDeviceNames(true)[type->getDefaultDeviceIndex(true)];
   if (setup.inputDeviceName.isEmpty())
-    return;
+    return false;
   setup.useDefaultInputChannels = false;
   setup.inputChannels.clear();
   setup.inputChannels.setBit(0);
-  if (dm.setAudioDeviceSetup(setup, true).isEmpty())
-    requestedInputs = setup.inputChannels;
-  else
+  if (dm.setAudioDeviceSetup(setup, true).isNotEmpty()) {
     dm.setAudioDeviceSetup(previous, true);
+    return false;
+  }
+  requestedInputs = setup.inputChannels;
+  return true;
 }
 #endif
 
@@ -385,6 +389,11 @@ juce::var StandaloneAudioSettings::setDeviceType(const juce::String& typeName) {
   if (dm->getCurrentAudioDeviceType() != typeName)
     return makeResult("Couldn't switch to " + typeName + ".");
 #if JUCE_ANDROID
+  // JUCE can carry a zero input count from the denied mic to USB Direct.
+  // The interface has its own permission and a linked input and output.
+  if (guarded && dm->getCurrentAudioDevice() != nullptr && !openFirstInput(*dm, explicitInputChannels))
+    return makeResult("Couldn't open the USB Direct input.");
+
   // A driver that opened is the one to come back to.
   if (auto* p = props(); p != nullptr && dm->getCurrentAudioDevice() != nullptr) {
     p->setValue(kAudioDriverKey, typeName);
@@ -437,6 +446,13 @@ juce::var StandaloneAudioSettings::setDevice(const juce::String& kind,
   const auto error = dm->setAudioDeviceSetup(setup, true);
   if (error.isEmpty())
     applyRememberedOrPreferredSetup();
+#if JUCE_ANDROID
+  // An explicit choice, including no input, ends first-run recovery.
+  if (error.isEmpty() && (kind == "input" || kind == "linked")) {
+    if (auto* p = props())
+      p->removeValue(kPendingMicKey);
+  }
+#endif
   return finishApply(error);
 }
 
@@ -789,8 +805,15 @@ void StandaloneAudioSettings::ensureInitialPolicies() {
     // On exit JUCE writes an empty string if no setup was explicitly saved.
     if (p == nullptr || p->getValue("audioSetup").isEmpty())
       applyPreferredSetup();
-    else if (p->getBoolValue(kPendingMicKey, false) && dm->getCurrentAudioDeviceType() != kUsbDirect)
-      openFirstInput(*dm, explicitInputChannels);
+    else if (p->getBoolValue(kPendingMicKey, false) && dm->getCurrentAudioDeviceType() != kUsbDirect) {
+      if (!openFirstInput(*dm, explicitInputChannels)) {
+        applyMonitoringPolicy();
+        return;  // Retry on a later launch.
+      }
+      // Android can kill a paused app without running JUCE's shutdown save.
+      if (auto* h = holder())
+        h->saveAudioDeviceState();
+    }
     if (p != nullptr)
       p->removeValue(kPendingMicKey);
 #else
