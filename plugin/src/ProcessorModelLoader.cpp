@@ -1018,7 +1018,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize,
+    bool reserveSceneVoice) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1049,7 +1050,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // read once here and baked into the engine; the apply path re-queues
       // the build if either requirement moved while it was in flight.
       const int oversampleFactor = chainOversampleFactor.load();
-      const int voices = wantedNamVoices();
+      const int voices = reserveSceneVoice ? 2 : wantedNamVoices();
       const bool phaseSafe = oversampleFactor > 1 && namConfigIsPhaseSafe(config);
       const int phaseCount = phaseSafe ? oversampleFactor : 1;
       const int instanceCount = phaseCount * voices;
@@ -1284,13 +1285,15 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
     ChainBlock* block = findBlockById(blockId);
     if (block == nullptr)
       return;
-    // Nothing audible to fade: fresh block, failed/unloaded block, powered
-    // off, or no engine yet. The change can splice in directly.
-    const bool audible = block->loaded && block->enabled &&
+    // A bypassed space IR can still have an audible return. The dry path
+    // must keep playing while that return glides out.
+    const bool spilling = block->sceneTailFrames > 0;
+    const bool audible = block->loaded && (block->enabled || spilling) &&
                          (block->namEngine != nullptr || block->convolverMono != nullptr);
     if (!audible)
       return;
-    block->swapMuteWet.store(muteWetOnly);
+    block->swapNeedsBypass = !muteWetOnly;
+    block->swapMuteWet.store(muteWetOnly || spilling);
     block->swapFadeDone.store(false);
     block->swapFadePending.store(true);
   }
@@ -1426,6 +1429,10 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
       juce::ScopedLock lock(processor.chainMutex);
       if (processor.chainEditFadeHoldGeneration.load() == generation) {
         processor.chainEditFadePending.store(false);
+        // A single pedal press can send a Program Change and scene CC.
+        // Only the message thread may issue the subsequent scene gestures.
+        if (processor.deferredMidiScene >= 0)
+          processor.triggerAsyncUpdate();
         // Request-to-release time of this restore's mute (see
         // getLastChainEditMute).
         const int mutedMs = static_cast<int>(juce::Time::getMillisecondCounter() -
@@ -1457,6 +1464,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   block.swapFadePending.store(false);
   block.swapFadeDone.store(false);
   block.swapMuteWet.store(false);
+  block.swapNeedsBypass = false;
 
   if (!prepared.success) {
     // Corrupt/unreadable model: surface the retry UI. The UI already shows
@@ -1476,18 +1484,22 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   if (newType == ChainBlockType::NAM && prepared.namEngine != nullptr) {
     const int liveFactor = chainOversampleFactor.load();
     const int liveVoices = wantedNamVoices();
+    const int capacity = scenes.hasMonoPre() ? 2 : liveVoices;
     if (prepared.namEngine->getOversampleFactor() != liveFactor ||
-        prepared.namEngine->getVoiceCount() != liveVoices) {
+        prepared.namEngine->getVoiceCapacity() != capacity) {
       juce::Logger::writeToLog(
           "[ModelLoader] Chain requirements changed during prepare (×" +
           juce::String(prepared.namEngine->getOversampleFactor()) + " -> ×" +
-          juce::String(liveFactor) + ", " + juce::String(prepared.namEngine->getVoiceCount()) +
-          " -> " + juce::String(liveVoices) + " voices); re-queuing block " +
+          juce::String(liveFactor) + ", " + juce::String(prepared.namEngine->getVoiceCapacity()) +
+          " -> " + juce::String(capacity) + " voices); re-queuing block " +
           juce::String(block.id));
       block.modelLoading = true;
       queueActiveModelLoad(block);
       return;
     }
+    // Freshly prepared voices have no live history. The standby voice
+    // stays out of the callback until a mono Pre scene warms it.
+    prepared.namEngine->selectVoices(liveVoices);
   }
 
   // A restore-time prepare can race prepareToPlay: the engine may have been
@@ -1602,6 +1614,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // First successful load done; later loads on this block (model switches,
   // tone swaps) must keep the user's mix.
   block.applyDefaultMixOnLoad = false;
+  block.sceneTailFrames = 0;
 
   // Per-block smoothers: prepareChain only covers blocks that existed at
   // prepareToPlay, so (re)arm them here for blocks added mid-session; a

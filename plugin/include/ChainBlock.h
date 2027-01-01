@@ -241,6 +241,8 @@ struct ChainBlock {
   std::atomic<bool> swapFadePending{false};
   std::atomic<bool> swapFadeDone{false};
   std::atomic<bool> swapMuteWet{false};
+  // Removal during a spill fades the return and finishes the glide to dry.
+  bool swapNeedsBypass{false};  // chainMutex
   juce::LinearSmoothedValue<float> wetFadeGain;
   juce::LinearSmoothedValue<float> swapWetMuteGain{1.0f};
 
@@ -287,6 +289,12 @@ struct ChainBlock {
   // irIsLongFor there). Runtime-only: recomputed on every load. Shipped to
   // the UI as `irLong`.
   bool irIsLong{false};
+  // When a scene bypasses a space IR, close its send and keep rendering
+  // the existing convolver until the last input has crossed the kernel.
+  // Counted in chain-domain frames. No second convolver or tail buffer.
+  juce::int64 sceneTailFrames{0};
+  juce::LinearSmoothedValue<float> sceneSend{1.0f};
+  float sceneReturnGain{0.0f};
   juce::LinearSmoothedValue<float> irNormalizationSmoother;
   float irNormalizationGainLinear{1.0f};
 
@@ -336,6 +344,7 @@ struct ChainBlock {
   BlockSpectrum spectrum;
 
   void resetIr() {
+    sceneTailFrames = 0;
     for (auto* convolver : {convolverMono.get(), convolverStereo.get()})
       if (convolver != nullptr)
         convolver->reset();

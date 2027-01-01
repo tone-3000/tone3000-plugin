@@ -4,6 +4,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <array>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -185,6 +186,9 @@ struct ChainState {
   // like any other, but not part of the chain until it is kept.
   std::string auditionBlockId;
   std::optional<ActivePreset> preset;
+  std::array<juce::String, 4> sceneNames{};  // A..D, empty when unassigned
+  int activeScene = -1;  // most recently stored or recalled slot
+  bool rightLoadFailed = false;  // scene recall also checks the hidden lane
   bool stereoEnabled = false;
   ChainSide activeSide = ChainSide::left;
   bool stereoInput = false;

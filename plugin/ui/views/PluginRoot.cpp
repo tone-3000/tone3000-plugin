@@ -417,6 +417,7 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
   // Focus resting on the window itself (a standalone DocumentWindow takes
   // it when the OS activates it) is nothing focused as far as the UI goes.
   auto* focused = juce::Component::getCurrentlyFocusedComponent();
+  const bool windowKey = focused == nullptr || focused == root_.keyWindow_.getComponent();
   if (focused != nullptr && !root_.isParentOf(focused)) focused = nullptr;
 
   // A dialog is the whole UI while it is up: Tab and Escape are its own
@@ -440,6 +441,7 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
     return false;
   }
   if (focused != nullptr) return false;
+  if (windowKey && sceneShortcut(key)) return true;
   // A screen opened with the mouse leaves nothing focused, so its Escape
   // arrives here rather than through PluginRoot::keyPressed.
   if (key == juce::KeyPress::escapeKey) return root_.closeFrontScreen();
@@ -462,7 +464,34 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
   return scroller != nullptr && scroller->scrollByKey(key);
 }
 
-bool PluginRoot::FocusPolicy::keyStateChanged(bool, juce::Component*) {
+bool PluginRoot::FocusPolicy::sceneShortcut(const juce::KeyPress& key) {
+  const auto slot = static_cast<size_t>(key.getKeyCode()) - '1';
+  if (slot >= sceneKeysDown_.size() || key.getModifiers() != juce::ModifierKeys::commandModifier)
+    return false;
+  if (root_.settings_ || !root_.main_.chainScreen().gallery().isShowing() ||
+      root_.isCurrentlyBlockedByAnotherModalComponent())
+    return false;
+  // A click can drop focus inside a still-open menu. Keep the menu in
+  // charge, but let a transient toast or knob readout stay out of the way.
+  for (auto* child : root_.overlay_.getChildren())
+    if (dynamic_cast<Popover*>(child) != nullptr && child->isVisible()) return false;
+
+  if (sceneKeysDown_[slot]) return true;
+  // A MIDI preset change can have landed since the last UI clock tick.
+  root_.services_.chain.refresh();
+  sceneKeysDown_[slot] = root_.header_.presetBar().recallScene(slot);
+  return sceneKeysDown_[slot];
+}
+
+bool PluginRoot::FocusPolicy::keyStateChanged([[maybe_unused]] bool isKeyDown, juce::Component*) {
+#if JUCE_MAC
+  // On macOS JUCE synthesises a release immediately after each Command
+  // press. The next modifier change or a different key also updates us.
+  if (!isKeyDown && juce::ModifierKeys::getCurrentModifiers().isCommandDown()) return false;
+#endif
+  for (size_t i = 0; i < sceneKeysDown_.size(); ++i)
+    if (sceneKeysDown_[i] && !juce::KeyPress::isKeyCurrentlyDown('1' + static_cast<int>(i)))
+      sceneKeysDown_[i] = false;
 #if JUCE_WINDOWS
   // JUCE reports VK_APPS through key-state callbacks rather than keyPressed.
   const bool down = juce::KeyPress::isKeyCurrentlyDown(a11y::kApplicationsKey);
@@ -487,6 +516,10 @@ DragScroller* PluginRoot::frontScroller() {
 }
 
 void PluginRoot::FocusPolicy::mouseDown(const juce::MouseEvent& event) {
+#if JUCE_MAC
+  // An edit with Command still held must allow another recall of that slot.
+  sceneKeysDown_.fill(false);
+#endif
   // A text field may already have taken focus in its own mouseDown.
   auto* focused = juce::Component::getCurrentlyFocusedComponent();
   auto* pressed = event.eventComponent;
@@ -523,6 +556,7 @@ bool PluginRoot::keyPressed(const juce::KeyPress& key) {
   auto* focused = getCurrentlyFocusedComponent();
   if (focused == nullptr || !isParentOf(focused)) return false;
   const bool screenKeys = !keysBelongElsewhere(*focused);
+  if (screenKeys && focusPolicy_.sceneShortcut(key)) return true;
   bool forward = true;
   if (a11y::isGroupKey(key, forward)) return screenKeys && moveToGroup(forward);
   if (key != juce::KeyPress::escapeKey) return false;

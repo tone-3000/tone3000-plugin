@@ -26,6 +26,9 @@ public:
   bool undoChain() override;
   bool redoChain() override;
   bool resetToDefault() override;
+  bool storeScene(int index, const juce::String& name, int revision) override;
+  bool recallScene(int index) override;
+  bool clearScene(int index, int revision) override;
 
   std::string loadTone(const juce::String& toneJson, const std::string& targetInsertId) override;
   juce::var loadLocalTonePath(const juce::File& source, const std::string& targetInsertId) override;

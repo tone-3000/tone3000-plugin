@@ -56,8 +56,8 @@ void Spread::setTarget(const SpreadParams& params, bool nowEngaged) {
   }
 
   engaged = nowEngaged;
-  // Stepped, not smoothed: the trim only changes with the placement, which
-  // changes on a muted chain.
+  // The trim only changes with placement. A placement change restarts the
+  // deck from dry, so this value is already in place when the wet fade starts.
   lagGain = params.precedenceTrim ? lagTrimGain : 1.0f;
   targetOffsetMs = params.offsetMs;
   wobbleDepth.setTargetValue(params.wobbleDepth);

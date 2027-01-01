@@ -117,9 +117,8 @@ public:
       safe to skip. */
   bool isRunning() const { return running; }
 
-  /** Immediate hard stop, no fade. Only safe while the bus is already
-      silent; the chain-edit fade covers mono/stereo mode switches, which is
-      the one caller. */
+  /** Immediate hard stop. The caller must cover the hand-off with the
+      chain-edit fade or the scene transition at the output. */
   void forceIdle();
 
   /** Requires >= 2 channels. The deck is seeded from channel 0 (the mono

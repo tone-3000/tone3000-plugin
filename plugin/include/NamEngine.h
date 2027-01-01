@@ -42,8 +42,9 @@
  * second, independent set of phase instances for channel 1, so a stereo
  * buffer is processed as two separate mono signals through the same model
  * (the mono chain's two-voice modes; see rtTwoVoices in Processor.h).
- * The voice count is fixed at construction like the phase count: the
- * processor rebuilds the engine when the requirement changes. process()
+ * The voice capacity is fixed at construction like the phase count. A
+ * preset with a mono Spread Pre scene can park the second voice in Post
+ * and warm it again on recall without rebuilding the model. process()
  * only *uses* voice 1 when asked (Voices::Two) and the buffer is stereo;
  * otherwise voice 0 fans out exactly as a single-voice engine does, so the
  * two schedules never mix channels.
@@ -88,7 +89,8 @@ public:
       chain rate (kChainBaseSampleRate × `oversampleFactor`); N > 1 phases
       run phase-interleaved, each at 1/Nth of it. The loader picks both
       counts: `oversampleFactor` phases for phase-safe architectures, one
-      otherwise; two voices for a two-voice mono chain, one otherwise.
+      otherwise; two voices for a two-voice mono chain or a preset with
+      a mono Pre scene, one otherwise.
       Throws std::invalid_argument on empty/null instances, an invalid
       factor or voice count, or a size that isn't voices × {1, factor}. */
   NamEngine(std::vector<std::unique_ptr<nam::DSP>> instances, int oversampleFactor,
@@ -139,10 +141,16 @@ public:
       block must be rebuilt. */
   int getOversampleFactor() const { return oversampleFactor; }
 
-  /** The voice count this engine was built for (1 or 2).
-      Compared by the apply path against the live requirement exactly like
-      the factor above; a mismatch rebuilds the block. */
+  /** Voices enabled for the current placement, including a warming voice. */
   int getVoiceCount() const { return voices; }
+  int getVoiceCapacity() const { return static_cast<int>(instances.size()) / phases; }
+
+  /** Select already-prepared voices, before install or under chainMutex.
+      An idle second voice must go through Warming before it is heard. */
+  void selectVoices(int count) {
+    jassert(count >= 1 && count <= getVoiceCapacity());
+    voices = count;
+  }
 
   /** Phase instances per voice (1, or the oversampling factor). */
   int getPhaseCount() const { return phases; }

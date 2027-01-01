@@ -991,6 +991,7 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
       modelName + (type == ChainBlockType::NAM ? ".nam" : ".wav");
 
   double namSlimSize = 0.0;
+  bool reserveSceneVoice = false;
   {
     juce::ScopedLock lock(chainMutex);
     ChainBlock* block = findBlockById(blockId);
@@ -1002,9 +1003,11 @@ void TONE3000Processor::loadToneInBackground(const std::string& blockId, int fir
 
     block->modelCache[firstModelId] = modelData;
     namSlimSize = block->namSlimSize;
+    reserveSceneVoice = scenes.hasMonoPre();
   }
 
-  PreparedBlockModel prepared = prepareBlockModelOffThread(type, modelData, filename, namSlimSize);
+  PreparedBlockModel prepared =
+      prepareBlockModelOffThread(type, modelData, filename, namSlimSize, reserveSceneVoice);
   const bool applied = prepared.success;
 
   // A swapped tone's previous engine may still be audibly processing; let
@@ -1053,6 +1056,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
   bool needsFetch = false;
   ChainBlockType blockTypeForPrepare = ChainBlockType::NAM;
   double namSlimSize = 0.0;
+  bool reserveSceneVoice = false;
 
   {
     juce::ScopedLock lock(chainMutex);
@@ -1074,6 +1078,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
     // still processing) while this job builds the new tone's engine.
     blockTypeForPrepare = toneEngineType(block->toneVar, block->type);
     namSlimSize = block->namSlimSize;
+    reserveSceneVoice = scenes.hasMonoPre();
     auto cacheIt = block->modelCache.find(modelId);
 
     if (cacheIt != block->modelCache.end()) {
@@ -1103,7 +1108,7 @@ void TONE3000Processor::switchModelInBackground(const std::string& blockId, int 
       modelName + (blockTypeForPrepare == ChainBlockType::NAM ? ".nam" : ".wav");
 
   PreparedBlockModel prepared =
-      prepareBlockModelOffThread(blockTypeForPrepare, modelData, filename, namSlimSize);
+      prepareBlockModelOffThread(blockTypeForPrepare, modelData, filename, namSlimSize, reserveSceneVoice);
   const bool applied = prepared.success;
 
   // The outgoing model keeps processing until this moment; fade it out on
@@ -1190,6 +1195,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   bool canPaste = false, atDefault = false, stereoIr = false;
   std::string auditionBlockId;
   juce::String presetId, presetName, activeSide;
+  std::array<juce::String, 4> sceneNames;
+  int activeScene = -1;
+  bool rightLoadFailed = false;
 
   {
     juce::ScopedLock lock(chainMutex);
@@ -1292,6 +1300,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     copyLane(ChainSide::Left, left);
     if (stereo)
       copyLane(ChainSide::Right, right);
+    else
+      for (const auto& b : lane(ChainSide::Right))
+        rightLoadFailed |= b->loadFailed;
     if (merged)
       copyLane(ChainSide::Tail, tail);
 
@@ -1303,6 +1314,9 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
     atDefault = isChainAtDefault();
     presetId = activePresetId;
     presetName = activePresetName;
+    activeScene = scenes.active;
+    for (size_t i = 0; i < sceneNames.size(); ++i)
+      sceneNames[i] = sceneName(i);
     if (merged)
       mergeMono = !stereo || !stereoOut || mergeTailHasNam();
     activeSide = chainSideName(activeEditSide());
@@ -1396,6 +1410,13 @@ juce::var TONE3000Processor::getChainState(int knownRevision) const {
   // True when nothing distinguishes this state from a fresh instance (see
   // isChainAtDefault); the top bar's New button greys out on it.
   state->setProperty("atDefault", atDefault);
+  juce::Array<juce::var> names;
+  for (const auto& name : sceneNames)
+    names.add(name);
+  state->setProperty("sceneNames", names);
+  state->setProperty("activeScene", activeScene);
+  if (rightLoadFailed)
+    state->setProperty("rightLoadFailed", true);
   if (presetId.isNotEmpty()) {
     juce::DynamicObject::Ptr preset = new juce::DynamicObject();
     preset->setProperty("id", presetId);

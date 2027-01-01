@@ -244,4 +244,31 @@ bool ChainStore::resetToDefault() {
   return run([&] { return backend_.resetToDefault(); });
 }
 
+juce::String ChainStore::sceneFailure(const ChainState& state) {
+  if (state.auditionBlock() != nullptr)
+    return "Keep or cancel the audition first";
+  if (state.rightLoadFailed)
+    return "Turn on Stereo and retry the failed tone on the right";
+  const auto blocks = state.toneBlocks();
+  for (const auto* b : blocks)
+    if (b->loadFailed)
+      return "A tone failed to load. Use Retry load on its block";
+  for (const auto* b : blocks)
+    if (b->modelLoading || !b->loaded)
+      return "Wait for the tones to finish loading";
+  return "Finish switching presets or store the changed rig again";
+}
+
+bool ChainStore::storeScene(int index, const juce::String& name) {
+  return run([&] { return backend_.storeScene(index, name, state_.revision); });
+}
+
+bool ChainStore::recallScene(int index) {
+  return run([&] { return backend_.recallScene(index); });
+}
+
+bool ChainStore::clearScene(int index) {
+  return run([&] { return backend_.clearScene(index, state_.revision); });
+}
+
 }  // namespace t3k::ui
