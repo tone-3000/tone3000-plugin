@@ -34,6 +34,7 @@ function(t3k_configure_android target)
     # over usbfs, as a JUCE device.
     target_sources(${target} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/android/AudioThread.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/android/PresetDocuments.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/usb/android/UsbfsTransport.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/src/UsbDirectAudioDevice.cpp
     )
