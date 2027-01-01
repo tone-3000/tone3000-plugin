@@ -158,3 +158,12 @@ include(GoogleTest)
 # the whole binary while the rest of the build competes for the cores; that
 # takes about as long as CMake's default 5 s allowance.
 gtest_discover_tests(DspTests DISCOVERY_TIMEOUT 60)
+
+# On Windows JUCE uses GetTempPath. Point just this child process at a
+# regular file so even a short-lived write to the temp directory fails.
+if(WIN32)
+    add_test(NAME IrLoadWithoutTempDirectory
+             COMMAND DspTests --gtest_filter=IrTempFileTest.SuccessfulIrLoadsLeaveNoTempFiles)
+    set_tests_properties(IrLoadWithoutTempDirectory PROPERTIES
+        ENVIRONMENT "TMP=${CMAKE_CURRENT_LIST_FILE};TEMP=${CMAKE_CURRENT_LIST_FILE}")
+endif()

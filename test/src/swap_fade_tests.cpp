@@ -27,7 +27,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <thread>
 #include <vector>
 
@@ -74,6 +76,54 @@ juce::var toneItemState(TONE3000Processor& proc, const juce::String& blockId) {
       if (item["kind"].toString() == "tone" && item["blockId"].toString() == blockId)
         return item;
   return {};
+}
+
+// Run with --gtest_also_run_disabled_tests --gtest_filter=SwapFadeTest.DISABLED_CachedIrLoadTime.
+// Measure a complete cached switch with audio idle so no fade wait is included.
+// Both IDs carry the same bytes. Each switch must build and install a new engine.
+TEST(SwapFadeTest, DISABLED_CachedIrLoadTime) {
+  using Clock = std::chrono::steady_clock;
+  for (const char* file : {"cab-ir-test.wav", "cab-ir-test-2.wav", "reverb-ir-mono-test.wav",
+                           "reverb-ir-stereo-test.wav"}) {
+    ChainTestProcessor proc;
+    proc.setPlayConfigDetails(2, 2, kFs, 256);
+    proc.prepareToPlay(kFs, 256);
+    auto block = makeIrBlockTree("blk", 1, 100, file);
+    cacheExtraModel(block, 101, file);
+    juce::ValueTree state("ChainSnapshot");
+    juce::ValueTree lane("ChainBlocks");
+    lane.appendChild(block, nullptr);
+    state.appendChild(lane, nullptr);
+    proc.restoreFromTree(state);
+    ASSERT_TRUE(waitForChainLoaded(proc));
+
+    std::vector<double> times;
+    for (int i = 0; i < 34; ++i) {
+      const int id = i % 2 == 0 ? 101 : 100;
+      const auto model = makeModelVar(id, "cached");
+      const auto start = Clock::now();
+      ASSERT_TRUE(proc.switchModel("blk", id, model));
+      for (;;) {
+        const auto revision = proc.getCurrentChainRevision();
+        const auto item = toneItemState(proc, "blk");
+        if (!static_cast<bool>(item["modelLoading"])) {
+          const auto elapsed = Clock::now() - start;
+          ASSERT_TRUE(static_cast<bool>(item["loaded"]));
+          ASSERT_EQ(static_cast<int>(item["activeModelId"]), id);
+          if (i >= 3)
+            times.push_back(std::chrono::duration<double, std::milli>(elapsed).count());
+          break;
+        }
+        while (proc.getCurrentChainRevision() == revision &&
+               Clock::now() - start < std::chrono::seconds(10))
+          std::this_thread::yield();
+        ASSERT_LT(Clock::now() - start, std::chrono::seconds(10));
+      }
+    }
+    std::sort(times.begin(), times.end());
+    std::printf("%s: %zu switches, median %.3f ms, p90 %.3f ms\n", file, times.size(),
+                times[times.size() / 2], times[times.size() * 9 / 10]);
+  }
 }
 
 TEST(SwapFadeTest, LiveIrModelSwitchNeverExposesDryInput) {

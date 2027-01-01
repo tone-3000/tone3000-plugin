@@ -622,10 +622,6 @@ private:
   using Lane = std::vector<std::unique_ptr<ChainBlock>>;
 
   // Helper methods
-  // Attenuation-only unit-energy gain for an IR file, matched to what the
-  // convolver actually runs (rate-corrected, same length cap). `maxIrFileSamples`
-  // is in the file's own sample rate, like the cap passed to loadImpulseResponse.
-  float computeIrNormalizationGain(const juce::File& irFile, size_t maxIrFileSamples);
   juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
   
   // Tone loading helpers
