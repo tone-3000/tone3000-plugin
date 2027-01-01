@@ -3283,6 +3283,81 @@ struct ToneInfoKeyboardTests : juce::UnitTest {
   }
 };
 static SwapBrowserViewTests swapBrowserViewTests;
+
+// Leaving the browser while a pick is still resolving drops the pick: its
+// late reply must not reach the chain, least of all through a slot chosen
+// since.
+struct AbandonedPickTests : juce::UnitTest {
+  AbandonedPickTests() : juce::UnitTest("Abandoned tone pick", "ui") {}
+
+  struct LoadLog : MockBackend {
+    using MockBackend::MockBackend;
+    std::vector<std::string> slots;  // the insert slot of each load
+    std::string loadTone(const juce::String&, const std::string& insertId) override {
+      slots.push_back(insertId);
+      return "blk-new";
+    }
+  };
+  // Resolves a tone only when the test says so.
+  struct HeldSession : MockSession {
+    using MockSession::MockSession;
+    std::vector<Reply<Tone>> held;
+    void resolveTone(int, Reply<Tone> reply) override { held.push_back(std::move(reply)); }
+  };
+
+  void runTest() override {
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("main-mono");
+    if (scenario == nullptr) {
+      expect(false, "main-mono scenario missing");
+      return;
+    }
+    LoadLog backend(scenario->data);
+    HeldSession session(scenario->data, fixtures.root);
+    UiClock clock;
+    ChainStore chain(backend, clock);
+    chain.refresh(true);
+    ConnectionGate connection(session);
+    Toast toast;
+    ToneAudition audition(chain, session, toast);
+    BrowserState browser;
+    ToneLoadFlow flow(chain, connection, session, audition, browser);
+    int shows = 0, hides = 0, answered = 0;
+    flow.onShowBrowser = [&](bool show) { ++(show ? shows : hides); };
+    const auto pick = [&] { session.selectTone(104, [&](const juce::String&) { ++answered; }); };
+    Tone tone;
+    tone.id = 104;
+    tone.title = "Muff";
+    tone.models.emplace_back();
+
+    beginTest("a pick that resolves after the browser closed loads nothing");
+    flow.select(ChainSide::left, "ins-1");
+    pick();
+    flow.clearPendingTargets();
+    session.held[0](Result<Tone>::ok(tone));
+    expect(backend.slots.empty());
+    expectEquals(answered, 0);
+
+    beginTest("nor does it take the slot, or close the browser, opened since");
+    flow.select(ChainSide::left, "ins-1");
+    pick();
+    flow.clearPendingTargets();
+    flow.select(ChainSide::left, "ins-2");
+    session.held[1](Result<Tone>::ok(tone));
+    expect(backend.slots.empty());
+    expectEquals(shows, 3);
+    expectEquals(hides, 0);
+
+    beginTest("the next pick still lands in that slot");
+    pick();
+    session.held[2](Result<Tone>::ok(tone));
+    expectEquals(static_cast<int>(backend.slots.size()), 1);
+    if (!backend.slots.empty()) expect(backend.slots[0] == "ins-2");
+    expectEquals(hides, 1);
+    expectEquals(answered, 1);
+  }
+};
+static AbandonedPickTests abandonedPickTests;
 static ToneInfoKeyboardTests toneInfoKeyboardTests;
 
 struct BrowseInfoTests : juce::UnitTest {
