@@ -119,9 +119,9 @@ TONE3000Processor::TONE3000Processor()
     processOversampledChainStage(inputs, outputs, numFrames);
   };
 
-  // iOS standalone only: nothing else on that platform ever saves the plugin
-  // state, so the signal chain would not survive a relaunch (see
-  // StandaloneStateAutosave.h). A no-op everywhere else.
+  // iOS and Android standalone only: nothing else on those platforms ever
+  // saves the plugin state, so the signal chain would not survive a relaunch
+  // (see StandaloneStateAutosave.h). A no-op everywhere else.
   StandaloneStateAutosave::install();
 
   DBG("TONE3000Processor constructed");

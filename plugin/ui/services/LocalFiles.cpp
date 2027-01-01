@@ -20,9 +20,10 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
   if (chooser_ != nullptr) return;
   const bool folder = kind == Kind::folder;
 
-#if JUCE_IOS
-  // iOS has no usable folder route: the document picker's folder URLs are
-  // security scoped and can't be enumerated, so "Load Folder" asks for the
+#if JUCE_IOS || JUCE_ANDROID
+  // iOS and Android have no usable folder route: the document picker's
+  // folder URLs (security scoped on iOS, SAF tree URIs on Android) can't be
+  // enumerated, so "Load Folder" asks for the
   // files themselves and the same many-models-at-once path runs on them.
   //
   // An app extension (the AUv3) may not open a window of its own, so JUCE
@@ -55,9 +56,10 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
       if (returnFocus != nullptr && returnFocus->isShowing() && returnFocus->getWantsKeyboardFocus())
         returnFocus->grabKeyboardFocus();
     });
-#if JUCE_IOS
+#if JUCE_IOS || JUCE_ANDROID
     // URL results, not paths: the picked files live outside the sandbox and
-    // are only readable through the security scope JUCE bookmarked.
+    // are only readable through the security scope JUCE bookmarked (iOS) or
+    // the content:// URI the picker granted (Android).
     const auto results = chooser.getURLResults();
     if (results.isEmpty()) return;
     self->report(self->chain_.loadLocalToneUrls(results, target));
