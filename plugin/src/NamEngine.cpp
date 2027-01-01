@@ -1,13 +1,40 @@
 #include "NamEngine.h"
 #include "NAM/slimmable.h"
+#include "NAM/standard/a2/model.h"
 #include "RtWorkerPool.h"
 #include "StageProfiler.h"
+#include <algorithm>
 #include <atomic>
+#include <limits>
 #include <stdexcept>
+#include <string>
+
+bool NamEngine::isA2(const nlohmann::json& modelJson) {
+  const std::string architecture = modelJson.value("architecture", "");
+  if (architecture == "WaveNet") {
+    int channels = 0;
+    return modelJson.contains("config") &&
+           nam::a2::is_a2_shape(modelJson["config"], &channels);
+  }
+  if (architecture == "SlimmableContainer") {
+    if (!modelJson.contains("config") || !modelJson["config"].contains("submodels"))
+      return false;
+    const auto& submodels = modelJson["config"]["submodels"];
+    if (!submodels.is_array() || submodels.empty())
+      return false;
+    for (const auto& entry : submodels) {
+      if (!entry.contains("model") || !isA2(entry["model"]))
+        return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 NamEngine::NamEngine(std::vector<std::unique_ptr<nam::DSP>> modelInstances, int factor,
-                     int voiceCount)
-    : instances(std::move(modelInstances)), oversampleFactor(factor), voices(voiceCount) {
+                     int voiceCount, const nlohmann::json& modelConfig)
+    : instances(std::move(modelInstances)), oversampleFactor(factor), voices(voiceCount),
+      knownA2(modelConfig.is_object() && isA2(modelConfig)) {
   if (instances.empty())
     throw std::invalid_argument("NamEngine needs at least one model instance");
   for (const auto& instance : instances) {
@@ -35,6 +62,40 @@ NamEngine::NamEngine(std::vector<std::unique_ptr<nam::DSP>> modelInstances, int 
   } catch (...) {
     modelSampleRate = kChainBaseSampleRate;
   }
+}
+
+// How flat a settled output is: float rounding can depend on where in the
+// block a frame sits. -120 dB of full scale.
+static constexpr float kFlatOutput = 1.0e-6f;
+
+void NamEngine::wake() noexcept {
+  heldInput.fill({});
+  flatOutputVoices = 0;
+  resting = false;
+}
+
+bool NamEngine::canRest(const juce::AudioBuffer<float>& buffer,
+                        int activeVoices,
+                        int outputVoices) noexcept {
+  const int numSamples = buffer.getNumSamples();
+  bool settled = numSamples > 0 && flatOutputVoices == outputVoices;
+  for (int v = 0; v < kMaxVoices; ++v) {
+    auto& held = heldInput[static_cast<size_t>(v)];
+    if (v >= activeVoices) {  // its history goes stale: count from nothing when it is back
+      held = {};
+      continue;
+    }
+    if (numSamples == 0)
+      continue;
+    const float* input = buffer.getReadPointer(outputVoices > 1 ? v : 0);
+    if (std::all_of(input, input + numSamples, [&](float x) { return x == held.value; }))
+      held.frames = juce::jmin(held.frames, std::numeric_limits<int>::max() - numSamples) + numSamples;
+    else
+      held = {input[numSamples - 1], 0};
+    // Without this block: what the last output was computed from.
+    settled = settled && held.frames - numSamples >= memoryFrames;
+  }
+  return settled;
 }
 
 // Feed a model in slices of the size it was prepared for (models stream
@@ -72,6 +133,10 @@ void NamEngine::prepare(int newMaxBlockSize) {
       slimmable->SetSlimmableSize(requestedSlimmableSize);
   }
 
+  // Prewarm is only a settling estimate for recurrent models. NAM containers
+  // don't forward the constant-output guarantee, so also accept verified A2 tiers.
+  memoryFrames = (knownA2 || primary().ConstantInputGivesConstantOutput()) ? getWarmupFrames() : 0;
+  wake();
   isPrepared = true;
 }
 
@@ -83,6 +148,7 @@ void NamEngine::setSlimmableSize(double val) {
     if (auto* slimmable = dynamic_cast<nam::SlimmableModel*>(instance.get()))
       slimmable->SetSlimmableSize(requestedSlimmableSize);
   }
+  wake();
 }
 
 void NamEngine::process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool, Voices voiceMode) {
@@ -106,6 +172,16 @@ void NamEngine::process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool, Vo
   const int activeVoices = (twoVoices || warming) ? 2 : 1;
   const int outputVoices = twoVoices ? 2 : 1;
   const int jobCount = activeVoices * phases;
+
+  resting = memoryFrames > 0 && canRest(buffer, activeVoices, outputVoices);
+  if (resting) {
+    for (int ch = 0; ch < numChannels; ++ch)
+      juce::FloatVectorOperations::fill(buffer.getWritePointer(ch),
+                                        lastOutput[ch < outputVoices ? static_cast<size_t>(ch) : 0],
+                                        numSamples);
+    phaseOffset = (phaseOffset + numSamples) % phases;
+    return;
+  }
 
   // NAM models are mono: each active voice processes its own channel.
   // Buffers larger than the prepared size are run in prepared-size slices
@@ -213,4 +289,17 @@ void NamEngine::process(juce::AudioBuffer<float>& buffer, RtWorkerPool* pool, Vo
   for (int ch = outputVoices; ch < numChannels; ++ch) {
     buffer.copyFrom(ch, 0, buffer, 0, 0, numSamples);
   }
+
+  // Only measure an output that could be repeated on the next callback.
+  bool flat = memoryFrames > 0 && numSamples > 0;
+  for (int v = 0; flat && v < outputVoices; ++v) {
+    if (heldInput[static_cast<size_t>(v)].frames < memoryFrames) {
+      flat = false;
+      break;
+    }
+    const float* output = buffer.getReadPointer(v);
+    flat = juce::FloatVectorOperations::findMinAndMax(output, numSamples).getLength() <= kFlatOutput;
+    lastOutput[static_cast<size_t>(v)] = output[numSamples - 1];
+  }
+  flatOutputVoices = flat ? outputVoices : 0;
 }

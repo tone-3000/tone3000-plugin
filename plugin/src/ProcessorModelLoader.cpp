@@ -2,7 +2,6 @@
 #include "AppData.h"
 #include "ContentHash.h"
 #include "json.hpp"
-#include "NAM/standard/a2/model.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -129,33 +128,6 @@ bool namConfigIsPhaseSafe(const nlohmann::json& modelJson) {
   return false;  // LSTM and anything unknown
 }
 
-// Gate for drop-loaded local NAM files: the catalog only serves
-// architecture-2 models (the runtime is tuned around them: 48 kHz training
-// rate, the slimmable tiers, the fast path), so local files must be A2 too.
-// Same container shape as namConfigIsPhaseSafe: a bare A2 WaveNet, or a
-// SlimmableContainer whose every submodel is one.
-bool namConfigIsA2(const nlohmann::json& modelJson) {
-  const std::string architecture = modelJson.value("architecture", "");
-  if (architecture == "WaveNet") {
-    int channels = 0;
-    return modelJson.contains("config") &&
-           nam::a2::is_a2_shape(modelJson["config"], &channels);
-  }
-  if (architecture == "SlimmableContainer") {
-    if (!modelJson.contains("config") || !modelJson["config"].contains("submodels"))
-      return false;
-    const auto& submodels = modelJson["config"]["submodels"];
-    if (!submodels.is_array() || submodels.empty())
-      return false;
-    for (const auto& entry : submodels) {
-      if (!entry.contains("model") || !namConfigIsA2(entry["model"]))
-        return false;
-    }
-    return true;
-  }
-  return false;
-}
-
 // Stash folder for drop-loaded local models (and a folder's artwork, see
 // stashLocalArtwork). The block's toneJson persists
 // the stash path as its model_url, so a cache-lost reload (undo after
@@ -251,7 +223,7 @@ juce::var stashLocalBytes(const juce::String& filename, juce::MemoryOutputStream
     try {
       const auto* bytes = static_cast<const char*>(decoded.getData());
       const nlohmann::json config = nlohmann::json::parse(bytes, bytes + decoded.getDataSize());
-      if (!namConfigIsA2(config))
+      if (!NamEngine::isA2(config))
         return fail("Only A2 NAM files are supported");
       gear = localGearFromNamMetadata(config);
       contentHash = t3k::content_hash::nam(config);
@@ -1080,7 +1052,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
         instances.push_back(std::move(rawDsp));
       }
 
-      auto engine = std::make_unique<NamEngine>(std::move(instances), oversampleFactor, voices);
+      auto engine = std::make_unique<NamEngine>(std::move(instances), oversampleFactor, voices, config);
 
       // The chain domain runs everything at the chain rate. A2 models are
       // all trained at 48k; anything else is rare enough that we just run it
