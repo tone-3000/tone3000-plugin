@@ -81,17 +81,14 @@ juce::var TONE3000Processor::getPresetList() const {
   return root.get();
 }
 
-juce::var TONE3000Processor::savePreset(const juce::String& rawName) {
-  const juce::String name = rawName.trim();
-  if (name.isEmpty())
-    return {};
-
+juce::ValueTree TONE3000Processor::capturePreset() {
   juce::ValueTree preset(PresetManager::kPresetTag);
   preset.setProperty("schemaVersion", 1, nullptr);
 
+  PendingArtwork artwork;
   {
     juce::ScopedLock lock(chainMutex);
-    preset.appendChild(captureChainSnapshot(true), nullptr);
+    preset.appendChild(captureChainSnapshot(&artwork), nullptr);
   }
 
   // Values are stored denormalized (real dB/ratio units), so preset files
@@ -107,7 +104,29 @@ juce::var TONE3000Processor::savePreset(const juce::String& rawName) {
     }
   }
   preset.appendChild(params, nullptr);
+  embedArtwork(artwork);
+  return preset;
+}
 
+std::unique_ptr<t3k::RetrospectiveRecorder::Take> TONE3000Processor::freezeRecording() {
+  // Release the callback boundary before taking chainMutex for the
+  // ordinary portable preset snapshot. No library entry or program change.
+  auto take = recorder.stop();
+  if (take) {
+    take->latencySamplesAtSave = getLatencySamples();
+    take->preset = capturePreset();
+    take->preset.setProperty("id", juce::Uuid().toString(), nullptr);
+    take->preset.setProperty("name", "Take " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H-%M-%S"), nullptr);
+  }
+  return take;
+}
+
+juce::var TONE3000Processor::savePreset(const juce::String& rawName) {
+  const juce::String name = rawName.trim();
+  if (name.isEmpty())
+    return {};
+
+  const auto preset = capturePreset();
   const PresetManager::Info info = presetManager.save(name, preset);
   if (info.id.isEmpty())
     return {};

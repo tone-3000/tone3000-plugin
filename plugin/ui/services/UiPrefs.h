@@ -21,11 +21,14 @@
 
 namespace t3k::ui {
 
-class UiPrefs {
+class UiPrefs : private juce::ChangeListener {
 public:
   struct Listener {
     virtual ~Listener() = default;
     virtual void prefChanged(const juce::String& key) = 0;
+    // Another editor in the same host can write our shared PropertiesFile
+    // through a different UiPrefs. Its coalesced notification has no key.
+    virtual void sharedPrefsChanged() {}
   };
 
   // Persistent values live in `file`, which the caller owns and may share
@@ -61,6 +64,7 @@ public:
   // Faceplate effect groups (view only; a powered effect shows regardless).
   static constexpr const char* kShowGateControl = "t3k.showGateControl";
   static constexpr const char* kShowPitchControl = "t3k.showPitchControl";
+  static constexpr const char* kShowRecorderControl = "t3k.showRecorderControl";
   static constexpr const char* kShowPresetPcNumbers = "t3k.showPresetPcNumbers";
   static constexpr const char* kTunerMuted = "t3k.tunerMuted";
   static constexpr const char* kTokens = "t3k_tokens";
@@ -80,6 +84,7 @@ private:
   // values changed. Caller holds the lock.
   juce::StringArray pullLocked();
   void notify(const juce::StringArray& keys);
+  void changeListenerCallback(juce::ChangeBroadcaster*) override;
 
   juce::PropertiesFile* file_;
   juce::InterProcessLock* lock_;

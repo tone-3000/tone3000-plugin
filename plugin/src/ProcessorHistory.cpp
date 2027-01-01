@@ -14,7 +14,7 @@
 // few property writes, while undoing a structural edit only reloads the
 // blocks that actually changed.
 
-juce::ValueTree TONE3000Processor::captureChainSnapshot(bool includeModelData) const {
+juce::ValueTree TONE3000Processor::captureChainSnapshot(PendingArtwork* artwork) const {
   juce::ValueTree snapshot("ChainSnapshot");
   snapshot.setProperty("stereoEnabled", stereoEnabled.load(), nullptr);
   // The routing travels with the chains (undo, presets, DAW state all share
@@ -36,7 +36,7 @@ juce::ValueTree TONE3000Processor::captureChainSnapshot(bool includeModelData) c
         (side == ChainSide::Tail && !chainMerge.active))
       continue;
     juce::ValueTree tree(chainSideTreeName(side));
-    serializeChainToTree(lane(side), tree, includeModelData);
+    serializeChainToTree(lane(side), tree, artwork);
     snapshot.appendChild(tree, nullptr);
   }
 

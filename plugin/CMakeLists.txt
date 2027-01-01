@@ -300,6 +300,11 @@ juce_add_plugin(${PROJECT_NAME}
     ICON_BIG "${_app_icon}"
 )
 
+if (T3K_IOS)
+    # Export retrospective takes through the scoped iPad share sheet.
+    target_compile_definitions(${PROJECT_NAME} PRIVATE JUCE_CONTENT_SHARING=1)
+endif()
+
 if (T3K_ANDROID)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Android.cmake")
     t3k_configure_android(${PROJECT_NAME})
@@ -408,6 +413,8 @@ target_sources(${PROJECT_NAME}
         src/ProcessorChain.cpp
         src/ProcessorHistory.cpp
         src/ProcessorPresets.cpp
+        include/RetrospectiveRecorder.h
+        src/RetrospectiveRecorder.cpp
         src/ProcessorState.cpp
         src/ProcessorModelLoader.cpp
         include/ChainDomain.h

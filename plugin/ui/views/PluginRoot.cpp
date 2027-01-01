@@ -417,6 +417,7 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
   // Focus resting on the window itself (a standalone DocumentWindow takes
   // it when the OS activates it) is nothing focused as far as the UI goes.
   auto* focused = juce::Component::getCurrentlyFocusedComponent();
+  const bool windowKey = focused == nullptr || focused == root_.keyWindow_.getComponent();
   if (focused != nullptr && !root_.isParentOf(focused)) focused = nullptr;
 
   // A dialog is the whole UI while it is up: Tab and Escape are its own
@@ -440,6 +441,7 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
     return false;
   }
   if (focused != nullptr) return false;
+  if (windowKey && root_.recorderShortcut(key)) return true;
   // A screen opened with the mouse leaves nothing focused, so its Escape
   // arrives here rather than through PluginRoot::keyPressed.
   if (key == juce::KeyPress::escapeKey) return root_.closeFrontScreen();
@@ -462,7 +464,18 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
   return scroller != nullptr && scroller->scrollByKey(key);
 }
 
-bool PluginRoot::FocusPolicy::keyStateChanged(bool, juce::Component*) {
+bool PluginRoot::FocusPolicy::keyStateChanged(bool isKeyDown, juce::Component*) {
+#if JUCE_MAC
+  // JUCE synthesises a release after each Command key press. Wait for
+  // a modifier change or another key instead of accepting auto-repeat.
+  if (!isKeyDown && juce::ModifierKeys::getCurrentModifiers().isCommandDown()) return false;
+#else
+  juce::ignoreUnused(isKeyDown);
+#endif
+  if (root_.recorderStartHandled_ && !juce::KeyPress::isKeyCurrentlyDown('R'))
+    root_.recorderStartHandled_.reset();
+  if (root_.recorderSaveHandled_ && !juce::KeyPress::isKeyCurrentlyDown('S'))
+    root_.recorderSaveHandled_.reset();
 #if JUCE_WINDOWS
   // JUCE reports VK_APPS through key-state callbacks rather than keyPressed.
   const bool down = juce::KeyPress::isKeyCurrentlyDown(a11y::kApplicationsKey);
@@ -504,6 +517,22 @@ bool PluginRoot::keysBelongElsewhere(const juce::Component& focused) const {
   return false;
 }
 
+bool PluginRoot::recorderShortcut(const juce::KeyPress& key) {
+  constexpr auto mods = juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier;
+  const bool start = key == juce::KeyPress('R', mods, 0);
+  if (!start && key != juce::KeyPress('S', mods, 0)) return false;
+  auto& recorder = header_.recorder();
+  if (!recorder.isShowing() || !main_.chainScreen().gallery().isShowing() || settings_ ||
+      frontModal() || isCurrentlyBlockedByAnotherModalComponent() ||
+      getPeer() == nullptr || !getPeer()->isFocused()) return false;
+  // A mouse-opened menu can still be up with no control focused.
+  for (auto* child : overlay_.getChildren())
+    if (child->isVisible() && dynamic_cast<Popover*>(child) != nullptr) return false;
+  auto& handled = start ? recorderStartHandled_ : recorderSaveHandled_;
+  if (!handled) handled = start ? recorder.start() : recorder.save();
+  return *handled;
+}
+
 bool PluginRoot::moveToGroup(bool forward) {
   auto* settings = settingsInFront();
   auto* group = a11y::moveToGroup(settings != nullptr ? static_cast<juce::Component&>(*settings) : *this, forward);
@@ -523,6 +552,7 @@ bool PluginRoot::keyPressed(const juce::KeyPress& key) {
   auto* focused = getCurrentlyFocusedComponent();
   if (focused == nullptr || !isParentOf(focused)) return false;
   const bool screenKeys = !keysBelongElsewhere(*focused);
+  if (screenKeys && recorderShortcut(key)) return true;
   bool forward = true;
   if (a11y::isGroupKey(key, forward)) return screenKeys && moveToGroup(forward);
   if (key != juce::KeyPress::escapeKey) return false;

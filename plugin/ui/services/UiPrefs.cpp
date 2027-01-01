@@ -17,10 +17,19 @@ private:
   bool held_;
 };
 
-UiPrefs::UiPrefs(juce::PropertiesFile* file, juce::InterProcessLock* lock) : file_(file), lock_(lock) {}
+UiPrefs::UiPrefs(juce::PropertiesFile* file, juce::InterProcessLock* lock) : file_(file), lock_(lock) {
+  if (file_ != nullptr) file_->addChangeListener(this);
+}
 
 UiPrefs::~UiPrefs() {
-  if (file_ != nullptr) file_->saveIfNeeded();
+  if (file_ != nullptr) {
+    file_->removeChangeListener(this);
+    file_->saveIfNeeded();
+  }
+}
+
+void UiPrefs::changeListenerCallback(juce::ChangeBroadcaster*) {
+  listeners.call([](Listener& l) { l.sharedPrefsChanged(); });
 }
 
 juce::String UiPrefs::get(const juce::String& key, const juce::String& fallback) const {

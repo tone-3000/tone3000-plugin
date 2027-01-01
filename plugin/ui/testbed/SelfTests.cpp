@@ -766,9 +766,11 @@ struct UiPrefsTests : juce::UnitTest {
     }
     ~Host() override { prefs.removeListener(this); }
     void prefChanged(const juce::String& key) override { heard.add(key); }
+    void sharedPrefsChanged() override { recorderShown = prefs.getBool(UiPrefs::kShowRecorderControl, false); }
     juce::PropertiesFile props;
     UiPrefs prefs;
     juce::StringArray heard;
+    bool recorderShown = false;
   };
 
   void runTest() override {
@@ -804,6 +806,20 @@ struct UiPrefsTests : juce::UnitTest {
     beginTest("a write of the value already held is no write");
     a.prefs.set(UiPrefs::kTokens, "B");
     expect(a.heard.isEmpty());
+
+    beginTest("Show Recorder reaches other open editors and persists across hosts");
+    UiPrefs secondEditor(&a.props, &lock);
+    expect(!secondEditor.getBool(UiPrefs::kShowRecorderControl, false));
+    secondEditor.setBool(UiPrefs::kShowRecorderControl, true);
+    a.props.dispatchPendingMessages();
+    expect(a.recorderShown);
+    Host reopened(file, lock);
+    expect(reopened.prefs.getBool(UiPrefs::kShowRecorderControl, false));
+    secondEditor.setBool(UiPrefs::kShowRecorderControl, false);
+    a.props.dispatchPendingMessages();
+    expect(!a.recorderShown);
+    reopened.prefs.sync();
+    expect(!reopened.prefs.getBool(UiPrefs::kShowRecorderControl, true));
 
     file.deleteFile();
   }
@@ -2332,10 +2348,13 @@ struct LiveScenario {
     LiveScenario& live;
     juce::MouseInputSource::InputSourceType type = juce::MouseInputSource::InputSourceType::mouse;
     juce::int64 time = juce::Time::currentTimeMillis();
-    void at(juce::Point<float> pos, bool down) {
+    void send(juce::Point<float> pos, bool down) {
       const bool touch = type == juce::MouseInputSource::InputSourceType::touch;
       live.peer->handleMouseEvent(type, pos, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys(), 0.0f,
                                   0.0f, ++time, {}, touch ? 1 : 0);
+    }
+    void at(juce::Point<float> pos, bool down) {
+      send(pos, down);
       pump(10);
     }
     // Press at `from`, move by `delta` in `steps`, release.
@@ -2369,6 +2388,311 @@ struct LiveScenario {
   juce::ComponentPeer* peer = nullptr;
   bool ok = false;
 };
+
+struct RecordingButtonTests : juce::UnitTest {
+  RecordingButtonTests() : juce::UnitTest("Retrospective recording", "ui") {}
+
+  void midiTake() {
+    beginTest("MIDI keeps a take without opening a chooser, even over Settings");
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("main-mono");
+    expect(scenario != nullptr);
+    if (!scenario) return;
+    struct TakeBackend : MockBackend {
+      using MockBackend::MockBackend;
+      TakeWriter freezeRecording() override {
+        ++freezes;
+        clearRecording();
+        return [this](const juce::File&, std::shared_ptr<juce::TemporaryFile>) {
+          ++writes;
+          return TakeExport{};
+        };
+      }
+      int freezes = 0, writes = 0;
+    } backend(scenario->data);
+    std::function<void()> lateStart, lateSave;
+    {
+      juce::DocumentWindow window("recorder", juce::Colours::black, 0);
+      ScaledHost host(backend, *scenario, fixtures.root);
+      window.setContentNonOwned(&host, true);
+      showTestWindow(window);
+      auto& root = host.pluginRoot();
+      auto& prefs = root.services().prefs;
+      lateStart = backend.onRecorderStart;
+      lateSave = backend.onRecorderSave;
+      expect(lateStart && lateSave);
+      if (!lateStart || !lateSave) return;
+      backend.onRecorderStart();
+      expectEquals(backend.recordingWindow, 0, "hidden recorder");
+      prefs.setBool(UiPrefs::kShowRecorderControl, true);
+      backend.onRecorderStart();
+      expectEquals(backend.recordingWindow, 60);
+      backend.onRecorderSave();
+      expectEquals(backend.freezes, 0, "wait for audio");
+      backend.recordedMs = 123;
+      backend.onRecorderStart();
+      expectEquals(backend.recordingMilliseconds(), 123, "a second press keeps the history");
+      root.openSettings(SettingsScreen::Tab::plugin);
+      auto* page = root.settings();
+      auto* focused = juce::Component::getCurrentlyFocusedComponent();
+      prefs.setBool(UiPrefs::kShowRecorderControl, false);
+      backend.onRecorderSave();
+      expect(root.settings() == page && juce::Component::getCurrentlyFocusedComponent() == focused);
+      expect(root.services().toast.message().contains("before closing the editor"));
+      backend.onRecorderSave();
+      prefs.setBool(UiPrefs::kShowRecorderControl, true);
+      backend.onRecorderStart();
+      expect(root.services().toast.message().contains("save or discard"));
+      expectEquals(backend.recordingWindow, 0);
+      expectEquals(backend.freezes, 1);
+      expectEquals(backend.writes, 0);
+      expect(juce::Component::getCurrentlyModalComponent() == nullptr);
+      root.closeSettings();
+      expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+      auto* button = dynamic_cast<juce::Button*>(drive::byHelpPrefix(root, "Retrospective recording:"));
+      expect(button != nullptr && button->getTitle() == "Unsaved take");
+      if (button) {
+        button->triggerClick();
+        expect(LiveScenario::until([&] {
+          auto* save = drive::buttonNamed(root, "Save take");
+          return save != nullptr && save->isEnabled();
+        }), "the first export is still available");
+      }
+      window.setVisible(false);
+    }
+    expect(!backend.onRecorderStart && !backend.onRecorderSave);
+    lateStart();
+    lateSave();
+    expectEquals(backend.recordingWindow, 0);
+    expectEquals(backend.freezes, 1);
+  }
+
+  void runTest() override {
+    midiTake();
+    beginTest("The header recorder is opt-in and empty history cannot be saved");
+    LiveScenario live(*this, "main-mono");
+    if (!live.ok) return;
+    auto& root = live.root();
+    auto& prefs = root.services().prefs;
+    auto* button = drive::find(root, [](juce::Component& c) {
+      return c.getHelpText().startsWith("Retrospective recording:");
+    });
+    auto* tuner = drive::byHelpPrefix(root, "Tuner:");
+    auto* undo = drive::byHelpPrefix(root, "Undo:");
+    expect(button && tuner && undo);
+    if (!button || !tuner || !undo) return;
+    expect(!button->isVisible());
+    constexpr auto mods = juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier;
+    expect(!live.key('R', mods) && !live.key('S', mods));
+    const auto toolbar = tuner->getParentComponent()->getBounds();
+    const auto tunerAtRest = tuner->getBounds();
+    expectEquals(undo->getX() - tuner->getRight(), 40, "no gap reserved for a hidden recorder");
+    prefs.setBool(UiPrefs::kShowRecorderControl, true);
+    expect(button->isShowing());
+    expect(button->getX() > tuner->getRight() && button->getRight() < undo->getX());
+    expectEquals(live.backend->recordingWindow, 0);
+    LiveScenario::focus(*button);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "60s") != nullptr; }));
+    auto* defaultLength = drive::buttonNamed(root, "60s");
+    auto* shorter = drive::buttonNamed(root, "15s");
+    auto* arm = drive::byHelpPrefix(root, "Start recording:");
+    auto* save = drive::byHelpPrefix(root, "Save take:");
+    expect(defaultLength && shorter && arm && save);
+    if (!defaultLength || !shorter || !arm || !save) return;
+    expect(defaultLength->getToggleState());
+    expect(!save->isEnabled());
+    expect(!live.key('R', mods), "a popover owns its keys");
+    expectEquals(live.backend->recordingWindow, 0);
+    expect(drive::unnamedFocusables(root).isEmpty());
+    auto mouse = live.mouse();
+    const auto click = [&](juce::Component& target) {
+      const auto reachable = [&] {
+        return target.isShowing() && target.isEnabled() &&
+               live.peer->getComponent().getComponentAt(live.centre(target).roundToInt()) == &target;
+      };
+      const bool ready = LiveScenario::until(reachable);
+      expect(ready, "Cannot click " + target.getHelpText() + " at its centre");
+      if (!ready) return;
+      // Pump between actions, never with the button held. A native mouse
+      // move from the OS during a synthetic press can cancel that click.
+      const auto point = live.centre(target);
+      mouse.send(point, false);
+      mouse.send(point, true);
+      mouse.send(point, false);
+    };
+    click(*shorter);
+    expect(LiveScenario::until([&] { return shorter->getToggleState(); }));
+    click(*arm);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Stop and clear") == arm; }));
+    expectEquals(live.backend->recordingWindow, 15);
+    expect(!shorter->isEnabled());
+    expect(shorter->getMouseCursor() == juce::MouseCursor::NormalCursor);
+    expect(shorter->getParentComponent()->getAlpha() < 1.0f);
+    expect(!save->isEnabled());
+    expect(button->getTitle().contains("on"));
+
+    beginTest("Only a full history promises the selected duration");
+    live.backend->recordedMs = 14999;
+    expect(LiveScenario::until([&] { return save->isEnabled(); }));
+    expect(drive::buttonNamed(root, "Save take") == save);
+    live.backend->recordedMs = 15000;
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Save last 15 seconds") == save; }));
+
+    beginTest("Hiding the recorder keeps the active take reachable until Stop and clear");
+    prefs.setBool(UiPrefs::kShowRecorderControl, false);
+    expect(button->isShowing());
+    click(*button);
+    expect(LiveScenario::until([&] { return !arm->isShowing(); }), "panel dismissed");
+    expectEquals(live.backend->recordingWindow, 15);
+    expect(button->isShowing());
+    click(*button);
+    expect(LiveScenario::until([&] {
+      return drive::buttonNamed(root, "Stop and clear") == arm && arm->isEnabled();
+    }), "panel reopened with Stop and clear available");
+    click(*arm);
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Confirm discard") == arm; }));
+    expectEquals(live.backend->recordingWindow, 15, "first press protects the take");
+    click(*arm);
+    expect(LiveScenario::until([&] { return !button->isVisible() && !arm->isShowing(); }), "recorder hidden");
+    expectEquals(live.backend->recordingWindow, 0);
+    expect(!button->isVisible() && drive::buttonNamed(root, "15s") == nullptr);
+    expect(tuner->getParentComponent()->getBounds() == toolbar && tuner->getBounds() == tunerAtRest);
+    expect(shorter->isEnabled());
+    expect(shorter->getMouseCursor() == juce::MouseCursor::PointingHandCursor);
+    expect(juce::exactlyEqual(shorter->getParentComponent()->getAlpha(), 1.0f));
+    expect(!save->isEnabled());
+
+    beginTest("Hiding an idle keyboard-opened panel returns focus to the tuner");
+    prefs.setBool(UiPrefs::kShowRecorderControl, true);
+    LiveScenario::focus(*button);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "15s") != nullptr; }));
+    prefs.setBool(UiPrefs::kShowRecorderControl, false);
+    expect(!button->isVisible() && drive::buttonNamed(root, "15s") == nullptr);
+    expect(LiveScenario::focused() == tuner);
+
+    beginTest("A device reset just before opening does not leave a panel without its button");
+    prefs.setBool(UiPrefs::kShowRecorderControl, true);
+    click(*button);
+    click(*arm);
+    expectEquals(live.backend->recordingWindow, 15);
+    prefs.setBool(UiPrefs::kShowRecorderControl, false);
+    click(*button);
+    expect(LiveScenario::until([&] { return !arm->isShowing(); }));
+    live.backend->clearRecording();
+    click(*button);
+    expect(!button->isVisible() && !arm->isShowing());
+
+    beginTest("Recorder shortcuts stay out of text, other screens and host key combinations");
+    prefs.setBool(UiPrefs::kShowRecorderControl, true);
+    {
+      juce::TextEditor editor;
+      editor.setBounds(0, 0, 120, 26);
+      root.addAndMakeVisible(editor);
+      LiveScenario::focus(editor);
+      live.key('R', mods);
+      expect(editor.hasKeyboardFocus(false));
+      live.host->addAndMakeVisible(editor);  // the host's field, outside PluginRoot
+      LiveScenario::focus(editor);
+      live.key('R', mods);
+      expect(editor.hasKeyboardFocus(false));
+    }
+    root.openSettings();
+    expect(!live.key('R', mods));
+    root.closeSettings();
+    expect(LiveScenario::until([&] { return root.settings() == nullptr; }));
+    root.setTunerShown(true);
+    expect(!live.key('R', mods));
+    root.setTunerShown(false);
+    LiveScenario::focus(*tuner);
+    expect(!live.key('R') && !live.key('S', juce::ModifierKeys::commandModifier));
+    expect(!live.key('R', mods | juce::ModifierKeys::altModifier));
+    expectEquals(live.backend->recordingWindow, 0);
+
+    beginTest("Start uses the selected history and a held shortcut cannot rearm after a reset");
+    expect(live.key('R', mods));
+    expectEquals(live.backend->recordingWindow, 15);
+    expect(LiveScenario::focused() == tuner);
+    live.backend->clearRecording();
+    expect(live.key('R', mods));
+    expectEquals(live.backend->recordingWindow, 0);
+    live.peer->handleKeyUpOrDown(false);
+    live.window->setWantsKeyboardFocus(true);
+    LiveScenario::focus(*live.window);
+    expect(live.key('R', mods), "window focus uses FocusPolicy");
+    expectEquals(live.backend->recordingWindow, 15);
+    live.peer->handleKeyUpOrDown(false);
+    expect(live.key('S', mods), "consume Save while armed even before the first sample");
+    expect(root.services().toast.message().contains("No audio to save yet"));
+    live.backend->recordedMs = 50;
+    expect(live.key('S', mods), "held Save cannot freeze the first audio");
+    expectEquals(live.backend->recordingMilliseconds(), 50);
+    live.peer->handleKeyUpOrDown(false);
+    live.key('R', mods);
+    expectEquals(live.backend->recordingMilliseconds(), 50);
+    LiveScenario::focus(*button);
+    expect(live.key('S', mods));
+    // The testbed's empty writer exercises failure without a native picker.
+    expect(root.services().toast.message().contains("No audio to save"));
+    root.services().toast.clear();
+    expect(live.key('S', mods));
+    expect(root.services().toast.message().isEmpty(), "no second save on auto-repeat");
+    live.peer->handleKeyUpOrDown(false);
+
+    beginTest("Holding Enter on Start cannot immediately clear the take");
+    live.backend->clearRecording();
+    click(*button);
+    expect(LiveScenario::until([&] { return arm->isShowing(); }));
+    LiveScenario::focus(*arm);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return live.backend->recordingWindow == 15; }));
+    expect(live.key(juce::KeyPress::returnKey));
+    // Let any second button press posted by JUCE run before testing release.
+    auto drained = std::make_shared<bool>(false);
+    juce::MessageManager::callAsync([drained] { *drained = true; });
+    expect(LiveScenario::until([&] { return *drained; }));
+    expectEquals(live.backend->recordingWindow, 15);
+    live.peer->handleKeyUpOrDown(false);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Confirm discard") == arm; }));
+    live.peer->handleKeyUpOrDown(false);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return live.backend->recordingWindow == 0; }));
+
+    beginTest("Bars uses one four-beat count-in and stops without opening a chooser");
+    auto* timed = drive::buttonNamed(root, "Bars");
+    expect(timed != nullptr);
+    if (!timed) return;
+    click(*timed);
+    expect(LiveScenario::until([&] { return timed->getToggleState(); }));
+    expect(!shorter->isShowing());
+    live.backend->onRecorderStart();
+    expectEquals(live.backend->barTake.bars, 4);
+    expectEquals(live.backend->position.countInBeats, 4);
+    expect(!timed->isEnabled() && !save->isEnabled());
+    live.backend->onRecorderSave();
+    const auto waitingForAudio = [&] {
+      return drive::find(root, [](juce::Component& c) {
+        return c.isShowing() && c.getDescription().contains("No audio to keep yet");
+      }) != nullptr;
+    };
+    expect(waitingForAudio());
+    live.backend->position = {0, 1, 1, false};
+    live.backend->recordedMs = 10;
+    expect(LiveScenario::until([&] { return save->isEnabled(); }));
+    expect(!waitingForAudio(), "The count-in notice expires on the first recorded beat");
+    live.backend->position.complete = true;
+    expect(LiveScenario::until([&] {
+      return drive::find(root, [](juce::Component& c) {
+        return c.isShowing() && c.getDescription().contains("No audio to save");
+      }) != nullptr;
+    }), "Failed capture stays readable in the open panel");
+    expect(juce::Component::getCurrentlyModalComponent() == nullptr);
+    expect(timed->isEnabled());
+  }
+};
+RecordingButtonTests recordingButtonTests;
 
 struct MenuTunerAccessibilityTests : juce::UnitTest {
   MenuTunerAccessibilityTests() : juce::UnitTest("Menu and tuner accessibility", "ui") {}
@@ -6094,6 +6418,22 @@ struct AccessibilitySettingsTests : juce::UnitTest {
       expect(bar != nullptr && bar->isVisible(), "the hint bar returns");
     } else {
       expect(false, "no Show Info Bar toggle");
+    }
+
+    beginTest("Show Recorder toggles the toolbar button without starting capture");
+    auto* recorder = speech::titled(*settings, "Show Recorder");
+    expect(recorder != nullptr);
+    if (recorder != nullptr) {
+      expect(recorder->getAccessibilityHandler()->getRole() == juce::AccessibilityRole::toggleButton);
+      expect(!checked(*recorder));
+      toggle(*recorder);
+      expect(checked(*recorder) && root.services().prefs.getBool(UiPrefs::kShowRecorderControl, false));
+      auto* button = drive::byHelpPrefix(root, "Retrospective recording:");
+      expect(button != nullptr && button->isVisible());
+      expectEquals(live.backend->recordingWindow, 0);
+      toggle(*recorder);
+      expect(!checked(*recorder) && !root.services().prefs.getBool(UiPrefs::kShowRecorderControl, true));
+      expect(button != nullptr && !button->isVisible());
     }
 
     beginTest("period walks the Plugin Settings sections in reading order");
