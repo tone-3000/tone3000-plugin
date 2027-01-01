@@ -5452,8 +5452,9 @@ struct FaceplateDualMonoTests : juce::UnitTest {
 };
 
 // core/WindowFit: the width picks the scale, a taller box stretches the
-// column, a shorter one letterboxes; the constrainer's minimum height follows
-// the width. Then the screens' response to a stretched column, through the
+// column, a shorter one letterboxes; the constrainer floors at the design box
+// and lets maximized/fullscreen boxes through. Then the screens' response to
+// a stretched column, through the
 // same ScaledHost the captures use: header, faceplate and hint bar hold their
 // heights, the titles stay put and the lanes / block card centre in the room.
 struct WindowFitTests : juce::UnitTest {
@@ -5495,18 +5496,33 @@ struct WindowFitTests : juce::UnitTest {
     beginTest("the stretch is capped");
     expectEquals(fit(1024, kMinH + design::kMaxStretch + 300, kMinH).stretch, design::kMaxStretch);
 
+    beginTest("a 16:9 box squeezes the column to fill the width");
+    const auto full = fit(1920, 1080, kMinH);  // fullscreen 1080p with hints: 576 design px tall
+    expectWithinAbsoluteError(full.scale, 1920.0 / design::kWidth, 1e-9);
+    expectEquals(full.stretch, 576 - kMinH);
+    const auto maxed = fit(1920, 1040, kMinH);  // maximized 1080p with title bar/taskbar
+    expectWithinAbsoluteError(maxed.scale, 1920.0 / design::kWidth, 1e-9);
+    expectEquals(maxed.stretch, 554 - kMinH);
+    expect(maxed.stretch >= -design::kMaxSqueeze, "a maximized 16:9 window fits the squeeze budget");
+    const auto banner = fit(1920, 1080, kMinH + 44);  // fullscreen 1080p with the banner too
+    expectWithinAbsoluteError(banner.scale, 1920.0 / design::kWidth, 1e-9);
+    expectEquals(banner.stretch, 576 - (kMinH + 44));
+
     beginTest("a box too short for its width scales by height and letterboxes, with no stretch");
     const auto squat = fit(1024, 500, kMinH);
     expectWithinAbsoluteError(squat.scale, 500.0 / kMinH, 1e-9);
     expectEquals(squat.stretch, 0);
+    const auto past = fit(1920, 990, kMinH);  // one squeeze past the budget
+    expectWithinAbsoluteError(past.scale, 990.0 / kMinH, 1e-9);
+    expectEquals(past.stretch, 0);
     expect(fit(0, 0, kMinH).scale > 0.0, "an unsized box still fits at a positive scale");
 
-    beginTest("the constrainer's height range follows the width");
+    beginTest("the constrainer floors at the design box but allows maximized shapes");
     design::FitConstrainer c;
     c.setMinDesignHeight(kMinH);
-    expectEquals(c.minHeightFor(1024), kMinH);
-    expectEquals(c.minHeightFor(2048), 2 * kMinH);
-    expectEquals(c.maxHeightFor(1024), kMinH + design::kMaxStretch);
+    expectEquals(c.getMinimumWidth(), design::kWidth);
+    expectEquals(c.getMinimumHeight(), kMinH);
+    expect(c.getMaximumWidth() > 2560 && c.getMaximumHeight() > 1440, "large displays fit");
     const juce::Rectangle<int> limits(0, 0, 10000, 10000);
     auto check = [&](juce::Rectangle<int> b, bool top = false) {
       const auto previous = b;
@@ -5514,20 +5530,23 @@ struct WindowFitTests : juce::UnitTest {
       return b;
     };
     expectEquals(check({0, 0, 1024, 500}).getHeight(), kMinH);                     // under the minimum: raised
-    expectEquals(check({0, 0, 1536, 700}).getHeight(), c.minHeightFor(1536));      // wider: the minimum rises with it
+    expectEquals(check({0, 0, 1536, 700}).getHeight(), 700);                       // wider and short: kept, letterboxed
     expectEquals(check({0, 0, 1024, 700}).getHeight(), 700);                       // taller is allowed
-    expectEquals(check({0, 0, 1024, 5000}).getHeight(), c.maxHeightFor(1024));     // up to the cap
+    expectEquals(check({0, 0, 1920, 1040}).getWidth(), 1920);                      // maximize on a 16:9 display
+    expectEquals(check({0, 0, 1920, 1040}).getHeight(), 1040);
     expectEquals(check({0, 0, 800, 400}).getWidth(), design::kWidth);              // the width floors at 1x
     expectEquals(check({0, 0, 800, 400}).getHeight(), kMinH);
-    expectEquals(check({0, 0, 3000, 3000}).getWidth(), juce::roundToInt(design::kWidth * design::kMaxScale));
+    expectEquals(check({0, 0, 3000, 3000}).getWidth(), 3000);                      // past the old 2x cap
+    expectEquals(check({0, 0, 3000, 3000}).getHeight(), 3000);
     expectEquals(check({0, 100, 1024, 500}, /*top=*/true).getBottom(), 600);        // a top drag keeps the bottom
     expectEquals(check({0, 100, 1024, 500}, /*top=*/true).getHeight(), kMinH);
 
     const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
     const auto* mono = fixtures.find("main-mono");
+    const auto* stereo = fixtures.find("main-stereo");
     const auto* detail = fixtures.find("main-detail");
-    if (mono == nullptr || detail == nullptr) {
-      expect(false, "main-mono / main-detail scenarios missing");
+    if (mono == nullptr || stereo == nullptr || detail == nullptr) {
+      expect(false, "main-mono / main-stereo / main-detail scenarios missing");
       return;
     }
     constexpr int kStretch = 160;
@@ -5605,6 +5624,107 @@ struct WindowFitTests : juce::UnitTest {
       const auto cardInView = view->getLocalArea(card, card->getLocalBounds());
       expectEquals(cardInView.getY(), kStretch / 2 + BlockDetail::kPadY + BackLink::kHeight + BlockDetail::kBackGap);
       expectEquals(view->getHeight() - cardInView.getBottom(), kStretch / 2 + BlockDetail::kPadY);
+    }
+
+    beginTest("a squeezed column fills the width and gives up padding before content");
+    {
+      const int squeeze = -38;  // a fullscreen 16:9 1080p display with the hint bar
+      MockBackend backend(mono->data);
+      ScaledHost host(backend, stretched(*mono, squeeze), fixtures.root);
+      pump(100);
+      auto& root = host.pluginRoot();
+      expectEquals(root.stretch(), squeeze);
+      auto* chain = findView<ChainView>(root);
+      expect(chain != nullptr);
+      if (chain != nullptr) expectEquals(chain->getHeight(), design::kColumnHeight + squeeze);
+      auto* lane = chain != nullptr ? dynamic_cast<GalleryLane*>(drive::find(root, [](juce::Component& c) {
+        auto* l = dynamic_cast<GalleryLane*>(&c);
+        return l != nullptr && l->side() == ChainSide::left;
+      })) : nullptr;
+      expect(lane != nullptr);
+      if (chain != nullptr && lane != nullptr) {
+        const auto laneInChain = chain->getLocalArea(lane, lane->getLocalBounds());
+        expectWithinAbsoluteError(laneInChain.getCentreY(), chain->getHeight() / 2, 1);
+      }
+
+      MockBackend detailBackend(detail->data);
+      ScaledHost detailHost(detailBackend, stretched(*detail, squeeze), fixtures.root);
+      pump(400);
+      auto* view = findView<BlockDetail>(detailHost.pluginRoot());
+      auto* back = findView<BackLink>(detailHost.pluginRoot());
+      auto* card = findView<BlockCard>(detailHost.pluginRoot());
+      expect(view != nullptr && back != nullptr && card != nullptr);
+      if (view != nullptr && back != nullptr && card != nullptr) {
+        expect(view->getHeight() < design::kColumnHeight, "the column was squeezed");
+        const auto cardInView = view->getLocalArea(card, card->getLocalBounds());
+        expect(cardInView.getY() > view->getLocalArea(back, back->getLocalBounds()).getBottom(),
+               "the card still clears the back link");
+        expect(cardInView.getBottom() <= view->getHeight(), "the card still fits without scrolling");
+      }
+    }
+
+    beginTest("stereo lanes give up padding before the lane gap when squeezed");
+    for (const int squeeze : {-38, -design::kMaxSqueeze}) {
+      MockBackend backend(stereo->data);
+      ScaledHost host(backend, stretched(*stereo, squeeze), fixtures.root);
+      pump(150);
+      auto& root = host.pluginRoot();
+      auto* chain = findView<ChainView>(root);
+      expect(chain != nullptr);
+      if (chain == nullptr) return;
+      expectEquals(chain->getHeight(), design::kColumnHeight + squeeze);
+      auto* left = dynamic_cast<GalleryLane*>(drive::find(root, [](juce::Component& c) {
+        auto* l = dynamic_cast<GalleryLane*>(&c);
+        return l != nullptr && l->side() == ChainSide::left;
+      }));
+      auto* right = dynamic_cast<GalleryLane*>(drive::find(root, [](juce::Component& c) {
+        auto* l = dynamic_cast<GalleryLane*>(&c);
+        return l != nullptr && l->side() == ChainSide::right;
+      }));
+      expect(left != nullptr && right != nullptr);
+      if (left == nullptr || right == nullptr) return;
+      expectEquals(left->tileSize(), gallery::kStereoTileSize);
+      expectEquals(right->tileSize(), gallery::kStereoTileSize);
+      const auto leftInChain = chain->getLocalArea(left, left->getLocalBounds());
+      const auto rightInChain = chain->getLocalArea(right, right->getLocalBounds());
+      expect(leftInChain.getY() >= 0 && rightInChain.getBottom() <= chain->getHeight(),
+             "both stereo lanes stay inside the squeezed chain");
+      const int gap = rightInChain.getY() - leftInChain.getBottom();
+      expect(gap >= 0, "the two lanes do not overlap");
+      if (squeeze == -design::kMaxSqueeze) {
+        expectEquals(gap, 2);  // 322 column minus two 160px lanes
+        expectEquals(leftInChain.getY(), 0);
+        expectEquals(rightInChain.getBottom(), chain->getHeight());
+      } else {
+        expectEquals(gap, gallery::kLaneGap);
+        expectEquals(leftInChain.getY(), 12);
+      }
+    }
+
+    beginTest("the block detail scrolls to its card at full squeeze");
+    {
+      const int squeeze = -design::kMaxSqueeze;
+      MockBackend backend(detail->data);
+      ScaledHost host(backend, stretched(*detail, squeeze), fixtures.root);
+      pump(400);
+      auto& root = host.pluginRoot();
+      auto* view = findView<BlockDetail>(root);
+      auto* back = findView<BackLink>(root);
+      auto* card = findView<BlockCard>(root);
+      expect(view != nullptr && back != nullptr && card != nullptr);
+      if (view == nullptr || back == nullptr || card == nullptr) return;
+      expectEquals(view->getHeight(), design::kColumnHeight + squeeze);
+      const auto backInView = view->getLocalArea(back, back->getLocalBounds());
+      const auto cardInView = view->getLocalArea(card, card->getLocalBounds());
+      expectEquals(backInView.getY(), 0);
+      expectEquals(cardInView.getY(), BackLink::kHeight);
+      expectEquals(cardInView.getBottom(), BackLink::kHeight + BlockCard::kHeight);
+      expect(cardInView.getBottom() > view->getHeight(), "the card is below the fold");
+      expectEquals(view->scroller().getViewedComponent()->getHeight(), BackLink::kHeight + BlockCard::kHeight);
+      const int maxScrollY =
+          view->scroller().getViewedComponent()->getHeight() - view->scroller().getViewHeight();
+      expect(maxScrollY >= cardInView.getBottom() - view->getHeight(),
+             "the column scrolls far enough to show the card's bottom");
     }
 
     beginTest("a stretched window gives the strip its chrome from the stretch, not the scale");

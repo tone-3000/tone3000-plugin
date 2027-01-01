@@ -143,22 +143,31 @@ grows by it while header, faceplate and chrome strips keep their heights.
 Screens in the column keep their title row under the header and centre the
 content below it in the room (`ChainView`'s lanes, `BlockDetail`'s card) or
 fill it (the tone browser, Settings, the tuner, sign-in). At stretch 0
-nothing differs from the fixed design. A box too short for its width (a host
-that refused a resize) scales by height instead and letterboxes
-horizontally, so the UI is never squished or clipped.
+nothing differs from the fixed design. A box modestly shorter than the
+aspect-locked minimum (a maximized or fullscreen 16:9 display, whose title
+bar and taskbar take height) gives back up to `design::kMaxSqueeze` design px
+from the content column—screen padding shrinks first—and still fills the
+width. A box shorter than that (a host that refused a resize) scales by
+height instead and letterboxes horizontally, so the UI is never squished or
+clipped.
 
 `design::FitConstrainer` is the matching resize policy for desktop windows:
-width between 1x and `kMaxScale`, height from the minimum for that width up
-to `kMaxStretch` more design px. It overrides `checkBounds` (the standalone
-window and corner drags go through it) and keeps its static limits pointed
-at the current width for hosts that only read min/max (VST3, CLAP). iOS has
-no resize at all: the kiosk window hands the editor the screen, and a 4:3
-iPad in landscape stretches the column by roughly 90 design px instead of
+the minimum is the design box (1024 wide, `kHeight` plus the visible chrome
+tall), the maximum is a sanity ceiling well past any display. The height is
+not locked to the width, so a maximized or fullscreen window can be wider
+than the design aspect; `fit()` squeezes the column up to `kMaxSqueeze`
+first, then scales by height and letterboxes the sides if the box is still
+too short, and a host that refuses a resize gets the same treatment. Its
+static limits are what hosts reading min/max see (VST3, CLAP). iOS has no
+resize at all: the kiosk window hands the editor the screen, and a 4:3 iPad
+in landscape stretches the column by roughly 90 design px instead of
 letterboxing.
 
 The scale and the stretch persist on the processor as `editorScale` and
 `editorStretch` (with `editorExtraHeight` for the chrome), so a window
-reopens at the shape it was left in.
+reopens at the shape it was left in. A squeezed (maximized or fullscreen) box
+does not overwrite that remembered shape; its width-driven scale would
+reopen height-clamped and letterboxed.
 
 The shell also publishes `s` as `Services::zoom`. The tone browser's body
 (everything under the ← SELECT TONE row) subscribes and counter-scales by it

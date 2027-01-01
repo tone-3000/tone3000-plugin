@@ -32,12 +32,20 @@ inline constexpr int kPlateHeight = 108;   // Faceplate.tsx
 // chain gallery's and block detail's room before any stretch).
 inline constexpr int kColumnHeight = kHeight - kHeaderHeight - kPlateHeight;
 
-// Editor window scale range: the width picks the scale, 1x to 2x.
+// Initial/persisted editor window scale range: the width picks the scale,
+// 1x to 2x. A maximized or fullscreen window is not capped by this (see
+// WindowFit.h).
 inline constexpr double kMaxScale = 2.0;
 // How far the column may stretch beyond kHeight (design px, at any scale):
 // one core height covers every landscape screen (an iPad's 4:3 asks for
 // about 90) while a dragged-out window still reads as the plugin.
 inline constexpr int kMaxStretch = kHeight;
+// How far the column may give up vertical room (design px) when a wide box is
+// shorter than the design aspect, so a maximized/fullscreen 16:9 display
+// fills the width instead of letterboxing. The stereo lanes keep 320px, so
+// this leaves 322px of column at the floor; 84 also covers a fullscreen 16:9
+// display with the hint bar and the 44px banner showing.
+inline constexpr int kMaxSqueeze = 84;
 
 // Platform flags, known at compile time. kCoarsePointer is a touch
 // platform (no hover, ever); it fixes the hint copy and seeds

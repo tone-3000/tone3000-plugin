@@ -283,7 +283,16 @@ const ChainItem* ChainView::Lanes::find(ChainSide side, const std::string& id) c
 // PluginRoot::setStretch) centres the lanes in the extra room (layoutColumn)
 // while the title keeps its place under the header.
 void ChainView::resized() {
-  auto area = getLocalBounds().reduced(kPadX, kPadY);
+  const int tile = tileSize();
+  padY_ = kPadY;
+  laneGap_ = gallery::kLaneGap;
+  // A squeezed box (see WindowFit.h) keeps the stereo lanes whole by giving
+  // up the vertical padding first, then the gap between the two rows.
+  if (stereo() && getHeight() < 2 * tile + gallery::kLaneGap + 2 * kPadY) {
+    padY_ = juce::jlimit(0, kPadY, (getHeight() - (2 * tile + gallery::kLaneGap)) / 2);
+    laneGap_ = juce::jlimit(0, gallery::kLaneGap, getHeight() - 2 * tile - 2 * padY_);
+  }
+  auto area = getLocalBounds().reduced(kPadX, padY_);
   if (stereo()) rail_.setBounds(area.removeFromLeft(StereoPanRail::kWidth).withSizeKeepingCentre(
       StereoPanRail::kWidth, rail_.getHeight()));
   scroller_->setBounds(area);
@@ -300,7 +309,7 @@ void ChainView::layoutColumn() {
   const int junction = gallery::kJunctionGap;
   const bool twoRows = stereo();
   const bool branched = live(ChainSide::head), merged = live(ChainSide::tail);
-  const int lanesHeight = twoRows ? tile * 2 + gallery::kLaneGap : tile;
+  const int lanesHeight = twoRows ? tile * 2 + laneGap_ : tile;
   const int height = scroller_->getHeight();
   const int top = (height - lanesHeight) / 2;
   const int bottom = top + lanesHeight - tile;
@@ -375,7 +384,7 @@ void ChainView::paint(juce::Graphics& g) {
   // first tile (the lane's edge-fade inset).
   const auto font = Fonts::mono(kTitleSize);
   const int x = scroller_->getX() + gallery::kEdgeFadeWidth;
-  paint::text(g, "SIGNAL CHAIN", {x, kPadY, 300, juce::roundToInt(kTitleSize * 1.2f)}, font,
+  paint::text(g, "SIGNAL CHAIN", {x, padY_, 300, juce::roundToInt(kTitleSize * 1.2f)}, font,
               theme::kWhite);
 }
 
@@ -500,7 +509,7 @@ void ChainView::tileDragMove(const juce::MouseEvent& e) {
   } else if (mergePoint_.x && centre.x >= *mergePoint_.x) {
     side = ChainSide::tail;
   } else if (stereo()) {
-    const int seam = lane(ChainSide::left).getBottom() + gallery::kLaneGap / 2;
+    const int seam = lane(ChainSide::left).getBottom() + laneGap_ / 2;
     side = centre.y < seam ? ChainSide::left : ChainSide::right;
   }
   auto& target = lane(side);

@@ -124,7 +124,6 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
     // whether the host may resize us at all.
     const auto start = startFit();
     bounds_.setMinDesignHeight(minDesignHeight());
-    bounds_.updateLimitsFor(design::kWidth);
     setConstrainer(&bounds_);
     applyScaledSize(start.scale, start.stretch);
   }
@@ -247,11 +246,15 @@ void NativeEditor::resized() {
   }
   fitRoot();
   if (kiosk_) return;  // no chosen shape: the window is the screen
-  // The height range hosts read follows the width we now have.
-  bounds_.updateLimitsFor(getWidth());
+  // The height minimum hosts read follows the chrome we now have.
+  bounds_.updateLimits();
   // Persist the user's (or host's) chosen shape; skip while correcting our
   // own size.
-  if (!restoringSize_) {
+  // A negative stretch is the current box's squeeze (a maximized or
+  // fullscreen window), not a chosen shape. Saving its width-driven scale
+  // would reopen height-clamped and letterboxed, so keep the last windowed
+  // shape instead.
+  if (!restoringSize_ && root_.stretch() >= 0) {
     processor_.editorScale.store(currentScale());
     processor_.editorStretch.store(root_.stretch());
   }

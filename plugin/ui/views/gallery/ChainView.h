@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "GalleryGeometry.h"
 #include "GalleryLane.h"
 #include "GalleryTile.h"
 #include "StereoPanRail.h"
@@ -136,6 +137,8 @@ private:
   Junction branchPoint_, mergePoint_;
   std::unique_ptr<Ghost> ghost_;
   juce::Point<int> grabOffset_;
+  int padY_ = kPadY;
+  int laneGap_ = gallery::kLaneGap;  // squeezed in short stereo boxes
 };
 
 }  // namespace t3k::ui

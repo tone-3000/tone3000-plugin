@@ -325,7 +325,7 @@ void PluginRoot::updateChromeHeight() {
 }
 
 void PluginRoot::setStretch(int px) {
-  px = juce::jlimit(0, design::kMaxStretch, px);
+  px = juce::jlimit(-design::kMaxSqueeze, design::kMaxStretch, px);
   if (px == stretch_) return;
   stretch_ = px;
   applyDesignSize();
