@@ -4,3 +4,9 @@
 
 # Keep unified diff context lines intact when git apply runs on Windows.
 cmake/patches/juce-lv2-integer-controls.patch text eol=lf
+
+# Gradle wrapper: fixed line endings regardless of a contributor's autocrlf
+# setting, matching the shell/batch script each file actually needs.
+/android/gradlew text eol=lf
+/android/gradlew.bat text eol=crlf
+android/gradle/wrapper/gradle-wrapper.jar binary

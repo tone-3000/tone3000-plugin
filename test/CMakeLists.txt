@@ -90,9 +90,9 @@ target_sources(DspTests PRIVATE
     ../plugin/src/ProcessorState.cpp
     ../plugin/src/Spread.cpp
     # Processor.cpp's constructor calls StandaloneStateAutosave::install().
-    # Always the portable no-op stub here, never the .mm: the real observer
-    # is iOS-standalone-only and this suite never runs there (the stub is
-    # also what the plugin itself compiles to everywhere but iOS).
+    # Always the portable no-op stub here: the real observers belong to the
+    # iOS and Android standalone apps and this suite never runs there (the
+    # stub is also what the plugin itself compiles to on desktop).
     ../plugin/src/StandaloneStateAutosave.cpp
     ../plugin/src/PitchShift.cpp
     ../plugin/src/StereoOffset.cpp
