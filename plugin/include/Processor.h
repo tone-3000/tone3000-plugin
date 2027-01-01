@@ -40,6 +40,10 @@ class TONE3000Processor : public juce::AudioProcessor,
                           private juce::AsyncUpdater {
 public:
   TONE3000Processor();
+  // Offline tools process explicit files and must leave the app's caches
+  // and the system temporary directory alone.
+  enum class StartupMaintenance { Run, Skip };
+  explicit TONE3000Processor(StartupMaintenance maintenance);
   ~TONE3000Processor() override;
 
   void prepareToPlay(double sampleRate, int samplesPerBlock) override;
