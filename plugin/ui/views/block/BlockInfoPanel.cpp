@@ -180,11 +180,10 @@ void BlockInfoPanel::rebuild(int width) {
   builtWidth_ = width;
   cursorY_ = 0;
   items_.clear();
-  prompt_->setVisible(false);
-  more_->setVisible(false);
-  view_->setVisible(false);
-  for (auto* text : {descText_.get(), makesText_.get(), tagsText_.get()}) text->setVisible(false);
-  if (width <= 0) return;
+  if (width <= 0) {
+    for (auto* child : getChildren()) child->setVisible(false);
+    return;
+  }
 
   const float w = static_cast<float>(width);
   const auto body = Fonts::sans(kBodyPx);
@@ -192,13 +191,14 @@ void BlockInfoPanel::rebuild(int width) {
   add(Item::Kind::hairline, 1);
 
   const bool signedOut = !state_.authenticated;
-  const bool errored = !signedOut && state_.error.isNotEmpty();
+  const bool showPrompt = signedOut || state_.error.isNotEmpty();
   const auto description = state_.tone ? state_.tone->description.trim() : juce::String();
   const auto makeNames = makes();
   const auto tagNames = tags();
   const bool hasSections = description.isNotEmpty() || !makeNames.empty() || !tagNames.empty();
 
-  if (signedOut || errored) {
+  bool showMore = false;
+  if (showPrompt) {
     // Centred copy, 16px gap, filled pill; 8px pads top and bottom.
     auto flow = std::make_unique<TextFlow>(body, kLineHeight, signedOut ? kSignedOutPrompt : state_.error, w);
     const float textH = flow->height();
@@ -210,24 +210,21 @@ void BlockInfoPanel::rebuild(int width) {
     const float itemTop = cursorY_ - itemH;
     prompt_->setTopLeftPosition((width - prompt_->getWidth()) / 2,
                                 juce::roundToInt(itemTop + kPromptPadY + textH + kPromptGap));
-    prompt_->setVisible(true);
   } else if (hasSections) {
     if (description.isNotEmpty()) {
       addTitle("Description");
       auto flow = std::make_unique<TextFlow>(body, kLineHeight, description, w, /*preLine=*/true);
-      const bool overflows = flow->overflows(kDescClampLines);
+      showMore = flow->overflows(kDescClampLines);
       const int lines = descExpanded_ ? flow->lineCount() : juce::jmin(kDescClampLines, flow->lineCount());
       auto& item = add(Item::Kind::body, kLineHeight * static_cast<float>(lines));
       item.maxLines = descExpanded_ ? 0 : kDescClampLines;
       item.flows.push_back(std::move(flow));
       descText_->setText(description);  // the whole text, clamped or not
       descText_->setBounds(item.bounds);
-      descText_->setVisible(true);
-      if (overflows) {
+      if (showMore) {
         cursorY_ += kSectionGap - kGap;
         auto& more = add(Item::Kind::control, more_->getHeight());
         more_->setTopLeftPosition(0, more.bounds.getY());
-        more_->setVisible(true);
       }
     }
     if (!makeNames.empty()) {
@@ -254,7 +251,6 @@ void BlockInfoPanel::rebuild(int width) {
       item.boxes = std::move(staged.boxes);
       makesText_->setText(joined(rows));
       makesText_->setBounds(item.bounds);
-      makesText_->setVisible(true);
     }
     if (!tagNames.empty()) {
       addTitle("Tags");
@@ -277,16 +273,23 @@ void BlockInfoPanel::rebuild(int width) {
       item.labels = std::move(staged.labels);
       tagsText_->setText(joined(tagNames));
       tagsText_->setBounds(item.bounds);
-      tagsText_->setVisible(true);
     }
   }
 
   if (state_.pageUrl.isNotEmpty()) {
-    if (signedOut || errored || hasSections) add(Item::Kind::hairline, 1);
+    if (showPrompt || hasSections) add(Item::Kind::hairline, 1);
     auto& item = add(Item::Kind::control, view_->getHeight());
     view_->setTopLeftPosition(0, item.bounds.getY());
-    view_->setVisible(true);
   }
+
+  // Hiding a control even briefly drops keyboard focus. Keep More focused
+  // as it moves down the expanded description and becomes Less.
+  prompt_->setVisible(showPrompt);
+  descText_->setVisible(!showPrompt && description.isNotEmpty());
+  more_->setVisible(showMore);
+  makesText_->setVisible(!showPrompt && !makeNames.empty());
+  tagsText_->setVisible(!showPrompt && !tagNames.empty());
+  view_->setVisible(state_.pageUrl.isNotEmpty());
 }
 
 void BlockInfoPanel::resized() {
