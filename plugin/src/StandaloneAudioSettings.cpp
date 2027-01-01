@@ -737,9 +737,11 @@ void StandaloneAudioSettings::ensureInitialPolicies() {
   // sentinel before doing anything that might itself fault.
   markAudioInitClean();
 
-  // Nudge the OS mic prompt on a fresh decision (macOS). Harmless if input
-  // already triggered it; the same TCC gate is shared.
+#if !JUCE_ANDROID
+  // On Android the standalone holder already asked before opening the device.
+  // A denial still reads as unknown, so asking here would immediately repeat it.
   ensureMicPermissionRequested();
+#endif
 
   initialPoliciesDone = true;
 
