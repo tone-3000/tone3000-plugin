@@ -638,14 +638,8 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
       }
     } else if (block->type == ChainBlockType::IR && block->convolverMono != nullptr) {
       // Convolvers always run at the base rate behind the block's island
-      // (see ChainBlock::irBaseRateIsland), so their spec only tracks the
-      // base block size (capped, see irConvolverBlockSizeFor), never the
-      // oversampling factor.
-      juce::dsp::ProcessSpec spec{kChainBaseSampleRate,
-                                  static_cast<juce::uint32>(irConvolverBlockSize()), 2};
-      block->convolverMono->prepare(spec);
-      if (block->convolverStereo != nullptr)
-        block->convolverStereo->prepare(spec);
+      // (see ChainBlock::irBaseRateIsland) and take blocks of any size, so
+      // neither the host block nor the oversampling factor concerns them.
       block->resetIr();
 
       // Reset normalization smoother to current gain to prevent jumps on re-prepare
@@ -654,7 +648,7 @@ void TONE3000Processor::prepareChain(std::vector<std::unique_ptr<ChainBlock>>& b
         block->irNormalizationSmoother.setCurrentAndTargetValue(block->irNormalizationGainLinear);
       }
 
-      DBG("IR convolvers re-prepared for block: " << block->id);
+      DBG("IR convolvers reset for block: " << block->id);
     }
 
     // Every IR block keeps its base-rate island in step with the live factor
@@ -1428,7 +1422,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
       try {
         // True-stereo only when: the IR file is stereo, the working buffer is stereo, and no
         // NAM block downstream would collapse the image back to mono. Otherwise apply the IR's
-        // left channel to every audio channel (convolverMono, Stereo::no). Dual mono always
+        // left channel to every audio channel (convolverMono). Dual mono always
         // takes the mono path: each channel is its own mono chain, and inside a stereo-mode
         // lane (the definition of dual mono) a stereo IR convolves its left channel too.
         // getChainState reports the same rule per block (irImage).
@@ -1452,7 +1446,7 @@ void TONE3000Processor::processLane(ChainSide side, juce::AudioBuffer<float>& bu
               T3K_PROFILE_STAGE("IrConvolve");
               juce::dsp::AudioBlock<float> irBlock(baseChannels, static_cast<size_t>(numChannels),
                                                    static_cast<size_t>(baseFrames));
-              processConvolverInChunks(convolver, irBlock, tail, offline);
+              convolveIr(convolver, irBlock, tail, offline);
             });
 
         // Unit-energy normalization, always on: an IR file's absolute level
