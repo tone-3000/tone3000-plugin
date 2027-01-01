@@ -188,7 +188,7 @@ JACK driver shares it.
 
 ## Android
 
-The Standalone app on Android tablets (Android 10 and later), with the iPad
+The Standalone app on Android tablets (Android 9 and later), with the iPad
 app as the reference for how it behaves. `android/` is a Gradle project that
 builds this repo's own `CMakeLists.txt`; with Android Studio installed:
 

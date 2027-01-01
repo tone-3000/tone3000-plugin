@@ -7,7 +7,7 @@ ergonomics come from `design::kCoarsePointer` (on for iOS and Android, see
 `docs/ios.md` § Touch adaptation), and the editor takes the iPad's fixed
 full-screen path (`NativeEditor`'s kiosk mode).
 
-- Android 10 (API 29) and later, arm64-v8a.
+- Android 9 (API 28) and later, arm64-v8a.
 - Tablets only (`supports-screens` excludes small and normal screens), as the
   iPad app is iPad only.
 - Landscape, either way up (`sensorLandscape`). The app targets API 36 and

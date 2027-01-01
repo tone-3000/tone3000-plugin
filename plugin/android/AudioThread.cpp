@@ -29,7 +29,7 @@ constexpr int kUrgentAudioNice = -19;
 // server's own threads.
 constexpr int kFifoPriority = 2;
 
-// The ADPF entry points arrived in API 33; the app runs from API 29, so they
+// The ADPF entry points arrived in API 33; the app runs from API 28, so they
 // are looked up rather than linked.
 struct Adpf {
   using GetManager = void* (*)();

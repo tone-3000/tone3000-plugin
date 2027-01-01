@@ -28,7 +28,7 @@ android {
 
     defaultConfig {
         applicationId = t3kApplicationId
-        minSdk = 29
+        minSdk = 28
         targetSdk = 36
         versionCode = t3kVersionCode
         versionName = t3kVersionName
@@ -44,6 +44,10 @@ android {
                 // 16 KB page-aligned libraries, which newer devices and Play
                 // require (NDK 28 and later do this by default).
                 arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                // JUCE calls the font API of Android 10 behind runtime
+                // checks. This links it weakly, so the library still loads
+                // on Android 9, and makes an unchecked call a build error.
+                arguments += listOf("-DANDROID_WEAK_API_DEFS=ON")
             }
         }
     }
