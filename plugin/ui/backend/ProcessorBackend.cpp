@@ -165,6 +165,25 @@ juce::var ProcessorBackend::savePreset(const juce::String& name) {
 bool ProcessorBackend::loadPreset(const juce::String& presetId) {
   return processor_.loadPreset(presetId);
 }
+void ProcessorBackend::prepareLivePreset(const juce::String& id, std::function<void(juce::Result)> done) {
+  processor_.prepareLivePreset(id, std::move(done));
+}
+bool ProcessorBackend::playLivePreset(const juce::String& id, juce::Range<int> cueWindow) {
+  return processor_.playLivePreset(id, cueWindow);
+}
+bool ProcessorBackend::liveUsesHostClock() const { return processor_.liveUsesHostClock(); }
+void ProcessorBackend::enableLiveClock(bool enabled) { processor_.enableLiveClock(enabled); }
+int ProcessorBackend::liveClockMs() const { return processor_.liveClockMs(); }
+void ProcessorBackend::setLiveStep(std::function<void(int)> step) {
+  processor_.midiMapper.onLiveStep = std::move(step);
+}
+bool ProcessorBackend::receivesMidiPrograms() const {
+  // JUCE's VST3 wrapper delivers Program Change as setCurrentProgram.
+  return processor_.wrapperType != juce::AudioProcessor::wrapperType_VST3;
+}
+void ProcessorBackend::setLiveProgram(std::function<bool(int)> program) {
+  processor_.midiMapper.onLiveProgram = std::move(program);
+}
 bool ProcessorBackend::renamePreset(const juce::String& presetId, const juce::String& newName) {
   return processor_.renamePreset(presetId, newName);
 }

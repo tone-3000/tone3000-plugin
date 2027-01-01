@@ -65,6 +65,9 @@ PluginHeader::PluginHeader(Services& services)
   account_.onOpenSettings = [this] {
     if (onOpenSettings) onOpenSettings();
   };
+  account_.onOpenLive = [this] {
+    if (onOpenLive) onOpenLive();
+  };
   account_.onLogin = [this] {
     if (onLogin) onLogin();
   };

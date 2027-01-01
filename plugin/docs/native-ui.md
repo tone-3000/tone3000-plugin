@@ -372,15 +372,19 @@ to the host.
   view (5.8).
 - **Escape** closes the front screen when the plugin window receives the
   key, including after a mouse open leaves no control focused. This covers
-  Settings, the tuner, the sign-in screen, the tone browser and an open
-  block detail. Dialogs, popovers and text fields handle Escape first.
+  Settings, Live mode, the tuner, the sign-in screen, the tone browser and
+  an open block detail. Live closes its setlist editor before leaving the
+  performance screen. Dialogs, popovers and text fields handle Escape first.
   On the main screen, Escape clears ordinary plugin focus or falls
   through if there is no focused control.
 - **Screen focus** can follow existing plugin focus into the tone browser
   and return to the opener on close. Opening the tuner focuses its reading
   if the active editor already holds focus. Closing it returns focus to
   the tuner button if focus was inside the tuner. A MIDI toggle leaves
-  focus with the DAW when the DAW owns it.
+  focus with the DAW when the DAW owns it. Live hides the header, faceplate,
+  gallery and chrome strips so they leave the focus order. Its tuner fills
+  the same bounds and returns focus to the Live tuner button. The desktop
+  standalone restores only a full-screen state it entered itself.
 - **With a control Tab-focused**: Enter presses a button (`juce::Button`);
   Space is not taken by buttons and still reaches the host. Knobs take the
   arrows (Shift: fine), Home/End and Enter (type-in editor); a chip takes

@@ -40,6 +40,9 @@ public:
   // Chrome strips (banner, hint bar) grow the window instead of squishing the
   // core UI; `persistent` is the part remembered for the next session.
   virtual void setExtraContentHeight(int total, int persistent) = 0;
+  // Only a desktop standalone owns its window. Embedded views fill
+  // the space their host provides.
+  virtual void setLiveFullscreen(bool) {}
 };
 
 class Services {

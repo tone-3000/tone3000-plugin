@@ -864,6 +864,15 @@ juce::File TONE3000Processor::localArtworkFile(const juce::String& artworkUrl) {
   return stash.isAChildOf(localModelsDir()) ? stash : juce::File();
 }
 
+void TONE3000Processor::restoreBlockArtwork(const juce::ValueTree& blockState) {
+  const auto image = blockState.getChildWithName("LocalImage").getProperty("data");
+  if (const auto* jpeg = image.getBinaryData(); jpeg && jpeg->getSize() <= kMaxArtworkBytes) {
+    const auto* bytes = static_cast<const uint8_t*>(jpeg->getData());
+    if (jpeg->getSize() > 0)
+      stashLocalArtwork({bytes, bytes + jpeg->getSize()});
+  }
+}
+
 juce::String TONE3000Processor::stashLocalArtwork(const std::vector<uint8_t>& jpeg) {
   if (!isLocalArtwork(jpeg.data(), jpeg.size()))
     return {};
@@ -1018,7 +1027,8 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
     ChainBlockType type,
     const std::vector<uint8_t>& modelData,
     const juce::String& filename,
-    double namSlimSize) {
+    double namSlimSize,
+    std::optional<int> liveVoices) {
   PreparedBlockModel out;
 
   if (modelData.empty()) {
@@ -1049,7 +1059,7 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
       // read once here and baked into the engine; the apply path re-queues
       // the build if either requirement moved while it was in flight.
       const int oversampleFactor = chainOversampleFactor.load();
-      const int voices = wantedNamVoices();
+      const int voices = liveVoices ? *liveVoices : wantedNamVoices();
       const bool phaseSafe = oversampleFactor > 1 && namConfigIsPhaseSafe(config);
       const int phaseCount = phaseSafe ? oversampleFactor : 1;
       const int instanceCount = phaseCount * voices;
@@ -1272,7 +1282,12 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly) {
+void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly,
+                                               const ModelLoad& load) {
+#if defined(T3K_TEST_FILES_DIR)
+  if (load && beforeModelFadeForTesting)
+    beforeModelFadeForTesting();
+#endif
   // No callbacks running → nothing audible; the change can apply directly
   // (and a click gesture on the message thread shouldn't stall on the
   // timeout below).
@@ -1281,7 +1296,7 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
 
   {
     juce::ScopedLock lock(chainMutex);
-    ChainBlock* block = findBlockById(blockId);
+    ChainBlock* block = load ? findLoadingBlock(load) : findBlockById(blockId);
     if (block == nullptr)
       return;
     // Nothing audible to fade: fresh block, failed/unloaded block, powered
@@ -1303,7 +1318,7 @@ void TONE3000Processor::requestSwapFadeAndWait(const std::string& blockId, bool 
   while (juce::Time::getMillisecondCounter() < deadline) {
     juce::Thread::sleep(2);
     juce::ScopedLock lock(chainMutex);
-    ChainBlock* block = findBlockById(blockId);
+    ChainBlock* block = load ? findLoadingBlock(load) : findBlockById(blockId);
     if (block == nullptr || block->swapFadeDone.load())
       return;
   }
@@ -1337,7 +1352,7 @@ void TONE3000Processor::requestChainEditFadeAndWait() {
   }
 }
 
-void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
+void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle(bool liveCue) {
   // The deadline is a *stall* detector, not a total budget: every completed
   // load pushes it out again (see the job below), so a heavy preset that
   // rebuilds many engines holds the mute as long as loads keep landing. Only
@@ -1368,6 +1383,19 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
       for (const auto& b : l)
         if (b->modelLoading)
           loadsQueued = true;
+
+    // Live preflight already built the engines. Wake the next audio block
+    // directly, without scheduling a pool job or logging under chainMutex.
+    // A restore that did queue work still needs the ordinary bounded hold.
+    if (liveCue && !loadsQueued) {
+      if (chainEditFadeHoldGeneration.load() == generation) {
+        lastChainEditMuteMs.store(static_cast<int>(juce::Time::getMillisecondCounter() -
+                                                   chainEditFadeStartMs.load()));
+        lastChainEditMuteWaitedOnLoads.store(false);
+        chainEditFadePending.store(false);
+      }
+      return;
+    }
   }
 
   struct ReleaseJob : public juce::ThreadPoolJob {
@@ -1439,11 +1467,14 @@ void TONE3000Processor::releaseChainEditFadeWhenLoadsSettle() {
     }
   };
 
+#if defined(T3K_TEST_FILES_DIR)
+  ++releaseJobsForTesting;
+#endif
   loadingThreadPool.addJob(new ReleaseJob(*this, generation, loadsQueued), true);
 }
 
 void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainBlockType newType,
-                                                       PreparedBlockModel& prepared) {
+                                                       PreparedBlockModel& prepared, bool liveCue) {
   // Loaded state is part of what getChainState reports, so any outcome here
   // must wake up the UI's revision-gated poll.
   bumpChainRevision();
@@ -1454,6 +1485,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
   // engine fades in below.
   const bool muteWetSwap = block.swapFadePending.load() && block.swapMuteWet.load();
   block.modelLoading = false;
+  block.pendingLoad.reset();
   block.swapFadePending.store(false);
   block.swapFadeDone.store(false);
   block.swapMuteWet.store(false);
@@ -1561,7 +1593,7 @@ void TONE3000Processor::applyPreparedModelToChainBlock(ChainBlock& block, ChainB
     // tone this engine belongs to; a swap sets it before queueing the load.
     const juce::String gear = block.toneVar["gear"].toString();
     block.irIsLong = irIsLongFor(gear, prepared.irIsLongByLength);
-    if (block.irIsLong != prepared.irIsLongByLength)
+    if (!liveCue && block.irIsLong != prepared.irIsLongByLength)
       juce::Logger::writeToLog("[ModelLoader] IR classified " +
                                juce::String(block.irIsLong ? "long" : "short") + " by gear '" +
                                gear + "' (length said " +
