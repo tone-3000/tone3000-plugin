@@ -30,6 +30,18 @@ namespace {
 constexpr double kPreferredSampleRate = 48000.0;
 constexpr int kPreferredBufferSize = 128;
 
+bool isBluetoothMidiAvailable() {
+#if JUCE_ANDROID
+  // The manifest asks for no Bluetooth permission, so JUCE's pairing dialog
+  // could not open. Don't even query it: without the permission Android 11
+  // and earlier throw, JUCE leaves the exception pending, and the next Java
+  // call aborts the app.
+  return false;
+#else
+  return juce::BluetoothMidiDevicePairingDialogue::isAvailable();
+#endif
+}
+
 // The plugin consumes at most a stereo pair, so channel selection is a
 // min-1 / max-2 window over the device's inputs (JUCE selector semantics)
 // and outputs collapse to stereo pairs.
@@ -315,7 +327,7 @@ juce::var StandaloneAudioSettings::getState() {
     midiInputs.add(juce::var(midiIn));
   }
   obj->setProperty("midiInputs", midiInputs);
-  obj->setProperty("btMidiAvailable", juce::BluetoothMidiDevicePairingDialogue::isAvailable());
+  obj->setProperty("btMidiAvailable", isBluetoothMidiAvailable());
 
   return state;
 }
@@ -629,7 +641,7 @@ juce::var StandaloneAudioSettings::setMidiInputEnabled(const juce::String& ident
 }
 
 juce::var StandaloneAudioSettings::openBluetoothMidiPairing() {
-  if (!juce::BluetoothMidiDevicePairingDialogue::isAvailable())
+  if (!isBluetoothMidiAvailable())
     return makeResult("Bluetooth MIDI isn't available on this system.");
   juce::BluetoothMidiDevicePairingDialogue::open();
   return makeResult({});
