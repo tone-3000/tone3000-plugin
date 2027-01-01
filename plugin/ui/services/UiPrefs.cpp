@@ -9,6 +9,7 @@ namespace t3k::ui {
 class UiPrefs::Guard {
 public:
   explicit Guard(juce::InterProcessLock* lock) : lock_(lock), held_(lock != nullptr && lock->enter(kLockTimeoutMs)) {}
+  bool locked() const { return lock_ == nullptr || held_; }
   ~Guard() {
     if (held_) lock_->exit();
   }
@@ -79,13 +80,15 @@ void UiPrefs::remove(const juce::String& key) {
   notify(changed);
 }
 
-void UiPrefs::sync() {
-  if (file_ == nullptr) return;
+bool UiPrefs::sync() {
+  if (file_ == nullptr) return true;
   Guard guard(lock_);
-  notify(pullLocked());
+  bool refreshed = false;
+  notify(pullLocked(&refreshed));
+  return guard.locked() && refreshed;
 }
 
-juce::StringArray UiPrefs::pullLocked() {
+juce::StringArray UiPrefs::pullLocked(bool* refreshed) {
   // Nothing on disk yet (first run): ours is the only copy.
   if (!file_->getFile().existsAsFile()) return {};
   const juce::StringPairArray before = file_->getAllProperties();
@@ -96,6 +99,7 @@ juce::StringArray UiPrefs::pullLocked() {
     return {};
   }
   file_->setNeedsToBeSaved(false);  // clear() + reload() only marked it dirty
+  if (refreshed) *refreshed = true;
   const auto& after = file_->getAllProperties();
   juce::StringArray changed;
   for (const auto& k : before.getAllKeys())

@@ -37,6 +37,7 @@ private:
   void prefChanged(const juce::String& key) override;
   void chainChanged(const ChainState& state) override;
   void updateNoticeChanged() override { syncFooter(); }
+  void updateStatusChanged() override;
   void syncPrefs();
   void syncParams();
   void syncFooter();
@@ -97,8 +98,12 @@ private:
   AccountSection account_;
 
   FormStack footer_;
-  FormButton update_;
-  FormBox updateBox_;
+  ToggleRow checkAutomatically_, showUpdateNotices_, downloadAutomatically_, installAutomatically_;
+  FormButton check_, website_;
+  FormBox checkBox_, websiteBox_;
+  Paragraph updateStatus_;
+  FormButton update_, install_;
+  FormBox updateBox_, installBox_;
   Paragraph version_;
 };
 

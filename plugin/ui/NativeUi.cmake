@@ -73,6 +73,9 @@ function(t3k_add_native_ui target)
     target_sources(${target} PRIVATE ${T3K_UI_SOURCES})
     target_include_directories(${target} PRIVATE "${T3K_UI_DIR}" "${CMAKE_BINARY_DIR}/t3k_ui")
     target_link_libraries(${target} PRIVATE NativeUiAssets juce::juce_animation juce::juce_cryptography)
+    if (WIN32)
+        target_link_libraries(${target} PRIVATE wintrust crypt32 version)
+    endif()
     # macOS: paint through a Metal-backed layer so each dirty rect is drawn
     # on its own. Plain CoreGraphics gets one merged rect per frame, so the
     # two meters ticking together would repaint the whole plate between them.

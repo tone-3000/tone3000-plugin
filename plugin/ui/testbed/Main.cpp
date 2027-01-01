@@ -3,6 +3,7 @@
 //   UiTestbed --capture <outDir> [--ref <refDir>] [filter...] PNGs (+ diff table)
 //   UiTestbed --compare <ref.png> <candidate.png> [diff.png]
 //   UiTestbed --selftest                                     unit tests (pure logic)
+//   UiTestbed --verify-update <version>                      Windows x64, network, never starts setup
 //   UiTestbed --bench [--seconds N] [--json out] [phase...]  CPU / memory under load (Bench.h)
 //   UiTestbed [--scenario <id>] [--live]                     interactive window (--live: moving signal)
 //
@@ -155,6 +156,15 @@ public:
 
   void initialise(const juce::String& commandLine) override {
     const auto args = juce::StringArray::fromTokens(commandLine, true);
+    if (!args.isEmpty() && args[0] == "--verify-update") {
+      const auto download = UpdateInstaller::standalone();
+      const std::atomic<bool> cancel{false};
+      const bool verified = args.size() == 2 && download && download(args[1], cancel) != nullptr;
+      std::cout << (verified ? "Installer verified" : "No verified installer") << std::endl;
+      setApplicationReturnValue(verified ? 0 : 1);
+      quit();
+      return;
+    }
     if (args.size() >= 2 && args[0] == "--capture") {
       setApplicationReturnValue(runCapture(args));
       quit();

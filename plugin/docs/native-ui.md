@@ -467,6 +467,11 @@ reader reads the dialog, Tab enters its controls, and Space and Enter keep
 reaching the host until the user has Tabbed to a button (an update notice
 appearing mid-session must not turn the transport key into "Download").
 The update's Close/Escape action snoozes the notice for one day.
+**Don't show again** hides future pop-ups. **Show Update Notices** in
+Plugin Settings restores them without changing download or install preferences.
+On Windows x64 standalone, **Continue playing** dismisses the notice
+without cancelling a download. See [Updating TONE3000](updates.md) for
+settings, installer checks and the testbed verification command.
 Closing restores the opening control if it still exists. Rich message text is
 readable, and inline links have keyboard targets without changing painting.
 Preset text fields dismiss their popup on Escape; context menus and native
@@ -742,7 +747,7 @@ between platforms; positions do not.
 - Connection gate: probe cadence, exponential backoff, "Retry" affordance,
   standalone vs plugin differences.
 - Update check: opt-in flag, `X-Device-Id`, `X-Plugin-Version`,
-  `X-Plugin-Platform`, dismissed-version memory.
+  `X-Plugin-Platform`, timed reminders and persistent pop-up preference.
 - Editor closed mid-request: no callbacks into destroyed components.
 - Preferences across processes: `UiPrefs` keys keep the names the web UI
   used, but nothing reads a webview's `localStorage`, so the first run after

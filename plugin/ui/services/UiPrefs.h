@@ -38,7 +38,8 @@ public:
   // listeners hear every key that changed. Writes do this on their own;
   // call it before acting on a value another host may have moved on
   // (the tokens).
-  void sync();
+  // False if a persistent preference could not be refreshed from disk.
+  bool sync();
 
   juce::String get(const juce::String& key, const juce::String& fallback = {}) const;
   bool getBool(const juce::String& key, bool fallback) const;
@@ -66,6 +67,10 @@ public:
   static constexpr const char* kTokens = "t3k_tokens";
   static constexpr const char* kCachedUser = "t3k.cachedUser";
   static constexpr const char* kUpdateNotice = "t3k.updateNotice";
+  static constexpr const char* kCheckUpdates = "t3k.checkUpdates";
+  static constexpr const char* kShowUpdateNotices = "t3k.showUpdateNotices";
+  static constexpr const char* kDownloadUpdates = "t3k.downloadUpdates";
+  static constexpr const char* kInstallUpdates = "t3k.installUpdates";
   static constexpr const char* kDismissedBanners = "t3k.dismissedBanners";
   // Session keys.
   static constexpr const char* kDetailBlockId = "t3k.detailBlockId";
@@ -78,7 +83,7 @@ private:
   // Reload the file, dropping our copy first (reload() merges, so a key
   // another process removed would otherwise linger); returns the keys whose
   // values changed. Caller holds the lock.
-  juce::StringArray pullLocked();
+  juce::StringArray pullLocked(bool* refreshed = nullptr);
   void notify(const juce::StringArray& keys);
 
   juce::PropertiesFile* file_;
