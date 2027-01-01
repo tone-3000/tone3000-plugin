@@ -68,6 +68,10 @@ public:
   std::function<void(bool)> onInfoVisible;
   // The header's ⇄: launch the Select flow to swap this block's tone.
   std::function<void()> onSwap;
+  // Step the model picker as a click on its arrows would, if they can take
+  // one: on screen (not in the EQ or info view, under another screen, or in
+  // a hidden window), the block powered on and no switch still signing in.
+  void stepModel(int delta);
   // The card's height in the current view (kHeight, or taller in info).
   int preferredHeight();
 

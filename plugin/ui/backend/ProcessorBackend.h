@@ -23,6 +23,7 @@ public:
 
   juce::var getChainState(int knownRevision) override;
   juce::uint32 chainRevision() override;
+  int rigGeneration() override { return processor_.getRigGeneration(); }
   bool undoChain() override;
   bool redoChain() override;
   bool resetToDefault() override;

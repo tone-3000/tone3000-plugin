@@ -86,6 +86,11 @@ void BlockDetail::sync() {
   layout();
 }
 
+void BlockDetail::stepModel(int delta) {
+  // Once the block is gone the card only waits for onBack to close it.
+  if (find(services_.chain.state(), blockId_).item != nullptr) card_->stepModel(delta);
+}
+
 void BlockDetail::resized() { layout(); }
 
 void BlockDetail::layout() {

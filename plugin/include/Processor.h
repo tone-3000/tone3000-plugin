@@ -277,6 +277,13 @@ public:
   // into a real bump first. The UI's ChainStore polls this (an atomic read)
   // and refetches getChainState only when it moved.
   juce::uint32 getCurrentChainRevision() const;
+  // Distinguish a pending switch from the same generation after the splice.
+  // Saving the current rig under a new name changes neither.
+  int getRigGeneration() const {
+    juce::ScopedLock lock(chainMutex);
+    const int generation = presetStageGeneration.load();
+    return pendingPresetId.isEmpty() ? generation : ~generation;
+  }
   // Single entry point for all per-block user params. Supported params:
   // "enabled" (0/1), "normalize" (0/1), "inputGain", "outputGain", "mix"
   // (normalized 0..1). Returns false for unknown blocks/params. Continuous

@@ -28,6 +28,8 @@ public:
   ~ChainStore() override;
 
   const ChainState& state() const { return state_; }
+  // See Backend::rigGeneration.
+  int rigGeneration() const { return backend_.rigGeneration(); }
   // A fresh pull; `force` ignores the known revision.
   void refresh(bool force = false);
   // Status transitions only: ordinary polling, edits and reorders stay quiet.

@@ -859,6 +859,10 @@ void BlockCard::switchModel(const juce::String& idText) {
                                    modelsScope_.wrap([this](bool) { switchingModel_ = false; }));
 }
 
+void BlockCard::stepModel(int delta) {
+  if (enabled_ && !switchingModel_ && selectWrap_.isShowing()) select_.step(delta);
+}
+
 void BlockCard::share() {
   services_.backend.copyToClipboard(block_.tone.url.isNotEmpty()
                                         ? block_.tone.url

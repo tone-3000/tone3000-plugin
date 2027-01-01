@@ -128,6 +128,7 @@ private:
   void sessionChanged() override;
   void authFlowChanged() override;
   void tunerToggleRequested() override;
+  void modelStepRequested(int delta) override;
   void componentMovedOrResized(juce::Component& parent, bool moved, bool resized) override;
   // Modals stack in the overlay layer (Plugin.tsx z-order): the tone
   // browser's Search by Audio dialog, the update notice, then the

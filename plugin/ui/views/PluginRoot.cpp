@@ -610,6 +610,16 @@ void PluginRoot::tunerToggleRequested() {
   setTunerShown(!tunerShown());
 }
 
+// The MIDI-mapped Previous / Next Model controls: the open card's arrows.
+// Settings and a dialog cover the card without hiding it.
+void PluginRoot::modelStepRequested(int delta) {
+  if (settings_ != nullptr || frontModal() != nullptr) return;
+  // The chain may have moved since the last clock tick (a preset load, say):
+  // step from what it holds now.
+  services_.chain.refresh();
+  main_.chainScreen().stepModel(delta);
+}
+
 void PluginRoot::setBrowserShown(bool shown) {
   if (shown == browserShown()) return;
   // The keyboard follows the screen only when it is already in the plugin.

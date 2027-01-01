@@ -1,5 +1,7 @@
 #include "ModelLoads.h"
 
+#include <optional>
+
 namespace t3k::ui {
 
 void ModelLoads::retry(const std::string& blockId) {
@@ -22,9 +24,27 @@ void ModelLoads::switchModel(const std::string& blockId, const Model& model, std
     go();
     return;
   }
-  session_.ensureNativeAuth([go, done](const juce::String& error) {
+  // Two presets can hold the same block, tone and model. The rig generation
+  // changes both when a switch is requested and when a staged switch lands.
+  struct Target {
+    int generation;
+    int toneId, modelId;
+    bool operator==(const Target&) const = default;
+  };
+  const auto held = [this, blockId]() -> std::optional<Target> {
+    const auto& state = chain_.state();
+    const auto* block = state.findBlock(blockId);
+    if (block == nullptr) return std::nullopt;
+    return Target{chain_.rigGeneration(), block->tone.id, block->activeModelId};
+  };
+  session_.ensureNativeAuth([this, go, done, held, before = held()](const juce::String& error) {
     if (error.isNotEmpty()) {
       juce::Logger::writeToLog("Cannot switch model: TONE3000 session expired: " + error);
+      if (done) done(false);
+      return;
+    }
+    chain_.refresh();
+    if (!before || held() != before) {
       if (done) done(false);
       return;
     }
