@@ -36,6 +36,7 @@ private:
   ChainStore& chain_;
   Toast& toast_;
   std::unique_ptr<juce::FileChooser> chooser_;
+  bool reading_ = false;
 
   JUCE_DECLARE_WEAK_REFERENCEABLE(LocalFiles)
 };

@@ -42,7 +42,10 @@ public:
   // Load a local .nam/.wav file or a folder of them ("" = success, else a
   // user-facing error).
   juce::String loadLocalTonePath(const juce::File& source, const std::string& targetId);
-  juce::String loadLocalToneUrls(const juce::Array<juce::URL>& sources, const std::string& targetId);
+  Backend::LocalToneLoader localToneLoader(const std::string& targetId) {
+    return backend_.localToneLoader(targetId);
+  }
+  static juce::String localLoadResult(const juce::var& res);
   bool swapTone(const std::string& blockId, const juce::String& toneJson);
   // Audition a tone at an insert slot or tone block, keep it, or put the
   // chain back (ToneAudition drives these).
@@ -90,8 +93,6 @@ private:
   auto run(Fn&& fn) -> decltype(fn());
   // A routing edit: run it, then say what happened.
   bool route(const std::function<bool()>& call, const char* done, const char* refused);
-  juce::String localLoadResult(const juce::var& res);
-
   Backend& backend_;
   UiClock& clock_;
   ChainState state_;
