@@ -8,8 +8,8 @@
 
 Any host works, the plugin records whenever T3K_PROFILE_OUT is set.
 
-Per callback size: block time against the deadline, deadline misses and the
-time each stage took per block (inclusive, so Chain contains its blocks).
+Report block times, deadline misses and inclusive stage times per callback
+size and deadline. A sample rate change can alter the deadline at the same size.
 """
 import collections
 import sys
@@ -20,28 +20,27 @@ def pct(vals, p):
 
 
 def main():
-    blocks, stages = [], collections.defaultdict(collections.Counter)
-    for line in open(sys.argv[1]):
-        f = line.rstrip("\n").split(",")
-        if f[0] == "B":
-            blocks.append(dict(block=int(f[1]), dur=int(f[2]), frames=int(f[3]), deadline=int(f[4])))
-        elif f[0] == "S":
-            stages[int(f[1])][f[2] + (f"#{f[3]}" if f[3] != "-1" else "")] += int(f[4])
+    groups = collections.defaultdict(list)
+    stages = collections.defaultdict(collections.Counter)
+    with open(sys.argv[1]) as recording:
+        for line in recording:
+            f = line.rstrip("\n").split(",")
+            if f[0] == "B":
+                block, dur, frames, deadline_ns = map(int, f[1:5])
+                groups[frames, deadline_ns].append((block, dur))
+            elif f[0] == "S":
+                stages[int(f[1])][f[2] + (f"#{f[3]}" if f[3] != "-1" else "")] += int(f[4])
 
-    by_size = collections.defaultdict(list)
-    for b in blocks:
-        by_size[b["frames"]].append(b)
-    for frames, bl in sorted(by_size.items()):
-        deadline = bl[0]["deadline"] / 1e3
-        durs = sorted(b["dur"] / 1e3 for b in bl)
-        misses = sum(b["dur"] > b["deadline"] for b in bl)
-        print(f"== {frames} frames, deadline {deadline:.1f} us, {len(bl)} blocks, "
-              f"{misses} misses ({100 * misses / len(bl):.2f}%)")
+    for (frames, deadline_ns), blocks in sorted(groups.items()):
+        durs = sorted(dur / 1e3 for _, dur in blocks)
+        misses = sum(dur > deadline_ns for _, dur in blocks)
+        print(f"== {frames} frames, deadline {deadline_ns / 1e3:.1f} us, {len(blocks)} blocks, "
+              f"{misses} misses ({100 * misses / len(blocks):.2f}%)")
         print(f"   block us  p50 {pct(durs, .5):.1f}  p99 {pct(durs, .99):.1f}  "
               f"p99.9 {pct(durs, .999):.1f}  max {durs[-1]:.1f}")
         series = collections.defaultdict(list)
-        for b in bl:
-            for stage, ns in stages[b["block"]].items():
+        for block, _ in blocks:
+            for stage, ns in stages[block].items():
                 series[stage].append(ns / 1e3)
         print(f"   {'stage (us per block)':24s} {'blocks':>7s} {'mean':>8s} {'p99.9':>8s} {'max':>8s}")
         for stage, v in sorted(series.items(), key=lambda kv: -sum(kv[1]) / len(kv[1])):
