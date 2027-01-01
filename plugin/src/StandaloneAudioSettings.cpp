@@ -53,6 +53,7 @@ constexpr auto kRememberedSetupsKey = "t3kDeviceSetups";
 constexpr auto kPoliciesAppliedKey = "t3kAudioPoliciesApplied";
 
 #if JUCE_ANDROID
+constexpr auto kPendingMicKey = "t3kFirstMicPending";
 // The driver the user last chose (see "Android: the remembered driver").
 constexpr auto kAudioDriverKey = "t3kAudioDriver";
 constexpr auto kUsbDirect = "USB Direct";
@@ -66,6 +67,27 @@ int usbDirectOpens = 0;
 void saveNow(juce::PropertySet* properties) {
   if (auto* file = dynamic_cast<juce::PropertiesFile*>(properties))
     file->saveIfNeeded();
+}
+
+// Changing the buffer or opening a MIDI port while permission is pending can
+// save output-only XML. Add just the missing input, keeping the user's output,
+// sample rate and buffer. If the device can't open, put playback back.
+void openFirstInput(juce::AudioDeviceManager& dm, juce::BigInteger& requestedInputs) {
+  const auto previous = dm.getAudioDeviceSetup();
+  auto* type = dm.getCurrentDeviceTypeObject();
+  if (type == nullptr || previous.inputDeviceName.isNotEmpty())
+    return;
+  auto setup = previous;
+  setup.inputDeviceName = type->getDeviceNames(true)[type->getDefaultDeviceIndex(true)];
+  if (setup.inputDeviceName.isEmpty())
+    return;
+  setup.useDefaultInputChannels = false;
+  setup.inputChannels.clear();
+  setup.inputChannels.setBit(0);
+  if (dm.setAudioDeviceSetup(setup, true).isEmpty())
+    requestedInputs = setup.inputChannels;
+  else
+    dm.setAudioDeviceSetup(previous, true);
 }
 #endif
 
@@ -743,6 +765,10 @@ void StandaloneAudioSettings::ensureInitialPolicies() {
   // and keep the mic off even after the user grants access on the next launch.
   if (dm->getCurrentAudioDeviceType() != kUsbDirect &&
       AudioPermissions::getMicStatus() != AudioPermissions::MicStatus::granted) {
+    // A previous explicit "No input device" choice must survive re-granting.
+    if (auto* settings = props(); settings != nullptr &&
+        !settings->getBoolValue(kPoliciesAppliedKey, false) && settings->getValue("audioSetup").isEmpty())
+      settings->setValue(kPendingMicKey, true);
     initialPoliciesDone = true;
     applyMonitoringPolicy();
     return;
@@ -759,8 +785,18 @@ void StandaloneAudioSettings::ensureInitialPolicies() {
     // "audioSetup" from JUCE's holder) keeps its config; a fresh install
     // gets the preferred first-contact setup so the first open lands on
     // 48 kHz / 128 / mono input 1 with zero user action.
+#if JUCE_ANDROID
+    // On exit JUCE writes an empty string if no setup was explicitly saved.
+    if (p == nullptr || p->getValue("audioSetup").isEmpty())
+      applyPreferredSetup();
+    else if (p->getBoolValue(kPendingMicKey, false) && dm->getCurrentAudioDeviceType() != kUsbDirect)
+      openFirstInput(*dm, explicitInputChannels);
+    if (p != nullptr)
+      p->removeValue(kPendingMicKey);
+#else
     if (p == nullptr || !p->containsKey("audioSetup"))
       applyPreferredSetup();
+#endif
     if (p != nullptr)
       p->setValue(kPoliciesAppliedKey, true);
   }

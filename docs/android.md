@@ -92,6 +92,11 @@ reopen the app and grant access. Check that the default input opens without
 selecting a device in Settings. Change the buffer size and verify that it
 survives another launch.
 
+Repeat with a new test profile, this time changing the buffer size while
+access is denied. Grant access on the next launch. Both the input and the
+selected buffer should be active. Select **No input device** and relaunch.
+The app should keep that choice.
+
 ## How the build fits together
 
 - `android/` is a Gradle project whose `externalNativeBuild` runs the repo's
