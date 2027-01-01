@@ -24,6 +24,7 @@ t3k_add_native_ui(UiTestbed)
 
 target_sources(UiTestbed PRIVATE
     Main.cpp
+    ../../src/PracticePlayer.cpp
     Bench.h
     Bench.cpp
     Compare.h

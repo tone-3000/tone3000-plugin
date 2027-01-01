@@ -49,6 +49,10 @@ TONE3000Processor::TONE3000Processor()
     juce::Logger::setCurrentLogger(new juce::FileLogger(getLogFile(), "TONE3000 JUCE Log"));
   }
 
+#if JUCE_WINDOWS || JUCE_MAC || JUCE_LINUX
+  if (isStandalone()) practice = std::make_unique<t3k::PracticePlayer>();
+#endif
+
   // Heal the per-user app-data folder before anything writes to it: a
   // root-owned folder fails every settings save and drop-stash write while
   // reads keep working (github issue #76; see ensureWritableDir, which logs
@@ -888,6 +892,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   maxBlockSize = samplesPerBlock;
 
   tuner.prepare(sampleRate);
+  if (practice) practice->prepare(sampleRate);
 
   // CPU readout: proportion of the callback budget spent in processBlock.
   loadMeasurer.reset(sampleRate, samplesPerBlock);
@@ -1063,6 +1068,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // RELEASE RESOURCES
 // #################
 void TONE3000Processor::releaseResources() {
+  if (practice) practice->prepare(0);
   juce::Logger::writeToLog("[Processor] releaseResources() called");
 
   // The worker pool only lives while the host is running audio callbacks
@@ -2219,6 +2225,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // EQ section (global 3-band tone stack), post-chain.
   // ##########
   processToneStack(buffer);
+  if (practice) practice->mix(buffer, stereoRig);
 
   // ##########
   // Auto-align probe mute: fades the output before the probe starts, holds
@@ -2255,6 +2262,7 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     outputMeterLevelL.store(peakToDb(peakL));
     outputMeterLevelR.store(peakToDb(peakR));
   }
+  if (practice) practice->capture(buffer, stereoRig);
 }
 
 // ##################

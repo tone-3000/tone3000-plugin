@@ -1,4 +1,5 @@
 #include "MockBackend.h"
+#include "PracticePlayer.h"
 
 #include <cmath>
 
@@ -132,6 +133,10 @@ MockBackend::MockBackend(const juce::var& scenario)
                                           : obj({{"frequency", 0}, {"confidence", 0}, {"level", -60}})),
       autoMeasure_(obj({{"state", "listening"}})),
       version_(scenario["version"].isVoid() ? "1.4.2" : scenario["version"].toString()) {
+  if (static_cast<bool>(chain_["standalone"])) {
+    practice_ = std::make_unique<PracticePlayer>();
+    practice_->prepare(48000);
+  }
   if (!chain_["revision"].isInt() && !chain_["revision"].isDouble())
     chain_.getDynamicObject()->setProperty("revision", 1);
 }
