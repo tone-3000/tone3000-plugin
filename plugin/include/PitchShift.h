@@ -129,6 +129,9 @@ public:
   /** Power. On restarts the engine at the floor and blends the shift in;
       off blends it out, and isRunning() stays true until that lands. */
   void setEnabled(bool on);
+
+  // Carry delayed notes through a preset input cut at their new level.
+  void attenuateHistory(float gain);
   bool isRunning() const;
 
   /** Audio thread, once per block. Each field early-outs when unchanged. */

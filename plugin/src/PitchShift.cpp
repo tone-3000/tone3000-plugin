@@ -439,6 +439,23 @@ void PitchShift::prepare(double sampleRate, int maxBlockSamples) {
   s.reset();
 }
 
+void PitchShift::attenuateHistory(float gain) {
+  auto& s = *impl_;
+  if (!s.running || gain >= 1.0f)
+    return;
+
+  // Preserve the tap positions and the in-flight pitch splice. Only an
+  // input cut during recall visits these already allocated delay lines.
+  for (auto* bank : {&s.rings, &s.dryRings})
+    for (auto& ring : *bank)
+      juce::FloatVectorOperations::multiply(ring.buf.data(), gain, static_cast<int>(ring.buf.size()));
+  juce::FloatVectorOperations::multiply(s.control.buf.data(), gain,
+                                       static_cast<int>(s.control.buf.size()));
+  s.wetLowpass.reset();
+  s.dryHighpass.reset();
+  s.dryAllpass.reset();
+}
+
 void PitchShift::setEnabled(bool on) {
   auto& s = *impl_;
   if (on == s.enabled) return;

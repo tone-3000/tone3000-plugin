@@ -333,15 +333,22 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
     stagedEngines = staged != nullptr ? &staged->engines : nullptr;
     retired = restoreChainSnapshot(preset.getChildWithName("ChainSnapshot"));
     stagedEngines = nullptr;
+    // Keep callbacks from advancing the outgoing trims while the host
+    // handles parameter notifications outside the lock.
+    applyingPresetParameters = true;
     activePresetId = presetId;
     activePresetName = preset.getProperty("name").toString();
     pendingPresetId.clear();
   }
-  retired.clear();
-
   // Under the mute, after the splice: the outgoing rig never plays with the
   // incoming rig's settings.
+  const float previousInput = paramRefs.inputLevel->load();
+  const float previousOutput = paramRefs.outputLevel->load();
   applyPresetParameters(preset.getChildWithName("Params"));
+  armPresetGains(previousInput, previousOutput);
+  // Teardown and host notifications can wait until the rig is audible.
+  editFade.releaseWhenChainLoadsSettle();
+  retired.clear();
 
   juce::Logger::writeToLog(
       "[Presets] Loaded preset: " + activePresetName +
@@ -353,11 +360,6 @@ void TONE3000Processor::applyPreset(const juce::String& presetId, const juce::Va
   // follow (the VST3 wrapper syncs its program parameter off this; its echo
   // is suppressed by applyHostProgram's target guard).
   updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
-
-  // Immediate when every engine was staged. Blocks the restore had to queue
-  // hold the mute until they land (bounded), so the chain never comes back
-  // up on unloaded pass-through blocks.
-  editFade.releaseWhenChainLoadsSettle();
 }
 
 void TONE3000Processor::applyPresetParameters(juce::ValueTree params) {
