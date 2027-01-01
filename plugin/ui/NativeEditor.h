@@ -69,6 +69,9 @@ private:
   void fitRoot();
   void tick() override;
   juce::BorderSize<int> androidInsets_;
+#if JUCE_ANDROID
+  juce::BorderSize<int> lastReportedInsets_;
+#endif
   void timerCallback() override { fitRoot(); }
 
   // The per-machine preferences file. Every plugin instance in the process

@@ -225,16 +225,19 @@ void NativeEditor::tick() {
   const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
   if (display == nullptr) return;
   const auto insets = display->safeAreaInsets;
-  if (androidInsets_ == insets) return;
 #if JUCE_ANDROID
   // Keep the editor still when the keyboard brings back the navigation bar.
-  // Before Android 11 JUCE folds the keyboard into the bottom system inset.
-  static const bool legacyInsets = android_get_device_api_level() < 30;
   if (display->keyboardInsets.getBottom() > 0) return;
+  // Before Android 11 the bottom inset includes the keyboard. Consume each
+  // change once, even if ignored. Focus can leave before the keyboard hides.
+  static const bool legacyInsets = android_get_device_api_level() < 30;
+  if (lastReportedInsets_ == insets) return;
+  lastReportedInsets_ = insets;
   if (legacyInsets && insets.getBottom() > androidInsets_.getBottom()) {
     if (auto* peer = getPeer(); peer != nullptr && peer->findCurrentTextInputTarget() != nullptr) return;
   }
 #endif
+  if (androidInsets_ == insets) return;
   androidInsets_ = insets;
   if (getWidth() > 0) fitRoot();
 }
