@@ -257,10 +257,13 @@ void ChainView::describeTiles() {
       juce::String text = lane(side).getTitle() + ", position " + juce::String(static_cast<int>(i) + 1) + " of " +
                           juce::String(static_cast<int>(items.size()));
       if (item.isTone()) {
-        text << (item.params.enabled ? ", enabled" : ", bypassed")
-             << (item.loadFailed ? ", load failed" : item.modelLoading || !item.loaded ? ", loading" : ", loaded");
+        text << (item.params.enabled ? ", enabled" : ", bypassed");
+        if (item.isEffect())
+          text << ", Effects, " << ToneImage::effectReadout(item);
+        else
+          text << (item.loadFailed ? ", load failed" : item.modelLoading || !item.loaded ? ", loading" : ", loaded");
       } else {
-        text << ", add tone slot";
+        text << ", insert slot";
       }
       tile->setDescription(text + ". Enter opens, Space moves, Shift+F10 for more.");
     }

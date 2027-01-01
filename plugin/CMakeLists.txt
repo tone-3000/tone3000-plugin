@@ -417,6 +417,7 @@ target_sources(${PROJECT_NAME}
         src/TunerDetector.cpp
         include/PitchShift.h
         src/PitchShift.cpp
+        src/TimeEffects.cpp
 )
 
 # Include GUI for Desktop builds

@@ -50,6 +50,8 @@ constexpr double PI = 3.14159265358979323846;
     the current oversampling factor (see TONE3000Processor::chainSampleRate). */
 constexpr double kChainBaseSampleRate = 48000.0;
 
-/** Stereo Lanczos boundary (filter size 12) between the host rate and the
-    chain base rate. Only instantiated when the host rate differs from 48 kHz. */
-using ChainBoundaryResampler = dsp::ResamplingContainer<float, 2, 12>;
+constexpr int kBoundaryFilterSize = 12;
+
+/** Stereo Lanczos boundary between the host rate and the chain base rate.
+    Only instantiated when the host rate differs from 48 kHz. */
+using ChainBoundaryResampler = dsp::ResamplingContainer<float, 2, kBoundaryFilterSize>;

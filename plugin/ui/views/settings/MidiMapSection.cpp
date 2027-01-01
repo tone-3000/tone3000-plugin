@@ -337,26 +337,40 @@ MidiMapSection::~MidiMapSection() {
 }
 
 juce::String MidiMapSection::targetContext(const juce::String& targetId) const {
-  const auto block = midi::blockPowerTarget(targetId);
+  const auto block = midi::blockTarget(targetId);
   if (!block) {
     const auto* target = midi::targetById(targetId);
     return target != nullptr ? target->group : juce::String();
   }
-  const auto& chain = services_.chain.state();
-  const bool stereo = chain.chainRight.has_value();
   // Lanes are only worth naming while two exist.
-  const juce::String lane = block->right ? "Chain R" : stereo ? "Chain L" : "Chain";
+  const juce::String lane = block->right ? "Chain R" : stereo_ ? "Chain L" : "Chain";
   const juce::String sep = juce::String::fromUTF8(" \xc2\xb7 ");
-  if (block->right && !stereo) return lane + sep + "Stereo off";
-  // Positions count along the side's signal path, like the processor's.
-  const auto path = chain.pathBlocks(block->right ? ChainSide::right : ChainSide::left);
-  if (block->index < static_cast<int>(path.size())) return lane + sep + path[static_cast<size_t>(block->index)]->tone.title;
-  return lane + sep + "Empty slot";
+  if (block->right && !stereo_) return lane + sep + "Stereo off";
+  const auto& path = block->right ? right_ : left_;
+  if (block->index >= path.size()) return lane + sep + "Empty slot";
+  const auto& item = path[block->index];
+  if (block->pedal && !item.pedal) return lane + sep + "No Pitch Pedal";
+  return lane + sep + item.title + (block->pedal ? " (CC)" : "");
 }
 
-void MidiMapSection::rebuild() {
+void MidiMapSection::rebuild(bool chainOnly) {
   const auto& state = services_.midiMap.state();
   if (!state) return;
+  // Shared blocks count on each live path, just as in the processor.
+  const auto& chain = services_.chain.state();
+  const auto slots = [&chain](ChainSide side) {
+    std::vector<Slot> path;
+    for (const auto* item : chain.pathBlocks(side))
+      path.push_back({item->tone.title, item->effect == ChainEffect::whammy});
+    return path;
+  };
+  const bool stereo = chain.chainRight.has_value();
+  auto left = slots(ChainSide::left);
+  auto right = stereo ? slots(ChainSide::right) : std::vector<Slot>{};
+  if (chainOnly && stereo_ == stereo && left_ == left && right_ == right) return;
+  stereo_ = stereo;
+  left_ = std::move(left);
+  right_ = std::move(right);
   const auto& learn = state->learnTargetId;
 
   // The listening row survives a rebuild for the same target (its typed
@@ -394,20 +408,16 @@ void MidiMapSection::rebuild() {
   if (pending) rows.push_back(makeLearning(learn));
   list_->setRows(std::move(rows));
 
-  // Picker: still-unmapped targets; block powers only for blocks that exist.
-  const auto& chain = services_.chain.state();
-  auto laneCount = [&](bool right) {
-    const auto* items = right ? (chain.chainRight ? &*chain.chainRight : nullptr) : &chain.chain;
-    int n = 0;
-    if (items != nullptr)
-      for (const auto& item : *items) n += item.isTone() ? 1 : 0;
-    return n;
-  };
+  // The picker offers only live targets. Saved mappings stay removable
+  // above, even on a preset with no Pitch Pedal in that position.
   std::vector<SelectField::Option> options;
   for (const auto& target : midi::mappableTargets()) {
     if (state->mappingFor(target.id) != nullptr) continue;
-    if (const auto block = midi::blockPowerTarget(target.id); block && block->index >= laneCount(block->right))
-      continue;
+    if (const auto block = midi::blockTarget(target.id)) {
+      const auto& path = block->right ? right_ : left_;
+      if (block->index >= path.size()) continue;
+      if (block->pedal && !path[block->index].pedal) continue;
+    }
     options.push_back({target.id, target.name, targetContext(target.id)});
   }
   const bool anyOptions = !options.empty();

@@ -56,6 +56,9 @@ std::string ProcessorBackend::loadTone(const juce::String& toneJson,
                                        const std::string& targetInsertId) {
   return processor_.loadTone(toneJson, targetInsertId);
 }
+std::string ProcessorBackend::addEffect(ChainEffect effect, const std::string& targetInsertId) {
+  return processor_.addEffect(effect, targetInsertId);
+}
 juce::var ProcessorBackend::loadLocalTonePath(const juce::File& source,
                                               const std::string& targetInsertId) {
   return processor_.loadLocalTonePath(source, targetInsertId);

@@ -21,6 +21,7 @@ juce_add_gui_app(UiTestbed PRODUCT_NAME "UiTestbed" COMPANY_NAME "TONE3000")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../NativeUi.cmake")
 t3k_add_native_ui(UiTestbed)
+target_include_directories(UiTestbed PRIVATE "../../include")
 
 target_sources(UiTestbed PRIVATE
     Main.cpp

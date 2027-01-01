@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "ChainEffect.h"
+
 namespace t3k::ui {
 
 // The lanes of the chain, in signal order: `head` (shared, ahead of a
@@ -88,6 +90,7 @@ struct BlockParams {
   double outputGain = 0.5;
   double mix = 1;
   BlockEqParams eq;
+  EffectParams effectParams;
 };
 
 struct ToneModelRef {
@@ -150,8 +153,11 @@ struct ChainItem {
   std::optional<double> inputLevelDbu;
   std::optional<double> outputLevelDbu;
   BlockParams params;
+  ChainEffect effect = ChainEffect::none;
 
+  // Both built-in effects and loaded tones occupy a playable, movable tile.
   bool isTone() const { return !isInsert; }
+  bool isEffect() const { return effect != ChainEffect::none; }
 };
 
 struct PresetInfo {
@@ -198,7 +204,7 @@ struct ChainState {
   // Spread's placement on a mono chain: before the chain (each side of the
   // double runs the chain on its own voice) or after it.
   bool spreadPre = false;
-  // An enabled IR block is running in true stereo, so the output is stereo
+  // An enabled IR or effect creates a stereo image, so the output is stereo
   // even on a mono chain. The output meter splits while this is set.
   bool stereoIrActive = false;
   double namSlimSizeDefault = 0;

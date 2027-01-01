@@ -126,6 +126,9 @@ public:
       not a constraint (the engine is per-sample). */
   void prepare(double sampleRate, int maxBlockSamples);
 
+  /** Clear input history on a transport reset without changing the power fade. */
+  void reset() noexcept;
+
   /** Power. On restarts the engine at the floor and blends the shift in;
       off blends it out, and isRunning() stays true until that lands. */
   void setEnabled(bool on);

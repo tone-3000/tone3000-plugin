@@ -84,6 +84,12 @@ void searchByClip(PluginRoot& root) {
   drive::unhover(root);
 }
 
+void showAdvancedEffect(PluginRoot& root, MockBackend&) {
+  auto* toggle = drive::find(root, [](juce::Component& c) { return c.getComponentID() == "fxAdvanced"; });
+  if (toggle != nullptr) drive::click(root, *toggle);
+  drive::unhover(root);
+}
+
 // Drive steps keyed by scenario id: what a user does from the scenario's
 // initial state to reach the screen being captured.
 const std::map<juce::String, Drive>& drives() {
@@ -206,6 +212,16 @@ const std::map<juce::String, Drive>& drives() {
       {"main-tuner-flat", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
       {"main-tuner-sharp", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
       {"main-tuner-accidental", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Tuner:"); wait(400); }},
+      {"fx-browser", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Add Tone or Effect"); unhover(root); }},
+      {"fx-browser-offline", [](PluginRoot& root, MockBackend&) { clickByHelp(root, "Add Tone or Effect"); unhover(root); }},
+      {"fx-picker",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Add Tone or Effect");
+         clickByHelp(root, "Effects:");
+         unhover(root);
+       }},
+      {"fx-delay-advanced", showAdvancedEffect},
+      {"fx-flanger-advanced", showAdvancedEffect},
       {"load-offline-modal",
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Add Tone");

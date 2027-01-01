@@ -44,6 +44,18 @@ inline KnobScale linear(double min, double max, juce::String unit = {}, int deci
               [=](double d) { return (d - min) / (max - min); }, std::move(unit), decimals);
 }
 
+// For positive ranges spanning several octaves. Clamp typed input before
+// taking the logarithm, including zero and negative values.
+inline KnobScale logarithmic(double min, double max, juce::String unit, int decimals) {
+  const auto ratio = max / min;
+  return make([=](double n) { return min * std::pow(ratio, n); },
+              [=](double d) {
+                if (!(d > min)) return 0.0;
+                return d >= max ? 1.0 : std::log(d / min) / std::log(ratio);
+              },
+              std::move(unit), decimals);
+}
+
 // 0..1 -> 0..100 %. Default for knobs that don't declare a scale.
 inline const KnobScale& percent() {
   static const KnobScale s = make([](double n) { return n * 100; }, [](double d) { return d / 100; },

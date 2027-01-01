@@ -232,9 +232,18 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
       if (!blockState.hasType("ChainBlock"))
         continue;
       StagedEngine engine;
-      engine.type = chainBlockTypeFromString(blockState.getProperty("type").toString());
+      engine.type = chainBlockTypeFromString(chain_snapshot::blockType(blockState));
       if (engine.type == ChainBlockType::INSERT)
         continue;
+      const std::string blockId = blockState.getProperty("id").toString().toStdString();
+      const ChainBlock* kept = liveBlock(blockId);
+      if (isEffect(engine.type)) {
+        // Allocate large delay lines on the stage thread. Effects never
+        // consume embedded model bytes, even if a preset includes them.
+        if (kept == nullptr || kept->type != engine.type)
+          engines[blockId] = std::move(engine);
+        continue;
+      }
       engine.toneId = blockState.getProperty("toneId", 0);
       engine.modelId = blockState.getProperty("activeModelId", 0);
       engine.slimSize =
@@ -242,8 +251,6 @@ std::map<std::string, TONE3000Processor::StagedEngine> TONE3000Processor::planSt
 
       // The live block the restore will keep for this entry, if any. Its
       // engine carries over when it already runs the right model.
-      const std::string blockId = blockState.getProperty("id").toString().toStdString();
-      const ChainBlock* kept = liveBlock(blockId);
       if (kept != nullptr && !kept->holdsTone(engine.type, engine.toneId))
         kept = nullptr;
       if (kept != nullptr && kept->loaded && kept->activeModelId == engine.modelId)
@@ -274,6 +281,11 @@ void TONE3000Processor::buildStagedPreset(const std::shared_ptr<StagedPreset>& s
   for (auto& [blockId, engine] : staged->engines) {
     if (presetStageGeneration.load() != staged->generation)
       return;  // superseded
+    if (isEffect(engine.type)) {
+      engine.effect = std::make_unique<TimeEffects>();
+      engine.effect->prepare(chainEffect(engine.type), chainSampleRate());
+      continue;
+    }
     const juce::String filename = "model " + juce::String(engine.modelId) +
                                   (engine.type == ChainBlockType::NAM ? ".nam" : ".wav");
     engine.prepared =
@@ -297,6 +309,12 @@ bool TONE3000Processor::installStagedEngine(ChainBlock& block) {
   if (it == stagedEngines->end())
     return false;
   StagedEngine& engine = it->second;
+  if (isEffect(block.type)) {
+    if (engine.type != block.type || !engine.effect)
+      return false;
+    block.effect.swap(engine.effect);
+    return true;
+  }
   if (!engine.prepared.success || !block.holdsTone(engine.type, engine.toneId) ||
       block.activeModelId != engine.modelId)
     return false;

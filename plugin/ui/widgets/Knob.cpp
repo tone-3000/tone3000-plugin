@@ -359,6 +359,10 @@ void Knob::visibilityChanged() {
   if (!isVisible()) {
     wheelTimer_.cancel();
     endWheelBurst();
+    // The overlay outlives the knob's page. Don't leave its last value
+    // floating over the controls that take its place.
+    readoutTimer_.cancel();
+    setReadoutVisible(false);
   }
 }
 

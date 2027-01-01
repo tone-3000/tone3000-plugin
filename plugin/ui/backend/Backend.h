@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include "ChainEffect.h"
+
 namespace t3k::ui {
 
 class Backend {
@@ -45,6 +47,7 @@ public:
   // Chain mutations
   // Returns the new block id, "" on failure.
   virtual std::string loadTone(const juce::String& toneJson, const std::string& targetInsertId) = 0;
+  virtual std::string addEffect(ChainEffect effect, const std::string& targetInsertId = {}) = 0;
   // { blockId } or a user-facing { error }.
   virtual juce::var loadLocalTonePath(const juce::File& source, const std::string& targetInsertId) = 0;
   virtual juce::var loadLocalToneUrls(const juce::Array<juce::URL>& sources,

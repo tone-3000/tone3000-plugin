@@ -1,4 +1,5 @@
 #pragma once
+#include "ChainEffect.h"
 #include <juce_data_structures/juce_data_structures.h>
 
 /**
@@ -34,6 +35,19 @@
  *    Mono mode never played the Right chain, and it does play the Head.
  */
 namespace chain_snapshot {
+
+// On disk an effect occupies an insert slot. Readers predating effects
+// play that slot dry (an unknown block type would be read as a missing IR).
+// Undo snapshots and the block clipboard use the live type directly.
+inline juce::String blockType(const juce::ValueTree& block) {
+  const auto type = block.getProperty("type").toString();
+  if (type == "insert") {
+    const auto effect = block.getProperty("effectType").toString();
+    if (effectFromString(effect) != ChainEffect::none)
+      return effect;
+  }
+  return type;
+}
 
 inline juce::ValueTree migrated(const juce::ValueTree& snapshot) {
   static const juce::Identifier legacyTap("branchAfterBlockId"), branchSide("branchSide");

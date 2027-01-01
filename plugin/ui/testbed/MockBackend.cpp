@@ -121,7 +121,7 @@ struct MockBackend::Params : juce::AudioProcessor {
 
 MockBackend::MockBackend(const juce::var& scenario)
     : params_(std::make_unique<Params>(scenario)),
-      chain_(scenario["chain"].isObject() ? scenario["chain"] : defaultChain()),
+      chain_(scenario["chain"].isObject() ? scenario["chain"].clone() : defaultChain()),
       device_(scenario["device"]),
       midiMap_(scenario["midiMap"].isObject()
                    ? scenario["midiMap"]
@@ -250,18 +250,30 @@ namespace {
 const char* laneKey(const juce::String& side) {
   return side == "head" ? "chainHead" : side == "tail" ? "chainTail" : side == "right" ? "chainRight" : "chain";
 }
-bool isInsert(const juce::var& item) { return item["kind"].toString() != "tone"; }
+bool isInsert(const juce::var& item) {
+  const auto kind = item["kind"].toString();
+  return kind != "tone" && kind != "effect";
+}
 juce::var makeInsert() {
   static int serial = 0;
   return obj({{"blockId", "ins-mock-" + juce::String(++serial)}, {"kind", "insert"}});
 }
 
-// Index of `blockId` in the lane of `side`, -1 when it is not there.
-int laneIndexOf(const juce::var& chain, const juce::String& side, const juce::String& blockId) {
-  if (const auto* items = chain[laneKey(side)].getArray())
-    for (int i = 0; i < items->size(); ++i)
-      if ((*items)[i]["blockId"].toString() == blockId) return i;
-  return -1;
+struct Slot {
+  juce::Array<juce::var>* lane = nullptr;
+  int index = -1;
+
+  juce::var item() const { return lane != nullptr ? (*lane)[index] : juce::var(); }
+};
+
+Slot findSlot(const juce::var& chain, const std::string& blockId) {
+  if (blockId.empty()) return {};
+  const juce::String id(blockId);
+  for (const char* key : kLaneKeys)
+    if (auto* lane = chain[key].getArray())
+      for (int i = 0; i < lane->size(); ++i)
+        if ((*lane)[i]["blockId"].toString() == id) return {lane, i};
+  return {};
 }
 
 // TONE3000Processor::normalizeLaneInserts: the lane's baseline of empty
@@ -329,28 +341,123 @@ void shapeLanes(juce::var& chain) {
 }
 }  // namespace
 
+void MockBackend::setActiveEditChain(const juce::String& side) {
+  chain_.getDynamicObject()->setProperty("activeSide", chain_[laneKey(side)].isArray() ? side : "left");
+  bumpChain();
+}
+
+// Adding, duplicating and pasting all fill a vacant tile or insert before an
+// occupied one. Each new block owns its settings and gets a fresh id.
+std::string MockBackend::placeBlock(juce::var block, juce::Array<juce::var>* lane, int index) {
+  if (lane == nullptr || !block.isObject() || isInsert(block)) return {};
+  const auto id = juce::Uuid().toString();
+  block.getDynamicObject()->setProperty("blockId", id);
+  index = juce::jlimit(0, lane->size(), index);
+  if (index < lane->size() && isInsert((*lane)[index]))
+    lane->set(index, block);
+  else
+    lane->insert(index, block);
+  shapeLanes(chain_);
+  bumpChain();
+  return id.toStdString();
+}
+
+std::string MockBackend::addEffect(ChainEffect effect, const std::string& targetInsertId) {
+  if (effect == ChainEffect::none) return {};
+  auto target = findSlot(chain_, targetInsertId);
+  if (target.lane == nullptr || !isInsert(target.item())) {
+    if (!targetInsertId.empty()) return {};
+    target.lane = chain_[laneKey(chain_["activeSide"].toString())].getArray();
+    if (target.lane == nullptr) target.lane = chain_["chain"].getArray();
+    if (target.lane == nullptr) return {};
+    target.index = 0;
+    while (target.index < target.lane->size() && !isInsert(target.item())) ++target.index;
+  }
+  const auto fx = defaultEffectParams(effect);
+  const auto params = obj({{"enabled", true}, {"normalize", false}, {"mix", defaultEffectMix(effect)}});
+  for (const auto& control : effectControls(effect))
+    params.getDynamicObject()->setProperty(control.key, fx.*control.member);
+  return placeBlock(obj({{"kind", "effect"}, {"effect", effectToString(effect)}, {"params", params}}),
+                    target.lane, target.index);
+}
+
+bool MockBackend::setBlockParam(const std::string& blockId, const juce::String& param, double value) {
+  const auto block = findSlot(chain_, blockId).item();
+  if (!block.isObject() || isInsert(block) || !std::isfinite(value)) return false;
+  auto* params = block["params"].getDynamicObject();
+  if (params == nullptr) return false;
+  if (param == "enabled" || (param == "normalize" && block["kind"].toString() == "tone"))
+    params->setProperty(param, value > 0.5);
+  else if (param == "mix" || param == "inputGain" || param == "outputGain")
+    params->setProperty(param, juce::jlimit(0.0, 1.0, value));
+  else {
+    const auto effect = effectFromString(block["effect"].toString());
+    EffectParams fx;
+    if (!setEffectParam(fx, effect, param, value)) return false;
+    for (const auto& control : effectControls(effect))
+      if (param == control.key) params->setProperty(param, fx.*control.member);
+  }
+  bumpChain();
+  return true;
+}
+
+std::string MockBackend::duplicateChainBlock(const std::string& blockId, const juce::String& side, int index) {
+  return placeBlock(findSlot(chain_, blockId).item().clone(), chain_[laneKey(side)].getArray(), index);
+}
+
+bool MockBackend::copyChainBlock(const std::string& blockId) {
+  const auto block = findSlot(chain_, blockId).item();
+  if (!block.isObject() || isInsert(block)) return false;
+  clipboard_ = block.clone();
+  chain_.getDynamicObject()->setProperty("canPasteBlock", true);
+  bumpChain();
+  return true;
+}
+
+std::string MockBackend::pasteChainBlock(const juce::String& side, int index) {
+  return placeBlock(clipboard_.clone(), chain_[laneKey(side)].getArray(), index);
+}
+
+bool MockBackend::removeChainBlock(const std::string& blockId) {
+  const auto slot = findSlot(chain_, blockId);
+  if (slot.lane == nullptr || isInsert(slot.item())) return false;
+  slot.lane->remove(slot.index);
+  shapeLanes(chain_);
+  bumpChain();
+  return true;
+}
+
+bool MockBackend::reorderChainBlocks(const std::vector<std::string>& newOrder) {
+  if (newOrder.empty()) return false;
+  auto* lane = findSlot(chain_, newOrder.front()).lane;
+  if (lane == nullptr || newOrder.size() != static_cast<size_t>(lane->size())) return false;
+  juce::Array<juce::var> ordered;
+  for (const auto& id : newOrder) {
+    const auto slot = findSlot(chain_, id);
+    if (slot.lane != lane || ordered.contains(slot.item())) return false;
+    ordered.add(slot.item());
+  }
+  lane->swapWith(ordered);
+  shapeLanes(chain_);
+  bumpChain();
+  return true;
+}
+
 // TONE3000Processor::moveBlockToChain: from whichever lane holds the block
 // into a live one; an empty slot crosses lanes only on a routed rig.
 bool MockBackend::moveBlockToChain(const std::string& blockId, const juce::String& side, int index) {
   chainMoves_.push_back({blockId, side, index});
   const bool routed = chain_["branch"].isObject() || chain_["merge"].isObject();
   auto* to = chain_[laneKey(side)].getArray();
-  if (to == nullptr) return false;
-  for (const char* key : kLaneKeys) {
-    auto* from = chain_[key].getArray();
-    if (from == nullptr || from == to) continue;
-    for (int i = 0; i < from->size(); ++i) {
-      if ((*from)[i]["blockId"].toString().toStdString() != blockId) continue;
-      const auto block = (*from)[i];
-      if (isInsert(block) && !routed) return false;
-      from->remove(i);
-      to->insert(juce::jlimit(0, to->size(), index), block);
-      shapeLanes(chain_);
-      bumpChain();
-      return true;
-    }
-  }
-  return false;
+  const auto from = findSlot(chain_, blockId);
+  if (to == nullptr || from.lane == nullptr || from.lane == to) return false;
+  const auto block = from.item();
+  if (isInsert(block) && !routed) return false;
+  from.lane->remove(from.index);
+  to->insert(juce::jlimit(0, to->size(), index), block);
+  shapeLanes(chain_);
+  bumpChain();
+  return true;
 }
 
 void MockBackend::setMultiCore(bool enabled) {
@@ -486,7 +593,7 @@ juce::var MockBackend::getMeterLevels() {
   for (const char* lane : kLaneKeys)
     if (const auto* items = chain_[lane].getArray())
       for (const auto& item : *items)
-        if (item["kind"].toString() == "tone")
+        if (!isInsert(item))
           blocks->setProperty(item["blockId"].toString(), obj({{"in", -22}, {"out", -16}}));
   return obj({{"input", juce::Array<juce::var>{-18, -21}},
               {"output", juce::Array<juce::var>{-12, -14}},
@@ -513,8 +620,9 @@ bool MockBackend::setRouting(const juce::String& routing, const juce::String& si
   auto* state = chain_.getDynamicObject();
   if (state == nullptr || !chain_.getProperty("stereoEnabled", false) || (side != "left" && side != "right")) return false;
   auto* lane = chain_[laneKey(side)].getArray();
-  const int index = laneIndexOf(chain_, side, juce::String(after));
-  if (lane == nullptr || index < 0 || chain_[juce::Identifier(routing)].isObject()) return false;
+  const auto slot = findSlot(chain_, after);
+  if (lane == nullptr || slot.lane != lane || chain_[juce::Identifier(routing)].isObject()) return false;
+  const int index = slot.index;
 
   const bool branch = routing == "branch";
   const int from = branch ? 0 : index + 1, to = branch ? index + 1 : lane->size();
