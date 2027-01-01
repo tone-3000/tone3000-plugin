@@ -91,6 +91,33 @@ TEST(ChainOversamplerTest, ChainStageFrameCountContract) {
   }
 }
 
+TEST(ChainOversamplerTest, InPlaceStereoMatchesIndependentChannelsAcrossUnevenSlices) {
+  constexpr int total = 511;
+  for (int factor : {2, 4, 8}) {
+    auto left = makeNoise(total, 12);
+    auto right = makeNoise(total, 34);
+    auto clip = [](float** data, int n) {
+      for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < n; ++i)
+          data[ch][i] = std::clamp(data[ch][i], -0.5f, 0.5f);
+    };
+    auto expectedL = runOversampledChain(left, factor, total, clip);
+    auto expectedR = runOversampledChain(right, factor, total, clip);
+
+    ChainOversampler os;
+    os.prepare(factor, 256);
+    int offset = 0;
+    for (int frames : {1, 127, 256, 3, 124}) {
+      float* channels[] = {left.data() + offset, right.data() + offset};
+      os.process(channels, channels, frames, [&](float**, float** out, int n) { clip(out, n); });
+      offset += frames;
+    }
+    ASSERT_EQ(offset, total);
+    EXPECT_EQ(left, expectedL) << "factor " << factor;
+    EXPECT_EQ(right, expectedR) << "factor " << factor;
+  }
+}
+
 TEST(ChainOversamplerTest, PassbandTransparentWithTinyGroupDelay) {
   const int blockSize = 512, total = 93 * 512;
   const double f0 = 997.0;
@@ -249,6 +276,38 @@ TEST(ChainOversamplerTest, IslandHandlesMonoBuffers) {
   island.processBaseRateIsland(chans, 1, baseBlock * 8, [](float* const*, int) {});
   for (float s : mono)
     ASSERT_TRUE(std::isfinite(s));
+}
+
+TEST(ChainOversamplerTest, IslandPreservesIndependentChannelHistories) {
+  // Compare the packed stereo path against two independent mono islands.
+  // A mono slice must leave the right filter parked until stereo resumes.
+  constexpr int maxFrames = 127;
+  for (int factor : {2, 4, 8}) {
+    ChainOversampler mixed;
+    mixed.prepare(factor, maxFrames);
+    for (int pass = 0; pass < 2; ++pass) {
+      mixed.reset();
+      ChainOversampler mono[2];
+      for (auto& os : mono)
+        os.prepare(factor, maxFrames);
+      for (int frames : {127, 1, 17, 64, 3, 127}) {
+        const int channels = frames == 1 || frames == 17 ? 1 : 2;
+        const int n = frames * factor;
+        auto left = makeNoise(n, 12);
+        auto right = makeNoise(n, 34);
+        auto expectedL = left;
+        auto expectedR = right;
+        float* actual[] = {left.data(), channels == 2 ? right.data() : nullptr};
+        float* expected[] = {expectedL.data(), expectedR.data()};
+        auto identity = [](float* const*, int) {};
+        mixed.processBaseRateIsland(actual, channels, n, identity);
+        for (int ch = 0; ch < channels; ++ch)
+          mono[ch].processBaseRateIsland(expected + ch, 1, n, identity);
+        EXPECT_EQ(left, expectedL) << "factor " << factor << " frames " << frames;
+        EXPECT_EQ(right, expectedR) << "factor " << factor << " frames " << frames;
+      }
+    }
+  }
 }
 
 // NamEngine (real A2 models)

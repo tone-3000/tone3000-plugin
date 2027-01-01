@@ -6,6 +6,14 @@
 #include <cassert>
 #include <vector>
 
+#if defined(__SSE2__) || defined(_M_X64)
+#include <cstring>
+#include <emmintrin.h>
+#define T3K_OVERSAMPLER_SSE2 1
+#else
+#define T3K_OVERSAMPLER_SSE2 0
+#endif
+
 // Chain oversampler: power-of-two rate raiser around the chain stage
 // (design overview in plugin/docs/oversampling.md).
 //
@@ -73,10 +81,15 @@ public:
 
   /** Clear all filter state (call on transport resets / chain re-prepares). */
   void reset() {
+#if T3K_OVERSAMPLER_SSE2
+    up.fill({});
+    down.fill({});
+#else
     upA.fill({});
     upB.fill({});
     downEven.fill({});
     downOdd.fill({});
+#endif
   }
 
   int getFactor() const { return factor; }
@@ -141,6 +154,57 @@ private:
       0.13654762463195771f, 0.42313861743656667f, 0.6775400499741616f,
       0.839889624849638f,   0.9315419599631839f,  0.9878163707328971f};
 
+#if T3K_OVERSAMPLER_SSE2
+  // The four independent branches [A(L), B(L), A(R), B(R)] fit one SSE
+  // register. The input of section i+1 is the output of section i, so we
+  // only need the previous input and six previous outputs per branch.
+  struct StageState {
+    __m128 history[kSections + 1]{};
+  };
+
+  template <bool Upsample, int Channels>
+  static void runStage(float* const* in, float* const* out, int frames, StageState& state) {
+    auto local = state;
+    auto& z = local.history;
+    const auto* left = in[0];
+    const auto* right = Channels == 2 ? in[1] : left;
+    for (int n = 0; n < frames; ++n) {
+      // Both branches see the same input on the way up. On the way down
+      // A takes the odd sample and B the even one.
+      const int a = Upsample ? n : 2 * n + 1;
+      const int b = Upsample ? n : 2 * n;
+      auto x = _mm_setr_ps(left[a], left[b], right[a], right[b]);
+      auto prev = z[0];
+      z[0] = x;
+      for (size_t i = 0; i < kSections; ++i) {
+        const auto coef = _mm_setr_ps(kCoeffsA[i], kCoeffsB[i], kCoeffsA[i], kCoeffsB[i]);
+        // Keep the scalar operation order and its intermediate roundings.
+        const auto sum = _mm_add_ps(_mm_mul_ps(coef, x), prev);
+        prev = z[i + 1];
+        x = _mm_sub_ps(sum, _mm_mul_ps(coef, prev));
+        z[i + 1] = x;
+      }
+
+      float result[4];
+      _mm_storeu_ps(result, x);
+      for (int ch = 0; ch < Channels; ++ch) {
+        if constexpr (Upsample)
+          std::memcpy(out[ch] + 2 * n, &result[2 * ch], 2 * sizeof(float));
+        else
+          out[ch][n] = 0.5f * (result[2 * ch + 1] + result[2 * ch]);
+      }
+    }
+
+    // Only the active channel histories advance. A mono island can rejoin
+    // a stereo lane without disturbing the parked right channel.
+    if constexpr (Channels == 2) {
+      state = local;
+    } else {
+      for (size_t i = 0; i <= kSections; ++i)
+        std::memcpy(&state.history[i], &z[i], 2 * sizeof(float));
+    }
+  }
+#else
   struct AllpassState {
     float x1 = 0.0f;
     float y1 = 0.0f;
@@ -153,6 +217,7 @@ private:
     s.y1 = y;
     return y;
   }
+#endif
 
   // Cascade runners shared by both public entry points. `finalOut` receives
   // the last stage's result; intermediate stages alternate between the two
@@ -167,8 +232,15 @@ private:
     for (int stage = 0; stage < stages; ++stage) {
       float* const* stageOut = stage == stages - 1 ? finalOut
                                                    : workBuffers[1 + stage % 2].pointers.data();
+#if T3K_OVERSAMPLER_SSE2
+      if (numChannels == 2)
+        runStage<true, 2>(stageIn, stageOut, frames, up[stage]);
+      else
+        runStage<true, 1>(stageIn, stageOut, frames, up[stage]);
+#else
       for (int ch = 0; ch < numChannels; ++ch)
         upsampleStage(stage, ch, stageIn[ch], stageOut[ch], frames);
+#endif
       stageIn = stageOut;
       frames *= 2;
     }
@@ -181,13 +253,22 @@ private:
     for (int stage = stages - 1; stage >= 0; --stage) {
       float* const* stageOut =
           stage == 0 ? finalOut : workBuffers[1 + stage % 2].pointers.data();
+#if T3K_OVERSAMPLER_SSE2
+      assert(frames % 2 == 0);
+      if (numChannels == 2)
+        runStage<false, 2>(stageIn, stageOut, frames / 2, down[stage]);
+      else
+        runStage<false, 1>(stageIn, stageOut, frames / 2, down[stage]);
+#else
       for (int ch = 0; ch < numChannels; ++ch)
         decimateStage(stage, ch, stageIn[ch], stageOut[ch], frames);
+#endif
       stageIn = stageOut;
       frames /= 2;
     }
   }
 
+#if !T3K_OVERSAMPLER_SSE2
   static float processBranch(float x, const std::array<float, kSections>& coeffs,
                              BranchStates& states, int stage, int channel) {
     AllpassState* s = &states[(static_cast<size_t>(stage) * kChannels + channel) * kSections];
@@ -213,6 +294,7 @@ private:
       out[n] = 0.5f * (even + odd);
     }
   }
+#endif
 
   int factor = 1;
   int stages = 0;
@@ -228,8 +310,14 @@ private:
   };
   std::array<WorkBuffer, 3> workBuffers;
 
+#if T3K_OVERSAMPLER_SSE2
+  std::array<StageState, kMaxStages> up{}, down{};
+#else
   BranchStates upA{};
   BranchStates upB{};
   BranchStates downEven{};
   BranchStates downOdd{};
+#endif
 };
+
+#undef T3K_OVERSAMPLER_SSE2
