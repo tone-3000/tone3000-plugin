@@ -38,6 +38,15 @@ void lowerStageThreadPriority() {
 // loads in the background seeded from the embedded bytes) and records one
 // undo step, so a preset load is itself undoable.
 
+void TONE3000Processor::queuePresetTransfer(std::function<void()> job) {
+  if (!presetTransfers)
+    presetTransfers = std::make_unique<juce::ThreadPool>(juce::ThreadPoolOptions{}
+        .withThreadName("Preset Transfer")
+        .withNumberOfThreads(1)
+        .withDesiredThreadPriority(juce::Thread::Priority::low));
+  presetTransfers->addJob(std::move(job));
+}
+
 const std::vector<juce::String>& TONE3000Processor::presetParameterIds() {
   // chainSolo* stays out on purpose: solo is monitoring state, not tone,
   // and a preset saved mid-audition must not load with a chain muted.
@@ -433,8 +442,9 @@ bool TONE3000Processor::movePreset(const juce::String& presetId, int delta) {
 }
 
 void TONE3000Processor::presetsImported() {
-  hostProgramInfoCache.clear();
-  updateHostDisplay(ChangeDetails{}.withProgramChanged(true));
+  // The initiating editor may have closed while its documents were staged.
+  presetImportFinished.store(true);
+  triggerAsyncUpdate();
 }
 
 bool TONE3000Processor::isChainAtDefault() const {

@@ -23,7 +23,9 @@ install, load tones, and use it.
   notes in [`plugin/docs/local-models.md`](plugin/docs/local-models.md).
 - **Build a signal chain.** Multiple NAM and IR blocks, per-block EQ and
   gain/mix, drag to reorder, dual chains in stereo mode with branching and
-  merging, undo/redo, and presets. Presets are plain files named after the
+  merging, undo/redo, and presets. Use **Export Presets** and **Import Presets**
+  to [move the library in one offline ZIP](plugin/docs/preset-backups.md).
+  Presets are plain files named after the
   preset (Plugin Settings → Presets opens the folder), so they can be backed
   up or copied between machines.
 - **Cross-platform.** One plugin on macOS, Windows, Linux, and iPad (the

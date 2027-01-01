@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_core/juce_core.h>
 #include <juce_data_structures/juce_data_structures.h>
+#include <functional>
 #include <map>
 #include <set>
 #include <vector>
@@ -10,8 +11,8 @@
 /**
  * On-disk internal preset store. Pure file layer: one preset per file (the
  * framing lives in PresetFile.h), no knowledge of what a preset contains
- * (the processor builds/consumes the payloads). Message-thread only for
- * writes.
+ * (the processor builds/consumes the payloads). Ordinary edits happen on
+ * the message thread. Imports stage on a worker and share the write lock.
  *
  * Layout:
  *   <user data dir>/TONE3000/Presets/<Name>.t3kpreset    (user presets)
@@ -113,11 +114,19 @@ public:
       global order can't disagree. Persists the whole current order. */
   bool move(const juce::String& id, int delta) const;
 
-  /** ZIP backup of every user preset, with embedded model/IR data and list order. */
-  juce::Result exportBackup(const juce::File& archive) const;
+  // The transfer worker reads only the setlist key, never the whole UI
+  // preferences document. An import replaces it only if it is still current.
+  struct Setlists {
+    juce::String snapshot;
+    std::function<bool(const juce::String&)> replace;
+  };
+
+  /** ZIP of user presets plus any factory sounds referenced by setlists. */
+  juce::Result exportBackup(const juce::File& archive, const juce::String& setlists = {},
+                            juce::String* warning = nullptr) const;
   /** Add the presets in `files` (backup ZIPs and preset files) after the
       existing ones. Everything is validated and staged first. */
-  juce::Result importPresets(const juce::Array<juce::File>& files) const;
+  juce::Result importPresets(const juce::Array<juce::File>& files, const Setlists& sets = {}) const;
 
   /** presetfile::sanitizeStem, kept here for callers/tests of the store. */
   static juce::String sanitizeFileStem(const juce::String& name) {

@@ -54,6 +54,7 @@ target_sources(DspTests PRIVATE
     src/pitch_shift_tests.cpp
     src/preset_tests.cpp
     src/preset_backup_tests.cpp
+    ../plugin/ui/services/UiPrefs.cpp
     src/processor_tests.cpp
     src/spread_pre_tests.cpp
     src/spread_tests.cpp
@@ -131,6 +132,7 @@ target_compile_definitions(DspTests PRIVATE
 target_link_libraries(DspTests
     PRIVATE
         juce::juce_dsp
+        juce::juce_cryptography
         juce::juce_audio_formats
         juce::juce_audio_processors
         # NAM must be linked whole-archive so its self-registering config
