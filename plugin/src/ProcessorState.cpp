@@ -301,10 +301,11 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   state.setProperty("editorScale", editorScale.load(), nullptr);
   state.setProperty("editorStretch", editorStretch.load(), nullptr);
   state.setProperty("editorExtraHeight", editorExtraHeight.load(), nullptr);
-  state.appendChild(midiMapper.toValueTree(), nullptr);
 
   {
     juce::ScopedLock lock(chainMutex);
+    state.appendChild(midiMapper.toValueTree(stagedAutomationProgram), nullptr);
+    exchangeBlockExpression();
     state.setProperty("activePresetId", activePresetId, nullptr);
     state.setProperty("activePresetName", activePresetName, nullptr);
     // The same ChainSnapshot tree that undo and presets use, with the
@@ -359,6 +360,7 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
       renamed > 0)
     juce::Logger::writeToLog("[Restore] Renamed " + juce::String(renamed) + " legacy parameter ids");
 
+  const MidiMapper::ScopedAutomationHold hold(midiMapper);
   if (parameterState.isValid()) {
     parameters.replaceState(parameterState);
     DBG("Parameters restored from state");
@@ -375,8 +377,8 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   // Default matches the UI's default-visible hint bar (see Processor.h).
   editorExtraHeight.store(static_cast<int>(state.getProperty("editorExtraHeight", 36)));
 
-  // A missing child clears the map; a project without mappings must not
-  // inherit the previous session's.
+  // A missing child clears the map. Publish the new mappings before
+  // the fade so incoming MIDI cannot use the previous project's targets.
   midiMapper.restoreFromValueTree(midiState);
 
   // A project load is a reconciling restore: matching blocks keep their
@@ -396,7 +398,8 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   {
     juce::ScopedLock lock(chainMutex);
 
-    retired = restoreChainSnapshot(snapshot);  // updates latency, bumps revision
+    // Host-driven restores must not send automation back into the AU.
+    retired = restoreChainSnapshot(snapshot, /*notifyPower=*/false);
 
     pendingAddSide = ChainSide::Left;
     activePresetId = state.getProperty("activePresetId").toString();

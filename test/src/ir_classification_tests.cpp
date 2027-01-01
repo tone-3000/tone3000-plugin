@@ -103,6 +103,40 @@ TEST(IrClassificationTest, GearDecidesWhereUnambiguousLengthOtherwise) {
   }
 }
 
+TEST(MidiExpressionTest, ExplicitMixSurvivesDelayedFirstIrLoad) {
+  // Withhold the local fixture until the first attempt fails. Retry then
+  // completes the first successful load without a timing race or network.
+  for (const int value : {0, 127}) {
+    SCOPED_TRACE(value);
+    juce::TemporaryFile wav(".wav");
+    TONE3000Processor proc;
+    proc.setPlayConfigDetails(2, 2, kFs, 512);
+    proc.prepareToPlay(kFs, 512);
+    const auto id = proc.loadTone(catalogIrTone("space", wav.getFile()));
+    ASSERT_FALSE(id.empty());
+    const auto start = juce::Time::getMillisecondCounter();
+    while (!static_cast<bool>(firstToneBlock(proc)["loadFailed"]) &&
+           juce::Time::getMillisecondCounter() - start < 5000)
+      juce::Thread::sleep(10);
+    ASSERT_TRUE(static_cast<bool>(firstToneBlock(proc)["loadFailed"]));
+
+    proc.midiMapper.setAdvanced(true);
+    ASSERT_TRUE(proc.midiMapper.setCcMapping("block1Mix", 11));
+    juce::AudioBuffer<float> audio(2, 512);
+    audio.clear();
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, value), 0);
+    proc.processBlock(audio, midi);
+
+    ASSERT_TRUE(testFile("cab-ir-test.wav").copyFileTo(wav.getFile()));
+    ASSERT_TRUE(proc.retryModelLoad(id));
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    const auto block = firstToneBlock(proc);
+    ASSERT_TRUE(static_cast<bool>(block["irLong"]));  // would otherwise load half wet
+    EXPECT_FLOAT_EQ(static_cast<float>(block["params"]["mix"]), value == 0 ? 0.0f : 1.0f);
+  }
+}
+
 // The audible half, through the real chain on a restored rig: the same cab
 // kernel in both lanes at the same saved mix, untagged on the left (cab-like
 // by length: -18 dB pad) and tagged "space" on the right (reverb-like: no

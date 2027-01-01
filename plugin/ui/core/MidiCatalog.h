@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "model/MidiMapState.h"
+#include "model/ChainState.h"
+#include "../../include/BlockExpressionIds.h"
 
 namespace t3k::ui::midi {
 
@@ -26,6 +28,9 @@ struct MappableTarget {
   // Section subtitle, mirroring the faceplate's layout.
   juce::String group;
   TargetKind kind;
+  // Continuous block controls use the same path positions as block power.
+  int expressionIndex = -1;
+  bool right = false;
 };
 
 // Block-power targets are positional ("Block 1" is a lane's first tone block
@@ -36,6 +41,8 @@ inline constexpr int kBlockPowerTargets = 12;
 
 const std::vector<MappableTarget>& mappableTargets();
 const MappableTarget* targetById(const juce::String& id);
+juce::String trimTarget(const ChainState& chain, const std::string& blockId, expression::Control control);
+bool expressionSlotLive(const ChainState& chain, const MappableTarget& target);
 
 // "block3Power" → {2, left}, "rightBlock3Power" → {2, right}; nullopt for
 // anything else (mirrors the native parse).

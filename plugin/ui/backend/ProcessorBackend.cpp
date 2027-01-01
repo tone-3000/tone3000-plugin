@@ -39,7 +39,8 @@ ProcessorBackend::~ProcessorBackend() {
 }
 
 juce::RangedAudioParameter* ProcessorBackend::parameter(const juce::String& id) {
-  return processor_.parameters.getParameter(id);
+  if (auto* p = processor_.parameters.getParameter(id)) return p;
+  return processor_.midiMapper.blockParameter(id);
 }
 
 // Chain state / history
@@ -275,6 +276,14 @@ void ProcessorBackend::cancelMidiLearn() { processor_.midiMapper.cancelLearn(); 
 bool ProcessorBackend::removeMidiMapping(const juce::String& targetId) {
   return processor_.midiMapper.removeMapping(targetId);
 }
+void ProcessorBackend::setMidiAdvanced(bool enabled) {
+  processor_.midiMapper.setAdvanced(enabled);
+}
+
+bool ProcessorBackend::setMidiExpression(const juce::String& targetId, int cc, int start, int end) {
+  return processor_.midiMapper.setExpression(targetId, cc, start, end);
+}
+
 bool ProcessorBackend::setMidiCcMapping(const juce::String& targetId, int cc) {
   return processor_.midiMapper.setCcMapping(targetId, cc);
 }

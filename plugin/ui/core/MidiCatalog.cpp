@@ -61,6 +61,11 @@ const std::vector<MappableTarget>& mappableTargets() {
     for (int i = 1; i <= kBlockPowerTargets; ++i)
       t.push_back({"rightBlock" + juce::String(i) + "Power", "Block " + juce::String(i) + " Power", "Chain R",
                    K::toggle});
+    for (const bool right : {false, true})
+      for (int i = 0; i < expression::kPositions; ++i)
+        for (auto control : {expression::input, expression::mix, expression::output})
+          t.push_back({expression::id(right, i, control), expression::name(right, i, control),
+                       right ? "Chain R" : "Chain", K::continuous, i, right});
     return t;
   }();
   return table;
@@ -70,6 +75,22 @@ const MappableTarget* targetById(const juce::String& id) {
   for (const auto& t : mappableTargets())
     if (t.id == id) return &t;
   return nullptr;
+}
+
+juce::String trimTarget(const ChainState& chain, const std::string& blockId, expression::Control control) {
+  const bool right = chain.sideOf(blockId) == ChainSide::right;
+  const auto blocks = chain.pathBlocks(right ? ChainSide::right : ChainSide::left);
+  for (int i = 0; i < expression::kPositions && i < static_cast<int>(blocks.size()); ++i)
+    if (blocks[static_cast<size_t>(i)]->blockId == blockId)
+      return expression::id(right, i, control);
+  return {};
+}
+
+bool expressionSlotLive(const ChainState& chain, const MappableTarget& target) {
+  if (target.expressionIndex < 0 || (target.right && !chain.chainRight)) return false;
+  const auto path = chain.pathBlocks(target.right ? ChainSide::right : ChainSide::left);
+  const auto i = static_cast<size_t>(target.expressionIndex);
+  return i < path.size() && (!target.right || chain.sideOf(path[i]->blockId) == ChainSide::right);
 }
 
 std::optional<BlockPowerTarget> blockPowerTarget(const juce::String& targetId) {
@@ -97,6 +118,9 @@ juce::String behaviorLabel(const MidiMapping& mapping) {
   const auto kind = target != nullptr ? std::optional(target->kind) : std::nullopt;
   if (kind == TargetKind::trigger) return "Trigger";
   if (kind == TargetKind::toggle || mapping.source == MidiSource::note) return "Toggle";
+  if (mapping.start != 0 || mapping.end != 100)
+    return juce::String(mapping.start) + "% " + juce::String::fromUTF8("\xe2\x86\x92") + " " +
+           juce::String(mapping.end) + "%";
   return "Absolute";
 }
 

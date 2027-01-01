@@ -27,6 +27,17 @@ Fixtures Fixtures::load(const juce::File& scenariosJson) {
       f.scenarios.push_back(std::move(s));
     }
   }
+  // Reuse the same chain, role and settings viewport for paired captures.
+  auto variant = [&](const char* base, const char* id) {
+    if (const auto* seed = f.find(base)) {
+      auto data = seed->data.clone();
+      data.getDynamicObject()->setProperty("id", id);
+      f.scenarios.push_back({id, data, true});
+    }
+  };
+  variant("main-detail", "midi-expression-block");
+  variant("chrome-gate-deck", "midi-expression-gate");
+  variant("settings-midi-empty", "settings-midi-expression");
   return f;
 }
 
@@ -127,6 +138,24 @@ const std::map<juce::String, Drive>& drives() {
              find(root, [](juce::Component& c) { return c.getName() == "input meter"; }));
          if (meter != nullptr) hoverAt(root, *meter, meter->clipDotCentre(0));
          wait(100);
+       }},
+      {"midi-expression-gate",
+       [](PluginRoot& root, MockBackend&) {
+         root.services().midiMap.setAdvanced(true);
+         clickByHelp(root, "Gate:", /*right=*/true);
+         wait(200);
+       }},
+      {"midi-expression-block",
+       [](PluginRoot& root, MockBackend&) {
+         auto& map = root.services().midiMap;
+         map.setAdvanced(true);
+         map.setExpression("block1Input", 11, 40, 65);
+         map.setExpression("block2Mix", 11, 85, 15);
+         if (auto* mix = find(root, [](juce::Component& c) {
+               auto* knob = dynamic_cast<Knob*>(&c);
+               return knob && knob->midiTarget == "block2Mix";
+             })) click(root, *mix, /*right=*/true);
+         wait(200);
        }},
       {"chrome-gate-deck",
        [](PluginRoot& root, MockBackend&) {
@@ -576,6 +605,16 @@ const std::map<juce::String, Drive>& drives() {
        [](PluginRoot& root, MockBackend&) {
          openSettings(root);
          scrollSettingsTo(root, "Calibration");
+       }},
+      {"settings-midi-expression",
+       [](PluginRoot& root, MockBackend&) {
+         auto& map = root.services().midiMap;
+         map.setAdvanced(true);
+         map.setExpression("block1Input", 11, 40, 65);
+         map.setExpression("block2Mix", 11, 85, 15);
+         map.setExpression("outputLevel", 11, 50, 42);
+         openSettings(root);
+         scrollSettingsTo(root, "MIDI Mapping");
        }},
       {"settings-midi-empty",
        [](PluginRoot& root, MockBackend&) {

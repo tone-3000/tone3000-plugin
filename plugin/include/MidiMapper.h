@@ -6,6 +6,8 @@
 #include <functional>
 #include <vector>
 
+#include "BlockExpression.h"
+
 /**
  * MIDI CC / note → target mapping engine with Learn (and direct CC
  * assignment for typed-in numbers), plus program-change preset switching.
@@ -16,7 +18,8 @@
  * in hosts (the DAW hands us the buffer). The map serializes with plugin
  * state (getStateInformation), so it travels with DAW sessions.
  *
- * Targets come in five kinds:
+ * Supported targets include the following controls.
+ *   - Positional In, Mix and Out parameters (see BlockExpression.h).
  *   - APVTS parameters ("gateThreshold").
  *   - Positional block powers ("block1Power" = the first tone block in the
  *     Left lane, "rightBlock1Power" = the first in the Right lane; stereo
@@ -35,7 +38,7 @@
  * control may drive any number of targets. A global channel filter (omni by
  * default) gates everything, program changes included. Behavior is derived
  * from the pairing instead of configured:
- *   - CC on a continuous parameter → absolute (value/127 → normalized).
+ *   - CC on a continuous parameter → absolute travel between two endpoints.
  *   - CC on any toggle/trigger target (boolean parameter, block power,
  *     stereo mode, preset step) → fires once per press. Press detection
  *     (see applyEvent): value ≥ 64 fires; a value < 64 also fires unless it
@@ -58,7 +61,7 @@
  * changes, preset steps, and block-power / stereo toggles (chain edits take
  * the chain lock and are undoable, so they must never run on the audio
  * thread). Pending toggles are parity-coalesced (XOR per block, a flip
- * counter for stereo, a signed step sum for presets), so two stomps before
+ * bit for stereo, a signed step sum for presets), so two stomps before
  * the async hop still net out to the right state.
  */
 class MidiMapper : private juce::AsyncUpdater {
@@ -66,11 +69,27 @@ public:
   explicit MidiMapper(juce::AudioProcessorValueTreeState& parameters);
   ~MidiMapper() override;
 
+  // Install after the existing APVTS parameters. Host addresses must stay
+  // stable even when Advanced MIDI Expression is switched off.
+  void installBlockParameters(juce::AudioProcessor& owner);
+  juce::RangedAudioParameter* blockParameter(const juce::String& id) const;
+  const t3k::expression::Slot& blockSlot(bool right, int index) const {
+    return slots[static_cast<size_t>(right)][static_cast<size_t>(index)];
+  }
+  t3k::expression::PowerParameter& powerSlot(bool right, int index) const {
+    return *powers[static_cast<size_t>(right)][static_cast<size_t>(index)];
+  }
+  bool hasPowerChanges() const { return powerDirty.load(); }
+  bool takePowerChanges() const { return hasPowerChanges() && powerDirty.exchange(false); }
+  void deferPowerFeedback() { triggerAsyncUpdate(); }
+  bool advancedEnabled() const { return advanced.load(); }
+  void setAdvanced(bool enabled);
+
   // Audio thread.
   void processMidi(const juce::MidiBuffer& midi);
 
   // Message thread (the UI's calls).
-  /** { channel, learnTargetId, mappings: [{ targetId, source, number }] } */
+  /** { channel, advanced, learnTargetId, mappings: [{ targetId, source, number, start, end }] } */
   juce::var getState() const;
   /** Global channel filter: 0 = omni, 1-16 = that channel only. */
   void setChannelFilter(int channel);
@@ -85,13 +104,35 @@ public:
       learn armed for it. Rejects unknown targets and numbers outside
       0-127. */
   bool setCcMapping(const juce::String& targetId, int ccNumber);
+  // Endpoints are percentages of normalized travel at CC 0 and CC 127.
+  bool setExpression(const juce::String& targetId, int ccNumber, int start, int end);
 
   // Plugin state.
-  juce::ValueTree toValueTree() const;
+  juce::ValueTree toValueTree(int stagedProgram = -1) const;
+  // Commit a deferred edit under the same chain lock used by a project save.
+  void powerApplied(int position, bool right);
+  void stereoApplied();
+  bool presetAccepted();
   /** Replaces the whole map (an invalid/missing tree clears it; a project
       without mappings must not inherit the previous session's). Unknown
       target ids are dropped. Safe off the message thread. */
   void restoreFromValueTree(const juce::ValueTree& tree);
+
+  // A state restore replaces the map before the fade, but the outgoing
+  // blocks must not consume lane writes meant for the incoming chain.
+  struct ScopedAutomationHold {
+    explicit ScopedAutomationHold(MidiMapper& owner) : mapper(owner) {
+      const juce::SpinLock::ScopedLockType lock(mapper.mapLock);
+      ++mapper.automationHolds;
+    }
+    ~ScopedAutomationHold() {
+      const juce::SpinLock::ScopedLockType lock(mapper.mapLock);
+      if (--mapper.automationHolds == 0) mapper.triggerAsyncUpdate();
+    }
+  private:
+    MidiMapper& mapper;
+    JUCE_DECLARE_NON_COPYABLE(ScopedAutomationHold)
+  };
 
   // Message-thread hooks (set once by the owning processor / editor).
   /** Fired after any change to the map, channel filter or learn state. The
@@ -139,6 +180,8 @@ private:
     // Audio-thread scratch for CC press detection (see applyEvent): the last
     // controller value seen for this mapping, -1 before the first event.
     int lastCcValue = -1;
+    int start = 0, end = 100;
+    bool positional = false;
   };
 
   static Source sourceFromString(const juce::String& s) {
@@ -159,11 +202,15 @@ private:
   bool isValidTarget(const juce::String& targetId) const {
     return blockPowerTargetFor(targetId).index >= 0 || targetId == kStereoTarget ||
            targetId == kPresetPrevTarget || targetId == kPresetNextTarget ||
-           targetId == kTunerTarget || parameters.getParameter(targetId) != nullptr;
+           targetId == kTunerTarget || parameters.getParameter(targetId) != nullptr ||
+           blockParameter(targetId) != nullptr;
   }
 
   Mapping makeMapping(const juce::String& targetId, Source source, int number) const;
-  void applyEvent(Mapping& mapping, const juce::MidiMessage& msg);
+  void replaceMapping(Mapping mapping, bool preserveRange);
+  void applyEvent(Mapping& mapping, int value, bool fromHost = false);
+  void processAutomation();
+  void publishWrites();
 
   /** All deferred work lands here on the message thread: commit a pending
       learn capture, deliver program changes and block toggles, and fire
@@ -178,6 +225,21 @@ private:
   mutable juce::SpinLock mapLock;
   std::vector<Mapping> mappings;
 
+  // Immutable after installation. The processor owns the parameters.
+  std::array<std::array<t3k::expression::Slot, t3k::expression::kPositions>, 2> slots{};
+  using PowerLane = std::array<t3k::expression::PowerParameter*, t3k::expression::kPositions>;
+  std::array<PowerLane, 2> powers{};
+  mutable std::atomic<bool> powerDirty{false};
+
+  class AutomationLane;
+  AutomationLane* programLane = nullptr;
+  std::array<AutomationLane*, 128> ccLanes{};
+  std::atomic<bool> automationDirty{false};
+  int automationHolds = 0;  // under mapLock
+  // Audio-thread scratch. Notify mapped targets after releasing mapLock.
+  struct Write { juce::RangedAudioParameter* target; float value; };
+  std::vector<Write> writes;
+  std::atomic<bool> advanced{false};
   std::atomic<int> channelFilter{0};  // 0 = omni
 
   // Learn handshake. The audio thread disarms on first capture and records
@@ -188,14 +250,16 @@ private:
   std::atomic<int> capturedNumber{-1};  // -1 = nothing captured
   juce::String learnTargetId;
 
-  // Audio → message thread deliveries (see class comment).
-  std::atomic<int> pendingProgram{-1};  // last PC wins
-  // XOR-coalesced block-power toggles, bit = block position, one mask per lane.
-  std::atomic<juce::uint64> pendingBlockToggles{0};
-  std::atomic<juce::uint64> pendingRightBlockToggles{0};
-  std::atomic<int> pendingStereoToggles{0};  // flip count; parity applies
-  std::atomic<int> pendingTunerToggles{0};   // flip count; parity applies
-  std::atomic<int> pendingPresetSteps{0};    // signed sum of ±1 steps
+  // Under mapLock. Only host automation travels with a project. A raw
+  // footswitch press still coalesces with it during live playback.
+  struct Commands {
+    int program = -1;
+    juce::uint64 left = 0, right = 0;  // one power bit per block position
+    bool stereo = false, tuner = false;
+    int steps = 0;
+  };
+  Commands pendingHost, pendingMidi, deliveringHost;
+  bool deliveringSteps = false;  // message thread only
   std::atomic<bool> mapDirty{false};                 // gate for onChanged
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MidiMapper)

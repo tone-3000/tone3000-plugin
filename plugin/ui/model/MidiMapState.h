@@ -13,11 +13,13 @@ struct MidiMapping {
   juce::String targetId;
   MidiSource source = MidiSource::cc;
   int number = 0;
+  int start = 0, end = 100;
 };
 
 struct MidiMapState {
   // 0 = omni, 1-16 = that channel only.
   int channel = 0;
+  bool advanced = false;
   // Target armed for learn ("" when idle).
   juce::String learnTargetId;
   std::vector<MidiMapping> mappings;

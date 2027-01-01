@@ -7,6 +7,7 @@
 #include "core/CustomIcons.h"
 #include "core/Icons.h"
 #include "core/KnobScale.h"
+#include "core/MidiCatalog.h"
 #include "core/Paint.h"
 #include "T3kConfig.h"
 #include "core/Theme.h"
@@ -227,9 +228,6 @@ void BlockCard::buildBody() {
   body_.addAndMakeVisible(outMeter_);
   body_.addChildComponent(outMeterR_);
 
-  in_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "inputGain", static_cast<double>(v)); };
-  out_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "outputGain", static_cast<double>(v)); };
-  mix_.onChange = [this](float v) { services_.chain.setBlockParam(block_.blockId, "mix", static_cast<double>(v)); };
   for (auto* knob : {&in_, &out_, &mix_}) body_.addAndMakeVisible(*knob);
 
   normalize_.onClick = [this] {
@@ -313,7 +311,32 @@ void BlockCard::setBlock(const ChainItem& raw, bool namDownstream) {
   syncFromBlock();
 }
 
+void BlockCard::bindTrim(Knob& knob, std::unique_ptr<ParamBinding>& binding, const juce::String& target,
+                         const juce::String& field) {
+  if (knob.onChange && target == knob.midiTarget) return;
+  knob.midiTarget = target;
+  binding.reset();
+  if (target.isNotEmpty()) binding = std::make_unique<ParamBinding>(services_.backend, target);
+  knob.onDragStateChange = [this, &binding](bool down) {
+    if (!binding) return;
+    if (!down) binding->endGesture();
+    else if (services_.midiMap.advanced()) binding->beginGesture();
+  };
+  knob.onChange = [this, &binding, field](float value) {
+    // Preserve the normal coalesced undo entry. Notify the host after the
+    // chain edit, outside the chain lock, in the same gesture as the drag.
+    services_.chain.setBlockParam(block_.blockId, field, static_cast<double>(value));
+    if (!binding || !services_.midiMap.advanced()) return;
+    if (binding->dragging()) binding->dragTo(value);
+    else binding->set(value);
+  };
+}
+
 void BlockCard::syncFromBlock() {
+  const auto& chain = services_.chain.state();
+  bindTrim(in_, inBinding_, midi::trimTarget(chain, block_.blockId, expression::input), "inputGain");
+  bindTrim(mix_, mixBinding_, midi::trimTarget(chain, block_.blockId, expression::mix), "mix");
+  bindTrim(out_, outBinding_, midi::trimTarget(chain, block_.blockId, expression::output), "outputGain");
   power_.setOn(enabled_);
   body_.setOff(!enabled_);
 
@@ -323,15 +346,7 @@ void BlockCard::syncFromBlock() {
   out_.setHelpText(help::text(isNam() || block_.irLong ? help::Key::blockOut : help::Key::blockOutIr));
 
   // Long (reverb-like) IRs load half wet; Alt-click reset on Mix must agree.
-  // (The knob's default is fixed at construction, so the reset hook covers
-  // the IR case.)
-  mix_.onReset = nullptr;
-  if (block_.irLong) {
-    mix_.onReset = [this] {
-      mix_.setValue(0.5f);
-      services_.chain.setBlockParam(block_.blockId, "mix", 0.5);
-    };
-  }
+  mix_.setDefaultValue(block_.irLong ? 0.5f : 1.0f);
 
   const bool overridden = normalizeOverridden();
   normalize_.setOn(normalizeOn_ && !overridden);

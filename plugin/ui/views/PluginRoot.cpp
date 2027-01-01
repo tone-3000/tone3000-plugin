@@ -28,6 +28,7 @@ PluginRoot::PluginRoot(Services& services)
       main_(services),
       faceplate_(services),
       toast_(services.toast),
+      expressionPanel_(services.midiMap),
       hintTracker_(services.hints, *this),
       pointerTracker_(services.pointer, *this) {
   setOpaque(true);
@@ -432,6 +433,7 @@ bool PluginRoot::FocusPolicy::keyPressed(const juce::KeyPress& key, juce::Compon
   // Shift+F10 (and the Applications key): the context menu or Advanced
   // panel of the focused control, or of the group it sits in.
   if (a11y::isContextMenuKey(key)) {
+    if (auto* knob = dynamic_cast<Knob*>(focused); knob && knob->showMidiExpression()) return true;
     for (auto* c = focused; c != nullptr && c != &root_; c = c->getParentComponent())
       if (auto* target = dynamic_cast<a11y::ContextMenuTarget*>(c)) {
         target->keyboardContextMenu();
