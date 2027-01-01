@@ -115,8 +115,8 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
       calibration_("Calibration",
                    "Matches your input level to the capture's original recording level, for accurate gain staging."),
       dbu_(std::make_unique<DbuField>(dbuParam_, [this] { rememberMachineDefault(dbuParam_); })),
-      calibrationHelp_(copy({TextRun::plain("Set the dBu level that matches your DAW's max digital level. Typical "
-                                            "values: +12 dBu (professional gear), +4 dBu (semi-pro). "),
+      calibrationHelp_(copy({TextRun::plain("Use the interface's maximum input at your current gain, or measure "
+                                            "it under Input profiles. "),
                              TextRun::link("Learn More", kCalibrationDocsUrl, theme::kLinkBlue)})),
       calibrationTip_(copy({TextRun::plain("Captures that include calibration data show a "),
                             TextRun::inlineBox(inline_chrome::icon(Icon::Gauge)),
@@ -124,6 +124,7 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
                                 " icon on their block and it\xe2\x80\x99s enabled by default."))})),
       calibrationHandoff_("When one calibrated NAM feeds another, output calibration data also sets the handoff "
                           "level between them."),
+      inputProfiles_(services),
       oversampling_("Oversampling", "Reduces aliasing. Higher rates improve quality but use more CPU."),
       rateLabel_("Rate", form::kBodyPx, false, theme::kMuted),
       multiCore_("Multi-Core Processing",
@@ -186,6 +187,11 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
   calibrationHelp_.onLink = [](const juce::String& href) { juce::URL(href).launchInDefaultBrowser(); };
   calibration_.onChange = [this](bool on) { setAndRemember(calibrateParam_, on ? 1.0f : 0.0f); };
   add(processing_, calibration_);
+  inputProfiles_.onCalibration = [this](float dbu) {
+    setAndRemember(dbuParam_, (dbu - kDbuMin) / (kDbuMax - kDbuMin));
+    setAndRemember(calibrateParam_, 1.0f);
+  };
+  add(processing_, inputProfiles_);
 
   // Oversampling.
   oversampling_.content().setGap(8);
@@ -312,6 +318,7 @@ void PluginSettingsPage::syncParams() {
 }
 
 void PluginSettingsPage::chainChanged(const ChainState& state) {
+  inputProfiles_.chainChanged();
   const bool full = isSlimSizeFull(state.namSlimSizeDefault);
   lite_.setSelected(!full);
   full_.setSelected(full);

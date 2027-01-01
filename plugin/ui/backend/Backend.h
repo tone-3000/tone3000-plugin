@@ -141,6 +141,11 @@ public:
 
   // Meters / tuner / auto-measure
   virtual juce::var getMeterLevels() = 0;
+  virtual void startInputProbe(bool reference) = 0;
+  virtual void cancelInputProbe() = 0;
+  // Void while listening. A completed take has a peak in dBFS and, only
+  // for a valid 1 kHz reference, a sine level in dBFS.
+  virtual juce::var pollInputProbe() = 0;
   virtual void setTunerEnabled(bool enabled) = 0;
   virtual void setTunerMuted(bool muted) = 0;
   virtual juce::var getTunerReading() = 0;

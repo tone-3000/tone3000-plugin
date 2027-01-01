@@ -888,6 +888,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
   maxBlockSize = samplesPerBlock;
 
   tuner.prepare(sampleRate);
+  inputProbe.prepare(sampleRate);
 
   // CPU readout: proportion of the callback budget spent in processBlock.
   loadMeasurer.reset(sampleRate, samplesPerBlock);
@@ -1063,6 +1064,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // RELEASE RESOURCES
 // #################
 void TONE3000Processor::releaseResources() {
+  inputProbe.cancel();
   juce::Logger::writeToLog("[Processor] releaseResources() called");
 
   // The worker pool only lives while the host is running audio callbacks
@@ -1940,26 +1942,27 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   // stage below always agree on it (a mode change landing between the two
   // reads could otherwise fold the input and then run two voices on it).
   rtDualMono = numChannels > 1 && dualMonoEngaged();
+  const bool monoSource = numChannels == 1 || standaloneMonoInput.load();
+  const auto mode = monoSource ? InputMode::Left : getInputMode();
+  const bool sumToMono = !stereoEnabled.load() &&
+                         (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtDualMono));
+  if (inputProbe.active()) {
+    const auto* first = buffer.getReadPointer(mode == InputMode::Right ? 1 : 0);
+    const auto* second = isStereoFeed(mode) ? buffer.getReadPointer(1) : nullptr;
+    inputProbe.push(first, second, sumToMono, numSamples);
+  }
   if (numChannels > 1) {
-    if (standaloneMonoInput.load()) {
-      buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
-    } else {
-      const auto mode = static_cast<InputMode>(inputMode.load());
-      const bool sumToMono =
-          !stereoEnabled.load() &&
-          (mode == InputMode::Stereo || (mode == InputMode::DualMono && !rtDualMono));
-      switch (mode) {
-        case InputMode::Left: buffer.copyFrom(1, 0, buffer, 0, 0, numSamples); break;
-        case InputMode::Right: buffer.copyFrom(0, 0, buffer, 1, 0, numSamples); break;
-        case InputMode::Stereo:
-        case InputMode::DualMono:
-          if (sumToMono) {
-            buffer.applyGain(0, 0, numSamples, 0.5f);
-            buffer.addFrom(0, 0, buffer, 1, 0, numSamples, 0.5f);
-            buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
-          }
-          break;
-      }
+    switch (mode) {
+      case InputMode::Left: buffer.copyFrom(1, 0, buffer, 0, 0, numSamples); break;
+      case InputMode::Right: buffer.copyFrom(0, 0, buffer, 1, 0, numSamples); break;
+      case InputMode::Stereo:
+      case InputMode::DualMono:
+        if (sumToMono) {
+          buffer.applyGain(0, 0, numSamples, 0.5f);
+          buffer.addFrom(0, 0, buffer, 1, 0, numSamples, 0.5f);
+          buffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
+        }
+        break;
     }
   }
 

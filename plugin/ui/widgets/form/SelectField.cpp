@@ -19,7 +19,7 @@ int rowHeight(bool sublabel) {
 }
 }  // namespace
 
-// The option list: as wide as the trigger, 4px below it, scrolling past
+// The option list: as wide as the trigger, 4px from it, scrolling past
 // 264px. No dividers between rows; only the active/hover fill and the
 // container border delineate options.
 class SelectField::Dropdown : public Popover {
@@ -48,6 +48,7 @@ public:
     content_.setSize(width, y);
     setSize(owner_.getWidth(), std::min(y, kListMaxHeight) + 2 * kBorder);
     viewport_.setBounds(contentBounds());
+    if (isOpen()) reposition();
     if (restoreFocus) focusOption(focusedValue);
   }
 
@@ -95,7 +96,7 @@ private:
       top += lineH + kSublabelGap;
       const auto small = Fonts::sans(kSublabelPx);
       const float smallH = static_cast<float>(Fonts::normalLineHeight(kSublabelPx));
-      g.setColour(theme::kSubtle);
+      g.setColour(theme::kMuted);
       g.setFont(small);
       g.drawSingleLineText(option_.sublabel, form::kFieldPadX,
                            juce::roundToInt(top + Fonts::cssBaseline(small, smallH)));
@@ -170,7 +171,7 @@ void SelectField::open() {
   // here on close. A click leaves focus alone, so nothing stays focused.
   const bool keyboard = hasKeyboardFocus(false);
   dropdown_->rebuild();
-  dropdown_->open(*this, Popover::Align::left, kListGap);
+  dropdown_->open(*this, Popover::Align::left, kListGap, 0, Popover::Placement::preferBelow);
   if (keyboard) dropdown_->focusOption();
   repaint();
 }

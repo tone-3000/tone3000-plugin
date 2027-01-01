@@ -128,6 +128,10 @@ public:
   bool setMidiCcMapping(const juce::String& targetId, int cc) override;
 
   juce::var getMeterLevels() override;
+  void startInputProbe(bool) override { inputProbe = juce::var(); }
+  void cancelInputProbe() override { inputProbe = juce::var(); }
+  juce::var pollInputProbe() override { return inputProbe; }
+  juce::var inputProbe;
   // As the processor: closing the tuner clears the mute.
   void setTunerEnabled(bool enabled) override {
     if (!enabled) tunerMuted_ = false;

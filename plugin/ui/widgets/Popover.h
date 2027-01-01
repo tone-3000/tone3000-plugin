@@ -34,7 +34,8 @@ public:
 class Popover : public juce::Component {
 public:
   enum class Align { left, right };
-  enum class Placement { below, above };
+  // A dropdown prefers the space below, but can flip above when it runs out.
+  enum class Placement { below, above, preferBelow };
 
   Popover();
   ~Popover() override;
