@@ -12,6 +12,16 @@ name: Build Plugin
 # to required reviewers if you want an admin gate before a runner starts.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: What to build
+        type: choice
+        default: all
+        options:
+          - all
+          # The Android job alone: a Play or tester build without the
+          # signed desktop run.
+          - android
 
 # Least-privilege GITHUB_TOKEN: nothing in this workflow writes back to the
 # repo (artifact upload and the sccache/actions cache use the runtime token,
@@ -25,6 +35,7 @@ env:
 jobs:
   build:
     name: ${{ matrix.name }}
+    if: inputs.target == 'all'
     runs-on: ${{ matrix.runs-on }}
     environment: builds
     env:
@@ -234,6 +245,17 @@ jobs:
         run: |
           arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
           ctest --test-dir build-x86_64/test --output-on-failure
+
+      # USB driver core (plugin/usb/test): descriptor/control/PCM/ring/clock/
+      # URB-machine tests. Pure C++, built for every desktop target; Android
+      # and iOS cross-builds exclude them (they cannot run on the build host).
+      - name: Run USB driver tests (Linux / Windows)
+        if: matrix.os != 'macos'
+        run: ctest --test-dir build/plugin/usb/test --output-on-failure
+
+      - name: Run USB driver tests (macOS)
+        if: matrix.os == 'macos'
+        run: ctest --test-dir build-arm64/plugin/usb/test --output-on-failure
 
       # The native UI's pure-logic unit tests (plugin/ui/testbed/SelfTests.cpp:
       # parsers, wrapping, OAuth/PKCE, token refresh, the connection gate).
@@ -536,6 +558,95 @@ jobs:
           path: build/TONE3000-v*-${{ matrix.os }}-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
+  # Android: the tablet app's release APK and app bundle (see
+  # docs/android.md). Runs for either target.
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    environment: builds
+    env:
+      T3K_PUBLISHABLE_KEY: ${{ secrets.T3K_PUBLISHABLE_KEY }}
+      T3K_UPDATE_NOTICE: ${{ secrets.T3K_UPDATE_NOTICE }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Read version
+        run: echo "T3K_VERSION=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_ENV"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # JUCE builds its helper tool (juceaide) for the build machine, not for
+      # Android, so the runner needs the headers JUCE's GUI modules include
+      # on Linux.
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libfreetype6-dev \
+            libfontconfig1-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev
+
+      - name: Install NDK and CMake
+        # The versions android/app/build.gradle.kts pins.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "ndk;27.1.12297006" "cmake;4.1.2"
+
+      - name: Cache CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            libs/juce
+            libs/googletest
+            libs/clap-juce-extensions
+          key: cpm-deps-android-${{ hashFiles('CMakeLists.txt', 'plugin/CMakeLists.txt') }}
+
+      # The APK installs directly; the bundle is what Play takes. Both are
+      # signed with the Play upload key when its secrets are configured
+      # (android/app/build.gradle.kts reads it from the environment), and
+      # come out unsigned otherwise.
+      - name: Build APK and bundle
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            export ANDROID_UPLOAD_KEYSTORE="$RUNNER_TEMP/upload.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_UPLOAD_KEYSTORE"
+          else
+            echo "Upload key not configured; artifacts will be unsigned."
+          fi
+          ./gradlew --no-daemon assembleRelease bundleRelease -Pt3kVersionCode=${{ github.run_number }}
+
+      - name: Upload artifacts (Android)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TONE3000-v${{ env.T3K_VERSION }}-android
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+
   # iOS Simulator: configure and build the iPad app (with the AUv3 extension
   # it embeds) for the Simulator so the iOS target cannot silently rot. No
   # signing, no installer: the unsigned Simulator .app is uploaded for QA.
@@ -545,6 +656,7 @@ jobs:
   # launchers, so this job builds cold.
   ios-simulator:
     name: iOS Simulator
+    if: inputs.target == 'all'
     runs-on: macos-15
     environment: builds
     env:

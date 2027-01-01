@@ -56,6 +56,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT T3K_IOS)
         "for the deployment-target floor.")
 endif()
 
+include(cmake/Platform.cmake)
+
 set(CMAKE_CXX_STANDARD 20)
 set(LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libs)
 
@@ -99,7 +101,7 @@ include(cmake/cpm.cmake)
 # 2.13.2 the ubuntu-24.04 CI image was already building against, so glyph
 # rendering is unchanged. Desktop Linux only: HEADLESS builds take the
 # find_package(JUCE) route and macOS / Windows / iOS never touch FreeType.
-if (UNIX AND NOT APPLE AND NOT HEADLESS)
+if (T3K_LINUX AND NOT HEADLESS)
     CPMAddPackage(
         NAME freetype
         GITHUB_REPOSITORY freetype/freetype
@@ -178,6 +180,26 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if (NOT _juce_nss_already_applied STREQUAL "0")
         execute_process(
             COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change "${_juce_nss_patch}"
+            WORKING_DIRECTORY "${LIB_DIR}/juce"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+    endif()
+endif()
+
+# JUCE's Android HTTP backend sends no POST body (cmake/patches/juce-android-http.patch).
+if (T3K_ANDROID)
+    find_package(Git REQUIRED)
+    set(_juce_android_http_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/juce-android-http.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_juce_android_http_patch}")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change --reverse --check "${_juce_android_http_patch}"
+        WORKING_DIRECTORY "${LIB_DIR}/juce"
+        RESULT_VARIABLE _juce_android_http_already_applied
+        ERROR_QUIET
+    )
+    if (NOT _juce_android_http_already_applied STREQUAL "0")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" apply --ignore-space-change "${_juce_android_http_patch}"
             WORKING_DIRECTORY "${LIB_DIR}/juce"
             COMMAND_ERROR_IS_FATAL ANY
         )
@@ -840,11 +862,18 @@ if (T3K_PROFILE)
     add_compile_definitions(T3K_PROFILE=1)
 endif()
 
+# USB audio driver core (plugin/usb): plain C++, linked by the Android app
+# and unit-tested on the desktop hosts.
+if (NOT T3K_IOS)
+    add_subdirectory(plugin/usb)
+endif()
 add_subdirectory(plugin) # Add plugin project
 # The DSP suite is a host-run console binary (it reads test assets off the
 # build machine's disk and is driven by script/test-dsp.sh). Cross-compiling it
-# for iOS produces something that cannot be run, so keep it out of that build.
-if (NOT T3K_IOS)
+# for iOS or Android produces something that cannot be run, so keep it out of
+# those builds. The same goes for the USB core's suite.
+if (NOT T3K_IOS AND NOT T3K_ANDROID)
     add_subdirectory(test)   # DSP test suite (DspTests, see script/test-dsp.sh)
+    add_subdirectory(plugin/usb/test)  # USB driver core suite (UsbTests, see script/test-usb.sh)
     add_subdirectory(tools)  # maintainer utilities (PresetTool), EXCLUDE_FROM_ALL
 endif()

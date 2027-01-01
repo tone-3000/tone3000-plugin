@@ -1,5 +1,6 @@
 #include "Fonts.h"
 
+#include "Design.h"
 #include "UiBinaryData.h"
 
 namespace t3k::ui {
@@ -23,7 +24,10 @@ juce::Typeface::Ptr& lazily(juce::Typeface::Ptr& slot, const char* data, int siz
 // (height 0, NaN ascent: text laid out at NaN positions, which the software
 // renderer turns into out-of-bounds writes). Where Arial is missing the
 // embedded Arimo stands in: same metrics, so line boxes and wrapping match.
+// Android never has Arial, and asking for any family by name there makes
+// JUCE open (and copy into the app's cache) every font on the system.
 bool haveArial() {
+  if (design::kAndroid) return false;
   static const bool have =
       juce::Font(juce::FontOptions("Arial", 14.0f, juce::Font::plain)).getTypefacePtr() != nullptr;
   return have;
