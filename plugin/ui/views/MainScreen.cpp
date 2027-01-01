@@ -36,10 +36,11 @@ void MainScreen::syncMeters() {
   // stereoIrActive already imply that).
   // Merged chains stay two-sided unless the merge sums them (an amp after
   // it): then one bar, unless a stereo IR in the tail images the sum again
-  // (stereoIrActive).
+  // (stereoIrActive). A frequency split's bands always sum to one signal,
+  // merged or not.
   const auto image = outputImage(chain, spreadEnabled_.boolValue());
-  const bool stereoChains =
-      image == OutputImage::twoChains && chain.stereoOutput && !(chain.merge && chain.merge->mono);
+  const bool stereoChains = image == OutputImage::twoChains && chain.stereoOutput &&
+                            !(chain.merge && chain.merge->mono) && !chain.splitBands();
   outputMeter_.setStereo(stereoChains || image == OutputImage::spread || image == OutputImage::spreadPre ||
                          image == OutputImage::twoVoices || chain.stereoIrActive);
 }

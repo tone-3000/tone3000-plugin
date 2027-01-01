@@ -3,8 +3,9 @@
 // and the pan-link + whole-chain-swap pill on the seam between them, wired
 // together by hairline connectors. Linked (default) mirrors the knobs so
 // width changes stay symmetric. On a rig that can't reproduce stereo
-// (`monoSum`), or with the chains merged to mono mid-chain, the pans dim and
-// go inert and the pill shows a MONO chip.
+// (`monoSum`), with the chains merged to mono mid-chain, or with a frequency
+// split's bands summing back, the pans dim and go inert and the pill shows
+// a MONO chip.
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -30,9 +31,10 @@ public:
   explicit StereoPanRail(Services& services);
   ~StereoPanRail() override;
 
-  // `merged`: the sum is a chain merge rather than a mono rig (the hints
-  // name the reason).
-  void setMonoSum(bool monoSum, bool merged = false);
+  // Why the chains are summed, for the hints: a rig that can't reproduce
+  // stereo, a merge an amp follows, or a frequency split's two bands.
+  enum class SumReason { monoRig, merge, bands };
+  void setMonoSum(bool monoSum, SumReason reason = SumReason::monoRig);
 
   void paint(juce::Graphics& g) override;
   void resized() override;
@@ -62,7 +64,7 @@ private:
   ChromeIconButton link_, swap_;
   MonoChip mono_;
   bool monoSum_ = false;
-  bool merged_ = false;
+  SumReason reason_ = SumReason::monoRig;
   juce::Rectangle<int> pill_;
 };
 

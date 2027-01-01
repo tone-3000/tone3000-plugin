@@ -22,8 +22,9 @@ inline bool isChain(ChainSide side) { return side == ChainSide::left || side == 
 juce::String toString(ChainSide side);
 ChainSide chainSideFromString(const juce::String& s);
 // A lane's accessible name. The Left chain is "Chain" while it is the only
-// one (mono mode).
-juce::String laneName(ChainSide side, bool stereo);
+// one (mono mode). `bands`: the chains carry a frequency split's two bands,
+// which the chains' names then say.
+juce::String laneName(ChainSide side, bool stereo, bool bands = false);
 
 // How a stereo source feeds the chain (see Processor.h, InputMode). `stereo`
 // is the natural routing for the chain mode (a mono chain sums L+R; stereo
@@ -167,10 +168,16 @@ struct ActivePreset {
 
 // The rig's routing. A branched rig runs the blocks of `chainHead` once and
 // feeds both chains from them; a merged rig joins the chains and runs the
-// blocks of `chainTail` on the result. `mono`: the chains are summed to one
-// signal at the merge (an amp in the tail, or a mono rig) instead of being
-// placed on a stereo bus by the pans.
-struct ChainBranch {};
+// blocks of `chainTail` on the result. `crossover`: the branch splits the
+// signal into two bands, the lows to the Left chain and the highs to the
+// Right (wire value split: "crossover"; "full" otherwise); the bands sum
+// back to one signal where the chains meet, merged or not. `mono`: the
+// chains are summed to one signal at the merge (an amp in the tail, a mono
+// rig, or a split's bands) instead of being placed on a stereo bus by the
+// pans.
+struct ChainBranch {
+  bool crossover = false;
+};
 struct ChainMerge {
   bool mono = false;
 };
@@ -225,6 +232,10 @@ struct ChainState {
   bool live(ChainSide side) const;
   // More than one lane is live, so a position needs its lane named.
   bool severalLanes() const;
+  // The two chains carry a frequency split's bands (stereo mode, a branch
+  // split as a crossover): lows on the Left chain, highs on the Right, summed
+  // back to one signal where they meet. Mono mode plays the whole signal.
+  bool splitBands() const { return stereoEnabled && branch && branch->crossover; }
   // The lane's items (empty for a lane that is not live).
   const std::vector<ChainItem>& lane(ChainSide side) const;
   // Every tone block across the lanes, in signal order.

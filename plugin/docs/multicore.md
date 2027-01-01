@@ -120,8 +120,9 @@ a serial throw.
 
 The lane-level fork covers the Left and Right chains only. The shared lanes
 of a branched or merged rig (see [`chain-merge-spec.md`](chain-merge-spec.md))
-run on the audio thread: the Head before the fork, and the merge mixer and
-the Tail after both chains have joined. A chain with no work (a dry path
+run on the audio thread: the Head (and a frequency split's crossover)
+before the fork, and the merge mixer and the Tail after both chains have
+joined. A chain with no work (a dry path
 beside the other) is not forked. Mono mode never forks lanes; its
 oversampled NAM blocks still fork their phases. The output is bit-identical
 with the pool on or off, as everywhere else (`ChainMergeTest`'s multicore

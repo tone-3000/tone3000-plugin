@@ -71,6 +71,8 @@ public:
   bool clearBranch();
   bool setMerge(ChainSide side, const std::string& afterBlockId);
   bool clearMerge();
+  // The branch's frequency split on (crossover) or off (full band).
+  bool setSplit(bool crossover);
   // Fire-and-forget (safe at drag rates); no resync.
   void setBlockParam(const std::string& blockId, const juce::String& param, double value);
   void setBlockParam(const std::string& blockId, const juce::String& param, bool value) {

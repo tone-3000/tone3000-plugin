@@ -12,7 +12,12 @@ const juce::String kSeparator = juce::String::fromUTF8(" \xc2\xb7 ");  // " · "
 AutoMeasure::AutoMeasure(Backend& backend, Toast& toast, Kind kind)
     : backend_(backend), toast_(toast), kind_(kind) {}
 
-AutoMeasure::~AutoMeasure() { stopTimer(); }
+AutoMeasure::~AutoMeasure() {
+  stopTimer();
+  // The processor stays muted until someone polls or cancels the probe.
+  if (listening_ && kind_ == Kind::align)
+    backend_.cancelAutoOffset();
+}
 
 juce::String AutoMeasure::doneMessage(Kind kind, const AutoMeasureResult& result) {
   if (kind == Kind::balance) {

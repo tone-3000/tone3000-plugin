@@ -13,6 +13,9 @@
  *
  *   ChainSnapshot  stereoEnabled
  *                  branched, branchSide   only when branched
+ *                  branchSplit            only on a branch split into bands
+ *                                         ("crossover"); absent = the plain
+ *                                         branch, so nothing to migrate
  *                  merged,   mergeSide    only when merged
  *     HeadChainBlocks                     only when branched
  *     ChainBlocks                         the Left chain

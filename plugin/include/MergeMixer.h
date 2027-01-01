@@ -23,6 +23,13 @@
  *    in the tail) or the rig cannot reproduce stereo. ½(x + x) == x exactly
  *    in float: two chains carrying the same signal merge back to it bit for
  *    bit.
+ *  - Band sum (`bands`): the chains carry the two bands of a frequency split
+ *    (SplitCrossover.h), complementary parts of one signal, so they sum back
+ *    at unity: out = balL·L + balR·R on both channels, whatever the bus
+ *    width. With empty chains that is the split's input again (allpassed,
+ *    magnitude-flat). Balance then tilts one band against the other, solo
+ *    isolates a band, polarity flips one; the pans are inert, as on the
+ *    mono bus.
  *
  * Everything that relates the two chains to each other has to act before
  * they are mixed, so it lives here rather than in the post-chain image
@@ -57,6 +64,7 @@ struct MergeMixerParams {
   bool alignEnabled = false;
   float alignOffset = 0.5f;  // alignOffset, normalized bipolar; 0.5 = 0 ms
   bool stereoBus = false;    // false: mono law, pans inert
+  bool bands = false;        // the chains are a split's two bands: unity sum, pans inert
 };
 
 class MergeMixer {
@@ -119,8 +127,9 @@ public:
 
 private:
   static ImageGains gainsFor(const MergeMixerParams& p) {
-    return imageMatrixGains(p.stereoBus, !p.stereoBus, p.balance, p.panLeft, p.panRight,
-                            p.soloLeft, p.soloRight, p.invertLeft, p.invertRight);
+    const bool stereo = p.stereoBus && !p.bands;
+    return imageMatrixGains(stereo, !stereo, p.balance, p.panLeft, p.panRight, p.soloLeft,
+                            p.soloRight, p.invertLeft, p.invertRight, p.bands ? 1.0f : 0.5f);
   }
 
   static constexpr double kGainRampSeconds = 0.02;

@@ -121,17 +121,24 @@ void StereoPanRail::syncChips() {
   }
 }
 
-// Mono sum (a mono rig, or a merge an amp follows): the pans can't be heard,
-// so they dim and go inert (their wrapper carries the hint that says why);
-// the [S|Ø] chips stay live (solo and polarity act inside the sum); the pill
-// swaps link/swap for the MONO chip.
-void StereoPanRail::setMonoSum(bool monoSum, bool merged) {
-  if (monoSum_ == monoSum && merged_ == merged) return;
+// Mono sum (a mono rig, a merge an amp follows, or a frequency split's
+// bands): the pans can't be heard, so they dim and go inert (their wrapper
+// carries the hint that says why); the [S|Ø] chips stay live (solo and
+// polarity act inside the sum, per band on a split); the pill swaps
+// link/swap for the MONO chip.
+void StereoPanRail::setMonoSum(bool monoSum, SumReason reason) {
+  if (monoSum_ == monoSum && reason_ == reason) return;
   monoSum_ = monoSum;
-  merged_ = merged;
-  mono_.setHelpText(help::text(merged ? help::Key::mergedSum : help::Key::monoSum));
+  reason_ = reason;
+  const auto chipHint = reason == SumReason::merge   ? help::Key::mergedSum
+                        : reason == SumReason::bands ? help::Key::bandsSum
+                                                     : help::Key::monoSum;
+  const auto panHint = reason == SumReason::merge   ? help::Key::panMerged
+                       : reason == SumReason::bands ? help::Key::panBands
+                                                    : help::Key::panMonoSum;
+  mono_.setHelpText(help::text(chipHint));
   for (auto* lane : {&left_, &right_})
-    lane->panOff.setHelpText(help::text(merged ? help::Key::panMerged : help::Key::panMonoSum));
+    lane->panOff.setHelpText(help::text(panHint));
   left_.panOff.setOff(monoSum);
   right_.panOff.setOff(monoSum);
   link_.setVisible(!monoSum);

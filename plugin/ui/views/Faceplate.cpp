@@ -359,12 +359,20 @@ void Faceplate::syncFlags() {
 
   spread_.setVisible(!stereoChains);
   align_.setVisible(stereoChains);
-  align_.setMerged(stereoChains && chain.merge.has_value());
+  // A frequency split's bands meet at the merge point even unmerged, so
+  // Align acts there like on a merged rig: its delay times one band against
+  // the other.
+  const bool bands = chain.splitBands();
+  align_.setMerged(stereoChains && (chain.merge.has_value() || bands));
   // The dimmed group's hint names the reason (mono rig, or dual mono).
   imageDim_.setHelpText(help::text(dualMono ? help::Key::spreadDualMono : help::Key::spreadMonoOutput));
   imageDim_.setOff(!stereoChains && (!stereoOutput || dualMono));
 
-  autoBalance_.setVisible(stereoChains || dualMono);
+  // Not for a frequency split: matching the low band's level to the high
+  // band's would tilt the tone, not balance two chains. Balance stays, as a
+  // manual tilt between the bands.
+  autoBalance_.setVisible((stereoChains && !bands) || dualMono);
+  if (bands && services_.autoBalance.listening()) services_.autoBalance.toggle();  // cancels the measurement
   autoBalance_.setOn(services_.autoBalance.listening());
   balance_.setVisible(balanceActive);
 }

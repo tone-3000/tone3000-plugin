@@ -223,9 +223,26 @@ std::map<Key, String> buildTable() {
   t[Key::mergedSum] =
       U("Merged: an amp follows the merge, so the chains are summed to mono for it. Bal/S/Ø still shape the blend; pans are off.");
   t[Key::alignDeckMerged] =
-      U("Wobble, Crossover, Diffuse: off while the chains are merged. Only the Align delay acts at the merge.");
+      U("Wobble, Crossover, Diffuse: off while the chains are merged or split into bands. Only the Align delay acts where they meet.");
   t[Key::panMerged] =
       U("Pan: unavailable, the amp after the merge sums the chains to mono (see MONO).");
+  t[Key::branchTools] = U("Branch Tools: split frequencies, add a tone, swap chains, remove the branch or use one chain.");
+  t[Key::singleChain] = U("Use one chain: play the upper chain full range in Mono. Switch to Stereo to bring both chains back.");
+  t[Key::addToChain] = U("Add Tone: browse for a tone for the first empty slot in this chain, or append one if all slots are full.");
+  t[Key::splitButton] =
+      U("Frequency Split: open the crossover controls. Power sends lows to the upper chain and highs to the lower chain.");
+  t[Key::splitPower] =
+      U("Split: on, lows go to the upper chain and highs to the lower chain. Off, both chains get the whole signal.");
+  t[Key::splitFrequency] = knobDesktop("Frequency", "where the lows (upper chain) part from the highs (lower chain), 40 Hz–8 kHz.");
+  t[Key::splitSlope12] = U("12 dB/oct: the gentlest split, the bands overlap the most.");
+  t[Key::splitSlope24] = U("24 dB/oct: the standard split.");
+  t[Key::splitSlope48] = U("48 dB/oct: the steepest split, the bands overlap the least.");
+  t[Key::splitResponse] =
+      U("Response: lows go to the upper chain and highs to the lower chain. Together they sum flat.");
+  t[Key::bandsSum] =
+      U("Bands: the low and high bands sum back to one signal where the chains meet. Bal tilts lows against highs; S/Ø act per band; pans are off.");
+  t[Key::panBands] =
+      U("Pan: unavailable, the frequency split sums its two bands back to one signal (see MONO).");
 
   // Block card
   t[Key::blockIn] = knobDesktop("In", "block input gain, ±24 dB.");

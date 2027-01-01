@@ -35,7 +35,7 @@ constexpr char kStateMagic[] = {'T', '3', 'K', 'B'};
 
 // Bump when the TONE3000State tree changes shape. Readers ignore state from a
 // newer schema rather than guessing at it.
-constexpr int kStateSchemaVersion = 1;
+constexpr int kStateSchemaVersion = 2;
 
 juce::PropertiesFile::Options userSettingsOptions() {
   juce::PropertiesFile::Options options;
@@ -289,7 +289,6 @@ void TONE3000Processor::serializeChainToTree(
 
 void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
   juce::ValueTree state("TONE3000State");
-  state.setProperty("schemaVersion", kStateSchemaVersion, nullptr);
 
   state.appendChild(parameters.copyState(), nullptr);
 
@@ -310,7 +309,12 @@ void TONE3000Processor::getStateInformation(juce::MemoryBlock& destData) {
     // The same ChainSnapshot tree that undo and presets use, with the
     // referenced models' bytes embedded so the project reopens offline
     // (see serializeChainToTree for what qualifies).
-    state.appendChild(captureChainSnapshot(true), nullptr);
+    auto snapshot = captureChainSnapshot(true);
+    // Older readers would feed the entire signal to both arms of a split.
+    // Keep sessions without a crossover readable by those versions.
+    state.setProperty("schemaVersion", snapshot.hasProperty("branchSplit") ? kStateSchemaVersion : 1,
+                      nullptr);
+    state.appendChild(snapshot, nullptr);
   }
 
   // Magic-prefixed binary ValueTree stream. Binary rather than XML so the
