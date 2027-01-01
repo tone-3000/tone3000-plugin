@@ -2,7 +2,7 @@
 
 namespace StandaloneStateAutosave {
 
-// Nothing to do off Apple platforms: the standalone app saves its state on
+// Nothing to do on Windows and Linux: the standalone app saves its state on
 // window close there (StandaloneFilterWindow::closeButtonPressed).
 void install() {}
 
