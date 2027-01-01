@@ -364,8 +364,7 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
     DBG("Parameters restored from state");
   }
 
-  inputMode.store(static_cast<int>(
-      inputModeFromString(state.getProperty("inputMode").toString())));
+  const auto restoredInputMode = inputModeFromString(state.getProperty("inputMode").toString());
 
   // Older projects have no editorScale; keep the 1x default. The editor
   // clamps to its supported range when it reads this.
@@ -396,6 +395,8 @@ void TONE3000Processor::setStateInformation(const void* data, int sizeInBytes) {
   {
     juce::ScopedLock lock(chainMutex);
 
+    // Keep the voice requirement stable across a concurrent staged splice.
+    inputMode.store(static_cast<int>(restoredInputMode));
     retired = restoreChainSnapshot(snapshot);  // updates latency, bumps revision
 
     pendingAddSide = ChainSide::Left;

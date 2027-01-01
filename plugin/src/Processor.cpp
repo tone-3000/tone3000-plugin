@@ -558,6 +558,7 @@ TONE3000Processor::~TONE3000Processor() {
   // Stage jobs read the processor and re-arm the async update cancelled
   // below, so they stop first.
   supersedeStagedPreset();
+  sharedRigPool.reset();
   presetStagePool.removeAllJobs(true, 10000);
   cancelPendingUpdate();
   {

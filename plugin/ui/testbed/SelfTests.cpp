@@ -38,6 +38,7 @@
 #include "services/LoopbackServer.h"
 #include "services/OAuth.h"
 #include "services/Pointer.h"
+#include "services/RigLibrary.h"
 #include "services/Tone3000Client.h"
 #include "services/Tone3000Session.h"
 #include "services/Toast.h"
@@ -3362,6 +3363,172 @@ struct BrowseInfoTests : juce::UnitTest {
   }
 };
 BrowseInfoTests browseInfoTests;
+
+struct CommunityRigsTests : juce::UnitTest {
+  CommunityRigsTests() : juce::UnitTest("Community Rigs", "ui") {}
+  void runTest() override {
+    beginTest("capture strips metadata and all original file locations");
+    const auto fixtures = Fixtures::load(fixturesDir().getChildFile("scenarios.json"));
+    const auto* scenario = fixtures.find("chrome-community-rigs");
+    expect(scenario != nullptr);
+    if (!scenario) return;
+    MockBackend backend(scenario->data);
+    rigs::Recipe recipe;
+    const auto captured = library::capture(backend, {"After Hours", "echo", "Slow rock"}, recipe);
+    expect(captured.wasOk(), captured.getErrorMessage());
+    if (captured.failed()) return;
+    expectEquals(int(recipe.blocks.size()), 3);
+    expect(!recipe.text.contains("https:") && !recipe.text.contains("kosmicaudio"));
+    expect(recipe.matches("ECHO rock 1104", "Mono"));
+    expect(!recipe.matches("echo", "Stereo"));
+    expect(!recipe.matches("jazz", "All"));
+    expect(!rigs::validHandle("someone/else") && !rigs::validHandle(".."));
+
+    beginTest("local copies deduplicate and removal never deletes the original");
+    const auto dir = backend.sharedRigDirectory();
+    juce::TemporaryFile original(".t3krig");
+    expect(original.getFile().replaceWithData(recipe.text.toRawUTF8(), recipe.text.getNumBytesAsUTF8()));
+    rigs::Recipe copy;
+    expect(library::read(juce::URL(original.getFile()), copy).wasOk());
+    expect(library::keep(dir, recipe).wasOk());
+    expect(library::keep(dir, recipe).wasOk());
+    auto shelf = library::scan(dir);
+    expectEquals(int(shelf.size()), 1);
+    if (!shelf.empty()) expectEquals(shelf.front().text, recipe.text);
+    expect(library::forget(dir, recipe).wasOk());
+    expect(library::scan(dir).empty());
+    expect(original.getFile().existsAsFile());
+
+    beginTest("reject incompatible, malformed, oversized and path-bearing files");
+    for (const auto& invalid : {recipe.text.replace("T3K-RIG|1", "T3K-RIG|2"),
+                                recipe.text.dropLastCharacters(4),
+                                recipe.text.replace("After Hours", "../preset"),
+                                recipe.text.replace("inputLevel", "extra"),
+                                recipe.text.replace("1|nam|104|1104|", "1|nam|104|99999999999|"),
+                                recipe.text.replace("1|nam|104|1104|", "1|nam|104|1104|nan|"),
+                                recipe.text + "\nmodel_url|file:///tmp/model",
+                                juce::String::repeatedString("z", rigs::maxBytes + 1)})
+      expect(rigs::parse(invalid, copy).failed());
+    expect(library::read(juce::URL("https://example.invalid/mock.t3krig"), copy).failed());
+
+    beginTest("catalog models are resolved by exact ID and applied only on confirmation");
+    MockSession session(scenario->data, fixtures.root);
+    RigResolver resolver(session, backend);
+    Backend::RigAction apply;
+    juce::String failure;
+    auto done = [&](juce::String error, Backend::RigAction action) {
+      failure = error;
+      apply = std::move(action);
+    };
+    resolver.start(recipe, done);
+    expect(LiveScenario::until([&] { return bool(apply) || failure.isNotEmpty(); }));
+    expect(bool(apply), failure);
+    expectEquals(backend.sharedRigLoads, 0);
+    if (apply) apply();
+    expectEquals(backend.sharedRigLoads, 1);
+
+    beginTest("missing dependencies and cancellation preserve the playing rig");
+    apply = {};
+    auto missing = recipe.text.replace("1|nam|104|1104|", "1|nam|104|9999|");
+    expect(rigs::parse(missing, copy).wasOk());
+    resolver.start(copy, done);
+    expect(LiveScenario::until([&] { return failure.isNotEmpty(); }));
+    expect(!apply && failure.contains("9999"));
+    failure.clear();
+    resolver.start(recipe, done);
+    resolver.cancel();
+    drive::wait(80);
+    expect(!apply && failure.isEmpty());
+    expectEquals(backend.sharedRigLoads, 1);
+    SignedOutSession signedOut;
+    RigResolver offline(signedOut, backend);
+    offline.start(recipe, done);
+    expect(!apply && failure.contains("Sign in"));
+
+    beginTest("the preset menu opens the local library and Load Rig alone commits");
+    ScaledHost host(backend, *scenario, fixtures.root);
+    auto& root = host.pluginRoot();
+    const auto* driveScenario = driveFor(scenario->id);
+    expect(driveScenario != nullptr);
+    if (!driveScenario) return;
+    (*driveScenario)(root, backend);
+    auto* load = drive::buttonNamed(root, "Load Rig");
+    expect(load != nullptr);
+    expectEquals(backend.sharedRigLoads, 1);
+    backend.sharedRigReady = false;
+    if (load) drive::click(root, *load);
+    expectEquals(backend.sharedRigLoads, 1);
+    auto* retry = drive::buttonNamed(root, "Download Models");
+    expect(retry != nullptr, "a stale build returns to preview");
+    if (!retry) return;
+
+    beginTest("releasing Cancel after preparation finishes cannot load the rig");
+    backend.sharedRigReady = true;
+    retry->onClick();  // Leave the mock catalog replies queued until Cancel is pressed.
+    auto* cancel = drive::buttonNamed(*retry->getParentComponent(), "Cancel");
+    expect(cancel != nullptr);
+    if (!cancel) return;
+    juce::Component& pressed = *cancel;
+    const auto at = pressed.getLocalBounds().toFloat().getCentre();
+    const auto now = juce::Time::getCurrentTime();
+    const auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+    pressed.mouseDown({mouse, at, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0,
+                       &pressed, &pressed, now, at, now, 1, false});
+    expect(cancel->isDown());
+    expect(LiveScenario::until([&] { return drive::buttonNamed(root, "Load Rig") != nullptr; }));
+    pressed.mouseUp({mouse, at, {}, 0, 0, 0, 0, 0, &pressed, &pressed,
+                     juce::Time::getCurrentTime(), at, now, 1, false});
+    expectEquals(backend.sharedRigLoads, 1);
+    auto* confirm = drive::buttonNamed(root, "Load Rig");
+    expect(confirm != nullptr && confirm != cancel);
+    if (confirm) drive::click(root, *confirm);
+    expectEquals(backend.sharedRigLoads, 2);
+    expect(drive::buttonNamed(root, "Load Rig") == nullptr);
+
+    beginTest("focus follows Download and Cancel but never moves to Load Rig on completion");
+    LiveScenario live(*this, scenario->id);
+    if (!live.ok) return;
+    live.drive();
+    auto* row = drive::buttonNamed(live.root(), "Midnight Chime");
+    expect(row != nullptr);
+    if (!row) return;
+    row->onClick();  // Return to preview.
+    auto* download = drive::buttonNamed(live.root(), "Download Models");
+    expect(download != nullptr);
+    if (!download) return;
+    LiveScenario::focus(*download);
+    download->onClick();
+    auto* stop = drive::buttonNamed(*download->getParentComponent(), "Cancel");
+    expect(stop != nullptr && stop->hasKeyboardFocus(false));
+    if (!stop) return;
+    stop->onClick();
+    expect(download->hasKeyboardFocus(false));
+    beginTest("holding Enter through the focus change does not cancel the download");
+    // Send the repeat before the queued catalog replies can finish preparation.
+    download->onClick = [this, start = download->onClick, stop, peer = live.peer] {
+      start();
+      expect(stop->hasKeyboardFocus(false));
+      peer->handleKeyUpOrDown(true);
+      expect(FocusPolicyTests::key(*peer, juce::KeyPress::returnKey));
+    };
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return drive::buttonNamed(live.root(), "Load Rig") != nullptr; }));
+    auto* ready = drive::buttonNamed(live.root(), "Load Rig");
+    if (!ready) return;
+    expect(!ready->hasKeyboardFocus(false));
+    live.peer->handleKeyUpOrDown(true);
+    expect(live.key(juce::KeyPress::returnKey), "a repeat must not reach host transport");
+    LiveScenario::focus(*ready);
+    const int loads = live.backend->sharedRigLoads;
+    expect(live.key(juce::KeyPress::returnKey));
+    LiveScenario::pump(50);
+    expectEquals(live.backend->sharedRigLoads, loads);
+    live.peer->handleKeyUpOrDown(false);
+    expect(live.key(juce::KeyPress::returnKey));
+    expect(LiveScenario::until([&] { return live.backend->sharedRigLoads == loads + 1; }));
+  }
+};
+CommunityRigsTests communityRigsTests;
 
 struct PresetAccessibilityTests : juce::UnitTest {
   PresetAccessibilityTests() : juce::UnitTest("Preset accessibility", "ui") {}

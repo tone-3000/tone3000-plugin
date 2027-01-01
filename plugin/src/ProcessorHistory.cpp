@@ -243,7 +243,10 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   };
   chainBranch = {static_cast<bool>(snapshot.getProperty("branched", false)), homeOf("branchSide")};
   chainMerge = {static_cast<bool>(snapshot.getProperty("merged", false)), homeOf("mergeSide")};
-  // Before any block loads: the placement sets the voice count they build.
+  // Staged NAM engines are installed during reconciliation. Both placement
+  // and stereo mode must describe the destination by the time they arrive.
+  const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
+  const bool wasStereo = stereoEnabled.exchange(snapStereo);
   spreadPre.store(static_cast<bool>(snapshot.getProperty("spreadPre", false)));
 
   // Park the live blocks of every lane by id, so the ones the snapshot still
@@ -263,10 +266,6 @@ TONE3000Processor::Lane TONE3000Processor::restoreChainSnapshot(const juce::Valu
   // destroys those after releasing chainMutex (engine teardown is heavy).
   for (auto& [id, b] : live)
     retired.push_back(std::move(b));
-
-  const bool wasStereo = stereoEnabled.load();
-  const bool snapStereo = static_cast<bool>(snapshot.getProperty("stereoEnabled", false));
-  stereoEnabled.store(snapStereo);
 
   // Every lane gets its shape for the restored routing, so the rig comes
   // back exactly as it looked when the snapshot was taken.

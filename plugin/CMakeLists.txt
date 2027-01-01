@@ -408,6 +408,8 @@ target_sources(${PROJECT_NAME}
         src/ProcessorChain.cpp
         src/ProcessorHistory.cpp
         src/ProcessorPresets.cpp
+        include/SharedRig.h
+        src/SharedRig.cpp
         src/ProcessorState.cpp
         src/ProcessorModelLoader.cpp
         include/ChainDomain.h

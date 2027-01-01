@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "Drive.h"
+#include "MockBackend.h"
+#include "services/RigLibrary.h"
 #include "services/AudioClip.h"
 #include "views/PluginRoot.h"
 #include "views/browser/FilterChip.h"
@@ -25,6 +27,17 @@ Fixtures Fixtures::load(const juce::File& scenariosJson) {
       s.data = entry;
       s.hasDrive = static_cast<bool>(entry.getProperty("hasDrive", false));
       f.scenarios.push_back(std::move(s));
+    }
+  }
+  // Match the exact preset-browser fixture for comparison captures.
+  if (const auto* seed = f.find("chrome-preset-browse")) {
+    const auto data = seed->data;
+    for (const auto* id : {"chrome-share-rig", "chrome-community-rigs"}) {
+      auto entry = data.clone();
+      entry.getDynamicObject()->setProperty("id", id);
+      entry.getDynamicObject()->setProperty("auth", true);
+      entry.getDynamicObject()->setProperty("title", juce::String(id) == "chrome-share-rig" ? "Share Rig" : "Community Rigs");
+      f.scenarios.push_back({id, entry, true});
     }
   }
   return f;
@@ -109,6 +122,33 @@ const std::map<juce::String, Drive>& drives() {
        [](PluginRoot& root, MockBackend&) {
          clickByHelp(root, "Presets:");
          wait(300);
+       }},
+      {"chrome-share-rig",
+       [](PluginRoot& root, MockBackend&) {
+         clickByHelp(root, "Presets:");
+         if (auto* share = buttonNamed(root, "Share Rig")) click(root, *share);
+         fill(root, "Rig name", "Midnight Chime");
+         fill(root, "Username without @", "tonehound");
+         fill(root, "Genre or artist", "Indie rock");
+         wait(250);
+         unhover(root);
+       }},
+      {"chrome-community-rigs",
+       [](PluginRoot& root, MockBackend& backend) {
+         for (const auto& credit : std::vector<rigs::Credits>{{"Midnight Chime", "tonehound", "Indie rock"},
+                                                               {"Velvet Drive", "soundroom", "Soul"},
+                                                               {"Slow Burn", "sessionlab", "Blues"}}) {
+           rigs::Recipe recipe;
+           if (library::capture(backend, credit, recipe).wasOk())
+             library::keep(backend.sharedRigDirectory(), recipe);
+         }
+         clickByHelp(root, "Presets:");
+         if (auto* browse = buttonNamed(root, "Community Rigs")) click(root, *browse);
+         wait(350);
+         if (auto* row = buttonNamed(root, "Midnight Chime")) click(root, *row);
+         if (auto* download = buttonNamed(root, "Download Models")) click(root, *download);
+         wait(450);
+         unhover(root);
        }},
       {"chrome-auto-balance",
        [](PluginRoot& root, MockBackend&) {

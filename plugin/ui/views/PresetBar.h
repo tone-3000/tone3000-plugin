@@ -17,6 +17,9 @@
 
 namespace t3k::ui {
 
+class ShareRigPanel;
+class CommunityRigsPanel;
+
 class PresetBar : public juce::Component,
                   private PresetStore::Listener,
                   private ChainStore::Listener,
@@ -71,6 +74,8 @@ private:
   IconButton newButton_{Icon::Plus, 28};
   std::unique_ptr<SavePanel> savePanel_;
   std::unique_ptr<BrowsePanel> browsePanel_;
+  std::unique_ptr<ShareRigPanel> share_;
+  std::unique_ptr<CommunityRigsPanel> community_;
 };
 
 }  // namespace t3k::ui
