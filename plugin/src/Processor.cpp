@@ -84,7 +84,7 @@ TONE3000Processor::TONE3000Processor()
   // (setStateInformation) overrides whatever lands here.
   seedMachineDefaultParameters();
 
-  // Age out unused drop-loaded model stash files and sweep IR temp files
+  // Trim the stash of drop-loaded model files and sweep IR temp files
   // leaked by older builds (both no-ops after the process's first instance).
   cleanLocalModelStash();
   cleanLeakedIrTempFiles();

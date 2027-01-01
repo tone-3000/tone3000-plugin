@@ -8,7 +8,7 @@
 //
 // The entry points write their stash into the real app-data
 // LocalModels folder. The names are content hashes, so repeated runs reuse
-// the same few small files (and the week-based GC clears them eventually).
+// the same few small files (which the stash GC trims with everything else).
 
 #include "chain_test_helpers.h"
 
@@ -391,6 +391,71 @@ TEST(LocalLoadTest, PathRejectsBadInputs) {
   // Rejected loads must not leave a block behind.
   EXPECT_TRUE(firstToneBlock(proc).isVoid());
   dir.deleteRecursively();
+}
+
+// Issue #490: a preset names every model of a folder but embeds only the ones
+// that were loaded, so the GC must not delete the rest just for being old.
+TEST(LocalLoadTest, StashSweepKeepsTheBudgetAndDeletesOldestFirst) {
+  const juce::TemporaryFile temp;
+  const auto dir = temp.getFile();
+  ASSERT_TRUE(dir.createDirectory());
+  const auto write = [&dir](int daysOld) {
+    // Named so that a directory listing is not already newest first.
+    const auto file = dir.getChildFile(juce::String(100 - daysOld) + ".nam");
+    EXPECT_TRUE(file.replaceWithText(juce::String::repeatedString("x", 100)));
+    EXPECT_TRUE(file.setLastModificationTime(juce::Time::getCurrentTime() -
+                                             juce::RelativeTime::days(daysOld)));
+    return file;
+  };
+  const auto today = write(0), recent = write(2), old = write(30), oldest = write(60);
+
+  EXPECT_EQ(TONE3000Processor::sweepLocalModelStash(dir, 400), 0);
+  EXPECT_TRUE(oldest.existsAsFile());
+
+  EXPECT_EQ(TONE3000Processor::sweepLocalModelStash(dir, 300), 1);
+  EXPECT_FALSE(oldest.existsAsFile());
+  EXPECT_TRUE(old.existsAsFile());
+
+  // Over budget, a file used within the week still stays.
+  EXPECT_EQ(TONE3000Processor::sweepLocalModelStash(dir, 0), 1);
+  EXPECT_FALSE(old.existsAsFile());
+  EXPECT_TRUE(recent.existsAsFile());
+  EXPECT_TRUE(today.existsAsFile());
+  dir.deleteRecursively();
+}
+
+TEST(LocalLoadTest, OpeningAPresetMarksItsWholeFolderAsUsed) {
+  juce::TemporaryFile temp;
+  const auto presets = temp.getFile();
+  const auto old = juce::Time::getCurrentTime() - juce::RelativeTime::days(30);
+  juce::String presetId;
+  juce::Array<juce::File> stash;
+  {
+    TONE3000Processor proc;
+    proc.setPresetStoreForTesting(presets);
+    ASSERT_TRUE(proc.loadLocalTone("My Pack", filesOf({testFileEntry("a2-amp-test.nam"),
+                                                       testFileEntry("a2-amp-cab-test.nam")}))
+                    ["error"].isVoid());
+    ASSERT_TRUE(waitForChainLoaded(proc));
+    const auto tone = firstToneBlock(proc)["tone"];
+    for (const auto& model : *tone["models"].getArray())
+      stash.add(juce::URL(model["model_url"].toString()).getLocalFile());
+    ASSERT_EQ(stash.size(), 2);
+    presetId = proc.savePreset("Pack")["id"].toString();
+  }
+  for (const auto& file : stash)
+    ASSERT_TRUE(file.setLastModificationTime(old));
+
+  TONE3000Processor reopened;
+  reopened.setPresetStoreForTesting(presets);
+  ASSERT_TRUE(reopened.loadPreset(presetId));
+  ASSERT_TRUE(waitForChainLoaded(reopened));
+  for (const auto& file : stash) {
+    for (int i = 0; i < 200 && file.getLastModificationTime() <= old; ++i)
+      juce::Thread::sleep(10);
+    EXPECT_GT(file.getLastModificationTime(), old) << file.getFileName().toStdString();
+  }
+  presets.deleteRecursively();
 }
 
 // The stash path a block persists as its model_url is absolute, and the tone
