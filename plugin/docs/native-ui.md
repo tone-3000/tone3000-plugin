@@ -675,7 +675,7 @@ component's layout came from. The React files are not in the tree.
 | `BlockLed.tsx`, `BlockMeter.tsx`, `DbMeter.tsx`, `meterColor.ts` | `widgets/BlockLed`, `widgets/EnergyGlow`, `widgets/DotMeter`, `widgets/DbMeter`, `core/MeterScale` | |
 | `GearIcon.tsx`, `FormatBadge.tsx`, `AvatarFallback.tsx`, `RetryLoadBadge.tsx`, `LoadingDots.tsx` | `core/GearGlyphs`, `widgets/FormatBadge`, `widgets/Avatar`, `widgets/RetryLoadBadge`, `widgets/LoadingDots` | |
 | `ToneBrowser.tsx` | `views/browser/ToneBrowser`, `Paginator`, `BrowserPrompt`, `widgets/BackLink` | The Select tone screen itself (search box, `FilterBar`, `FilterChip`, `FilterMenu`, `model/ToneQuery`) is native-only: see the UI README, "The tone browser" |
-| tone3000.com's `AudioSearchModal.tsx` | `views/modals/AudioSearchModal`, `views/browser/AudioSearchField` (+ `services/AudioClip`, `model/AudioSearch`) | Search by audio over the public API (UI README, "Search by audio") |
+| tone3000.com's `AudioSearchModal.tsx` | `views/modals/AudioSearchModal`, `views/browser/AudioSearchField` (+ `services/AudioClip`, `model/AudioSearch`) | Search by audio over the public API (UI README, "Search by audio", and [instrument focus and rig suggestions](search-rig.md)) |
 | `TunerView.tsx` | `views/TunerView`, `services/TunerFeed`, `core/Pitch` | |
 | `Settings.tsx` | `views/settings/SettingsScreen` (header, tabs, scroller), `views/settings/PluginSettingsPage` | Full-window takeover owned by `PluginRoot::openSettings` |
 | `SystemSettings.tsx`, `InputChannelPicker.tsx`, `MidiInputsSection.tsx` | `views/settings/SystemSettingsPage`, `InputChannelPicker`, `MidiInputsSection` | Standalone only; `update()` mutates rows in place so open dropdowns survive polls |

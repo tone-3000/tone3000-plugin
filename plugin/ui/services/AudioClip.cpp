@@ -96,7 +96,8 @@ std::vector<float> AudioClip::resample(const std::vector<float>& mono, double so
   return out;
 }
 
-Result<AudioClip> AudioClip::read(std::unique_ptr<juce::InputStream> source, const juce::String& name) {
+Result<AudioClip> AudioClip::read(std::unique_ptr<juce::InputStream> source, const juce::String& name,
+                                 InstrumentFocus focus) {
   using R = Result<AudioClip>;
   if (source == nullptr) return R::fail("could not open the file");
   const auto sourceBytes = source->getTotalLength();
@@ -125,7 +126,22 @@ Result<AudioClip> AudioClip::read(std::unique_ptr<juce::InputStream> source, con
   for (auto& sample : mono)
     if (!std::isfinite(sample)) sample = 0.0f;
 
-  const auto samples = resample(mono, rate);
+  auto samples = resample(mono, rate);
+  if (focus != InstrumentFocus::fullMix) {
+    std::vector<float> side;
+    if (channels == 2) {
+      // Reuse the source-rate buffer. The stereo difference distinguishes
+      // panned instruments from sounds common to both channels.
+      const auto* left = decoded.getReadPointer(0);
+      const auto* right = decoded.getReadPointer(1);
+      for (int i = 0; i < frames; ++i) {
+        const float difference = 0.5f * (left[i] - right[i]);
+        mono[static_cast<size_t>(i)] = std::isfinite(difference) ? difference : 0.0f;
+      }
+      side = resample(mono, rate);
+    }
+    if (!applyInstrumentFocus(samples, side, focus)) return R::fail("cancelled");
+  }
   AudioClip clip;
   clip.name = name;
   clip.sourceBytes = sourceBytes;
@@ -153,9 +169,9 @@ juce::String AudioClip::sizeLabel(juce::int64 bytes) {
 class AudioClipLoader::Job : public juce::ThreadPoolJob {
 public:
   Job(juce::WeakReference<AudioClipLoader> owner, int run, juce::URL file,
-      std::function<void(Result<AudioClip>)> reply)
+      std::function<void(Result<AudioClip>)> reply, InstrumentFocus focus)
       : ThreadPoolJob("audio clip"), owner_(std::move(owner)), run_(run), file_(std::move(file)),
-        reply_(std::move(reply)) {}
+        reply_(std::move(reply)), focus_(focus) {}
 
   JobStatus runJob() override {
     auto name = file_.getLocalFile().getFileName();
@@ -167,7 +183,7 @@ public:
 #else
     std::unique_ptr<juce::InputStream> source = file_.getLocalFile().createInputStream();
 #endif
-    auto clip = AudioClip::read(std::move(source), name);
+    auto clip = AudioClip::read(std::move(source), name, focus_);
     if (shouldExit()) return jobHasFinished;
     juce::MessageManager::callAsync(
         [owner = owner_, run = run_, reply = std::move(reply_), clip = std::move(clip)]() mutable {
@@ -181,6 +197,7 @@ private:
   int run_;
   juce::URL file_;
   std::function<void(Result<AudioClip>)> reply_;
+  InstrumentFocus focus_;
 };
 
 AudioClipLoader::AudioClipLoader() = default;
@@ -190,11 +207,15 @@ AudioClipLoader::~AudioClipLoader() {
   pool_.removeAllJobs(true, kShutdownGraceMs);
 }
 
-void AudioClipLoader::load(const juce::URL& file, std::function<void(Result<AudioClip>)> reply) {
-  ++run_;
-  pool_.addJob(new Job(juce::WeakReference<AudioClipLoader>(this), run_, file, std::move(reply)), true);
+void AudioClipLoader::load(const juce::URL& file, std::function<void(Result<AudioClip>)> reply,
+                           InstrumentFocus focus) {
+  cancel();
+  pool_.addJob(new Job(juce::WeakReference<AudioClipLoader>(this), run_, file, std::move(reply), focus), true);
 }
 
-void AudioClipLoader::cancel() { ++run_; }
+void AudioClipLoader::cancel() {
+  ++run_;
+  pool_.removeAllJobs(true, 0);
+}
 
 }  // namespace t3k::ui

@@ -34,10 +34,7 @@ TONE3000Processor::TONE3000Processor()
       bassFilter(juce::dsp::IIR::Coefficients<float>::makeLowShelf(48000, 150.0f, 0.707f, 1.0f)),
       midFilter(juce::dsp::IIR::Coefficients<float>::makePeakFilter(48000, 425.0f, 0.7f, 1.0f)),
       trebleFilter(juce::dsp::IIR::Coefficients<float>::makeHighShelf(48000, 1800.0f, 0.707f, 1.0f)),
-      // 2 threads for background loading, +1 so a chain-edit-fade release
-      // waiter (releaseChainEditFadeWhenLoadsSettle) never serializes the
-      // very loads it is waiting on.
-      loadingThreadPool(3),
+      loadingThreadPool(2),
       presetStagePool(juce::ThreadPoolOptions{}
                           .withThreadName("Preset Stage")
                           .withNumberOfThreads(1)
@@ -435,6 +432,15 @@ void TONE3000Processor::handleAsyncUpdate() {
     applyPreset(staged->presetId, staged->preset, staged.get());
   // `staged` dies here, outside chainMutex, with the outgoing engines it
   // took over: engine teardown is too heavy to run under the lock.
+
+  // A search rig finished building (or failed to): splice or report it.
+  std::shared_ptr<SearchRigTask> searchRig;
+  {
+    juce::ScopedLock lock(stagedPresetLock);
+    searchRig = std::move(readySearchRig);
+  }
+  if (searchRig != nullptr)
+    applySearchRig(searchRig);
 }
 
 // Message thread. Boundary plus a powered pitch shifter's window; read from
@@ -555,14 +561,22 @@ TONE3000Processor::~TONE3000Processor() {
   parameters.removeParameterListener("osFactor", this);
   for (const auto& paramId : presetParameterIds())
     parameters.removeParameterListener(paramId, this);
-  // Stage jobs read the processor and re-arm the async update cancelled
-  // below, so they stop first.
-  supersedeStagedPreset();
-  presetStagePool.removeAllJobs(true, 10000);
+  // No editor remains to receive a cancellation during destruction. Drain
+  // downloads before stage jobs: a finishing download can enqueue a build,
+  // and a build can wake this processor's AsyncUpdater.
+  {
+    juce::ScopedLock lock(chainMutex);
+    pendingSearchRigDone = nullptr;
+    supersedeStagedPreset();
+  }
+  fadeReleasePool.removeAllJobs(true, -1);
+  loadingThreadPool.removeAllJobs(true, -1);
+  presetStagePool.removeAllJobs(true, -1);
   cancelPendingUpdate();
   {
     juce::ScopedLock lock(stagedPresetLock);
     readyStagedPreset.reset();
+    readySearchRig.reset();
   }
 
   releaseResources();
@@ -1064,6 +1078,13 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // #################
 void TONE3000Processor::releaseResources() {
   juce::Logger::writeToLog("[Processor] releaseResources() called");
+
+  // A host reset: a search rig still loading is dropped, and the rig stays
+  // as it is (see loadSearchRig).
+  {
+    juce::ScopedLock lock(chainMutex);
+    cancelSearchRigLocked("The host reset audio before the search rig was ready.");
+  }
 
   // The worker pool only lives while the host is running audio callbacks
   // (prepareToPlay restarts it). Stopping here also guarantees no worker
