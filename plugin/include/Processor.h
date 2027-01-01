@@ -311,7 +311,7 @@ public:
   bool setBlockIrStereo(const std::string& blockId, bool stereo);
   // A local WAV or a snapshot of the current A (empty URL). The previous
   // pair keeps playing until the replacement has been fully prepared.
-  bool loadCabB(const std::string& blockId, const juce::URL& file);
+  bool loadCabB(const LocalToneTarget& target, const juce::URL& file);
   bool clearCabB(const std::string& blockId);
 
   // Default NAM A2 size for newly added blocks (machine-wide user setting,

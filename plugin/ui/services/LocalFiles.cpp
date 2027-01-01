@@ -26,8 +26,13 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
   const bool cabB = kind == Kind::cabB;
   const juce::String pattern = cabB ? "*.wav" : "*.nam;*.wav";
 
+  auto loadCab = cabB ? chain_.cabBLoader(targetBlockId) : Backend::CabBLoader{};
+  if (cabB && !loadCab) {
+    report("Wait for the rig to load and try again.");
+    return;
+  }
 #if JUCE_IOS || JUCE_ANDROID
-  auto target = chain_.localToneLoader(targetBlockId);
+  auto target = cabB ? Backend::LocalToneLoader{} : chain_.localToneLoader(targetBlockId);
   if (!cabB && !target) {
     report("Wait for the rig to load and try again.");
     return;
@@ -65,7 +70,7 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
 
   juce::WeakReference<LocalFiles> self(this);
   juce::Component::SafePointer<juce::Component> returnFocus(juce::Component::getCurrentlyFocusedComponent());
-  chooser_->launchAsync(flags, [self, returnFocus, cabB, blockId = targetBlockId, target](const juce::FileChooser& chooser) {
+  chooser_->launchAsync(flags, [self, returnFocus, loadCab, target](const juce::FileChooser& chooser) {
     if (self == nullptr) return;
     // Release the chooser once its callback unwinds (it is the caller).
     juce::MessageManager::callAsync([self, returnFocus] {
@@ -74,10 +79,10 @@ void LocalFiles::pick(const std::string& targetBlockId, Kind kind, juce::Compone
       if (returnFocus != nullptr && returnFocus->isShowing() && returnFocus->getWantsKeyboardFocus())
         returnFocus->grabKeyboardFocus();
     });
-    if (cabB) {
+    if (loadCab) {
       const auto results = chooser.getURLResults();
-      if (!results.isEmpty() && !self->chain_.loadCabB(blockId, results.getReference(0)))
-        self->report("Choose a WAV impulse response for B.");
+      if (!results.isEmpty() && !loadCab(results.getReference(0)))
+        self->report("Could not load B. Choose a WAV for the current cab.");
       return;
     }
 #if JUCE_IOS || JUCE_ANDROID

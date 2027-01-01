@@ -66,7 +66,7 @@ public:
   void setSpreadPre(bool pre);
   bool setBlockSlimSize(const std::string& blockId, double slimSize);
   bool setBlockIrStereo(const std::string& blockId, bool stereo);
-  bool loadCabB(const std::string& blockId, const juce::URL& file);
+  Backend::CabBLoader cabBLoader(const std::string& blockId);
   bool clearCabB(const std::string& blockId);
   void setNamSlimSizeDefault(double slimSize);
   void setMultiCore(bool enabled);

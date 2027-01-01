@@ -234,6 +234,10 @@ juce::DynamicObject* MockBackend::cabBlock(const std::string& blockId) {
   return nullptr;
 }
 
+Backend::CabBLoader MockBackend::cabBLoader(const std::string& blockId) {
+  return [this, blockId](const juce::URL& file) { return loadCabB(blockId, file); };
+}
+
 bool MockBackend::loadCabB(const std::string& blockId, const juce::URL& file) {
   auto* block = cabBlock(blockId);
   if (!block) return false;

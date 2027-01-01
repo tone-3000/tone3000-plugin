@@ -1291,12 +1291,14 @@ TONE3000Processor::PreparedBlockModel TONE3000Processor::prepareBlockModelOffThr
   return out;
 }
 
-bool TONE3000Processor::loadCabB(const std::string& blockId, const juce::URL& file) {
-  // Android's picker hands back content URIs, every other one file URLs.
-  const bool readable = file.isLocalFile() || file.getScheme() == "content";
-  if (!file.isEmpty() && (!readable || !localFileNameFromUrl(file).endsWithIgnoreCase(".wav")))
+bool TONE3000Processor::loadCabB(const LocalToneTarget& target, const juce::URL& file) {
+  // Querying an Android content provider for the name can block. Let the worker do it.
+  if (!file.isEmpty() && file.getScheme() != "content" &&
+      (!file.isLocalFile() || !localFileNameFromUrl(file).endsWithIgnoreCase(".wav")))
     return false;
   juce::ScopedLock lock(chainMutex);
+  const auto& blockId = target.blockId;
+  if (localToneTarget(blockId) != target) return false;
   auto* block = findBlockById(blockId);
   if (!block || block->type != ChainBlockType::IR || !block->loaded || block->modelLoading)
     return false;
@@ -1428,14 +1430,15 @@ void TONE3000Processor::queueCabB(ChainBlock& block, bool restoring, const juce:
         if (!token->restoring) {
           // Both entry points get a local, content-addressed copy. Undo can
           // then recover B even after A has switched to another catalog tone.
+          const auto filename = copyA ? source.name + ".wav" : localFileNameFromUrl(file);
           juce::MemoryOutputStream data;
           if (copyA) {
             if (!bytes.empty()) data.write(bytes.data(), bytes.size());
-          } else if (auto in = t3k::picker::open(file)) {
-            data.writeFromInputStream(*in, kMaxLocalFileBytes + 1);
+          } else if (filename.endsWithIgnoreCase(".wav")) {
+            if (auto in = t3k::picker::open(file))
+              data.writeFromInputStream(*in, kMaxLocalFileBytes + 1);
           }
           juce::String error;
-          const auto filename = copyA ? source.name + ".wav" : localFileNameFromUrl(file);
           if (data.getDataSize() > 0 && data.getDataSize() <= static_cast<size_t>(kMaxLocalFileBytes)) {
             const auto model = stashLocalBytes(filename, data, error);
             if (model.isObject()) {

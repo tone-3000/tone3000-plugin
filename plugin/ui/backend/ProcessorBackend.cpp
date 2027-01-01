@@ -155,8 +155,12 @@ bool ProcessorBackend::setBlockSlimSize(const std::string& blockId, double slimS
 bool ProcessorBackend::setBlockIrStereo(const std::string& blockId, bool stereo) {
   return processor_.setBlockIrStereo(blockId, stereo);
 }
-bool ProcessorBackend::loadCabB(const std::string& blockId, const juce::URL& file) {
-  return processor_.loadCabB(blockId, file);
+Backend::CabBLoader ProcessorBackend::cabBLoader(const std::string& blockId) {
+  const auto target = processor_.localToneTarget(blockId);
+  if (!target) return {};
+  return [self = juce::WeakReference<ProcessorBackend>(this), target = *target](const juce::URL& file) {
+    return self != nullptr && self->processor_.loadCabB(target, file);
+  };
 }
 bool ProcessorBackend::clearCabB(const std::string& blockId) {
   return processor_.clearCabB(blockId);

@@ -160,8 +160,10 @@ bool ChainStore::setBlockIrStereo(const std::string& blockId, bool stereo) {
   return run([&] { return backend_.setBlockIrStereo(blockId, stereo); });
 }
 
-bool ChainStore::loadCabB(const std::string& blockId, const juce::URL& file) {
-  return run([&] { return backend_.loadCabB(blockId, file); });
+Backend::CabBLoader ChainStore::cabBLoader(const std::string& blockId) {
+  auto load = backend_.cabBLoader(blockId);
+  if (!load) return {};
+  return [this, load](const juce::URL& file) { return run([&] { return load(file); }); };
 }
 
 bool ChainStore::clearCabB(const std::string& blockId) {

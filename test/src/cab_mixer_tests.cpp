@@ -62,11 +62,40 @@ bool ready(TONE3000Processor& proc, const std::string& id = "cab") {
   return false;
 }
 
+bool loadB(TONE3000Processor& proc, const juce::URL& file) {
+  const auto target = proc.localToneTarget("cab");
+  return target && proc.loadCabB(*target, file);
+}
+
+TEST(CabMixerTest, PickerCannotReplaceBAfterRecallWithIdenticalBlockAndModelIds) {
+  juce::TemporaryFile temp;
+  ASSERT_TRUE(temp.getFile().createDirectory().wasOk());
+  auto proc = rig();
+  proc->setPresetStoreForTesting(temp.getFile());
+  const auto id = proc->savePreset("Cab picker")["id"].toString();
+  ASSERT_TRUE(id.isNotEmpty());
+  const auto before = proc->localToneTarget("cab");
+  ASSERT_TRUE(before);
+  ASSERT_TRUE(proc->loadPreset(id));
+  ASSERT_TRUE(waitForChainLoaded(*proc));
+  const auto after = proc->localToneTarget("cab");
+  ASSERT_TRUE(after);
+  EXPECT_EQ(before->toneId, after->toneId);
+  EXPECT_EQ(before->modelId, after->modelId);
+  EXPECT_NE(before->generation, after->generation);
+
+  const juce::URL wav(testFile("cab-ir-test-2.wav"));
+  EXPECT_FALSE(proc->loadCabB(*before, wav));
+  EXPECT_FALSE(static_cast<bool>(mixer(*proc)["loading"]));
+  ASSERT_TRUE(proc->loadCabB(*after, wav));
+  ASSERT_TRUE(ready(*proc));
+}
+
 TEST(CabMixerTest, ParallelBlendMatchesTwoIndependentIRsAndMonoKeepsHardPannedCabs) {
   auto a = rig();
   auto b = rig("cab-ir-test-2.wav");
   auto pair = rig();
-  ASSERT_TRUE(pair->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+  ASSERT_TRUE(loadB(*pair, juce::URL(testFile("cab-ir-test-2.wav"))));
   ASSERT_TRUE(ready(*pair));
   ASSERT_TRUE(pair->setBlockParam("cab", "cabBlend", 0.25));
   const auto noise = makeNoise(180 * kBlock, 239, 0.1f);
@@ -105,7 +134,7 @@ TEST(CabMixerTest, ParallelBlendMatchesTwoIndependentIRsAndMonoKeepsHardPannedCa
 
 TEST(CabMixerTest, StereoBOnMonoARespectsTheOutputRouteAndHostBlockSize) {
   auto pair = rig();
-  ASSERT_TRUE(pair->loadCabB("cab", juce::URL(testFile("reverb-ir-stereo-test.wav"))));
+  ASSERT_TRUE(loadB(*pair, juce::URL(testFile("reverb-ir-stereo-test.wav"))));
   ASSERT_TRUE(ready(*pair));
   ASSERT_TRUE(pair->setBlockParam("cab", "cabBlend", 1.0));
   const auto noise = makeNoise(128 * 1024, 195, 0.1f);
@@ -123,7 +152,7 @@ TEST(CabMixerTest, StereoBOnMonoARespectsTheOutputRouteAndHostBlockSize) {
 
 TEST(CabMixerTest, CopyAAndInvertCancelThenClearReturnsToTheSingleIR) {
   auto proc = rig();
-  ASSERT_TRUE(proc->loadCabB("cab", {}));
+  ASSERT_TRUE(loadB(*proc, {}));
   ASSERT_TRUE(ready(*proc));
   ASSERT_TRUE(proc->setBlockParam("cab", "cabBInvert", 1.0));
   const auto noise = makeNoise(180 * kBlock, 91, 0.1f);
@@ -187,7 +216,7 @@ TEST(CabMixerTest, HistoryClipboardAndPresetCarryBothIRsAndEveryControl) {
   ASSERT_TRUE(temp.getFile().createDirectory().wasOk());
   auto proc = rig();
   proc->setPresetStoreForTesting(temp.getFile());
-  ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+  ASSERT_TRUE(loadB(*proc, juce::URL(testFile("cab-ir-test-2.wav"))));
   ASSERT_TRUE(ready(*proc));
   int n = 0;
   Params expected;
@@ -250,7 +279,7 @@ TEST(CabMixerTest, ImmediateSavesDuringCabRecoveryReopenWithoutTheStash) {
   const juce::ScopeGuard cleanup{[&] { folder.getFile().deleteRecursively(); }};
   auto proc = rig();
   proc->setPresetStoreForTesting(folder.getFile());
-  ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+  ASSERT_TRUE(loadB(*proc, juce::URL(testFile("cab-ir-test-2.wav"))));
   ASSERT_TRUE(ready(*proc));
   ASSERT_TRUE(proc->setBlockParam("cab", "cabBlend", 0.75));
   juce::MemoryBlock wav;
@@ -341,7 +370,7 @@ TEST(CabMixerTest, BadEmbeddedBRecoversTheLocalWavAndResavesIt) {
 
 TEST(CabMixerTest, PostSpreadCentresHardPansAndReportsTheEffectiveRoute) {
   auto proc = rig();
-  ASSERT_TRUE(proc->loadCabB("cab", {}));
+  ASSERT_TRUE(loadB(*proc, {}));
   ASSERT_TRUE(ready(*proc));
   ASSERT_TRUE(proc->setBlockParam("cab", "cabAPan", 1.0));
   ASSERT_TRUE(proc->setBlockParam("cab", "cabBPan", 1.0));
@@ -393,7 +422,7 @@ TEST(CabMixerTest, CopyAPinsItsWavBeforeAnImmediateToneSwap) {
       "model_url", juce::URL(wav.getFile()).toString(false));
   {
     juce::ScopedLock hold(CabMixerTestAccess::mutex(*proc));
-    ASSERT_TRUE(proc->loadCabB("cab", {}));
+    ASSERT_TRUE(loadB(*proc, {}));
     ASSERT_TRUE(proc->swapTone("cab", juce::JSON::toString(replacement)));
     EXPECT_TRUE(static_cast<bool>(mixer(*proc)["loading"]));
   }
@@ -462,7 +491,7 @@ TEST(CabMixerTest, InPlaceAuditionKeepsOnlyCommittedCabBOnCancelAndConfirm) {
       auto proc = rig();
       if (pending == Pending::restore) proc->setPresetStoreForTesting(presets.getFile());
       if (paired) {
-        ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+        ASSERT_TRUE(loadB(*proc, juce::URL(testFile("cab-ir-test-2.wav"))));
         ASSERT_TRUE(ready(*proc));
         ASSERT_TRUE(proc->setBlockParam("cab", "cabBlend", 1.0));
         ASSERT_TRUE(proc->setBlockParam("cab", "cabBInvert", 1.0));
@@ -476,14 +505,14 @@ TEST(CabMixerTest, InPlaceAuditionKeepsOnlyCommittedCabBOnCancelAndConfirm) {
           ASSERT_EQ(cache.erase(t3k::CabSource::cacheId), 1u);
           CabMixerTestAccess::restoreBWhileAPlays(*proc);
         } else {
-          ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test.wav"))));
+          ASSERT_TRUE(loadB(*proc, juce::URL(testFile("cab-ir-test.wav"))));
         }
         ASSERT_TRUE(proc->beginAudition(audition, "cab"));
       }
       ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
       EXPECT_EQ(static_cast<bool>(mixer(*proc)["active"]), paired);
       // A delayed picker result must not replace the committed B during a preview.
-      EXPECT_FALSE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test.wav"))));
+      EXPECT_FALSE(loadB(*proc, juce::URL(testFile("cab-ir-test.wav"))));
       if (pending == Pending::restore) checkSaves(*proc, 1);
       ASSERT_TRUE(confirm ? proc->commitAudition() : proc->cancelAudition());
       ASSERT_TRUE(CabMixerTestAccess::waitForLoads(*proc));
@@ -523,7 +552,7 @@ TEST(CabMixerTest, NamPreviewKeepsCabBOnReturnToIrAndOnImmediateSaveAfterCancel)
   for (bool cancel : {false, true}) {
     SCOPED_TRACE(cancel);
     auto proc = rig();
-    ASSERT_TRUE(proc->loadCabB("cab", {}));
+    ASSERT_TRUE(loadB(*proc, {}));
     ASSERT_TRUE(ready(*proc));
     ASSERT_TRUE(proc->setBlockParam("cab", "cabBlend", 0.75));
     ASSERT_TRUE(proc->beginAudition(amp, "cab"));
@@ -559,7 +588,7 @@ TEST(CabMixerTest, NamPreviewKeepsCabBOnReturnToIrAndOnImmediateSaveAfterCancel)
 
 TEST(CabMixerTest, LateRestoreMutesAudibleAWithoutReleasingAConcurrentSwap) {
   auto proc = rig();
-  ASSERT_TRUE(proc->loadCabB("cab", juce::URL(testFile("cab-ir-test-2.wav"))));
+  ASSERT_TRUE(loadB(*proc, juce::URL(testFile("cab-ir-test-2.wav"))));
   ASSERT_TRUE(ready(*proc));
   ASSERT_TRUE(proc->setBlockParam("cab", "cabBlend", 1.0));
   processStereo(*proc, makeSine(12 * kBlock, 250.0, 0.1f));
@@ -602,12 +631,12 @@ TEST(CabMixerTest, LateRestoreMutesAudibleAWithoutReleasingAConcurrentSwap) {
 
 TEST(CabMixerTest, BadReplacementKeepsTheOldPairAndSwapAOnlyChangesA) {
   auto proc = rig();
-  ASSERT_TRUE(proc->loadCabB("cab", {}));
+  ASSERT_TRUE(loadB(*proc, {}));
   ASSERT_TRUE(ready(*proc));
-  ASSERT_FALSE(proc->loadCabB("cab", juce::URL(testFile("a2-amp-test.nam"))));
+  ASSERT_FALSE(loadB(*proc, juce::URL(testFile("a2-amp-test.nam"))));
   juce::TemporaryFile broken(".wav");
   ASSERT_TRUE(broken.getFile().replaceWithText("bad wave"));
-  ASSERT_TRUE(proc->loadCabB("cab", juce::URL(broken.getFile())));
+  ASSERT_TRUE(loadB(*proc, juce::URL(broken.getFile())));
   EXPECT_FALSE(ready(*proc));
   EXPECT_TRUE(static_cast<bool>(mixer(*proc)["active"]));
   EXPECT_TRUE(static_cast<bool>(mixer(*proc)["failed"]));

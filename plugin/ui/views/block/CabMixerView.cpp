@@ -90,7 +90,9 @@ CabMixerView::CabMixerView(Services& services, const std::string& blockId)
     row.addAndMakeVisible(row.invert);
   }
   load_.onClick = [this] { services_.localFiles.pick(blockId_, LocalFiles::Kind::cabB, load_); };
-  copy_.onClick = [this] { services_.chain.loadCabB(blockId_, {}); };
+  copy_.onClick = [this] {
+    if (auto load = services_.chain.cabBLoader(blockId_)) load({});
+  };
   clear_.onClick = [this] { services_.chain.clearCabB(blockId_); };
   for (auto* button : {&load_, &copy_, &clear_}) rows_[1].addAndMakeVisible(*button);
   blend_.setName(CabSettings::blendKey);
