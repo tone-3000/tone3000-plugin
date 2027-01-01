@@ -1,6 +1,6 @@
 // Native UI testbed. Renders PluginRoot over the fixture-driven MockBackend:
 //
-//   UiTestbed --capture <outDir> [--ref <refDir>] [filter...] PNGs (+ diff table)
+//   UiTestbed --capture <outDir> [--ref <refDir>] [--advanced] [filter...] PNGs (+ diff table)
 //   UiTestbed --compare <ref.png> <candidate.png> [diff.png]
 //   UiTestbed --selftest                                     unit tests (pure logic)
 //   UiTestbed --bench [--seconds N] [--json out] [phase...]  CPU / memory under load (Bench.h)
@@ -79,7 +79,7 @@ int runCapture(const juce::StringArray& args) {
   for (int i = 2; i < args.size(); ++i) {
     if (args[i] == "--ref" && i + 1 < args.size())
       refDir = juce::File::getCurrentWorkingDirectory().getChildFile(args[++i]);
-    else
+    else if (args[i] != "--advanced")
       filters.add(args[i]);
   }
   const auto selected = [&](const juce::String& id) {
@@ -96,7 +96,16 @@ int runCapture(const juce::StringArray& args) {
     if (!selected(scenario.id)) continue;
     bool driveMissing = false;
     juce::StringArray unnamed;
-    const auto image = captureScenario(scenario, fixtures.root, driveMissing, unnamed);
+    auto capture = scenario;
+    if (args.contains("--advanced")) {
+      capture.data = scenario.data.clone();
+      auto storage = capture.data["localStorage"];
+      if (!storage.isObject()) storage = new juce::DynamicObject();
+      storage.getDynamicObject()->setProperty(UiPrefs::kAdvancedTools, "true");
+      storage.getDynamicObject()->setProperty(UiPrefs::kShowGateLearn, "true");
+      capture.data.getDynamicObject()->setProperty("localStorage", storage);
+    }
+    const auto image = captureScenario(capture, fixtures.root, driveMissing, unnamed);
     const auto file = outDir.getChildFile(scenario.id + ".png");
     file.deleteFile();
     if (juce::FileOutputStream out(file); out.openedOk())

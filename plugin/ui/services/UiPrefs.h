@@ -31,7 +31,10 @@ public:
   // Persistent values live in `file`, which the caller owns and may share
   // between editors (nullptr = memory only, as the testbed uses). `lock` is
   // the file's Options::processLock, held across each read-modify-write.
-  explicit UiPrefs(juce::PropertiesFile* file = nullptr, juce::InterProcessLock* lock = nullptr);
+  // Windows sharing the file also share notifications, but never session state.
+  using Listeners = juce::ListenerList<Listener>;
+  explicit UiPrefs(juce::PropertiesFile* file = nullptr, juce::InterProcessLock* lock = nullptr,
+                   Listeners* sharedListeners = nullptr);
   ~UiPrefs();
 
   // Pull in what other processes wrote since the last read or write;
@@ -56,6 +59,8 @@ public:
 
   // Keys shared by more than one component.
   static constexpr const char* kShowHints = "t3k.showHints";
+  static constexpr const char* kAdvancedTools = "t3k.advancedTools";
+  static constexpr const char* kShowGateLearn = "t3k.showGateLearn";
   static constexpr const char* kShowBlockNormalizeControl = "t3k.showBlockNormalizeControl";
   static constexpr const char* kShowBlockSizeControl = "t3k.showBlockSizeControl";
   // Faceplate effect groups (view only; a powered effect shows regardless).
@@ -84,7 +89,8 @@ private:
   juce::PropertiesFile* file_;
   juce::InterProcessLock* lock_;
   std::map<juce::String, juce::String> memory_;
-  juce::ListenerList<Listener> listeners;
+  Listeners localListeners;
+  Listeners& listeners;
 };
 
 }  // namespace t3k::ui

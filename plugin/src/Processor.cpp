@@ -884,6 +884,7 @@ static float clampBelowNyquist(double sampleRate, float frequency) {
 // PREPARATIONS BEFORE RT THREAD
 // #############################
 void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
+  gateLearn.invalidate();
   hostSampleRate = sampleRate;
   maxBlockSize = samplesPerBlock;
 
@@ -1063,6 +1064,7 @@ void TONE3000Processor::prepareToPlay(double sampleRate, int samplesPerBlock) {
 // RELEASE RESOURCES
 // #################
 void TONE3000Processor::releaseResources() {
+  gateLearn.invalidate();
   juce::Logger::writeToLog("[Processor] releaseResources() called");
 
   // The worker pool only lives while the host is running audio callbacks
@@ -2001,6 +2003,8 @@ void TONE3000Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
   if (tuner.isEnabled())
     tuner.pushSamples(buffer.getReadPointer(0), numSamples);
 
+  gateLearn.process(buffer.getReadPointer(0), numChannels > 1 ? buffer.getReadPointer(1) : nullptr,
+                    numSamples, hostSampleRate, inputGain);
   // Apply the input gain (vectorized).
   for (int ch = 0; ch < numChannels; ++ch)
     buffer.applyGain(ch, 0, numSamples, inputGain);
