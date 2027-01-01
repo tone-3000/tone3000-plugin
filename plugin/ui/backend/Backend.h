@@ -150,6 +150,14 @@ public:
   virtual void startAutoOffset() = 0;
   virtual void cancelAutoOffset() = 0;
   virtual juce::var pollAutoOffset() = 0;
+  // Loudness match (see Processor.h, startMatchMeasure): one measurement of
+  // real playing, either taking the tone as the reference or levelling it
+  // to the reference. A match with no reference is refused (false).
+  virtual bool startMatchMeasure(bool reference) = 0;
+  virtual void cancelMatchMeasure() = 0;
+  virtual juce::var pollMatchMeasure() = 0;
+  // A/B compare: flip to the other rig (see Processor.h, toggleCompareSlot).
+  virtual void toggleCompareSlot() = 0;
 
   // Misc
   virtual juce::String pluginVersion() = 0;

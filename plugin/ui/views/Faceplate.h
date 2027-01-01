@@ -15,6 +15,11 @@
 // plate shows (gate by default, pitch hidden), a powered effect always shows
 // so a preset's sound is never controlled from a hidden knob, and the plate
 // re-spreads when the cluster shrinks or goes away.
+//
+// The loudness match group (MatchGroup) is a sixth peer by the same rule:
+// hidden until Plugin Settings → Show Loudness Match or a powered match
+// brings it out, between the image slot and the output, where it sits in
+// the signal (it trims what the output stage hands on).
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -22,6 +27,7 @@
 #include <memory>
 
 #include "GateGroup.h"
+#include "MatchGroup.h"
 #include "PitchGroup.h"
 #include "StereoImageGroup.h"
 #include "core/Design.h"
@@ -77,6 +83,10 @@ private:
   // Spread dims and goes inert as a whole (the hover hint says why).
   DimGroup imageDim_;
   StereoImageGroup spread_, align_;
+
+  // Loudness match: shows like an effect (its view setting, or its power).
+  MatchGroup match_;
+  ParamBinding matchEnabled_;
 
   // [=][Bal][Output]: inactive companions stay laid out but hidden.
   ChromeIconButton autoBalance_;

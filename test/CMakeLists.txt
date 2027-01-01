@@ -41,6 +41,7 @@ target_sources(DspTests PRIVATE
     src/ir_stereo_tests.cpp
     src/ir_temp_file_tests.cpp
     src/local_load_tests.cpp
+    src/loudness_match_tests.cpp
     src/model_url_auth_tests.cpp
     src/merge_mixer_tests.cpp
     src/merge_tests.cpp
@@ -72,6 +73,7 @@ target_sources(DspTests PRIVATE
     ../plugin/src/BlockSpectrum.cpp
     ../plugin/src/ContentHash.cpp
     ../plugin/src/LegacyParamIds.cpp
+    ../plugin/src/LoudnessMatch.cpp
     ../plugin/src/MidiMapper.cpp
     ../plugin/src/NamEngine.cpp
     ../plugin/src/PresetFile.cpp
@@ -80,6 +82,7 @@ target_sources(DspTests PRIVATE
     ../plugin/src/Processor.cpp
     ../plugin/src/ProcessorChain.cpp
     ../plugin/src/ProcessorHistory.cpp
+    ../plugin/src/ProcessorMatch.cpp
     ../plugin/src/ProcessorModelLoader.cpp
     ../plugin/src/ProcessorPresets.cpp
     ../plugin/src/ProcessorState.cpp

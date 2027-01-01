@@ -55,6 +55,10 @@ const std::vector<MappableTarget>& mappableTargets() {
         {"chainSoloRight", "Solo R", "Stereo", K::toggle},
         {"chainInvertLeft", "Invert L", "Stereo", K::toggle},
         {"chainInvertRight", "Invert R", "Stereo", K::toggle},
+        // The measured trim: a footswitch on the power flips between the
+        // matched level and the tone's own.
+        {"matchEnabled", "Match Power", "Loudness Match", K::toggle},
+        {"matchTrim", "Match Trim", "Loudness Match", K::continuous},
     };
     for (int i = 1; i <= kBlockPowerTargets; ++i)
       t.push_back({"block" + juce::String(i) + "Power", "Block " + juce::String(i) + " Power", "Chain", K::toggle});

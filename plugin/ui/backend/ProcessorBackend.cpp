@@ -290,6 +290,13 @@ juce::var ProcessorBackend::pollAutoBalance() { return processor_.pollAutoBalanc
 void ProcessorBackend::startAutoOffset() { processor_.startAutoOffset(); }
 void ProcessorBackend::cancelAutoOffset() { processor_.cancelAutoOffset(); }
 juce::var ProcessorBackend::pollAutoOffset() { return processor_.pollAutoOffset(); }
+bool ProcessorBackend::startMatchMeasure(bool reference) {
+  return processor_.startMatchMeasure(reference ? TONE3000Processor::MatchMeasure::Reference
+                                                : TONE3000Processor::MatchMeasure::Match);
+}
+void ProcessorBackend::cancelMatchMeasure() { processor_.cancelMatchMeasure(); }
+juce::var ProcessorBackend::pollMatchMeasure() { return processor_.pollMatchMeasure(); }
+void ProcessorBackend::toggleCompareSlot() { processor_.toggleCompareSlot(); }
 
 // Misc
 juce::String ProcessorBackend::pluginVersion() { return config::kPluginVersion; }

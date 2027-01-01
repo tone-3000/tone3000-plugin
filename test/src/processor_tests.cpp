@@ -391,6 +391,8 @@ TEST(ProcessorTest, IgnoresGarbageLegacyAndNewerSchemaState) {
   juce::MemoryBlock saved;
   {
     TONE3000Processor future;
+    // Saving with Match off deliberately preserves schema 1.
+    future.parameters.getParameter("matchEnabled")->setValueNotifyingHost(1.0f);
     future.parameters.getParameter("inputLevel")->setValueNotifyingHost(0.2f);
     future.getStateInformation(saved);
   }

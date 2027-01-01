@@ -55,10 +55,6 @@ constexpr int kReadoutHoldMs = 250;
 // two taps by the same finger without being a drag.
 constexpr int kDoubleTapMs = 300;
 constexpr float kDoubleTapSlop = 24.0f;
-// Touch-and-hold: the system's own long-press delay; travel beyond the slop
-// turns the hold into a drag.
-constexpr int kHoldMs = 500;
-constexpr float kHoldSlop = 8.0f;
 // Bipolar centre detent window (coarse drag only).
 constexpr float kDetent = 0.02f;
 // Arrow key step (of the normalised range); Shift divides by kFineFactor.
@@ -421,7 +417,7 @@ public:
   KnobValue(Knob& knob, const Knob::Options& options, std::function<void(float)> set)
       : knob_(knob), options_(options), set_(std::move(set)) {}
 
-  bool isReadOnly() const override { return false; }
+  bool isReadOnly() const override { return !knob_.isEnabled(); }
   double getCurrentValue() const override { return options_.scale->toDisplay(knob_.value()); }
   juce::String getCurrentValueAsString() const override { return options_.scale->format(knob_.value()); }
   void setValue(double display) override { set_(static_cast<float>(options_.scale->fromDisplay(display))); }
@@ -442,6 +438,7 @@ std::unique_ptr<juce::AccessibilityHandler> Knob::createAccessibilityHandler() {
   a11y::Spec spec;
   spec.role = juce::AccessibilityRole::slider;
   spec.interfaces.value = std::make_unique<KnobValue>(*this, options_, [this](float v) {
+    if (!isEnabled()) return;
     if (isShowing()) grabKeyboardFocus();
     nudgeTo(v);
   });

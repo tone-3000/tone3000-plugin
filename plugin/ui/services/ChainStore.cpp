@@ -157,6 +157,11 @@ void ChainStore::setInputMode(InputMode mode) {
   refresh();
 }
 
+void ChainStore::toggleCompare() {
+  backend_.toggleCompareSlot();
+  refresh();
+}
+
 bool ChainStore::setBlockSlimSize(const std::string& blockId, double slimSize) {
   return run([&] { return backend_.setBlockSlimSize(blockId, slimSize); });
 }

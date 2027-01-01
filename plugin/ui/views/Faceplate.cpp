@@ -238,6 +238,8 @@ Faceplate::Faceplate(Services& services)
       tonePower_(services.backend, "toneEqEnabled", help::Key::tonePower),
       spread_(services, ImageFeature::spread),
       align_(services, ImageFeature::align),
+      match_(services),
+      matchEnabled_(services.backend, "matchEnabled"),
       autoBalance_(Icon::Equal, ChromeIconButton::Tone::armed, help::Key::autoBalance),
       balance_(services.backend, "outputBalance",
                secondaryKnob("Bal", scales::balanceDb(), 0.5f, help::Key::outputBalance,
@@ -270,6 +272,9 @@ Faceplate::Faceplate(Services& services)
   imageDim_.addChildComponent(align_);
   addAndMakeVisible(imageDim_);
 
+  // Hidden like the effects until syncFlags shows it.
+  addChildComponent(match_);
+
   autoBalance_.onClick = [this] { services_.autoBalance.toggle(); };
   outputSection_.addChildComponent(autoBalance_);
   outputSection_.addChildComponent(balance_);
@@ -281,7 +286,7 @@ Faceplate::Faceplate(Services& services)
   // primary knobs ahead of everything else.)
   int order = 1;
   for (juce::Component* peer : std::initializer_list<juce::Component*>{
-           &inputSection_, &gate_, &pitch_, &toneSection_, &imageDim_, &outputSection_})
+           &inputSection_, &gate_, &pitch_, &toneSection_, &imageDim_, &match_, &outputSection_})
     peer->setExplicitFocusOrder(order++);
   input_.setExplicitFocusOrder(1);
   inputMode_->setExplicitFocusOrder(2);
@@ -291,7 +296,8 @@ Faceplate::Faceplate(Services& services)
   balance_.setExplicitFocusOrder(2);
   output_.setExplicitFocusOrder(3);
 
-  for (auto* p : {&spreadEnabled_, &gateEnabled_, &pitchEnabled_}) p->onChange = [this] { syncFlags(); };
+  for (auto* p : {&spreadEnabled_, &gateEnabled_, &pitchEnabled_, &matchEnabled_})
+    p->onChange = [this] { syncFlags(); };
   services_.prefs.addListener(this);
   services_.chain.addListener(this);
   services_.autoBalance.addListener(this);
@@ -307,7 +313,9 @@ Faceplate::~Faceplate() {
 void Faceplate::autoMeasureChanged() { autoBalance_.setOn(services_.autoBalance.listening()); }
 
 void Faceplate::prefChanged(const juce::String& key) {
-  if (key == UiPrefs::kShowGateControl || key == UiPrefs::kShowPitchControl) syncFlags();
+  if (key == UiPrefs::kShowGateControl || key == UiPrefs::kShowPitchControl ||
+      key == UiPrefs::kShowMatchControl)
+    syncFlags();
 }
 
 void Faceplate::showEffect(juce::Component& group, bool show) {
@@ -332,6 +340,9 @@ void Faceplate::syncFlags() {
   // setting hide it.
   showEffect(gate_, services_.prefs.getBool(UiPrefs::kShowGateControl, true) || gateEnabled_.boolValue());
   showEffect(pitch_, services_.prefs.getBool(UiPrefs::kShowPitchControl, false) || pitchEnabled_.boolValue());
+  // The loudness match group by the same rule: opt-in, and never hidden
+  // while its trim is in the signal.
+  showEffect(match_, services_.prefs.getBool(UiPrefs::kShowMatchControl, false) || matchEnabled_.boolValue());
 
   // The rig can drive two distinct output channels at all (stereo host bus /
   // 2+ channel output device). False dims the Spread group and makes it
@@ -394,10 +405,14 @@ void Faceplate::resized() {
       (gate ? GateGroup::kWidth : 0) + (gate && pitch ? kEffectsGap : 0) + (pitch ? PitchGroup::kWidth : 0);
   const int toneW = 3 * primary + 2 * kToneGap + kGroupGap + box;
   const int imageW = StereoImageGroup::kWidth;
+  // The loudness match group joins the row as a peer of its own while it
+  // shows (see syncFlags).
+  const bool match = match_.isVisible();
+  const int matchW = match ? MatchGroup::kWidth : 0;
   const int outputW = box + kGroupGap + secondary + kGroupGap + primary;
-  const int peers = 4 + (effectsW > 0 ? 1 : 0);
-  const float gap =
-      (content.getWidth() - (inputW + effectsW + toneW + imageW + outputW)) / static_cast<float>(peers - 1);
+  const int peers = 4 + (effectsW > 0 ? 1 : 0) + (match ? 1 : 0);
+  const float gap = (content.getWidth() - (inputW + effectsW + toneW + imageW + matchW + outputW)) /
+                    static_cast<float>(peers - 1);
 
   float x = static_cast<float>(content.getX());
   const auto at = design::snap;
@@ -431,6 +446,12 @@ void Faceplate::resized() {
   spread_.setTopLeftPosition(0, 0);
   align_.setTopLeftPosition(0, 0);
   x += imageW + gap;
+
+  // Loudness match: [=] Match + power (+ deck), ahead of the output it trims.
+  if (match) {
+    match_.setTopLeftPosition(at(x), knobY(secondary));
+    x += matchW + gap;
+  }
 
   // [=][Bal][Output]: the (=) sits on the outer edge, keeping Bal next to the
   // main knob.

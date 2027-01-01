@@ -128,6 +128,28 @@ std::map<Key, String> buildTable() {
   t[Key::autoAlign] =
       U("Auto Align: a ½ s internal sweep time-aligns the chains and fixes inverted polarity. Click again: cancel.");
 
+  // Faceplate: loudness match. The trim is a plain output gain; the copy
+  // says what it is for, since "Match" alone could be anything.
+  t[Key::matchTrim] = knobDesktop("Match", kTouch ? "output trim, ±24 dB. Hold to set REF or compare A/B."
+                                                : "output trim, ±24 dB. Right-click or Shift+F10 for REF and A/B.");
+  // Same touch caveat as the gate power: the deck answers a hold on the knob only.
+  t[Key::matchPower] = kTouch ? U("Match Power: loudness match on/off. Off: the tone’s own level.")
+                              : U("Match Power: loudness match on/off. Off: the tone’s own level. "
+                                  "Right-click or Shift+F10 for REF and A/B.");
+  t[Key::matchAuto] =
+      U("Auto Match: click, play ~3 s to level this tone to your reference. No reference yet: "
+        "this take sets it. Click again: cancel.");
+  t[Key::matchReference] =
+      U("REF: click, play ~3 s to make this tone’s loudness the reference. Click again: cancel.");
+  t[Key::matchReferenceLevel] =
+      U("Reference: the loudness Auto Match levels a tone to, in LUFS. Kept with the session, not with presets.");
+  // The lead is the cell's letter; a screen reader gets "Rig A" / "Rig B" as
+  // the name, so what follows must not open with it again.
+  t[Key::compareA] =
+      U("A: the first of two rigs to compare. Each keeps its own trim, so matched rigs play equally loud.");
+  t[Key::compareB] =
+      U("B: the second rig. Starts as a copy of A: change it, match it, then flip back and forth.");
+
   // Top bar
   t[Key::tuner] = U("Tuner: chromatic tuner. Click again: back.");
   t[Key::undo] = U("Undo: revert last chain edit.");

@@ -22,6 +22,9 @@ enum class Key {
   spreadDiffuse, spreadPre, spreadAdvert, spreadPower, imageCorrelation, spreadMonoOutput, spreadDualMono,
   alignOffset, alignWobble, alignWobblePower, alignCrossover, alignCrossoverPower,
   alignDiffuse, alignAdvert, alignPower, autoAlign,
+  // Faceplate: loudness match (the trim, its power and auto button; the
+  // deck's reference button and readout, and the A/B compare cells)
+  matchTrim, matchPower, matchAuto, matchReference, matchReferenceLevel, compareA, compareB,
   // Top bar
   tuner, undo, redo, settings, account, monoMode, stereoMode,
   // Presets
