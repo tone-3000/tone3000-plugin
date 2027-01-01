@@ -48,7 +48,10 @@ public:
   bool cancelAudition() override { return false; }
   bool refreshToneMetadata(const juce::String&) override { return true; }
   bool switchModel(const std::string&, int, const juce::var&) override { return true; }
-  bool retryModelLoad(const std::string&) override { return true; }
+  bool setDynamicAmp(const std::string& blockId, const juce::var& models, const juce::String& manualAxis) override;
+  bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value, int channel) override;
+  bool setDynamicAmpChannel(const std::string& blockId, int index) override;
+  bool retryModelLoad(const std::string& blockId) override;
   bool removeChainBlock(const std::string&) override { return true; }
   bool reorderChainBlocks(const std::vector<std::string>&) override { return true; }
   // Moves the block between lanes like the processor, and records the call

@@ -6,6 +6,14 @@ MidiMapper::~MidiMapper() {
   cancelPendingUpdate();
 }
 
+int MidiMapper::dynamicAxisFor(const juce::String& targetId) {
+  if (targetId == "dynamicChannel") return dynamicChannel;
+  for (int a = 0; a < capturegrid::numAxes; ++a)
+    if (targetId == juce::String("dynamic") + capturegrid::labels[a])
+      return a;
+  return -1;
+}
+
 MidiMapper::BlockPowerTarget MidiMapper::blockPowerTargetFor(const juce::String& targetId) {
   const bool right = targetId.startsWith("rightBlock");
   const int prefixLength = right ? 10 : 5;  // "rightBlock" / "block"
@@ -91,6 +99,17 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
         return;
     }
     switch (mapping.kind) {
+      case Kind::dynamicAmp:
+        if (mapping.blockIndex == dynamicChannel) {
+          // A burst of 60 steps wraps to the same channel for any bank size.
+          static_assert(capturegrid::maxCaptures == 6);
+          auto& steps = dynamicControls[dynamicChannel];
+          steps = (std::min(steps, 0) - 1) % 60;
+          return;
+        }
+        // Every learned note flips the endpoint. Keep parity for a burst.
+        dynamicControls[mapping.blockIndex] = dynamicControls[mapping.blockIndex] == -1 ? 0 : -1;
+        return;
       case Kind::blockPower:
         // Block enable is a locked, undoable chain edit, so hop to the message
         // thread. XOR keeps rapid double-stomps parity-correct if they land
@@ -124,6 +143,10 @@ void MidiMapper::applyEvent(Mapping& mapping, const juce::MidiMessage& msg) {
     return;
   }
 
+  if (mapping.kind == Kind::dynamicAmp) {
+    dynamicControls[mapping.blockIndex] = msg.getControllerValue() + 1;
+    return;
+  }
   mapping.param->setValueNotifyingHost(static_cast<float>(msg.getControllerValue()) / 127.0f);
 }
 
@@ -210,6 +233,8 @@ bool MidiMapper::setCcMapping(const juce::String& targetId, int ccNumber) {
 
 MidiMapper::Mapping MidiMapper::makeMapping(const juce::String& targetId, Source source,
                                             int number) const {
+  if (const int axis = dynamicAxisFor(targetId); axis >= 0)
+    return {targetId, Kind::dynamicAmp, nullptr, axis, false, 0, source, number, source == Source::note};
   const auto block = blockPowerTargetFor(targetId);
   const int presetDelta = targetId == kPresetNextTarget   ? 1
                           : targetId == kPresetPrevTarget ? -1

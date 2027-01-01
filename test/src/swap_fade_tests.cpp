@@ -147,6 +147,68 @@ TEST(SwapFadeTest, LiveIrModelSwitchNeverExposesDryInput) {
       << "model switch leaked the block's dry input (un-cabbed signal burst)";
 }
 
+TEST(SwapFadeTest, LatePreparedBytesOnlyFillAnUnusedSlotOnTheirOwnTone) {
+  ChainBlock block("blk", ChainBlockType::NAM);
+  block.toneId = 7;
+  block.activeModelId = 102;
+  block.setModelRequest(2);
+  ASSERT_TRUE(block.beginSwapFade(2, true));
+  block.keepSupersededModel(7, 101, ChainBlockType::NAM, {1});
+  block.keepSupersededModel(7, 101, ChainBlockType::NAM, {2});  // already cached
+  block.keepSupersededModel(7, 102, ChainBlockType::NAM, {3});  // active target
+  block.keepSupersededModel(8, 103, ChainBlockType::NAM, {4});  // different tone
+  block.keepSupersededModel(7, 104, ChainBlockType::IR, {5});   // incomplete WAV
+  ASSERT_EQ(block.modelCache.size(), 1u);
+  EXPECT_EQ(block.modelCache.at(101), std::vector<uint8_t>({1}));
+  EXPECT_EQ(block.modelRequest, 2u);
+  EXPECT_TRUE(block.swapFadePending.load());
+}
+
+TEST(SwapFadeTest, KnobUndoKeepsThePlayingEngineDuringAnOrdinaryModelSwitch) {
+  for (const bool nam : {false, true}) {
+    SCOPED_TRACE(nam ? "NAM" : "IR");
+    ChainTestProcessor proc;
+    proc.setPlayConfigDetails(2, 2, kFs, kBlock);
+    proc.prepareToPlay(kFs, kBlock);
+    auto block = nam ? makeNamBlockTree("blk", 1, 100) : makeIrBlockTree("blk", 1, 100);
+    cacheExtraModel(block, 101, nam ? "a2-amp-test.nam" : "cab-ir-test.wav");
+    juce::ValueTree state("ChainSnapshot");
+    juce::ValueTree lane("ChainBlocks");
+    lane.appendChild(block, nullptr);
+    state.appendChild(lane, nullptr);
+    proc.restoreFromTree(state);
+    ASSERT_TRUE(waitForChainLoaded(proc));
+
+    // Park the workers ahead of the cached switch so even a fast load
+    // cannot land between the knob change and undo.
+    auto& pool = proc.loadingPoolForTesting();
+    auto resume = std::make_shared<juce::WaitableEvent>(true);
+    for (int i = 0; i < pool.getNumThreads(); ++i)
+      pool.addJob(std::function<void()>([resume] { resume->wait(15000); }));
+
+    EXPECT_TRUE(proc.switchModel("blk", 101, makeModelVar(101, "next")));
+    EXPECT_TRUE(proc.setBlockParam("blk", "mix", 0.25));
+    EXPECT_TRUE(proc.undoChain());
+    const auto pending = toneItemState(proc, "blk");
+    resume->signal();
+
+    EXPECT_EQ(static_cast<int>(pending["activeModelId"]), 101);
+    EXPECT_FLOAT_EQ(static_cast<float>(pending["params"]["mix"]), 1.0f);
+    EXPECT_TRUE(static_cast<bool>(pending["modelLoading"]));
+    EXPECT_TRUE(static_cast<bool>(pending["loaded"]));
+    // The outgoing engine already satisfies "loaded". Wait for the
+    // replacement itself, even if the bounded chain mute releases first.
+    const auto deadline = juce::Time::getMillisecondCounter() + 20000;
+    while (static_cast<bool>(toneItemState(proc, "blk")["modelLoading"]) &&
+           juce::Time::getMillisecondCounter() < deadline)
+      juce::Thread::sleep(10);
+    const auto landed = toneItemState(proc, "blk");
+    EXPECT_TRUE(static_cast<bool>(landed["loaded"]));
+    EXPECT_FALSE(static_cast<bool>(landed["modelLoading"]));
+    EXPECT_EQ(static_cast<int>(landed["activeModelId"]), 101);
+  }
+}
+
 TEST(SwapFadeTest, UndoRestoreHoldsChainMuteUntilModelsReload) {
   // Preset loads and undo/redo replace the whole chain via
   // restoreChainSnapshot, which queues every changed block's engine rebuild

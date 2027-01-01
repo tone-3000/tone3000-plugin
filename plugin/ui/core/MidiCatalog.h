@@ -16,7 +16,8 @@ namespace t3k::ui::midi {
 
 // Drives the behaviour display: continuous knobs are absolute via CC,
 // toggles flip on/off, triggers fire an action once per press.
-enum class TargetKind { continuous, toggle, trigger };
+// Amp dials take absolute CC values directly, without a ranged parameter.
+enum class TargetKind { continuous, toggle, trigger, dynamicAmp };
 
 struct MappableTarget {
   // APVTS parameter id, positional block power ("block1Power"), or a
@@ -50,7 +51,7 @@ juce::String noteName(int note);
 // "CC 64" / "Note C2": the mapping row's source column.
 juce::String sourceLabel(const MidiMapping& mapping);
 // How the pairing behaves, mirroring the native derivation: trigger targets
-// fire per press, toggle targets (and any note source) flip on/off,
+// fire per press, notes step through amp channels or toggle other controls,
 // everything else tracks the CC value absolutely.
 juce::String behaviorLabel(const MidiMapping& mapping);
 

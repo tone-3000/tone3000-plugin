@@ -3,6 +3,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -11,6 +12,7 @@
 #include "BlockEq.h"
 #include "BlockSpectrum.h"
 #include "ChainOversampler.h"
+#include "DynamicAmp.h"
 #include "IrTail.h"
 #include "NamEngine.h"
 
@@ -168,7 +170,7 @@ struct ChainBlock {
   }
 
   // True when the block's stored tone can still name this model: it is the
-  // active model, or the toneVar models array lists it (local tones keep
+  // active model, a Dynamic Amp capture, or in the toneVar models array (local tones keep
   // their full list; catalog tones collapse to the active model on every
   // switch, see switchModel). This is the persistence boundary for
   // modelCache: saves embed bytes and restores re-seed them only for
@@ -177,13 +179,29 @@ struct ChainBlock {
   // persisting those bytes would bloat DAW projects by hundreds of MB
   // (issue #127).
   bool referencesModel(int modelId) const {
-    if (modelId == activeModelId)
+    if (modelId == activeModelId || dynamicSettings.references(modelId))
       return true;
     if (const auto* models = toneVar["models"].getArray())
       for (const auto& model : *models)
         if (static_cast<int>(model["id"]) == modelId)
           return true;
     return false;
+  }
+
+  // A late success is useful on a later pick, never as a replacement for
+  // another request's bytes. Local folders all use tone id zero.
+  void keepSupersededModel(int sourceTone, int modelId, ChainBlockType sourceType,
+                           std::vector<uint8_t>&& bytes) {
+    if (toneId != sourceTone || activeModelId == modelId || dynamicLoading ||
+        dynamicSettings.references(modelId) || (toneId == 0 && !referencesModel(modelId)))
+      return;
+    // A truncated WAV can still prepare, unlike an incomplete NAM JSON.
+    if (sourceType == ChainBlockType::IR &&
+        (bytes.size() < 12 || std::memcmp(bytes.data(), "RIFF", 4) != 0 ||
+         std::memcmp(bytes.data() + 8, "WAVE", 4) != 0 ||
+         juce::ByteOrder::littleEndianInt(bytes.data() + 4) != bytes.size() - 8))
+      return;
+    modelCache.try_emplace(modelId, std::move(bytes));
   }
 
   // State flags
@@ -252,6 +270,34 @@ struct ChainBlock {
   // NAM-specific processing (runs at the chain rate; see ChainDomain.h)
   std::unique_ptr<NamEngine> namEngine;
   juce::LinearSmoothedValue<float> namNormalizationSmoother;
+  DynamicAmpSettings dynamicSettings;
+  std::unique_ptr<DynamicAmp> dynamicAmp;
+  juce::String dynamicError;
+  // One owner for ordinary and bank loads, including their swap fades.
+  // Under chainMutex a new owner cancels the previous fade immediately.
+  // Late jobs never clear a successor's fade. Zero means no loader.
+  juce::uint64 modelRequest = 0;
+  bool dynamicLoading = false;
+  void setModelRequest(juce::uint64 request, bool dynamic = false) {
+    modelRequest = request;
+    dynamicLoading = dynamic;
+    swapFadePending.store(false);
+    swapFadeDone.store(false);
+    swapMuteWet.store(false);
+  }
+  bool beginSwapFade(juce::uint64 request, bool muteWetOnly) {
+    if (modelRequest != request)
+      return false;
+    swapMuteWet.store(muteWetOnly);
+    swapFadeDone.store(false);
+    swapFadePending.store(true);
+    return true;
+  }
+  void clearDynamicSettings() {
+    setModelRequest(0);
+    dynamicError.clear();
+    dynamicSettings = {};
+  }
 
   // IR-specific processing.
   // convolverMono: IR channel 0 loaded with Stereo::no; applies the same (left) kernel to

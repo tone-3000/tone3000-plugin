@@ -1,8 +1,9 @@
 // The bordered detail card (port of ChainBlock.tsx minus the ← BLOCK row):
 // a 45px chrome header (power, size/calibration, EQ menu, info, share, swap,
-// trash) over a body that shows one of three views:
+// trash) over a body that shows one of four views:
 //   tone:  In rail | artwork + ToneMeta over the model picker | Mix | Out rail
 //          (the Out rail carries NAM normalize or an IR's stereo/mono state)
+//   amp:   Dynamic Amp capture setup or measured knobs for a NAM pack
 //   eq:    BlockEqView, edge to edge
 //   info:  smaller artwork + ToneMeta with BlockInfoPanel; grows past the
 //          fixed height and the owner scrolls it.
@@ -42,6 +43,8 @@
 
 namespace t3k::ui {
 
+class DynamicAmpView;
+
 class BlockCard : public juce::Component,
                   private ToneSession::Listener,
                   private UiPrefs::Listener,
@@ -76,7 +79,7 @@ public:
   void resized() override;
 
 private:
-  enum class Body { tone, eq, info };
+  enum class Body { tone, amp, eq, info };
   class Indicator;
   class IrImageButton;
 
@@ -90,7 +93,7 @@ private:
   void layoutHeader(juce::Rectangle<int> header);
   void layoutToneBody(juce::Rectangle<int> body);
   int layoutInfoBody(juce::Rectangle<int> body);
-  Body body() const { return showEq_ ? Body::eq : showInfo_ ? Body::info : Body::tone; }
+  Body body() const { return showEq_ ? Body::eq : showInfo_ ? Body::info : showAmp_ ? Body::amp : Body::tone; }
   void syncFromBlock();
   void syncHeader();
   void syncMeta();
@@ -98,6 +101,8 @@ private:
   void setBodyView();
   void setShowEq(bool show);
   void setShowInfo(bool show);
+  void setShowAmp(bool show);
+  void syncAmp();
 
   bool isNam() const { return block_.tone.isNam(); }
   // The models are the user's own files (the picker lists them, nothing
@@ -135,6 +140,7 @@ private:
   std::unique_ptr<SegmentedText> size_;
   int sizeSignature_ = -1;
   std::unique_ptr<Indicator> calibration_;
+  ChromeTextButton amp_{"DYNAMIC AMP", help::Key::dynamicAmp};
   a11y::AccessibleGroup eqPill_{"EQ"};
   ChromeIconButton eqPower_{Icon::Power, ChromeIconButton::Tone::power, help::Key::eqPower};
   DimGroup preGroup_;
@@ -163,11 +169,12 @@ private:
   ModelSelect select_;
   BusyOverlay infoBusy_{BusyOverlay::Align::centre};
   std::unique_ptr<BlockEqView> eqEditor_;
+  std::unique_ptr<DynamicAmpView> ampEditor_;
 
   // Optimistic UI state
   bool enabled_ = true, normalizeOn_ = true, slimFull_ = false;
   bool eqOn_ = true, eqPre_ = false;
-  bool showEq_ = false, showInfo_ = false;
+  bool showEq_ = false, showInfo_ = false, showAmp_ = false;
   BlockEqView::View eqViewMode_ = BlockEqView::View::sliders;
   bool switchingModel_ = false;
 

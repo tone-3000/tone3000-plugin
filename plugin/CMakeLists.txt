@@ -384,6 +384,8 @@ target_sources(${PROJECT_NAME}
         include/BlockSpectrum.h
         src/BlockSpectrum.cpp
         include/ChainBlock.h
+        include/CaptureGrid.h
+        include/DynamicAmp.h
         include/ContentHash.h
         src/ContentHash.cpp
         include/ChainHistory.h
@@ -406,6 +408,8 @@ target_sources(${PROJECT_NAME}
         include/MidiMapper.h
         src/MidiMapper.cpp
         src/ProcessorChain.cpp
+        src/DynamicAmp.cpp
+        src/ProcessorDynamicAmp.cpp
         src/ProcessorHistory.cpp
         src/ProcessorPresets.cpp
         src/ProcessorState.cpp

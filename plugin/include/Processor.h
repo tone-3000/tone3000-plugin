@@ -261,13 +261,6 @@ public:
                                              const juce::String& token,
                                              const juce::String& apiOrigin);
   
-  // Background loading (called by thread pool jobs)
-  void loadToneInBackground(const std::string& blockId, int firstModelId,
-                            const juce::String& modelUrl, const juce::String& modelName,
-                            ChainBlockType type);
-  void switchModelInBackground(const std::string& blockId, int modelId, 
-                               const juce::String& modelUrl, const juce::String& modelName);
-
   // Chain state for the UI. `knownRevision` is the last revision the caller
   // saw (-1 for "give me everything"); when the chain hasn't changed since,
   // a minimal { revision, unchanged: true } object is returned so the UI's
@@ -283,6 +276,17 @@ public:
   // params defer their revision bump to the end of the gesture (see
   // deferredRevisionBump) so drag-rate calls never force full chain resyncs.
   bool setBlockParam(const std::string& blockId, const juce::String& param, double value);
+
+  // Queue a bank of A2 captures including the current model. An empty
+  // selection returns to that single model. Axis values span the measured
+  // range, not necessarily the whole physical knob.
+  bool setDynamicAmp(const std::string& blockId, const juce::var& models,
+                     const juce::String& manualAxis);
+  bool setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double normalized,
+                         int expectedChannel = -1);
+  // Play another channel of the loaded bank, with the dials it had last. The
+  // engines are all warm, so this is a 30 ms crossfade and one undo step.
+  bool setDynamicAmpChannel(const std::string& blockId, int index);
 
   // Per-block NAM A2 size, in NAM's slimmable-size domain (0..1, clamped;
   // 0.0 = lite, 1.0 = full; see ChainBlock::namSlimSize). Chain state like
@@ -312,6 +316,9 @@ public:
       tests (which pump audio far faster than the wall clock the release
       waiter runs on) block until the rig is actually audible again. */
   bool isChainEditFadeHeld() const { return chainEditFadePending.load(); }
+#ifdef T3K_TEST_FILES_DIR
+  juce::ThreadPool& loadingPoolForTesting() { return loadingThreadPool; }
+#endif
   /** The mute of the last whole-chain restore (preset switch, undo/redo,
       project restore): how long the output was held silent, request to
       release (-1 before the first one), and whether it was held for models
@@ -650,9 +657,13 @@ private:
 
   /** Largest frame count the chain stage can see per boundary callback at the
       base rate: the host max block size converted to 48 kHz frames (and never
-      below the host size, so the direct 48k path is covered too). Floors at 1
-      to avoid prepare(0). */
-  int chainBaseBlockSize() const noexcept;
+      below the host size, so the direct 48k path is covered too). */
+  int chainBaseBlockSize() const noexcept {
+    return baseBlockCapacity.load(std::memory_order_relaxed);
+  }
+  // Restore jobs can start before prepareToPlay. The install path checks
+  // the live capacity again under chainMutex.
+  std::atomic<int> baseBlockCapacity{4096};
 
   /** Largest frame count the chain domain can see per callback: the base
       block size times the current oversampling factor. */
@@ -690,6 +701,7 @@ private:
     int preparedIrBlockSize = 0;
 
     std::unique_ptr<NamEngine> namEngine;
+    std::unique_ptr<DynamicAmp> dynamicAmp;
 
     std::unique_ptr<juce::dsp::Convolution> convolverMono;
     std::unique_ptr<juce::dsp::Convolution> convolverStereo;
@@ -703,12 +715,19 @@ private:
     float irNormalizationGainLinear = 1.0f;
   };
 
+  // All captures in one Dynamic Amp build share these requirements. The
+  // install guard checks the anchor against the live settings for the bank.
+  struct BankRequirements {
+    int factor, voices, blockSize;
+  };
+
   /** CPU/file heavy; call without holding `chainMutex`. NAM engines come out
       at the given slimmable size (the callers read it off the block, so the
       tier selection and prewarm run out here instead of under the apply
       lock). */
   PreparedBlockModel prepareBlockModelOffThread(ChainBlockType type, const std::vector<uint8_t>& modelData,
-                                                const juce::String& filename, double namSlimSize);
+                                                const juce::String& filename, double namSlimSize,
+                                                const BankRequirements* bank = nullptr);
   /** Short path under `chainMutex` only: swaps the new engines onto `block`
       and stamps `newType` (a tone swap may change the block's type; the old
       engine kept processing under the old type until this moment). The
@@ -731,7 +750,8 @@ private:
       Returns immediately when the block isn't audibly processing or no
       audio callbacks are running (the change is inaudible then anyway).
       Must be called WITHOUT holding chainMutex. */
-  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false);
+  void requestSwapFadeAndWait(const std::string& blockId, bool muteWetOnly = false,
+                              juce::uint64 request = 0);
 
   /** Same idea for structural edits that can't be expressed as one block's
       wet fade (reorder, cross-lane move): glide the whole chain output to
@@ -797,6 +817,8 @@ private:
   // mid-chain and takes the calibrated hand-off, so parallel paths reach
   // the next NAM under the same level convention.
   void processLane(ChainSide side, juce::AudioBuffer<float>& buffer);
+  void processNamCapture(juce::AudioBuffer<float>& buffer, NamEngine& engine,
+                         juce::LinearSmoothedValue<float>& level, bool midChain, bool normalize);
 
   // Run the two chains, Right on an RtWorkerPool thread and Left on the
   // calling (audio) thread, when this callback forked (rtParallelLanes);
@@ -988,7 +1010,18 @@ private:
   // resolved from the stored tone JSON (corrupt/legacy state), the block is
   // flagged loadFailed so the UI shows the retry affordance instead of an
   // eternal loader.
-  void queueActiveModelLoad(ChainBlock& block);
+  void queueActiveModelLoad(ChainBlock& block, bool anchorOnly = false);
+  using CaptureBytes = std::map<int, std::vector<uint8_t>>;
+  juce::uint64 modelGeneration = 0;
+  void queueModelLoad(ChainBlock& block, const juce::String& url, const juce::String& name);
+  void loadModelInBackground(const std::string& blockId, juce::uint64 request, int modelId,
+                             const juce::String& modelUrl, const juce::String& modelName);
+  enum class BankLoad { Edit, Restore, RetryOnAnchor };
+  void queueDynamicAmpLoad(ChainBlock& block, DynamicAmpSettings settings, BankLoad mode);
+  void applyDynamicMidi(int axis, int value);
+  PreparedBlockModel prepareDynamicAmp(const DynamicAmpSettings& settings, const CaptureBytes& bytes,
+                                       double size, juce::String& error,
+                                       const std::function<void(int)>& captureReady = {});
 
   ChainHistory chainHistory;
 
@@ -1176,6 +1209,10 @@ private:
   // caps how long a restore may hold the chain muted while models load.
   std::atomic<int> chainEditFadeHoldGeneration{0};
   std::atomic<juce::uint32> chainEditFadeHoldDeadlineMs{0};
+  void noteChainLoadProgress() {
+    constexpr juce::uint32 kStallMs = 2000;
+    chainEditFadeHoldDeadlineMs.store(juce::Time::getMillisecondCounter() + kStallMs);
+  }
   // Ramp length of the current fade session (see ChainEditFade). The audio
   // thread reads it whenever the fade changes direction.
   std::atomic<float> chainEditFadeSeconds{static_cast<float>(kWetFadeSeconds)};
@@ -1204,6 +1241,8 @@ private:
     int modelId = 0;
     double slimSize = 0.0;
     std::vector<uint8_t> bytes;
+    DynamicAmpSettings dynamicSettings;
+    CaptureBytes dynamicBytes;
     PreparedBlockModel prepared;
   };
   struct StagedPreset {
@@ -1287,16 +1326,6 @@ private:
   static constexpr juce::int64 kGestureSettleMs = 400;
   mutable std::atomic<juce::int64> pendingParamBumpAt{0};  // 0 = nothing pending
   void deferredRevisionBump() { pendingParamBumpAt.store(juce::Time::currentTimeMillis()); }
-
-  // Queue a background download+prepare of a tone's model for `blockId`.
-  // Shared by loadTone (new block) and swapTone (existing block).
-  void queueToneLoad(const std::string& blockId, int modelId, const juce::String& modelUrl,
-                     const juce::String& modelName, ChainBlockType type);
-
-  // Flip a block's loadFailed flag (with a revision bump) after a background
-  // download/prepare failure, so the UI can offer a retry instead of showing
-  // loading dots forever. No-op if the block is gone.
-  void markBlockLoadFailed(const std::string& blockId);
 
   // Chain-domain resampling boundary (see ChainDomain.h).
   // Engaged (non-null) only when the host rate differs from the chain base

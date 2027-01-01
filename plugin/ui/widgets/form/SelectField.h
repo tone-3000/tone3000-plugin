@@ -44,6 +44,7 @@ public:
   const std::optional<juce::String>& value() const { return value_; }
   void setPlaceholder(const juce::String& text);
   void setDisabled(bool disabled);
+  void setOpensAbove(bool above) { opensAbove_ = above; }
   bool isOpen() const;
   void open();
   void close();
@@ -68,6 +69,7 @@ private:
   std::optional<juce::String> value_;
   juce::String placeholder_;
   bool disabled_ = false;
+  bool opensAbove_ = false;
   std::unique_ptr<Dropdown> dropdown_;
 };
 

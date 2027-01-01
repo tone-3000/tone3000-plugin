@@ -78,6 +78,19 @@ bool ProcessorBackend::refreshToneMetadata(const juce::String& toneJson) {
 bool ProcessorBackend::switchModel(const std::string& blockId, int modelId, const juce::var& model) {
   return processor_.switchModel(blockId, modelId, model);
 }
+
+bool ProcessorBackend::setDynamicAmp(const std::string& blockId, const juce::var& models,
+                                      const juce::String& manualAxis) {
+  return processor_.setDynamicAmp(blockId, models, manualAxis);
+}
+
+bool ProcessorBackend::setDynamicAmpAxis(const std::string& blockId, const juce::String& axis, double value, int channel) {
+  return processor_.setDynamicAmpAxis(blockId, axis, value, channel);
+}
+
+bool ProcessorBackend::setDynamicAmpChannel(const std::string& blockId, int index) {
+  return processor_.setDynamicAmpChannel(blockId, index);
+}
 bool ProcessorBackend::retryModelLoad(const std::string& blockId) {
   return processor_.retryModelLoad(blockId);
 }

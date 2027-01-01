@@ -22,6 +22,8 @@ juce_add_console_app(DspTests PRODUCT_NAME "DspTests")
 
 target_sources(DspTests PRIVATE
     src/chain_snapshot_migration_tests.cpp
+    src/capture_grid_tests.cpp
+    src/dynamic_amp_tests.cpp
     src/audition_tests.cpp
     src/auto_offset_tests.cpp
     src/branch_tests.cpp
@@ -79,6 +81,8 @@ target_sources(DspTests PRIVATE
     ../plugin/src/PresetManager.cpp
     ../plugin/src/Processor.cpp
     ../plugin/src/ProcessorChain.cpp
+    ../plugin/src/DynamicAmp.cpp
+    ../plugin/src/ProcessorDynamicAmp.cpp
     ../plugin/src/ProcessorHistory.cpp
     ../plugin/src/ProcessorModelLoader.cpp
     ../plugin/src/ProcessorPresets.cpp

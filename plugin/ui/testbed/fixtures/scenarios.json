@@ -1734,6 +1734,249 @@
    "hasDrive": true
   },
   {
+   "id": "main-detail-dynamic-auto",
+   "section": "main",
+   "title": "Dynamic Amp, Review the proposed compatible capture set",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [
+        {"id": 8101, "name": "Lead Gain2 Bass3 Mid5 Treble4 Pres3 Depth4 MV4", "model_url": "file:///stash/8101.nam"},
+        {"id": 8102, "name": "Lead Gain5 Bass5 Mid6 Treble7 Pres4 Depth6 MV6", "model_url": "file:///stash/8102.nam"},
+        {"id": 8103, "name": "Lead Gain6 Bass4 Mid4 Treble6 Pres6 Depth7 MV5", "model_url": "file:///stash/8103.nam"},
+        {"id": 8104, "name": "Lead Gain8 Bass7 Mid7 Treble8 Pres5 Depth5 MV7", "model_url": "file:///stash/8104.nam"},
+        {"id": 8105, "name": "Clean Gain4 Bass6 Mid5 Treble5 Pres5 Depth4 MV7", "model_url": "file:///stash/8105.nam"}
+       ]
+      },
+      "activeModelId": 8102,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-drive",
+   "section": "main",
+   "title": "Dynamic Amp, Match drive between two measured Gain settings",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [
+        {"id": 8101, "name": "Lead Gain 0", "model_url": "file:///stash/8101.nam"},
+        {"id": 8102, "name": "Lead Gain 10", "model_url": "file:///stash/8102.nam"}
+       ]
+      },
+      "activeModelId": 8102,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-manual",
+   "section": "main",
+   "title": "Dynamic Amp, Manually edit the measured settings",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [
+        {"id": 8101, "name": "Lead Gain2 Bass3 Mid5 Treble4 Pres3 Depth4 MV4", "model_url": "file:///stash/8101.nam"},
+        {"id": 8102, "name": "Lead Gain5 Bass5 Mid6 Treble7 Pres4 Depth6 MV6", "model_url": "file:///stash/8102.nam"},
+        {"id": 8103, "name": "Lead Gain6 Bass4 Mid4 Treble6 Pres6 Depth7 MV5", "model_url": "file:///stash/8103.nam"},
+        {"id": 8104, "name": "Lead Gain8 Bass7 Mid7 Treble8 Pres5 Depth5 MV7", "model_url": "file:///stash/8104.nam"},
+        {"id": 8105, "name": "Clean Gain4 Bass6 Mid5 Treble5 Pres5 Depth4 MV7", "model_url": "file:///stash/8105.nam"}
+       ]
+      },
+      "activeModelId": 8102,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-knobs",
+   "section": "main",
+   "title": "Dynamic Amp, Play the loaded captures and adjust Gain",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [
+        {"id": 8101, "name": "Lead Gain2 Bass3 Mid5 Treble4 Pres3 Depth4 MV4", "model_url": "file:///stash/8101.nam"},
+        {"id": 8102, "name": "Lead Gain5 Bass5 Mid6 Treble7 Pres4 Depth6 MV6", "model_url": "file:///stash/8102.nam"},
+        {"id": 8103, "name": "Lead Gain6 Bass4 Mid4 Treble6 Pres6 Depth7 MV5", "model_url": "file:///stash/8103.nam"},
+        {"id": 8104, "name": "Lead Gain8 Bass7 Mid7 Treble8 Pres5 Depth5 MV7", "model_url": "file:///stash/8104.nam"},
+        {"id": 8105, "name": "Clean Gain4 Bass6 Mid5 Treble5 Pres5 Depth4 MV7", "model_url": "file:///stash/8105.nam"}
+       ]
+      },
+      "activeModelId": 8102,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-channels",
+   "section": "main",
+   "title": "Dynamic Amp, Name channels and knobs on a four-mode drive pedal",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Mantis Drive  /  Four modes",
+       "format": "nam",
+       "gear": "pedal",
+       "models": [
+        {"id": 8201, "name": "Dirty Drive2 Tone3 Level4", "model_url": "file:///stash/8201.nam"},
+        {"id": 8202, "name": "Dirty Drive8 Tone7 Level8", "model_url": "file:///stash/8202.nam"},
+        {"id": 8203, "name": "Clean Drive2 Tone5 Level5", "model_url": "file:///stash/8203.nam"},
+        {"id": 8204, "name": "Crunch Drive6 Tone4 Level5", "model_url": "file:///stash/8204.nam"},
+        {"id": 8205, "name": "Lead Drive9 Tone6 Level6", "model_url": "file:///stash/8205.nam"}
+       ]
+      },
+      "activeModelId": 8201,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-switch",
+   "section": "main",
+   "title": "Dynamic Amp, Switch between Clean and Dirty and play the measured range",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 0,
+       "local": true,
+       "title": "Mantis Drive  /  Four modes",
+       "format": "nam",
+       "gear": "pedal",
+       "models": [
+        {"id": 8201, "name": "Dirty Drive2 Tone3 Level4", "model_url": "file:///stash/8201.nam"},
+        {"id": 8202, "name": "Dirty Drive8 Tone7 Level8", "model_url": "file:///stash/8202.nam"},
+        {"id": 8203, "name": "Clean Drive2 Tone5 Level5", "model_url": "file:///stash/8203.nam"},
+        {"id": 8204, "name": "Crunch Drive6 Tone4 Level5", "model_url": "file:///stash/8204.nam"},
+        {"id": 8205, "name": "Lead Drive9 Tone6 Level6", "model_url": "file:///stash/8205.nam"}
+       ]
+      },
+      "activeModelId": 8201,
+      "loaded": true,
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": true,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
+   "id": "main-detail-dynamic-offline",
+   "section": "main",
+   "title": "Dynamic Amp, recover a saved pack with missing captures",
+   "chain": {
+    "revision": 1,
+    "chain": [
+     {
+      "blockId": "blk-2",
+      "kind": "tone",
+      "tone": {
+       "id": 101,
+       "title": "Atlas 50  /  Lead channel",
+       "format": "nam",
+       "gear": "amp",
+       "models": [{"id": 8101, "name": "Lead Gain 2"}]
+      },
+      "activeModelId": 8101,
+      "loaded": true,
+      "dynamicAmp": {
+       "enabled": true,
+       "unavailable": true,
+       "error": "Could not load Lead Gain 8.",
+       "models": [{"id": 8101, "name": "Lead Gain 2"}, {"id": 8102, "name": "Lead Gain 8"}],
+       "rectangular": true,
+       "axes": [{"id": "gain", "label": "Gain", "min": 0.2, "max": 0.8, "value": 0.63}]
+      },
+      "params": {"enabled": true, "mix": 1}
+     },
+     {"blockId": "ins-1", "kind": "insert"}
+    ]
+   },
+   "auth": false,
+   "sessionStorage": {"t3k.detailBlockId": "blk-2"},
+   "hasDrive": true
+  },
+  {
    "id": "main-detail-local",
    "section": "main",
    "title": "Block detail card, local file",
