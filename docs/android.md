@@ -1,15 +1,16 @@
-# Android (tablet) build
+# Android build
 
-The Standalone app on Android tablets: the same C++, the same JUCE UI and the
-same DSP as every other platform, with the iPad app as the reference for how
-it behaves. Android code is gated `#if JUCE_ANDROID`; the UI's touch
-ergonomics come from `design::kCoarsePointer` (on for iOS and Android, see
-`docs/ios.md` § Touch adaptation), and the editor takes the iPad's fixed
-full-screen path (`NativeEditor`'s kiosk mode).
+The Standalone app on Android tablets and phones: the same C++, the same JUCE
+UI and the same DSP as every other platform, with the iPad app as the
+reference for how it behaves. Android code is gated `#if JUCE_ANDROID`; the
+UI's touch ergonomics come from `design::kCoarsePointer` (on for iOS and
+Android, see `docs/ios.md` § Touch adaptation), and the editor takes the
+iPad's fixed full-screen path (`NativeEditor`'s kiosk mode).
 
 - Android 9 (API 28) and later, arm64-v8a.
-- Tablets only (`supports-screens` excludes small and normal screens), as the
-  iPad app is iPad only.
+- Tablets and phones (`supports-screens` excludes small screens). The layout is
+  the tablet's: a phone is too short for it, so the faceplate scales down to
+  the screen height with black at the sides.
 - Landscape, either way up (`sensorLandscape`). The app targets API 36 and
   sets `PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY`, without which large
   screens ignore the orientation lock.
