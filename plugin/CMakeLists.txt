@@ -300,6 +300,10 @@ juce_add_plugin(${PROJECT_NAME}
     ICON_BIG "${_app_icon}"
 )
 
+if(TARGET ${PROJECT_NAME}_AU)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/QuietAURestore.cmake")
+endif()
+
 if (T3K_ANDROID)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Android.cmake")
     t3k_configure_android(${PROJECT_NAME})
